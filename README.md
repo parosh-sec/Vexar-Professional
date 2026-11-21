@@ -1,0 +1,221 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="VEXAR Professional — Web Application Security Testing Desktop Application" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/cypher-21/Vexar-Professional.git"><img src="https://img.shields.io/badge/VEXAR-Professional-orange?style=flat-square" alt="VEXAR Professional"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Version"></a>
+  <a href="desktop/frontend/package.json"><img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 18"></a>
+  <a href="desktop/wails.json"><img src="https://img.shields.io/badge/Wails-v2-DF1A29?style=flat-square" alt="Wails v2"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="#quickstart"><b>Quickstart</b></a> •
+  <a href="#screenshots"><b>Screenshots</b></a> •
+  <a href="docs/INSTALLATION.md"><b>Installation Guide</b></a> •
+  <a href="docs/USER_GUIDE.md"><b>User Guide</b></a> •
+  <a href="docs/MCP_INTEGRATION.md"><b>AI / MCP Setup</b></a> •
+  <a href="docs/CONTRIBUTING.md"><b>Contributing</b></a>
+</p>
+
+---
+
+# VEXAR Professional
+
+**VEXAR Professional** is an independently engineered, high-performance web application security testing desktop application and HTTP/HTTPS intercepting proxy. Built from the ground up for penetration testers, security researchers, and application security engineers, VEXAR delivers low-latency traffic interception, deep protocol analysis, automated fuzzing, vulnerability scanning, and AI integration through the Model Context Protocol (MCP).
+
+> ⚠️ **Authorised Testing Only**: VEXAR Professional decrypts, inspects, and tampers with network traffic. Use it strictly against targets you own or have explicit, documented authorization to assess. You are responsible for complying with all applicable legal and regulatory requirements.
+
+---
+
+## Screenshots
+
+### 1. Proxy History & Real-Time Traffic Inspection
+Filter, inspect, and analyze live HTTP/1.1 and HTTP/2 flows with detailed request/response views, timing metrics, and syntax highlighting.
+
+![VEXAR Proxy History](docs/screenshots/01-proxy-history.png)
+
+---
+
+### 2. Repeater & Parallel Race Condition Testing
+Craft, replay, and tamper with HTTP requests across tabbed workspaces. Group requests and execute synchronized parallel bursts to uncover race conditions.
+
+![VEXAR Repeater](docs/screenshots/03-repeater.png)
+
+---
+
+### 3. Vulnerability Scanner & ActiveScan++
+Passive analysis combined with active verification across Reflected XSS, SQL Injection, SSRF, SSTI, CRLF, and the ActiveScan++ suite.
+
+![VEXAR Scanner](docs/screenshots/05-scanner.png)
+
+---
+
+### 4. Hierarchical Site Map & Discovery Tree
+Organize observed traffic into an interactive endpoint tree with status codes, directory folding, and recursive scanning triggers.
+
+![VEXAR Site Map](docs/screenshots/02-sitemap.png)
+
+---
+
+### 5. Intruder — Automated Parameter Fuzzing
+High-throughput parameter fuzzing supporting **Sniper**, **Battering Ram**, **Pitchfork**, and **Cluster Bomb** attack modes with payload transformations.
+
+![VEXAR Intruder](docs/screenshots/04-intruder.png)
+
+---
+
+### 6. Certificate Authority & One-Click System Trust
+Manage your local ECDSA Root CA with zero-friction browser launches or one-click automated operating system trust registration.
+
+![VEXAR CA Settings](docs/screenshots/06-ca-settings.png)
+
+---
+
+### 7. Decoder & Transformation Workbench
+Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and ROT13 with step inspection and live hash calculations.
+
+![VEXAR Decoder Workbench](docs/screenshots/07-decoder.png)
+
+---
+
+## Key Modules & Capabilities
+
+| Module | Description |
+|---|---|
+| **Live Proxy & Intercept** | Non-blocking HTTP/1.1 and HTTP/2 proxy with dynamic per-host leaf certificate generation and live request/response tampering. |
+| **Repeater** | Multi-tab request editor with side-by-side diffing, raw/hex formats, and parallel burst dispatching for race condition testing. |
+| **Intruder** | Parameter attack engine with Sniper, Battering Ram, Pitchfork, and Cluster Bomb modes, regex extraction, and payload transformations. |
+| **Scanner & ActiveScan++** | Passive audit engine (CSP, HSTS, CORS, DOM-XSS) and active vulnerability checks (reflected XSS, SQLi, SSTI, CRLF, SSRF). |
+| **Site Map** | Hierarchical discovery tree categorized by origin, path segments, and asset types with one-click recursive scanning. |
+| **JWT Workbench** | Decode, modify, sign, and verify JSON Web Tokens (HS256/384/512 and `none` unsigned attack simulation). |
+| **Decoder** | Multi-layer encoder/decoder for URL, Base64, Base64URL, Hex, HTML Entities, Unicode, and MD5/SHA-1/SHA-256/SHA-512 hashes. |
+| **Comparer** | Side-by-side differential comparison of requests, responses, or raw text payloads with additions/deletions statistics. |
+| **Match & Replace** | Header and body modification engine with regex pattern matching, User-Agent emulation, and CSP stripping. |
+| **WebSocket Inspector** | RFC 6455 frame-level bridge, inspection, session history, and live bidirectional traffic tracking. |
+| **AI Assistant (MCP)** | Built-in Model Context Protocol server enabling local and cloud LLMs (Claude, Cursor, Opencode) to analyze in-scope findings safely. |
+| **Theme System** | Information-dense slate design with instant Dark, Light, and System theme switching. |
+
+---
+
+## Quickstart
+
+### Prerequisites
+- **Go**: Version `1.24+`
+- **Node.js**: Version `20+` LTS and `npm`
+- **Wails v2 CLI**:
+  ```bash
+  go install github.com/wailsapp/wails/v2/cmd/wails@latest
+  ```
+- **Linux Packages** (Debian / Ubuntu / Kali):
+  ```bash
+  sudo apt install -y build-essential libgtk-3-dev libwebkit2gtk-4.1-dev libnss3-tools
+  ```
+  *(For Fedora, Arch, macOS, or Windows setup, see the complete [Installation Guide](docs/INSTALLATION.md)).*
+
+---
+
+### Building & Running
+
+#### 1. Compile the Desktop Application
+```bash
+cd desktop
+wails build -tags webkit2_41 -clean
+```
+Launch the native desktop interface:
+```bash
+./build/bin/vexar
+```
+
+#### 2. Compile the Headless CLI
+```bash
+cd ..
+go build -o vexar ./cmd/vexar
+```
+Run the headless proxy:
+```bash
+./vexar -addr 127.0.0.1:8080 -scope "target.internal"
+```
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│               Frontend Interface (React 18 + TypeScript)        │
+│          Information-Dense Slate Design • CSS Grid • Vite       │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │ IPC Bridge (Wails v2)
+┌────────────────────────────────┴────────────────────────────────┐
+│               Desktop Shell (Go + Wails Runtime)                │
+│       Window Lifecycle • Menus • System Trust Integration       │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │ Direct Go Package Imports
+┌────────────────────────────────┴────────────────────────────────┐
+│                   Core Interception Engine                      │
+│   internal/proxy     internal/cert     internal/history         │
+│   internal/repeater  internal/intruder internal/scanner         │
+│   internal/activescan internal/sitemap internal/jwt             │
+│   internal/mcp       internal/rules    internal/trust           │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Keyboard Shortcuts
+
+Press <kbd>?</kbd> anywhere in the application to display the shortcuts modal:
+
+| Action | Linux / Windows | macOS |
+|---|---|---|
+| **Send in Repeater** | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> | <kbd>Cmd</kbd> + <kbd>Enter</kbd> |
+| **Focus Filter / Search** | <kbd>Ctrl</kbd> + <kbd>K</kbd> | <kbd>Cmd</kbd> + <kbd>K</kbd> |
+| **Cycle Appearance Theme** | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> |
+| **Switch Tabs (1–9)** | <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>9</kbd> | <kbd>Cmd</kbd> + <kbd>1</kbd>–<kbd>9</kbd> |
+| **Show Shortcuts Reference** | <kbd>?</kbd> | <kbd>?</kbd> |
+
+---
+
+## CLI Options
+
+```
+Usage of vexar:
+  -addr string
+        Proxy listen address (default "127.0.0.1:8080")
+  -browser
+        Launch dedicated Chromium/Chrome profile routed through the proxy
+  -cadir string
+        Directory holding the root CA and keys (default "~/.vexar")
+  -export-ca string
+        Write the root CA certificate (PEM) to this path and exit
+  -insecure-upstream
+        Skip upstream TLS certificate verification (default true)
+  -max-flows int
+        Maximum number of retained transactions in memory (default 100000)
+  -mcp
+        Enable local Model Context Protocol (MCP) server on 127.0.0.1:8765
+  -mcp-no-mask
+        Disable automated masking of credentials and session tokens for AI assistants
+  -mcp-readonly
+        Restrict AI assistants to read-only queries (blocks active HTTP requests)
+  -scope string
+        Comma-separated list of in-scope target hosts (e.g. "target.internal,*.target.internal")
+```
+
+---
+
+## Documentation Index
+
+- [Comprehensive Installation Guide](docs/INSTALLATION.md)
+- [Module-by-Module User Guide](docs/USER_GUIDE.md)
+- [Model Context Protocol (AI) Setup](docs/MCP_INTEGRATION.md)
+- [Developer & Contributing Guide](docs/CONTRIBUTING.md)
+
+---
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.  
+Original Copyright (c) 2026 cypher-21.

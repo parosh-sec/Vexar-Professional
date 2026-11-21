@@ -1,0 +1,17 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "vexar",
+  "outputfilename": "vexar",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "VEXAR Professional"
+  },
+  "info": {
+    "productName": "VEXAR Professional",
+    "productVersion": "0.3.3",
+    "comments": "Intercepting proxy for authorised web security testing"
+  }
+}

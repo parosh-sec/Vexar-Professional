@@ -1,0 +1,375 @@
+import { useEffect, useState } from "react";
+import { api, copyText, on, MCPActivity, MCPLevel, MCPStatus, ScopeConfig } from "../lib/api";
+import { hideToken, resolveOpencodeExport, resolveOpencodeRemote } from "../lib/opencode";
+import ResizableSplit from "./ResizableSplit";
+import Icon from "./Icon";
+
+const PROMPTS = [
+  "Use VEXAR to review the traffic I captured and list the most interesting endpoints to test.",
+  "Check the API requests in VEXAR for IDOR and broken access control, and verify anything you suspect.",
+  "Look for injection points (SQLi, XSS, SSTI) in what I browsed and run VEXAR's active scan where it makes sense.",
+];
+
+interface Props {
+  onStatus: (s: MCPStatus) => void;
+  onOpenTargets: () => void;
+}
+
+type Msg = { ok: boolean; text: string } | null;
+
+// hideToken lives in lib/opencode.ts (unit-tested); re-exported here so
+// existing imports keep working.
+export { hideToken } from "../lib/opencode";
+
+function errText(e: any): string {
+  return String(e?.message ?? e);
+}
+
+export default function AIView({ onStatus, onOpenTargets }: Props) {
+  const [st, setSt] = useState<MCPStatus | null>(null);
+  const [scope, setScope] = useState<ScopeConfig | null>(null);
+  const [activity, setActivity] = useState<MCPActivity[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  const [desktopMsg, setDesktopMsg] = useState<Msg>(null);
+  const [copied, setCopied] = useState("");
+
+  const apply = (s: MCPStatus) => {
+    setSt(s);
+    onStatus(s);
+  };
+
+  useEffect(() => {
+    api.getMCPStatus().then(apply).catch((e) => setMsg({ ok: false, text: errText(e) }));
+    api.getMCPActivity().then((a) => setActivity(a ?? [])).catch(() => {});
+    api.getScope().then(setScope).catch(() => {});
+    return on("mcp:activity", (a: MCPActivity) => {
+      setActivity((list) => [...list.slice(-199), a]);
+      // Keeps the request counter current.
+      api.getMCPStatus().then(apply).catch(() => {});
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const change = async (
+    enabled: boolean,
+    level: MCPLevel,
+    mask: boolean,
+    allowDelete: boolean
+  ) => {
+    setMsg(null);
+    setBusy(true);
+    try {
+      const s = await api.setMCPSettings(enabled, level, mask, allowDelete);
+      apply(s);
+      if (enabled !== st?.enabled) setActivity([]);
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const newToken = async () => {
+    if (
+      !confirm(
+        "Connected assistants stop working until they use the new token: run the Claude Code command again and re-export VEXAR_MCP_TOKEN for Opencode remote. Claude Desktop and Opencode local pick it up by itself.\n\nCreate a new token?"
+      )
+    )
+      return;
+    setMsg(null);
+    try {
+      apply(await api.regenerateMCPToken());
+      setActivity([]);
+      setMsg({ ok: true, text: "New token created. Run the Claude Code command below again (Opencode remote: re-export VEXAR_MCP_TOKEN)." });
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    }
+  };
+
+  const addToDesktop = async () => {
+    setDesktopMsg(null);
+    try {
+      const path = await api.addToClaudeDesktop();
+      setDesktopMsg({
+        ok: true,
+        text: `Added to ${path} (the previous file was kept as .bak). Quit and reopen Claude Desktop to load VEXAR.`,
+      });
+    } catch (e) {
+      setDesktopMsg({ ok: false, text: errText(e) });
+    }
+  };
+
+  const copy = async (key: string, text: string) => {
+    if (!text) {
+      setMsg({ ok: false, text: "Nothing to copy yet, wait for the backend status to load." });
+      return;
+    }
+    if (await copyText(text)) {
+      setCopied(key);
+      setTimeout(() => setCopied((k) => (k === key ? "" : k)), 1500);
+    } else {
+      setMsg({ ok: false, text: "Copy failed in this browser — select the text manually." });
+    }
+  };
+
+  if (!st) {
+    return (
+      <div className="pane pad col">
+        {msg ? <p className="err-text">{msg.text}</p> : <p className="dim">Loading…</p>}
+      </div>
+    );
+  }
+
+  const scopeHosts = scope?.hosts ?? [];
+  const canTest = st.level === "readwrite";
+  // Old backends lack opencode* fields; resolvers build the same snippets
+  // locally so Copy never writes "undefined".
+  const opRemote = resolveOpencodeRemote(st.opencodeRemote, st.url);
+  const opExport = resolveOpencodeExport(st.opencodeExport);
+
+  return (
+    <ResizableSplit
+      direction="horizontal"
+      storageKey="ai.workbench"
+      initialSize={55}
+      first={
+        <div className="pane pad col" style={{ width: "100%", height: "100%", overflowY: "auto" }}>
+          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+            <Icon name="bot" size={18} />
+            <h3 style={{ margin: 0 }}>AI Assistant Integration (MCP)</h3>
+          </div>
+          <div className="callout">
+            Let Claude or Opencode assist in penetration testing. You browse the target through VEXAR;
+            the assistant reads your captured flows, finds vulnerabilities, probes them with targeted requests,
+            and logs findings directly into the Scanner module over a local MCP endpoint (<span className="mono">127.0.0.1</span>).
+          </div>
+
+          <div className="ai-switch">
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={st.enabled}
+                disabled={busy}
+                onChange={(e) => change(e.target.checked, st.level, st.mask, st.allowDelete)}
+              />
+              <b>Enable MCP AI Endpoint</b>
+            </label>
+            <span className="grow" />
+            <span className={"status-dot" + (st.running ? " on" : "")} />
+            <span className={st.error ? "err-text" : "dim"}>
+              {st.error
+                ? `Couldn't start: ${st.error}`
+                : st.running
+                  ? `Listening on ${st.url}`
+                  : "Off"}
+            </span>
+          </div>
+
+          {st.running && canTest && (
+            <p className="dim" style={{ margin: 0, fontSize: 12 }}>
+              Requests sent by assistant this session: <b>{st.sent}</b> of {st.budget}.
+            </p>
+          )}
+          {msg && <p className={msg.ok ? "ok-text" : "err-text"}>{msg.text}</p>}
+
+          <h4 style={{ margin: "8px 0 4px" }}>Assistant Permissions</h4>
+          <label className="ai-option">
+            <input
+              type="radio"
+              name="ai-level"
+              checked={st.level === "read"}
+              disabled={busy}
+              onChange={() => change(st.enabled, "read", st.mask, st.allowDelete)}
+            />
+            <span>
+              <b>Read only</b>
+              <span className="dim">
+                {" "}
+                Browse history, site map and findings. Cannot send network traffic or mutate data.
+              </span>
+            </span>
+          </label>
+          <label className="ai-option">
+            <input
+              type="radio"
+              name="ai-level"
+              checked={st.level === "readwrite"}
+              disabled={busy}
+              onChange={() => change(st.enabled, "readwrite", st.mask, st.allowDelete)}
+            />
+            <span>
+              <b>Read and test</b>
+              <span className="dim">
+                {" "}
+                Send requests and trigger active scans against authorized targets (budget: {st.budget}/session). Flows tagged <span className="ai-tag">AI</span>.
+              </span>
+            </span>
+          </label>
+
+          {canTest &&
+            (scopeHosts.length === 0 ? (
+              <div className="ai-warn row" style={{ margin: "4px 0" }}>
+                <span className="grow" style={{ fontSize: 12 }}>
+                  No target scope defined. The assistant cannot send requests until targets are added.
+                </span>
+                <button onClick={onOpenTargets}>Set targets</button>
+              </div>
+            ) : (
+              <p className="dim" style={{ margin: "2px 0", fontSize: 12 }}>
+                Target Scope: <span className="mono">{scopeHosts.join(", ")}</span>{" "}
+                <a href="#" onClick={(e) => (e.preventDefault(), onOpenTargets())}>
+                  (change)
+                </a>
+              </p>
+            ))}
+
+          <label className="ai-option" style={{ marginTop: 4 }}>
+            <input
+              type="checkbox"
+              checked={st.mask}
+              disabled={busy}
+              onChange={(e) => change(st.enabled, st.level, e.target.checked, st.allowDelete)}
+            />
+            <span>
+              <b>Mask sensitive credentials</b>
+              <span className="dim">
+                {" "}
+                Session tokens and passwords are masked before leaving VEXAR and replaced on transmit.
+              </span>
+            </span>
+          </label>
+
+          <label className="ai-option">
+            <input
+              type="checkbox"
+              checked={st.allowDelete}
+              disabled={busy}
+              onChange={(e) =>
+                change(st.enabled, st.level, st.mask, e.target.checked)
+              }
+            />
+            <span>
+              <b>Allow HTTP DELETE methods</b>
+              <span className="dim">
+                {" "}
+                Off by default to prevent unintentional remote resource destruction during automated testing.
+              </span>
+            </span>
+          </label>
+
+          <h4 style={{ margin: "12px 0 4px" }}>Client Setup</h4>
+          <div className="setup-grid">
+            <div className="setup-card">
+              <b>Claude Code (CLI)</b>
+              <p className="dim" style={{ fontSize: 11.5 }}>Run once in terminal:</p>
+              <pre className="code-box">{hideToken(st.claudeCode)}</pre>
+              <div className="row">
+                <button className="primary" onClick={() => copy("code", st.claudeCode)}>
+                  <Icon name="copy" size={13} />
+                  {copied === "code" ? "Copied!" : "Copy command"}
+                </button>
+                <button onClick={newToken}>Regenerate Token</button>
+              </div>
+            </div>
+
+            <div className="setup-card">
+              <b>Claude Desktop (GUI)</b>
+              <p className="dim" style={{ fontSize: 11.5 }}>
+                Writes VEXAR configuration into Claude Desktop settings automatically:
+              </p>
+              <div className="row">
+                <button
+                  className="primary"
+                  disabled={!st.claudeDesktopPath}
+                  onClick={addToDesktop}
+                >
+                  Configure Desktop
+                </button>
+                <button onClick={() => copy("desktop", st.claudeDesktop)}>
+                  <Icon name="copy" size={13} />
+                  {copied === "desktop" ? "Copied!" : "Copy JSON"}
+                </button>
+              </div>
+              {desktopMsg && (
+                <p className={desktopMsg.ok ? "ok-text" : "err-text"}>{desktopMsg.text}</p>
+              )}
+            </div>
+
+            <div className="setup-card">
+              <b>Opencode (Remote / Local)</b>
+              <p className="dim" style={{ fontSize: 11.5 }}>
+                Configure <span className="mono">opencode.json</span>:
+              </p>
+              <div className="row" style={{ gap: 6 }}>
+                <button className="primary" onClick={() => copy("op-export", opExport)}>
+                  <Icon name="copy" size={13} />
+                  {copied === "op-export" ? "Copied!" : "Token export"}
+                </button>
+                <button onClick={() => copy("op-remote", opRemote)}>
+                  <Icon name="copy" size={13} />
+                  {copied === "op-remote" ? "Copied!" : "Config"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      }
+      second={
+        <div className="split-v pad" style={{ width: "100%", height: "100%", gap: 10, overflowY: "auto" }}>
+          <div>
+            <h4 style={{ margin: "0 0 6px" }}>Sample Security Prompts</h4>
+            <div className="col" style={{ gap: 6 }}>
+              {PROMPTS.map((p, i) => (
+                <div key={i} className="ai-prompt row" style={{ padding: "6px 10px", fontSize: 12 }}>
+                  <span className="grow">{p}</span>
+                  <button onClick={() => copy(`p${i}`, p)}>
+                    <Icon name="copy" size={12} />
+                    {copied === `p${i}` ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="split-v" style={{ flex: 1, minHeight: 250, marginTop: 8 }}>
+            <div className="row" style={{ marginBottom: 6 }}>
+              <h4 style={{ margin: 0 }}>Live Activity Feed</h4>
+              <span className="pill">{activity.length}</span>
+              <span className="dim" style={{ fontSize: 11.5 }}>Real-time MCP calls from connected assistants</span>
+            </div>
+            <div className="table-scroll-container" style={{ border: "1px solid var(--border)", borderRadius: 8 }}>
+              <table className="results-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 85 }}>Time</th>
+                    <th style={{ width: "40%" }}>Action</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...activity].reverse().map((a, i) => (
+                    <tr key={activity.length - i}>
+                      <td className="dim mono">{new Date(a.at).toLocaleTimeString()}</td>
+                      <td className="ai-cell" style={{ fontWeight: 600 }}>{a.action}</td>
+                      <td className={"ai-cell " + (a.error ? "err-text" : "dim")}>{a.result}</td>
+                    </tr>
+                  ))}
+                  {activity.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="empty">
+                        {st.running
+                          ? "Listening on 127.0.0.1. Assistant requests will stream here live."
+                          : "Enable MCP AI Endpoint on the left to begin streaming activity."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      }
+    />
+  );
+}

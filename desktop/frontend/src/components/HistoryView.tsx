@@ -1,0 +1,1236 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  api,
+  copyText,
+  downloadFile,
+  exportFlowsToCSV,
+  exportFlowsToCurl,
+  exportFlowsToHAR,
+  exportFlowsToJSON,
+  exportFlowsToRawHTTP,
+  hostOf,
+  isNotTarget,
+  matchesTarget,
+  on,
+  Entry,
+  FlowView,
+  ScopeConfig,
+} from "../lib/api";
+import RawMessage from "./RawMessage";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import EmptyState from "./EmptyState";
+import { notify } from "../lib/toast";
+import { useCoalescedRefresh } from "../lib/coalesce";
+import ResizableSplit from "./ResizableSplit";
+import Icon from "./Icon";
+
+function statusClass(code: number): string {
+  if (code >= 500) return "status-5";
+  if (code >= 400) return "status-4";
+  if (code >= 300) return "status-3";
+  if (code >= 200) return "status-2";
+  return "";
+}
+
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
+
+function highlightColor(h?: string): string | undefined {
+  return h && (HIGHLIGHTS as string[]).includes(h) ? h : undefined;
+}
+
+interface FilterPreset {
+  name: string;
+  filter: string;
+  method: string;
+  searchBodies: boolean;
+  hideStatus: string;
+}
+
+const PRESETS_KEY = "vexar.filterPresets";
+const PRESETS_VERSION = 1;
+
+function isPreset(p: any): p is FilterPreset {
+  return (
+    p != null &&
+    typeof p.name === "string" &&
+    typeof p.filter === "string" &&
+    typeof p.method === "string" &&
+    typeof p.searchBodies === "boolean" &&
+    typeof p.hideStatus === "string"
+  );
+}
+
+function loadPresets(): FilterPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : parsed.presets;
+    if (!Array.isArray(list)) return [];
+    return list.filter(isPreset);
+  } catch {
+    return [];
+  }
+}
+
+function storePresets(next: FilterPreset[]) {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify({ v: PRESETS_VERSION, presets: next }));
+  } catch {
+    /* storage full or unavailable: presets stay memory-only */
+  }
+}
+
+const PLUS_KEY = "vexar.activeScanPlus";
+
+function loadPlus(): boolean {
+  try {
+    const v = localStorage.getItem(PLUS_KEY);
+    return v === "1";
+  } catch {
+    return false;
+  }
+}
+
+interface Props {
+  onSendToRepeater: (flowId: number) => void;
+  onSendToIntruder: (flow: FlowView) => void;
+  focusFlow?: number | null;
+  clearFocus?: () => void;
+}
+
+export default function HistoryView({
+  onSendToRepeater,
+  onSendToIntruder,
+  focusFlow,
+  clearFocus,
+}: Props) {
+  const [rows, setRows] = useState<Entry[]>([]);
+  const [filter, setFilter] = useState("");
+  const [searchBodies, setSearchBodies] = useState(false);
+  const [method, setMethod] = useState("");
+  const [hideStatus, setHideStatus] = useState("");
+  const [presets, setPresets] = useState<FilterPreset[]>(loadPresets);
+  const [scanning, setScanning] = useState<Set<number>>(new Set());
+  const [scanErr, setScanErr] = useState("");
+  const [plus, setPlus] = useState(loadPlus);
+  const [comment, setComment] = useState("");
+  const [highlight, setHighlight] = useState("");
+  const [poc, setPoc] = useState<string | null>(null);
+  const [pocErr, setPocErr] = useState("");
+  const [selected, setSelected] = useState<FlowView | null>(null);
+  const [selId, setSelId] = useState<number | null>(null);
+  const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [layout, setLayout] = useState<"vertical" | "horizontal">(() => {
+    try {
+      const saved = localStorage.getItem("vexar.history.layout");
+      if (saved === "horizontal" || saved === "vertical") return saved;
+    } catch {}
+    return "vertical";
+  });
+  const [scanMenuOpen, setScanMenuOpen] = useState(false);
+
+  // Scope filter state
+  const [scope, setScope] = useState<ScopeConfig>({ enabled: false, hosts: [] });
+  const [inScopeOnly, setInScopeOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("vexar.history.inScope") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  // Multi-selection state
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
+
+  // Export menus & busy state
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [batchExportOpen, setBatchExportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+
+  const filterInput = useRef<HTMLInputElement>(null);
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
+  const bodiesRef = useRef(searchBodies);
+  bodiesRef.current = searchBodies;
+  const methodRef = useRef(method);
+  methodRef.current = method;
+  const hideRef = useRef(hideStatus);
+  hideRef.current = hideStatus;
+
+  const parseHideStatus = (s: string): number[] =>
+    s
+      .split(",")
+      .map((x) => Number(x.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+
+  const refresh = useCoalescedRefresh(async () => {
+    setRows(
+      await api.listHistory(
+        filterRef.current,
+        methodRef.current ? [methodRef.current] : [],
+        bodiesRef.current,
+        parseHideStatus(hideRef.current)
+      )
+    );
+  });
+
+  useEffect(() => {
+    api.getScope().then(setScope).catch(() => {});
+    return on("scope:changed", (s: ScopeConfig) => setScope(s));
+  }, []);
+
+  const targetHosts = useMemo(() => scope?.hosts || [], [scope]);
+
+  const visibleRows = useMemo(() => {
+    if (!inScopeOnly || targetHosts.length === 0) return rows;
+    return rows.filter((r) => matchesTarget(r.host, targetHosts));
+  }, [rows, inScopeOnly, targetHosts]);
+
+  const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastClickedIdx !== null) {
+        const start = Math.min(lastClickedIdx, idx);
+        const end = Math.max(lastClickedIdx, idx);
+        const shouldAdd = !prev.has(id);
+        for (let i = start; i <= end; i++) {
+          const rowId = visibleRows[i]?.id;
+          if (rowId !== undefined) {
+            if (shouldAdd) next.add(rowId);
+            else next.delete(rowId);
+          }
+        }
+      } else {
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+    setLastClickedIdx(idx);
+  };
+
+  const toggleSelectAll = () => {
+    const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(visibleRows.map((r) => r.id)));
+    }
+  };
+
+  const batchSendToRepeater = () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    ids.forEach((id) => onSendToRepeater(id));
+    notify(`Queued ${ids.length} requests into Repeater.`, "ok");
+  };
+
+  const batchActiveScan = async (aggressive: boolean) => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    notify(`Queuing ${ids.length} flows for active scan…`, "ok");
+    for (const id of ids) {
+      try {
+        const f = await api.getFlow(id);
+        await activeScan(f, aggressive);
+      } catch {}
+    }
+  };
+
+  const runExport = async (ids: number[], format: "har" | "curl" | "csv" | "raw" | "json") => {
+    setExportMenuOpen(false);
+    setBatchExportOpen(false);
+    if (ids.length === 0) {
+      notify("No flows to export.", "warn");
+      return;
+    }
+    setExportBusy(true);
+    try {
+      const ts = new Date().toISOString().slice(0, 19).replace(/[:.]/g, "-");
+      if (format === "csv") {
+        const entries = rows.filter((r) => ids.includes(r.id));
+        downloadFile(`vexar-history-${ts}.csv`, exportFlowsToCSV(entries), "text/csv");
+        notify(`Exported ${entries.length} flows to CSV.`, "ok");
+        return;
+      }
+      notify(`Preparing export for ${ids.length} flows…`, "ok");
+      const flows: FlowView[] = [];
+      for (const id of ids) {
+        try {
+          flows.push(await api.getFlow(id));
+        } catch {}
+      }
+      if (format === "har") {
+        downloadFile(`vexar-export-${ts}.har`, exportFlowsToHAR(flows), "application/json");
+        notify(`Exported ${flows.length} flows to HAR.`, "ok");
+      } else if (format === "curl") {
+        downloadFile(`vexar-curl-${ts}.sh`, exportFlowsToCurl(flows), "text/x-shellscript");
+        notify(`Exported ${flows.length} curl commands.`, "ok");
+      } else if (format === "raw") {
+        downloadFile(`vexar-raw-${ts}.txt`, exportFlowsToRawHTTP(flows), "text/plain");
+        notify(`Exported ${flows.length} raw HTTP exchanges.`, "ok");
+      } else if (format === "json") {
+        downloadFile(`vexar-flows-${ts}.json`, exportFlowsToJSON(flows), "application/json");
+        notify(`Exported ${flows.length} flows to JSON.`, "ok");
+      }
+    } catch (e: any) {
+      notify(`Export failed: ${e?.message ?? e}`, "error");
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+    // Live-append on each new captured flow, and after a project load.
+    const offFlow = on("proxy:flow", () => refresh());
+    const offProj = on("project:loaded", () => refresh());
+    const offScan = on("activescan:done", (d: { flowId?: number; message?: string }) => {
+      setScanning((prev) => {
+        const next = new Set(prev);
+        if (d && typeof d.flowId === "number") next.delete(d.flowId);
+        else next.clear(); // legacy string payload: clear conservatively
+        return next;
+      });
+      if (d && d.message) setScanErr(d.message);
+    });
+    return () => {
+      offFlow();
+      offProj();
+      offScan();
+    };
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [filter, searchBodies, method, hideStatus]);
+
+  // Ctrl/Cmd+K from anywhere focuses the filter field.
+  useEffect(() => {
+    const focus = () => {
+      const el = filterInput.current;
+      if (!el) return;
+      el.focus();
+      el.select();
+      el.classList.remove("focus-pulse");
+      // Restart the animation on repeated presses.
+      void el.offsetWidth;
+      el.classList.add("focus-pulse");
+    };
+    window.addEventListener("vexar:focus-filter", focus);
+    return () => window.removeEventListener("vexar:focus-filter", focus);
+  }, []);
+
+  const select = async (id: number) => {
+    setSelId(id);
+    setPoc(null);
+    try {
+      const f = await api.getFlow(id);
+      setSelected(f);
+      const row = rows.find((r) => r.id === id);
+      setComment(row?.comment ?? "");
+      setHighlight(row?.highlight && row.highlight !== "ai" ? row.highlight : "");
+    } catch {
+      setSelected(null);
+    }
+  };
+
+  // When another tab asks to focus a flow (e.g. Findings → View), open it.
+  useEffect(() => {
+    if (focusFlow != null) {
+      select(focusFlow);
+      clearFocus?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusFlow]);
+
+  const view = selected;
+
+  // Only targets may be scanned; offer to add this request's host.
+  const activeScan = async (flow: FlowView, aggressive: boolean) => {
+    setScanErr("");
+    setScanning((prev) => new Set(prev).add(flow.id));
+    const drop = () =>
+      setScanning((prev) => {
+        const next = new Set(prev);
+        next.delete(flow.id);
+        return next;
+      });
+    try {
+      await api.activeScan(flow.id, aggressive, plus);
+    } catch (e) {
+      drop();
+      if (!isNotTarget(e)) {
+        setScanErr("Active scan failed: " + ((e as any)?.message ?? e));
+        return;
+      }
+      const host = hostOf(flow.host);
+      if (!confirm(`${host} isn't one of your targets, and VEXAR only scans targets.\n\nAdd ${host} as a target and scan? Only do this for sites you're allowed to test.`)) {
+        return;
+      }
+      try {
+        await api.addTarget(host);
+      } catch (err: any) {
+        setScanErr("Add target failed: " + (err?.message ?? err));
+        return;
+      }
+      setScanning((prev) => new Set(prev).add(flow.id));
+      try {
+        await api.activeScan(flow.id, aggressive, plus);
+      } catch (err: any) {
+        drop();
+        setScanErr("Active scan failed: " + (err?.message ?? err));
+      }
+    }
+  };
+
+  const togglePlus = (on: boolean) => {
+    setPlus(on);
+    try {
+      localStorage.setItem(PLUS_KEY, on ? "1" : "0");
+    } catch {
+      /* storage unavailable: the choice lasts until reload */
+    }
+  };
+
+  const savePreset = () => {
+    const name = prompt("Name this filter preset:");
+    if (!name?.trim()) return;
+    const next = [
+      ...presets.filter((p) => p.name !== name.trim()),
+      { name: name.trim(), filter, method, searchBodies, hideStatus },
+    ];
+    setPresets(next);
+    storePresets(next);
+  };
+
+  const applyPreset = (p: FilterPreset) => {
+    setFilter(p.filter);
+    setMethod(p.method);
+    setSearchBodies(p.searchBodies);
+    setHideStatus(p.hideStatus);
+  };
+
+  const deletePreset = (name: string) => {
+    const next = presets.filter((p) => p.name !== name);
+    setPresets(next);
+    storePresets(next);
+  };
+
+  const saveAnnotation = async () => {
+    if (view == null) return;
+    setScanErr("");
+    try {
+      await api.annotateFlow(view.id, comment, highlight);
+      refresh();
+    } catch (e: any) {
+      setScanErr("Save note failed: " + (e?.message ?? e));
+    }
+  };
+
+  const buildCSRFPoC = (f: FlowView): string => {
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const fields: Array<[string, string]> = [];
+    const pushPairs = (qs: string) => {
+      for (const part of qs.split("&")) {
+        if (!part) continue;
+        const i = part.indexOf("=");
+        let k: string, v: string;
+        try {
+          k = decodeURIComponent((i < 0 ? part : part.slice(0, i)).replace(/\+/g, " "));
+          v = decodeURIComponent(((i < 0 ? "" : part.slice(i + 1)) || "").replace(/\+/g, " "));
+        } catch {
+          continue; // lone % or %ZZ: skip the broken pair, keep the rest
+        }
+        fields.push([k, v]);
+      }
+    };
+    const q = f.url.indexOf("?");
+    if (f.method.toUpperCase() === "GET" && q >= 0) {
+      pushPairs(f.url.slice(q + 1));
+    } else {
+      const sep = f.requestRaw.indexOf("\r\n\r\n");
+      const body = (sep >= 0 ? f.requestRaw.slice(sep + 4) : "").trim();
+      if (body) pushPairs(body);
+    }
+    const inputs = fields
+      .map(([k, v]) => `      <input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+      .join("\n");
+    // The comment is escaped too: a URL containing "-->" must not break out.
+    const head = `<!-- CSRF PoC for ${esc(f.method)} ${esc(f.url)} — generated by VEXAR, authorised targets only -->`;
+    // GET submits its params both in action and as inputs; strip the query
+    // from action so each param goes exactly once.
+    const action = f.method.toUpperCase() === "GET" ? f.url.split("?")[0] : f.url;
+    return `${head}\n<html>\n  <body>\n    <form action="${esc(action)}" method="${esc(f.method.toUpperCase())}">\n${inputs}\n      <input type="submit" value="Submit request">\n    </form>\n    <script>document.forms[0].submit();</script>\n  </body>\n</html>\n`;
+  };
+
+  const buildCurl = (f: FlowView): string => {
+    const sh = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
+    const sep = f.requestRaw.indexOf("\r\n\r\n");
+    const head = sep >= 0 ? f.requestRaw.slice(0, sep) : f.requestRaw;
+    const body = sep >= 0 ? f.requestRaw.slice(sep + 4) : "";
+    const lines = head.split("\r\n");
+    const method = (lines[0]?.split(" ")[0] || f.method).toUpperCase();
+    const parts = [`curl -i -sS -X ${method} ${sh(f.url)}`];
+    for (const line of lines.slice(1)) {
+      if (!line) continue;
+      const i = line.indexOf(":");
+      if (i < 0) continue;
+      const name = line.slice(0, i).trim();
+      // These are set by the client/transport, not the caller.
+      if (/^(content-length|connection|accept-encoding|proxy-connection)$/i.test(name)) continue;
+      parts.push(`  -H ${sh(line.trim())}`);
+    }
+    if (body) parts.push(`  --data-raw ${sh(body)}`);
+    return parts.join(" \\\n");
+  };
+
+  const copyFromFlow = async (id: number, kind: "url" | "curl") => {
+    try {
+      const f = await api.getFlow(id);
+      const text = kind === "url" ? f.url : buildCurl(f);
+      if (await copyText(text)) {
+        notify(kind === "url" ? "URL copied." : "cURL command copied.", "ok");
+      } else {
+        notify("Copy failed — select the text manually.", "error");
+      }
+    } catch (e: any) {
+      notify(`Could not read the request: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const copyRaw = async (id: number, part: "request" | "response" | "body") => {
+    try {
+      const f = await api.getFlow(id);
+      let text = f.requestRaw;
+      if (part === "response") text = f.responseRaw;
+      else if (part === "body") {
+        const sep = f.responseRaw.indexOf("\r\n\r\n");
+        text = sep !== -1 ? f.responseRaw.slice(sep + 4) : f.responseRaw;
+      }
+      if (await copyText(text)) {
+        notify(`Copied ${part} to clipboard.`, "ok");
+      }
+    } catch (e: any) {
+      notify(`Copy failed: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const saveToFile = async (id: number, part: "request" | "response") => {
+    try {
+      const f = await api.getFlow(id);
+      const text = part === "request" ? f.requestRaw : f.responseRaw;
+      const filename = `flow-${id}-${part}.http`;
+      downloadFile(filename, text, "text/plain");
+      notify(`Saved to ${filename}`, "ok");
+    } catch (e: any) {
+      notify(`Save failed: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const setHighlightColor = async (id: number, color: string) => {
+    const targetIds = selectedIds.has(id) ? Array.from(selectedIds) : [id];
+    for (const tid of targetIds) {
+      const row = rows.find((r) => r.id === tid);
+      try {
+        await api.annotateFlow(tid, row?.comment ?? "", color);
+      } catch {}
+    }
+    refresh();
+    notify(`Highlight updated for ${targetIds.length} ${targetIds.length === 1 ? "flow" : "flows"}.`, "ok");
+  };
+
+  const promptComment = async (id: number) => {
+    const row = rows.find((r) => r.id === id);
+    const text = prompt("Enter note/comment for flow #" + id + ":", row?.comment ?? "");
+    if (text === null) return;
+    try {
+      await api.annotateFlow(id, text.trim(), row?.highlight ?? "");
+      refresh();
+      notify("Comment updated.", "ok");
+    } catch (e: any) {
+      notify(`Failed to update comment: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const sendFlowToIntruder = async (id: number) => {
+    try {
+      onSendToIntruder(await api.getFlow(id));
+    } catch (e: any) {
+      notify(`Could not open the request: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const scanFromMenu = async (id: number, aggressive: boolean) => {
+    try {
+      const f = await api.getFlow(id);
+      await activeScan(f, aggressive);
+    } catch (e: any) {
+      notify(`Scan failed: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const ctxHost = ctx ? rows.find((r) => r.id === ctx.id)?.host : undefined;
+  const isMulti = ctx && selectedIds.has(ctx.id) && selectedIds.size > 1;
+
+  const ctxItems: ContextMenuItem[] = ctx
+    ? [
+        {
+          label: isMulti ? `Send ${selectedIds.size} to Repeater` : "Send to Repeater",
+          icon: "repeat",
+          onClick: () => {
+            if (isMulti) batchSendToRepeater();
+            else onSendToRepeater(ctx.id);
+          },
+        },
+        { label: "Send to Intruder", icon: "zap", onClick: () => void sendFlowToIntruder(ctx.id) },
+        { separator: true },
+        {
+          label: "Do Intercept: Intercept responses to this request",
+          icon: "pause",
+          onClick: async () => {
+            try {
+              await api.setInterceptResponses(true);
+              notify("Response interception enabled in Intercept tab.", "ok");
+            } catch {}
+          },
+        },
+        { separator: true },
+        { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
+        { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
+        { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },
+        { label: "Copy HTTP Response", icon: "copy", onClick: () => void copyRaw(ctx.id, "response") },
+        { label: "Copy Response Body", icon: "code", onClick: () => void copyRaw(ctx.id, "body") },
+        { separator: true },
+        { label: "Save Request to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "request") },
+        { label: "Save Response to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "response") },
+        {
+          label: isMulti ? `Export ${selectedIds.size} as HAR` : "Export Flow as HAR",
+          icon: "download",
+          onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "har"),
+        },
+        {
+          label: isMulti ? `Export ${selectedIds.size} as JSON` : "Export Flow as JSON",
+          icon: "download",
+          onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "json"),
+        },
+        { separator: true },
+        { label: "Highlight: Green", icon: "check", onClick: () => void setHighlightColor(ctx.id, "green") },
+        { label: "Highlight: Orange", icon: "check", onClick: () => void setHighlightColor(ctx.id, "orange") },
+        { label: "Highlight: Red", icon: "alert", onClick: () => void setHighlightColor(ctx.id, "red") },
+        { label: "Highlight: Blue", icon: "check", onClick: () => void setHighlightColor(ctx.id, "blue") },
+        { label: "Clear Highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
+        { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
+        { separator: true },
+        {
+          label: "Active scan (safe)",
+          icon: "search",
+          onClick: () => void scanFromMenu(ctx.id, false),
+        },
+        {
+          label: "Active scan+ (aggressive)",
+          icon: "alert",
+          danger: true,
+          onClick: () => {
+            if (
+              !confirm(
+                "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?"
+              )
+            )
+              return;
+            void scanFromMenu(ctx.id, true);
+          },
+        },
+        ...(ctxHost
+          ? [
+              { separator: true } as ContextMenuItem,
+              {
+                label: `Add ${hostOf(ctxHost)} as target`,
+                icon: "shield" as const,
+                onClick: async () => {
+                  try {
+                    await api.addTarget(hostOf(ctxHost));
+                    notify(`${hostOf(ctxHost)} added to targets.`, "ok");
+                  } catch (e: any) {
+                    notify(`Add target failed: ${e?.message ?? e}`, "error");
+                  }
+                },
+              },
+            ]
+          : []),
+      ]
+    : [];
+
+  return (
+    <div className="split-v">
+      <div className="toolbar">
+        <input
+          ref={filterInput}
+          className="grow"
+          placeholder={
+            searchBodies
+              ? "Filter method/host/path and bodies…"
+              : "Filter by method, host or path…"
+          }
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <select
+          title="Method"
+          value={method}
+          onChange={(e) => setMethod(e.target.value)}
+        >
+          <option value="">any method</option>
+          {METHODS.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+        <input
+          style={{ width: 130 }}
+          title="Hide status codes, comma separated (e.g. 404,304)"
+          placeholder="hide status…"
+          value={hideStatus}
+          onChange={(e) => setHideStatus(e.target.value)}
+        />
+        <label className="row" title="Also search request/response bodies">
+          <input
+            type="checkbox"
+            checked={searchBodies}
+            onChange={(e) => setSearchBodies(e.target.checked)}
+          />
+          <span className="dim">bodies</span>
+        </label>
+        <label
+          className={`scope-toggle-label ${inScopeOnly ? "active" : ""}`}
+          title={
+            targetHosts.length > 0
+              ? `Filter traffic matching ${targetHosts.length} target ${targetHosts.length === 1 ? "host" : "hosts"}`
+              : "No target hosts configured in Scope settings yet"
+          }
+        >
+          <input
+            type="checkbox"
+            className="hist-checkbox"
+            checked={inScopeOnly}
+            onChange={(e) => {
+              setInScopeOnly(e.target.checked);
+              try {
+                localStorage.setItem("vexar.history.inScope", e.target.checked ? "1" : "0");
+              } catch {}
+            }}
+          />
+          <span>In-scope only</span>
+          {targetHosts.length > 0 && (
+            <span className="dim" style={{ fontSize: 10.5 }}>({targetHosts.length})</span>
+          )}
+        </label>
+        {presets.length > 0 && (
+          <select
+            title="Saved filter presets"
+            value=""
+            onChange={(e) => {
+              const p = presets.find((x) => x.name === e.target.value);
+              if (p) applyPreset(p);
+            }}
+          >
+            <option value="">presets…</option>
+            {presets.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button title="Save the current filter as a preset" onClick={savePreset}>
+          Save filter
+        </button>
+        <span className="pill">
+          {inScopeOnly && targetHosts.length > 0
+            ? `${visibleRows.length} / ${rows.length} flows`
+            : `${visibleRows.length} flows`}
+        </span>
+        <div className="export-dropdown">
+          <button
+            className="icon-btn"
+            title="Export filtered traffic in multiple formats"
+            onClick={() => setExportMenuOpen((v) => !v)}
+            disabled={exportBusy || visibleRows.length === 0}
+          >
+            <Icon name="download" size={13} />
+            <span className="wide-only">Export ▾</span>
+          </button>
+          {exportMenuOpen && (
+            <div className="export-menu" onMouseLeave={() => setExportMenuOpen(false)}>
+              <button
+                className="export-menu-item"
+                onClick={() => runExport(visibleRows.map((r) => r.id), "har")}
+              >
+                <span>HAR 1.2 Archive</span>
+                <span className="ext">.har</span>
+              </button>
+              <button
+                className="export-menu-item"
+                onClick={() => runExport(visibleRows.map((r) => r.id), "curl")}
+              >
+                <span>cURL Commands Script</span>
+                <span className="ext">.sh</span>
+              </button>
+              <button
+                className="export-menu-item"
+                onClick={() => runExport(visibleRows.map((r) => r.id), "csv")}
+              >
+                <span>CSV Spreadsheet</span>
+                <span className="ext">.csv</span>
+              </button>
+              <button
+                className="export-menu-item"
+                onClick={() => runExport(visibleRows.map((r) => r.id), "raw")}
+              >
+                <span>Raw HTTP Traffic</span>
+                <span className="ext">.txt</span>
+              </button>
+              <button
+                className="export-menu-item"
+                onClick={() => runExport(visibleRows.map((r) => r.id), "json")}
+              >
+                <span>JSON Flows Dump</span>
+                <span className="ext">.json</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <button onClick={() => api.clearHistory().then(refresh)}>Clear</button>
+        <button
+          className="icon-btn"
+          title={layout === "vertical" ? "Switch to Side-by-Side split" : "Switch to Top-Bottom split"}
+          onClick={() => {
+            const next = layout === "vertical" ? "horizontal" : "vertical";
+            setLayout(next);
+            try {
+              localStorage.setItem("vexar.history.layout", next);
+            } catch {}
+          }}
+        >
+          <Icon name={layout === "vertical" ? "layout" : "columns"} size={13} />
+          <span className="wide-only">{layout === "vertical" ? "Top/Bottom" : "Side-by-Side"}</span>
+        </button>
+      </div>
+      {presets.length > 0 && (
+        <div className="toolbar" style={{ paddingTop: 0 }}>
+          <span className="dim">presets:</span>
+          {presets.map((p) => (
+            <span key={p.name} className="pill">
+              {p.name}
+              <button title={`Delete preset ${p.name}`} onClick={() => deletePreset(p.name)}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {selectedIds.size > 0 && (
+        <div className="batch-bar">
+          <span className="batch-count-badge">
+            <Icon name="check" size={13} />
+            {selectedIds.size} {selectedIds.size === 1 ? "flow" : "flows"} selected
+          </span>
+          <button onClick={() => setSelectedIds(new Set())}>Clear selection</button>
+          <button className="primary" onClick={batchSendToRepeater}>
+            <Icon name="repeat" size={12} />
+            Send to Repeater ({selectedIds.size})
+          </button>
+          <button onClick={() => batchActiveScan(false)}>
+            <Icon name="search" size={12} />
+            Active Scan ({selectedIds.size})
+          </button>
+          <div className="export-dropdown">
+            <button
+              onClick={() => setBatchExportOpen((v) => !v)}
+              disabled={exportBusy}
+              style={{ fontWeight: 600 }}
+            >
+              <Icon name="download" size={12} />
+              Export Selected ▾
+            </button>
+            {batchExportOpen && (
+              <div className="export-menu" onMouseLeave={() => setBatchExportOpen(false)}>
+                <button
+                  className="export-menu-item"
+                  onClick={() => runExport(Array.from(selectedIds), "har")}
+                >
+                  <span>HAR 1.2 Archive</span>
+                  <span className="ext">.har</span>
+                </button>
+                <button
+                  className="export-menu-item"
+                  onClick={() => runExport(Array.from(selectedIds), "curl")}
+                >
+                  <span>cURL Command Script</span>
+                  <span className="ext">.sh</span>
+                </button>
+                <button
+                  className="export-menu-item"
+                  onClick={() => runExport(Array.from(selectedIds), "csv")}
+                >
+                  <span>CSV Spreadsheet</span>
+                  <span className="ext">.csv</span>
+                </button>
+                <button
+                  className="export-menu-item"
+                  onClick={() => runExport(Array.from(selectedIds), "raw")}
+                >
+                  <span>Raw HTTP Exchanges</span>
+                  <span className="ext">.txt</span>
+                </button>
+                <button
+                  className="export-menu-item"
+                  onClick={() => runExport(Array.from(selectedIds), "json")}
+                >
+                  <span>JSON Flows</span>
+                  <span className="ext">.json</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ResizableSplit
+        direction={layout}
+        storageKey={`history.${layout}`}
+        initialSize={layout === "vertical" ? 48 : 42}
+        first={
+          <div className="table-scroll-container">
+            <table className="hist-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 34, textAlign: "center" }}>
+                    <input
+                      type="checkbox"
+                      className="hist-checkbox"
+                      checked={
+                        visibleRows.length > 0 &&
+                        visibleRows.every((r) => selectedIds.has(r.id))
+                      }
+                      ref={(el) => {
+                        if (el) {
+                          const all =
+                            visibleRows.length > 0 &&
+                            visibleRows.every((r) => selectedIds.has(r.id));
+                          const some =
+                            visibleRows.some((r) => selectedIds.has(r.id)) && !all;
+                          el.indeterminate = some;
+                        }
+                      }}
+                      onChange={toggleSelectAll}
+                      title="Select / Deselect all visible flows"
+                    />
+                  </th>
+                  <th style={{ width: 44 }}>#</th>
+                  <th style={{ width: 84 }}>Method</th>
+                  <th style={{ width: 170 }}>Host</th>
+                  <th>Path</th>
+                  <th style={{ width: 68 }}>Status</th>
+                  <th style={{ width: 75 }}>Length</th>
+                  <th style={{ width: 68 }}>Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRows.map((r, idx) => (
+                  <tr
+                    key={r.id}
+                    className={(selId === r.id ? "sel " : "") + (selectedIds.has(r.id) ? "row-checked" : "")}
+                    onClick={() => select(r.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      void select(r.id);
+                      setCtx({ x: e.clientX, y: e.clientY, id: r.id });
+                    }}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") select(r.id);
+                    }}
+                    title={r.comment || `${r.method} ${r.host}${r.path}`}
+                  >
+                    <td
+                      style={{ width: 34, textAlign: "center" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleSelect(r.id, idx, e.shiftKey);
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        className="hist-checkbox"
+                        checked={selectedIds.has(r.id)}
+                        onChange={() => {}}
+                      />
+                    </td>
+                    <td className="dim">{r.id}</td>
+                    <td className="method">
+                      {r.method}
+                      {r.highlight === "ai" ? (
+                        <span className="ai-tag" title={r.comment || "Sent by an AI assistant"}>
+                          AI
+                        </span>
+                      ) : (
+                        highlightColor(r.highlight) && (
+                          <span
+                            title={r.comment || r.highlight}
+                            style={{
+                              display: "inline-block",
+                              width: 10,
+                              height: 10,
+                              borderRadius: 5,
+                              marginLeft: 6,
+                              background: highlightColor(r.highlight),
+                              verticalAlign: "baseline",
+                            }}
+                          />
+                        )
+                      )}
+                      {r.comment && r.highlight !== "ai" && (
+                        <span className="dim" title={r.comment}>
+                          {" *"}
+                        </span>
+                      )}
+                    </td>
+                    <td title={r.host}>{r.host}</td>
+                    <td title={r.path}>{r.path}</td>
+                    <td className={statusClass(r.statusCode)}>
+                      {r.error ? "ERR" : r.statusCode || "—"}
+                    </td>
+                    <td className="dim">{r.length}</td>
+                    <td className="dim">{r.durationMs}ms</td>
+                  </tr>
+                ))}
+                {visibleRows.length === 0 && (
+                  <tr>
+                    <td colSpan={8}>
+                      <EmptyState icon="globe" title="No traffic matches filter">
+                        {inScopeOnly
+                          ? "No traffic captured matches the current in-scope targets. Try unchecking 'In-scope only' or adding more target domains in Settings."
+                          : "Start the proxy and route a browser through it. Requests appear here as soon as they arrive."}
+                      </EmptyState>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        }
+        second={
+          view ? (
+            <div className="split-v" style={{ height: "100%" }}>
+              <div className="toolbar" style={{ flexWrap: "wrap", gap: 6 }}>
+                <span className="mono grow" title={view.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <b style={{ marginRight: 6 }}>{view.method}</b> {view.url}
+                </span>
+                <button onClick={() => onSendToRepeater(view.id)} title="Send to Repeater (Ctrl+R)">
+                  <Icon name="repeat" size={13} />
+                  → Repeater
+                </button>
+                <button onClick={() => onSendToIntruder(view)} title="Send to Intruder (Ctrl+I)">
+                  <Icon name="zap" size={13} />
+                  → Intruder
+                </button>
+                <button
+                  onClick={() => setPoc((p) => (p == null ? buildCSRFPoC(view) : null))}
+                  title="Generate an auto-submitting HTML form PoC for this request"
+                >
+                  <Icon name="code" size={13} />
+                  CSRF PoC
+                </button>
+
+                <div style={{ position: "relative" }}>
+                  {scanning.has(view.id) ? (
+                    <button
+                      className="danger"
+                      onClick={async () => {
+                        try {
+                          await api.stopActiveScan(view.id);
+                        } catch (e: any) {
+                          setScanErr("Stop scan failed: " + (e?.message ?? e));
+                        }
+                        setScanning((prev) => {
+                          const next = new Set(prev);
+                          next.delete(view.id);
+                          return next;
+                        });
+                      }}
+                      title="Stop the running active scan for this request"
+                    >
+                      <Icon name="stop" size={13} />
+                      Stop scan
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setScanMenuOpen((o) => !o)}
+                      title="Active scanning options"
+                      className="primary"
+                    >
+                      <Icon name="search" size={13} />
+                      Active Scan ▾
+                    </button>
+                  )}
+                  {scanMenuOpen && !scanning.has(view.id) && (
+                    <div
+                      className="dropdown-menu"
+                      style={{
+                        position: "absolute",
+                        right: 0,
+                        top: "100%",
+                        marginTop: 4,
+                        background: "var(--bg-elev-2)",
+                        border: "1px solid var(--border-strong)",
+                        borderRadius: 8,
+                        boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
+                        zIndex: 100,
+                        minWidth: 200,
+                        padding: 6,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <button
+                        style={{ justifyContent: "flex-start" }}
+                        onClick={() => {
+                          setScanMenuOpen(false);
+                          activeScan(view, false);
+                        }}
+                      >
+                        <Icon name="search" size={13} />
+                        Active Scan (Safe)
+                      </button>
+                      <button
+                        className="danger"
+                        style={{ justifyContent: "flex-start" }}
+                        onClick={() => {
+                          setScanMenuOpen(false);
+                          if (
+                            !confirm(
+                              "Aggressive scan also sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?"
+                            )
+                          )
+                            return;
+                          activeScan(view, true);
+                        }}
+                      >
+                        <Icon name="alert" size={13} />
+                        Active Scan+ (Aggressive)
+                      </button>
+                      <label
+                        className="row"
+                        style={{ padding: "4px 8px", cursor: "pointer", fontSize: 11.5 }}
+                        title="Run checks from ActiveScan++ (Host header poisoning, ESI, XML/SAML, exposed files)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={plus}
+                          onChange={(e) => togglePlus(e.target.checked)}
+                        />
+                        <span>Enable ActiveScan++</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {scanErr && (
+                  <span className="err-text" title={scanErr}>
+                    {scanErr.length > 60 ? scanErr.slice(0, 60) + "…" : scanErr}
+                  </span>
+                )}
+              </div>
+
+              <div className="toolbar" style={{ paddingTop: 0, gap: 8 }}>
+                <input
+                  className="grow"
+                  placeholder="Add note or tag to this request…"
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && saveAnnotation()}
+                />
+                <select
+                  title="Highlight colour"
+                  value={highlight}
+                  onChange={(e) => setHighlight(e.target.value)}
+                >
+                  <option value="">No highlight</option>
+                  <option value="red">Red</option>
+                  <option value="orange">Orange</option>
+                  <option value="yellow">Yellow</option>
+                  <option value="green">Green</option>
+                  <option value="blue">Blue</option>
+                  <option value="purple">Purple</option>
+                </select>
+                <button onClick={saveAnnotation} title="Save the note/highlight tag">
+                  Save Tag
+                </button>
+              </div>
+
+              {poc != null && (
+                <div className="split-v" style={{ maxHeight: 220, borderBottom: "1px solid var(--border)" }}>
+                  <div className="toolbar">
+                    <b>CSRF PoC</b>
+                    <span className="dim">auto-submitting form — authorised targets only</span>
+                    <span className="grow" />
+                    {pocErr && <span className="err-text">{pocErr}</span>}
+                    <button
+                      onClick={async () => {
+                        if (await copyText(poc)) setPocErr("");
+                        else setPocErr("Copy failed — select the HTML manually.");
+                      }}
+                    >
+                      Copy HTML
+                    </button>
+                    <button onClick={() => setPoc(null)}>Close</button>
+                  </div>
+                  <textarea
+                    className="pane msg"
+                    style={{ minHeight: 120, resize: "none" }}
+                    spellCheck={false}
+                    readOnly
+                    value={poc}
+                  />
+                </div>
+              )}
+
+              <ResizableSplit
+                direction="horizontal"
+                storageKey="history.reqres"
+                initialSize={50}
+                first={<RawMessage title="Request" value={view.requestRaw} />}
+                second={
+                  <RawMessage
+                    title={
+                      view.error
+                        ? "Response — error"
+                        : `Response — ${view.statusCode}` +
+                          (view.respEncoding ? ` · decoded ${view.respEncoding}` : "")
+                    }
+                    value={view.error ? view.error : view.responseRaw}
+                  />
+                }
+              />
+            </div>
+          ) : (
+            <EmptyState icon="search" title="Select a request">
+              Pick a request in the table to inspect its raw headers, body and response.
+              Right-click any row for repeater, intruder, or cURL actions.
+            </EmptyState>
+          )
+        }
+      />
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctxItems} onClose={() => setCtx(null)} />}
+    </div>
+  );
+}

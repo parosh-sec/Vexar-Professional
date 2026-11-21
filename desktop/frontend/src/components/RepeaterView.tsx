@@ -1,0 +1,816 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, DiffResult, FlowView, RepeaterTab } from "../lib/api";
+import RawMessage from "./RawMessage";
+import DiffLines from "./DiffLines";
+import ResizableSplit from "./ResizableSplit";
+import EmptyState from "./EmptyState";
+import ContextMenu from "./ContextMenu";
+import Icon from "./Icon";
+import { notify } from "../lib/toast";
+
+interface LocalTab {
+  id: number;
+  name: string;
+  scheme: string;
+  host: string;
+  raw: string;
+  response: FlowView | null;
+  prevResponse: FlowView | null;
+  sending: boolean;
+  group: string;
+}
+
+interface RaceResultItem {
+  tabId: number;
+  tabName: string;
+  method: string;
+  path: string;
+  statusCode: number;
+  durationMs: number;
+  length: number;
+  flow: FlowView;
+}
+
+interface Props {
+  pending: number[];
+  clearPending: () => void;
+}
+
+const GROUP_COLORS: Record<string, string> = {
+  Default: "#8b92a0",
+  "Race Test": "#e05d26",
+  "Auth Flow": "#0071e3",
+  Exploit: "#dc2626",
+  Bypass: "#d97706",
+  General: "#16a34a",
+};
+
+function getGroupColor(group: string): string {
+  return GROUP_COLORS[group] || "#e05d26";
+}
+
+function toHexDump(str: string, maxLen = 4096): string {
+  const slice = str.slice(0, maxLen);
+  const bytes = new TextEncoder().encode(slice);
+  const lines: string[] = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const chunk = bytes.slice(i, i + 16);
+    const hex = Array.from(chunk)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join(" ");
+    const ascii = Array.from(chunk)
+      .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : "."))
+      .join("");
+    const offset = i.toString(16).padStart(8, "0");
+    lines.push(`${offset}  ${hex.padEnd(48, " ")}  |${ascii}|`);
+  }
+  if (str.length > maxLen) {
+    lines.push(`... [truncated at ${maxLen} bytes, total ${str.length} bytes]`);
+  }
+  return lines.join("\n");
+}
+
+export default function RepeaterView({ pending, clearPending }: Props) {
+  const [tabs, setTabs] = useState<LocalTab[]>([]);
+  const [active, setActive] = useState<number | null>(null);
+  const [activeGroup, setActiveGroup] = useState<string>("All");
+  const [groups, setGroups] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem("vexar.repeater.groups");
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return ["Default", "Race Test"];
+  });
+
+  // Response viewing format: "raw" | "headers" | "hex" | "preview"
+  const [respFormat, setRespFormat] = useState<"raw" | "headers" | "hex" | "preview">("raw");
+
+  // Race condition testing state
+  const [raceResults, setRaceResults] = useState<RaceResultItem[] | null>(null);
+  const [raceBusy, setRaceBusy] = useState(false);
+  const [sendMenuOpen, setSendMenuOpen] = useState(false);
+  const sendMenuRef = useRef<HTMLDivElement>(null);
+
+  // Tab Context Menu state
+  const [tabCtx, setTabCtx] = useState<{ x: number; y: number; tab: LocalTab } | null>(null);
+
+  // Close send menu on click outside
+  useEffect(() => {
+    if (!sendMenuOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
+        setSendMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleClick);
+    return () => window.removeEventListener("mousedown", handleClick);
+  }, [sendMenuOpen]);
+
+  // Tab renaming
+  const [editingTabId, setEditingTabId] = useState<number | null>(null);
+  const [editingName, setEditingName] = useState("");
+
+  const saveGroups = (g: string[]) => {
+    setGroups(g);
+    try {
+      localStorage.setItem("vexar.repeater.groups", JSON.stringify(g));
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (pending.length === 0) return;
+    (async () => {
+      const created: LocalTab[] = [];
+      for (const flowId of pending) {
+        const t: RepeaterTab = await api.repeaterFromFlow(flowId);
+        created.push({
+          id: t.id,
+          name: t.name,
+          scheme: t.scheme,
+          host: t.host,
+          raw: t.raw,
+          response: null,
+          prevResponse: null,
+          sending: false,
+          group: activeGroup === "All" ? "Default" : activeGroup,
+        });
+      }
+      setTabs((prev) => [...prev, ...created]);
+      if (created.length) setActive(created[created.length - 1].id);
+      clearPending();
+    })();
+  }, [pending, clearPending, activeGroup]);
+
+  const newTab = async (targetGroup?: string) => {
+    const t = await api.repeaterNewTab(
+      "https",
+      "example.com",
+      "GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nAccept: */*\r\n\r\n"
+    );
+    const grp = targetGroup || (activeGroup === "All" ? "Default" : activeGroup);
+    const lt: LocalTab = {
+      id: t.id,
+      name: t.name,
+      scheme: t.scheme,
+      host: t.host,
+      raw: t.raw,
+      response: null,
+      prevResponse: null,
+      sending: false,
+      group: grp,
+    };
+    setTabs((prev) => [...prev, lt]);
+    setActive(t.id);
+  };
+
+  const patch = (id: number, p: Partial<LocalTab>) =>
+    setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, ...p } : t)));
+
+  const close = (id: number) => {
+    api.repeaterClose(id);
+    setTabs((prev) => prev.filter((t) => t.id !== id));
+    if (active === id) {
+      const remaining = tabs.filter((t) => t.id !== id);
+      setActive(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+    }
+  };
+
+  const [showDiff, setShowDiff] = useState(false);
+  const [diff, setDiff] = useState<DiffResult | null>(null);
+
+  const send = async (t: LocalTab) => {
+    patch(t.id, { sending: true });
+    await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
+    try {
+      const resp = await api.repeaterSend(t.id);
+      patch(t.id, { prevResponse: t.response, response: resp, sending: false });
+    } catch {
+      patch(t.id, { sending: false });
+    }
+  };
+
+  // Group execution: parallel, single_packet (single packet attack barrier), or sequence
+  const sendGroupMode = async (mode: "parallel" | "single_packet" | "sequence") => {
+    setSendMenuOpen(false);
+    const targetGroup = cur?.group || (activeGroup !== "All" ? activeGroup : "Default");
+    const groupTabs = tabs.filter((t) => activeGroup === "All" || t.group === targetGroup);
+    if (groupTabs.length === 0) {
+      notify("No tabs found in the active group to send.", "warn");
+      return;
+    }
+
+    setRaceBusy(true);
+    const modeLabel =
+      mode === "single_packet"
+        ? "Single-Packet Attack (Synchronized burst)"
+        : mode === "parallel"
+        ? "Parallel Threads"
+        : "Sequential Execution";
+
+    notify(`Dispatching ${groupTabs.length} requests via ${modeLabel}…`, "ok");
+
+    // Ensure all tabs are synced to backend first
+    for (const t of groupTabs) {
+      await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
+      patch(t.id, { sending: true });
+    }
+
+    try {
+      const ids = groupTabs.map((t) => t.id);
+      const results = await api.repeaterSendGroupMode(ids, mode);
+
+      const raceList: RaceResultItem[] = [];
+      results.forEach((f, idx) => {
+        const tab = groupTabs[idx];
+        if (f) {
+          patch(tab.id, { prevResponse: tab.response, response: f, sending: false });
+          raceList.push({
+            tabId: tab.id,
+            tabName: tab.name,
+            method: f.method,
+            path: f.path,
+            statusCode: f.statusCode,
+            durationMs: f.durationMs,
+            length: f.respLength,
+            flow: f,
+          });
+        } else {
+          patch(tab.id, { sending: false });
+        }
+      });
+
+      setRaceResults(raceList);
+      notify(`${modeLabel} completed across ${raceList.length} requests.`, "ok");
+    } catch (e: any) {
+      notify(`Group send failed: ${e?.message ?? e}`, "error");
+      groupTabs.forEach((t) => patch(t.id, { sending: false }));
+    } finally {
+      setRaceBusy(false);
+    }
+  };
+
+  const duplicateTab = async (t: LocalTab) => {
+    const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
+    const created: LocalTab = {
+      id: newT.id,
+      name: `${t.name} (copy)`,
+      scheme: t.scheme,
+      host: t.host,
+      raw: t.raw,
+      response: null,
+      prevResponse: null,
+      sending: false,
+      group: t.group,
+    };
+    setTabs((prev) => [...prev, created]);
+    setActive(created.id);
+    notify(`Duplicated "${t.name}"`, "ok");
+  };
+
+  const closeOtherTabs = (keepId: number) => {
+    const others = tabs.filter((t) => t.id !== keepId);
+    others.forEach((t) => api.repeaterClose(t.id));
+    setTabs((prev) => prev.filter((t) => t.id === keepId));
+    setActive(keepId);
+    notify(`Closed ${others.length} other tabs`, "info");
+  };
+
+  const createNewGroup = () => {
+    const name = prompt("Enter a new group name (e.g. 'Checkout Race', 'Auth Bypass'):");
+    if (!name) return;
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (!groups.includes(trimmed)) {
+      const updated = [...groups, trimmed];
+      saveGroups(updated);
+      setActiveGroup(trimmed);
+      if (cur) patch(cur.id, { group: trimmed });
+      notify(`Group "${trimmed}" created.`, "ok");
+    }
+  };
+
+  const cur = tabs.find((t) => t.id === active) ?? null;
+
+  const visibleTabs = useMemo(() => {
+    if (activeGroup === "All") return tabs;
+    return tabs.filter((t) => t.group === activeGroup);
+  }, [tabs, activeGroup]);
+
+  const runDiff = async (t: LocalTab) => {
+    if (!t.prevResponse || !t.response) return;
+    const d = await api.diffText(
+      t.prevResponse.responseRaw,
+      t.response.responseRaw
+    );
+    setDiff(d);
+    setShowDiff(true);
+  };
+
+  // Keyboard shortcut Ctrl+Enter to send active tab
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        if (cur && !cur.sending) {
+          e.preventDefault();
+          send(cur);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cur]);
+
+  return (
+    <div className="split-v">
+      {/* Top Header with Tab Groups Bar and Tabs Strip */}
+      <div className="rep-header">
+        {/* Tab Groups Strip */}
+        <div className="rep-group-bar">
+          <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>Groups:</span>
+          <span
+            className={`rep-group-chip ${activeGroup === "All" ? "active" : ""}`}
+            onClick={() => setActiveGroup("All")}
+          >
+            All Tabs ({tabs.length})
+          </span>
+          {groups.map((g) => {
+            const count = tabs.filter((t) => t.group === g).length;
+            const color = getGroupColor(g);
+            return (
+              <span
+                key={g}
+                className={`rep-group-chip ${activeGroup === g ? "active" : ""}`}
+                onClick={() => setActiveGroup(g)}
+              >
+                <span className="rep-group-dot" style={{ background: color }} />
+                <span>{g}</span>
+                <span className="dim">({count})</span>
+              </span>
+            );
+          })}
+          <button
+            className="icon-btn"
+            style={{ padding: "1px 6px", fontSize: 10.5 }}
+            title="Create new tab group"
+            onClick={createNewGroup}
+          >
+            + New Group
+          </button>
+        </div>
+
+        {/* Tab List Strip */}
+        <div className="rep-tabs">
+          {visibleTabs.map((t) => {
+            const color = getGroupColor(t.group);
+            return (
+              <div
+                key={t.id}
+                className={"rep-tab" + (active === t.id ? " active" : "")}
+                onClick={() => {
+                  setActive(t.id);
+                  setShowDiff(false);
+                }}
+                onDoubleClick={() => {
+                  setEditingTabId(t.id);
+                  setEditingName(t.name);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabCtx({ x: e.clientX, y: e.clientY, tab: t });
+                }}
+              >
+                <span className="rep-group-dot" style={{ background: color }} title={`Group: ${t.group}`} />
+                {editingTabId === t.id ? (
+                  <input
+                    value={editingName}
+                    autoFocus
+                    style={{ padding: "1px 4px", fontSize: 11, width: 90 }}
+                    onChange={(e) => setEditingName(e.target.value)}
+                    onBlur={() => {
+                      if (editingName.trim()) patch(t.id, { name: editingName.trim() });
+                      setEditingTabId(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        if (editingName.trim()) patch(t.id, { name: editingName.trim() });
+                        setEditingTabId(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <span>{t.name}</span>
+                )}
+                {t.response && (
+                  <span
+                    className={`status-pill status-${String(t.response.statusCode || "")[0]}xx`}
+                    style={{ fontSize: 9.5, padding: "0 4px" }}
+                  >
+                    {t.response.statusCode}
+                  </span>
+                )}
+                <span
+                  className="rep-tab-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    close(t.id);
+                  }}
+                  title="Close tab"
+                >
+                  ✕
+                </span>
+              </div>
+            );
+          })}
+          <button className="rep-tab-new" onClick={() => newTab()}>
+            + Tab
+          </button>
+        </div>
+      </div>
+
+      {cur ? (
+        <div className="split-v">
+          {/* Main Action Toolbar */}
+          <div className="toolbar" style={{ position: "relative" }}>
+            {/* Send Split Dropdown */}
+            <div className="row" style={{ gap: 1 }}>
+              <button
+                className="primary"
+                onClick={() => send(cur)}
+                disabled={cur.sending || raceBusy}
+                title="Send current request (Ctrl+Enter)"
+              >
+                <Icon name="play" size={13} />
+                {cur.sending ? "Sending…" : "Send"}
+              </button>
+              <button
+                className="primary"
+                style={{ padding: "5px 7px" }}
+                disabled={cur.sending || raceBusy}
+                onClick={() => setSendMenuOpen((v) => !v)}
+                title="Send options & race condition testing"
+              >
+                ▾
+              </button>
+            </div>
+
+            {/* Send Dropdown Menu */}
+            {sendMenuOpen && (
+              <div
+                ref={sendMenuRef}
+                className="export-menu"
+                style={{ position: "absolute", top: "100%", left: 0, marginTop: 4, minWidth: 290, zIndex: 120 }}
+              >
+                <button
+                  className="export-menu-item"
+                  onClick={() => {
+                    setSendMenuOpen(false);
+                    send(cur);
+                  }}
+                >
+                  <span>▶ Send Active Request</span>
+                  <span className="ext">Ctrl+Enter</span>
+                </button>
+                <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
+                <div className="dim" style={{ fontSize: 10, padding: "4px 14px", textTransform: "uppercase", fontWeight: 700 }}>
+                  Group: {cur?.group || "Default"} ({tabs.filter((t) => t.group === (cur?.group || "Default")).length} tabs)
+                </div>
+                <button
+                  className="export-menu-item"
+                  onClick={() => sendGroupMode("parallel")}
+                >
+                  <span style={{ color: "var(--accent)", fontWeight: 600 }}>
+                    ⚡ Send Group in Parallel
+                  </span>
+                  <span className="ext">Concurrent</span>
+                </button>
+                <button
+                  className="export-menu-item"
+                  onClick={() => sendGroupMode("single_packet")}
+                >
+                  <span style={{ color: "#f59e0b", fontWeight: 600 }}>
+                    ⚡ Single-Packet Attack
+                  </span>
+                  <span className="ext">Race Gate</span>
+                </button>
+                <button
+                  className="export-menu-item"
+                  onClick={() => sendGroupMode("sequence")}
+                >
+                  <span>▶ Send Group in Sequence</span>
+                  <span className="ext">Step by Step</span>
+                </button>
+              </div>
+            )}
+
+            <label className="field">
+              Scheme
+              <select
+                value={cur.scheme}
+                onChange={(e) => patch(cur.id, { scheme: e.target.value })}
+              >
+                <option value="https">https</option>
+                <option value="http">http</option>
+              </select>
+            </label>
+
+            <label className="field grow">
+              Host
+              <input
+                value={cur.host}
+                onChange={(e) => patch(cur.id, { host: e.target.value })}
+                placeholder="example.com or host:port"
+              />
+            </label>
+
+            <label className="field">
+              Group
+              <select
+                value={cur.group}
+                onChange={(e) => patch(cur.id, { group: e.target.value })}
+              >
+                {groups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {cur.response && (
+              <span className="pill" style={{ fontFamily: "var(--mono)", fontSize: 11 }}>
+                {cur.response.error
+                  ? "error"
+                  : `${cur.response.statusCode} · ${cur.response.respLength}B · ${cur.response.durationMs}ms`}
+              </span>
+            )}
+
+            <button
+              onClick={() => runDiff(cur)}
+              disabled={!cur.prevResponse || !cur.response}
+              title="Compare this response with the previous send"
+            >
+              Diff vs previous
+            </button>
+          </div>
+
+          {/* Race Condition Results Table (when race test was executed) */}
+          {raceResults && raceResults.length > 0 && (
+            <div className="race-panel">
+              <div
+                className="row"
+                style={{
+                  justifyContent: "space-between",
+                  padding: "5px 10px",
+                  background: "var(--bg-elev-2)",
+                  borderBottom: "1px solid var(--border)",
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                }}
+              >
+                <div className="row" style={{ gap: 6 }}>
+                  <span style={{ color: "var(--accent)" }}>⚡ Race Condition Results</span>
+                  <span className="dim">({raceResults.length} parallel requests sent)</span>
+                </div>
+                <button
+                  style={{ padding: "1px 6px", fontSize: 10.5 }}
+                  onClick={() => setRaceResults(null)}
+                >
+                  ✕ Close Results
+                </button>
+              </div>
+
+              <div style={{ overflowY: "auto", flex: 1 }}>
+                <table className="race-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 36 }}>#</th>
+                      <th style={{ width: 140 }}>Tab Name</th>
+                      <th>Method & Path</th>
+                      <th style={{ width: 90 }}>Status</th>
+                      <th style={{ width: 90 }}>Latency</th>
+                      <th style={{ width: 90 }}>Length</th>
+                      <th style={{ width: 100, textAlign: "right" }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {raceResults.map((r, i) => {
+                      const isCur = active === r.tabId;
+                      const statusClass = `status-${String(r.statusCode)[0]}xx`;
+                      return (
+                        <tr
+                          key={r.tabId + "-" + i}
+                          className={isCur ? "selected" : ""}
+                          onClick={() => setActive(r.tabId)}
+                          style={{ cursor: "pointer" }}
+                        >
+                          <td className="dim">{i + 1}</td>
+                          <td style={{ fontWeight: 600 }}>{r.tabName}</td>
+                          <td className="mono" title={`${r.method} ${r.path}`}>
+                            {r.method} {r.path}
+                          </td>
+                          <td>
+                            <span className={`status-pill ${statusClass}`}>{r.statusCode}</span>
+                          </td>
+                          <td className="mono" style={{ fontWeight: 600, color: "var(--accent)" }}>
+                            {r.durationMs} ms
+                          </td>
+                          <td className="dim mono">{r.length} B</td>
+                          <td style={{ textAlign: "right" }}>
+                            <button
+                              style={{ padding: "2px 7px", fontSize: 10.5 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActive(r.tabId);
+                              }}
+                            >
+                              Inspect
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Request and Response Editors */}
+          {showDiff && diff ? (
+            <div className="split-v">
+              <DiffLines diff={diff} caption="previous → latest response" onClose={() => setShowDiff(false)} />
+            </div>
+          ) : (
+            <ResizableSplit
+              direction="horizontal"
+              storageKey="repeater.reqres"
+              initialSize={50}
+              first={
+                <RawMessage
+                  title="Request"
+                  value={cur.raw}
+                  editable
+                  onChange={(v) => patch(cur.id, { raw: v })}
+                />
+              }
+              second={
+                <div className="split-v">
+                  {/* Format Toolbar for Response */}
+                  <div
+                    className="row"
+                    style={{
+                      padding: "4px 8px",
+                      background: "var(--bg-elev-2)",
+                      borderBottom: "1px solid var(--border)",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <div className="row" style={{ gap: 4 }}>
+                      <span className="dim" style={{ fontSize: 11, marginRight: 4 }}>Response:</span>
+                      {(["raw", "headers", "hex", "preview"] as const).map((fmt) => (
+                        <button
+                          key={fmt}
+                          style={{
+                            padding: "2px 8px",
+                            fontSize: 11,
+                            background: respFormat === fmt ? "var(--bg)" : "transparent",
+                            borderColor: respFormat === fmt ? "var(--border)" : "transparent",
+                            fontWeight: respFormat === fmt ? 600 : 400,
+                          }}
+                          onClick={() => setRespFormat(fmt)}
+                        >
+                          {fmt.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                    {cur.response && (
+                      <span className="dim mono" style={{ fontSize: 11 }}>
+                        {cur.response.statusCode} · {cur.response.respLength}B · {cur.response.durationMs}ms
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Formatted Response Body */}
+                  {respFormat === "raw" && (
+                    <RawMessage
+                      title=""
+                      value={cur.response ? cur.response.error || cur.response.responseRaw : ""}
+                      placeholder="Send the request to see the response."
+                    />
+                  )}
+
+                  {respFormat === "headers" && (
+                    <div className="pane pad" style={{ overflowY: "auto" }}>
+                      {cur.response && cur.response.respHeaders ? (
+                        <table className="race-table">
+                          <thead>
+                            <tr>
+                              <th style={{ width: 180 }}>Header</th>
+                              <th>Value</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {Object.entries(cur.response.respHeaders).map(([k, v]) => (
+                              <tr key={k}>
+                                <td className="mono" style={{ fontWeight: 600 }}>{k}</td>
+                                <td className="mono">{v}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="dim" style={{ textAlign: "center", padding: "20px 0" }}>
+                          No response headers available yet.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {respFormat === "hex" && (
+                    <div className="pane pad" style={{ overflowY: "auto" }}>
+                      <pre className="mono" style={{ fontSize: 11, margin: 0, lineHeight: 1.4 }}>
+                        {cur.response
+                          ? toHexDump(cur.response.responseRaw)
+                          : "Send the request to view hex dump."}
+                      </pre>
+                    </div>
+                  )}
+
+                  {respFormat === "preview" && (
+                    <div className="pane pad" style={{ background: "#ffffff", color: "#000000", overflow: "auto" }}>
+                      {cur.response ? (
+                        <div
+                          style={{ fontFamily: "sans-serif", fontSize: 13 }}
+                          dangerouslySetInnerHTML={{
+                            __html: cur.response.responseRaw.includes("\r\n\r\n")
+                              ? cur.response.responseRaw.split("\r\n\r\n").slice(1).join("\r\n\r\n")
+                              : cur.response.responseRaw,
+                          }}
+                        />
+                      ) : (
+                        <div style={{ color: "#666666", padding: "20px 0", textAlign: "center" }}>
+                          No response to preview.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          )}
+        </div>
+      ) : (
+        <EmptyState icon="repeat" title="No Repeater Tab Open">
+          Open a request from Proxy History with “→ Repeater”, or click “+ Tab” to craft a custom request from scratch.
+        </EmptyState>
+      )}
+
+      {/* Tab Context Menu */}
+      {tabCtx && (
+        <ContextMenu
+          x={tabCtx.x}
+          y={tabCtx.y}
+          items={[
+            {
+              label: "Rename Tab",
+              onClick: () => {
+                setEditingTabId(tabCtx.tab.id);
+                setEditingName(tabCtx.tab.name);
+              },
+            },
+            {
+              label: "Duplicate Tab",
+              onClick: () => duplicateTab(tabCtx.tab),
+            },
+            {
+              label: "Send Request",
+              onClick: () => send(tabCtx.tab),
+            },
+            { separator: true },
+            ...groups.map((g) => ({
+              label: `Move to: ${g}`,
+              onClick: () => patch(tabCtx.tab.id, { group: g }),
+            })),
+            {
+              label: "+ New Group…",
+              onClick: createNewGroup,
+            },
+            { separator: true },
+            {
+              label: "Close Tab",
+              danger: true,
+              onClick: () => close(tabCtx.tab.id),
+            },
+            {
+              label: "Close Other Tabs",
+              danger: true,
+              onClick: () => closeOtherTabs(tabCtx.tab.id),
+            },
+          ]}
+          onClose={() => setTabCtx(null)}
+        />
+      )}
+    </div>
+  );
+}
