@@ -185,7 +185,32 @@ func (s *Scanner) Clear() {
 	s.mu.Lock()
 	s.findings = nil
 	s.seen = make(map[string]bool)
+	s.seq = 0
 	s.mu.Unlock()
+}
+
+// Restore replaces saved findings without changing their IDs or triage state.
+func (s *Scanner) Restore(saved []Finding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.findings = nil
+	s.seen = make(map[string]bool, len(saved))
+	s.seq = 0
+	for _, f := range saved {
+		if f.ID <= 0 {
+			continue
+		}
+		key := dedupKey(f.Severity, f.Title, hostOnly(f.Host), f.URL)
+		if s.seen[key] {
+			continue
+		}
+		s.seen[key] = true
+		copyFinding := f
+		s.findings = append(s.findings, &copyFinding)
+		if f.ID > s.seq {
+			s.seq = f.ID
+		}
+	}
 }
 
 var versionRe = regexp.MustCompile(`\d+(\.\d+)+`)

@@ -626,9 +626,10 @@ func (s *Server) activeScan(args json.RawMessage) toolResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
 	found, err := activescan.Run(ctx, activescan.Config{
 		Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
-		InsecureUpstream: true, Aggressive: a.Aggressive, Plus: a.Plus, BeforeSend: beforeSend,
+		InsecureUpstream: insecure, Aggressive: a.Aggressive, Plus: a.Plus, BeforeSend: beforeSend,
 		SkipQuery: a.SkipQuery, SkipBody: a.SkipBody, SkipJSON: a.SkipJSON,
 	})
 	if err != nil {

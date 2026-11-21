@@ -83,7 +83,7 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
 
   return (
     <div className="scan-panel">
-      <b>Scan {scanLabel(host)}</b>
+      <b>Audit captured requests for {scanLabel(host)}</b>
       {err && host && isNotTarget(err) ? (
         <>
           <p>

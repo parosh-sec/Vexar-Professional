@@ -41,8 +41,20 @@ type File struct {
 	Flows      []FlowDTO         `json:"flows"`
 	Rules      []rules.Rule      `json:"rules"`
 	Findings   []scanner.Finding `json:"findings"`
+	Repeater   []RepeaterDTO     `json:"repeater,omitempty"`
 	ScopeOn    bool              `json:"scopeEnabled"`
 	ScopeHosts []string          `json:"scopeHosts"`
+}
+
+// RepeaterDTO stores an editable tab and its previous sends in a project.
+type RepeaterDTO struct {
+	ID      int64     `json:"id"`
+	Name    string    `json:"name"`
+	Scheme  string    `json:"scheme"`
+	Host    string    `json:"host"`
+	Raw     []byte    `json:"raw"`
+	Group   string    `json:"group,omitempty"`
+	History []FlowDTO `json:"history,omitempty"`
 }
 
 // FlowDTO is a fully serialisable projection of a proxy.Flow (whose raw/body

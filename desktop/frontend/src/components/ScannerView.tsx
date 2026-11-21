@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, hostOf, matchesTarget, on, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
+import { api, downloadFile, hostOf, matchesTarget, on, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import EmptyState from "./EmptyState";
 
@@ -101,6 +101,14 @@ export default function ScannerView({ onOpenFlow }: Props) {
     }
   };
 
+  const exportFindings = () => {
+    const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const columns = ["id", "severity", "status", "title", "host", "url", "detail", "flowId", "source"];
+    const lines = findings.map((f) => [f.id, f.severity, statusOf(f), f.title, f.host,
+      f.url, f.detail, f.flowId, f.source ?? ""].map(quote).join(","));
+    downloadFile(`vexar-findings-${Date.now()}.csv`, [columns.join(","), ...lines].join("\n"), "text/csv");
+  };
+
   return (
     <div className="split-v">
       <div className="scanner-targets">
@@ -143,7 +151,7 @@ export default function ScannerView({ onOpenFlow }: Props) {
             title="Actively scan every captured request with parameters on your targets"
             onClick={() => setPlanOpen(true)}
           >
-            Scan targets
+            Audit captured requests
           </button>
         </div>
         <label className="row dim">
@@ -195,6 +203,7 @@ export default function ScannerView({ onOpenFlow }: Props) {
             <span className="dim">only targets</span>
           </label>
         )}
+        <button onClick={exportFindings} disabled={findings.length === 0}>Export CSV</button>
         <button onClick={() => api.clearFindings().then(refresh)}>Clear</button>
       </div>
       <div className="pane">

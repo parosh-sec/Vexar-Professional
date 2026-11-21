@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon";
 import { copyText, downloadFile } from "../lib/api";
 import { notify } from "../lib/toast";
+import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
 
 interface RawMessageProps {
   title: string;
@@ -133,6 +134,66 @@ function JsonHighlighted({ jsonStr, query }: { jsonStr: string; query?: string }
   return <div className="json-container">{tokens}</div>;
 }
 
+// Each emitted segment contains exactly the same characters as the textarea.
+// Keeping a one-to-one text model makes caret, selection and scroll positions
+// line up with the colored layer while an operator edits raw HTTP.
+function editableTokens(value: string): JSX.Element[] {
+  const boundary = value.indexOf("\r\n\r\n") >= 0
+    ? value.indexOf("\r\n\r\n")
+    : value.indexOf("\n\n");
+  const pieces = value.split(/(\r\n|\n|\r)/);
+  const out: JSX.Element[] = [];
+  let offset = 0;
+  let firstLine = true;
+  const push = (key: string, text: string, className?: string) => {
+    out.push(<span key={key} className={className}>{text}</span>);
+  };
+  for (let i = 0; i < pieces.length; i++) {
+    const part = pieces[i];
+    const start = offset;
+    offset += part.length;
+    if (/^(\r\n|\n|\r)$/.test(part)) {
+      push(`nl-${i}`, part);
+      continue;
+    }
+    if (firstLine) {
+      firstLine = false;
+      const request = part.match(/^([A-Za-z]+)(\s+)(\S+)(\s+HTTP\/\S+.*)$/);
+      if (request) {
+        push(`method-${i}`, request[1], getMethodClass(request[1]));
+        push(`space-${i}`, request[2]);
+        push(`path-${i}`, request[3], "tok-path");
+        push(`version-${i}`, request[4], "tok-version");
+        continue;
+      }
+    }
+    if (boundary < 0 || start < boundary) {
+      const colon = part.indexOf(":");
+      if (colon > 0) {
+        push(`header-${i}`, part.slice(0, colon), "tok-header-key");
+        push(`colon-${i}`, ":", "tok-header-colon");
+        push(`value-${i}`, part.slice(colon + 1), "tok-header-val");
+      } else {
+        push(`plain-${i}`, part);
+      }
+      continue;
+    }
+    const tokenRe = /("(?:\\.|[^"\\])*")(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],]/g;
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(part)) !== null) {
+      if (match.index > cursor) push(`body-${i}-${cursor}`, part.slice(cursor, match.index));
+      const cls = match[1] ? (match[2] ? "tok-json-key" : "tok-json-str")
+        : /^(true|false|null)$/.test(match[0]) ? "tok-json-bool"
+        : /^-?\d/.test(match[0]) ? "tok-json-num" : "tok-json-punct";
+      push(`token-${i}-${match.index}`, match[0], cls);
+      cursor = tokenRe.lastIndex;
+    }
+    if (cursor < part.length || part.length === 0) push(`tail-${i}`, part.slice(cursor));
+  }
+  return out;
+}
+
 export default function RawMessage({
   title,
   value,
@@ -145,8 +206,15 @@ export default function RawMessage({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [prettyJson, setPrettyJson] = useState(true);
+  const [editorSettings, setEditorSettings] = useState<EditorSettings>(getEditorSettings);
 
-  const backdropRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const changed = (event: Event) => setEditorSettings((event as CustomEvent<EditorSettings>).detail);
+    window.addEventListener("vexar:editor-settings", changed);
+    return () => window.removeEventListener("vexar:editor-settings", changed);
+  }, []);
+
+  const backdropRef = useRef<HTMLPreElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Split headers and body
@@ -461,14 +529,16 @@ export default function RawMessage({
       {/* Main Content Area */}
       {editable ? (
         <div className="code-editor-layer" style={{ flex: 1 }}>
-          {mode === "highlight" && (
-            <div className="code-editor-backdrop http-highlight-view" ref={backdropRef}>
-              {renderHighlightedContent()}
-            </div>
+          {mode === "highlight" && editorSettings.syntaxColors && (
+            <pre className="code-editor-backdrop http-highlight-view" ref={backdropRef} aria-hidden="true">
+              {editableTokens(value)}
+            </pre>
           )}
           <textarea
             ref={textareaRef}
-            className={`code-editor-textarea ${mode === "raw" ? "plain-mode" : ""}`}
+            className={`code-editor-textarea ${mode === "raw" || !editorSettings.syntaxColors ? "plain-mode" : ""}`}
+            wrap={editorSettings.wrap ? "soft" : "off"}
+            aria-label={title || "HTTP message"}
             spellCheck={false}
             value={value}
             placeholder={placeholder}

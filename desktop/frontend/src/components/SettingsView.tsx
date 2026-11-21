@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, CAInfo, copyText, on, ScopeConfig, TrustStatus } from "../lib/api";
+import { api, CAInfo, copyText, NetworkSettings, on, ScopeConfig, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
 import { ThemePicker } from "./ThemeToggle";
 import { applyFontSize, FONT_SIZES, FontSize, getFontSize } from "../lib/theme";
 import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
+import { applyEditorSettings, EDITOR_FONTS, EditorSettings, getEditorSettings } from "../lib/editorSettings";
 
 function platformName(p?: string): string {
   if (p === "darwin") return "macOS";
@@ -23,12 +24,12 @@ interface CategoryDef {
 }
 
 const CATEGORIES: CategoryDef[] = [
-  { key: "cert", label: "Root CA & Certificates", icon: "shield", desc: "Manage independent VEXAR Root CA and system trust" },
-  { key: "proxy", label: "Proxy & Listeners", icon: "globe", desc: "Configure local HTTP/HTTPS intercepting proxy listener" },
-  { key: "scope", label: "Target Scope", icon: "shield", desc: "Define allowed targets and in-scope recording filters" },
-  { key: "appearance", label: "Appearance & Themes", icon: "sun", desc: "Customise UI theme, slate styling and contrast" },
-  { key: "shortcuts", label: "Keyboard Shortcuts", icon: "zap", desc: "View and filter global navigation shortcuts" },
-  { key: "browser", label: "Browser & Extensions", icon: "terminal", desc: "Launch sandboxed browser or install helper extension" },
+  { key: "cert", label: "Certificates", icon: "shield", desc: "Export and trust the proxy certificate" },
+  { key: "proxy", label: "Proxy", icon: "globe", desc: "Listener address and upstream TLS" },
+  { key: "scope", label: "Scope", icon: "shield", desc: "Target hosts and capture filter" },
+  { key: "appearance", label: "Appearance", icon: "sun", desc: "Theme and editor text" },
+  { key: "shortcuts", label: "Shortcuts", icon: "zap", desc: "Keyboard shortcuts" },
+  { key: "browser", label: "Browser", icon: "terminal", desc: "Browser and extension setup" },
 ];
 
 export default function SettingsView() {
@@ -41,13 +42,17 @@ export default function SettingsView() {
   const [extErr, setExtErr] = useState("");
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
+  const [editor, setEditor] = useState<EditorSettings>(getEditorSettings());
 
   // Scope configuration state
   const [scope, setScopeState] = useState<ScopeConfig>({ enabled: false, hosts: [] });
   const [newTarget, setNewTarget] = useState("");
 
   // Proxy status
-  const [proxyAddr, setProxyAddr] = useState("127.0.0.1:8080");
+  const [network, setNetwork] = useState<NetworkSettings>({ listenerAddr: "127.0.0.1:8080", insecureUpstream: false });
+  const [proxyRunning, setProxyRunning] = useState(false);
+  const [networkBusy, setNetworkBusy] = useState(false);
+  const [networkError, setNetworkError] = useState("");
 
   const [trust, setTrust] = useState<TrustStatus | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
@@ -60,13 +65,16 @@ export default function SettingsView() {
     api.getRootCA().then(setCa).catch(() => setCa(""));
     api.getCAInfo().then(setInfo).catch(() => setInfo(null));
     api.getScope().then(setScopeState).catch(() => {});
-    api.getStatus().then((s) => setProxyAddr(s.addr)).catch(() => {});
+    api.getNetworkSettings().then(setNetwork).catch(() => {});
+    api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => {});
 
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
     const offScope = on("scope:changed", (s: ScopeConfig) => setScopeState(s));
+    const offProxy = on("proxy:status", (s: { running: boolean }) => setProxyRunning(s.running));
     return () => {
       offTrust();
       offScope();
+      offProxy();
     };
   }, []);
 
@@ -88,6 +96,24 @@ export default function SettingsView() {
     } finally {
       setTrustBusy(false);
     }
+  };
+
+  const saveNetwork = async () => {
+    setNetworkBusy(true);
+    setNetworkError("");
+    try {
+      setNetwork(await api.setNetworkSettings(network));
+      notify("Network settings saved.", "ok");
+    } catch (e: any) {
+      setNetworkError(String(e?.message ?? e));
+    } finally {
+      setNetworkBusy(false);
+    }
+  };
+
+  const updateEditor = (next: EditorSettings) => {
+    setEditor(next);
+    applyEditorSettings(next);
   };
 
   const exportCA = async () => {
@@ -366,24 +392,37 @@ export default function SettingsView() {
                 <label className="field">
                   Listener Binding
                   <input
-                    value={proxyAddr}
-                    onChange={(e) => setProxyAddr(e.target.value)}
+                    value={network.listenerAddr}
+                    onChange={(e) => setNetwork((prev) => ({ ...prev, listenerAddr: e.target.value }))}
                     style={{ width: 180, fontFamily: "var(--mono)" }}
                   />
                 </label>
               </div>
 
-              <h4>Upstream TLS & Upstream Handling</h4>
+              <label className="row" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={network.insecureUpstream}
+                  onChange={(e) => setNetwork((prev) => ({ ...prev, insecureUpstream: e.target.checked }))}
+                />
+                Allow invalid upstream TLS certificates
+              </label>
               <p className="dim" style={{ margin: 0, fontSize: 12 }}>
-                VEXAR operates in permissive upstream mode by default, allowing you to test staging servers and internal devices with self-signed or invalid upstream TLS certificates without interruption.
+                Applies to proxy, Repeater, Intruder and active scans. Leave off to verify server certificates.
               </p>
+              <div className="row" style={{ gap: 8 }}>
+                <button className="primary" onClick={saveNetwork} disabled={proxyRunning || networkBusy}>
+                  {networkBusy ? "Saving…" : "Apply network settings"}
+                </button>
+                {proxyRunning && <span className="dim">Stop the proxy before applying changes.</span>}
+              </div>
+              {networkError && <p className="err-text">{networkError}</p>}
 
               <h4>Manual Browser / System Setup</h4>
               <div className="callout" style={{ fontSize: 12 }}>
                 To route third-party tools, cURL, or phones through VEXAR:
                 <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                  <li>HTTP Proxy Host: <span className="mono">127.0.0.1</span> (or LAN IP)</li>
-                  <li>HTTP Proxy Port: <span className="mono">8080</span></li>
+                  <li>Listener: <span className="mono">{network.listenerAddr}</span></li>
                   <li>HTTPS Proxy: Same as HTTP</li>
                 </ul>
               </div>
@@ -455,11 +494,7 @@ export default function SettingsView() {
                         <td className="dim">{i + 1}</td>
                         <td className="mono" style={{ fontWeight: 600 }}>{h}</td>
                         <td className="dim">
-                          {h.startsWith("*.")
-                            ? "Wildcard Subdomain"
-                            : h.includes("/")
-                              ? "Path Prefix"
-                              : "Domain & Subdomains"}
+                          {h.startsWith("*.") ? "Wildcard subdomain" : "Domain & subdomains"}
                         </td>
                         <td style={{ textAlign: "right" }}>
                           <button
@@ -524,11 +559,35 @@ export default function SettingsView() {
                 ))}
               </div>
 
-              <h4 style={{ marginTop: 22 }}>Design Philosophy</h4>
-              <div className="callout" style={{ fontSize: 12 }}>
-                VEXAR Professional uses a Burp Suite Pro / Caido-inspired high-contrast slate color system.
-                Eliminates distracting gradients, rounded neon pills, and excessive animations in favor of information-dense, precision layout for security professionals.
+              <h4 style={{ marginTop: 22 }}>HTTP message editor</h4>
+              <div className="row wrap" style={{ gap: 12 }}>
+                <label className="field">Font
+                  <select value={editor.fontFamily} onChange={(e) => updateEditor({ ...editor, fontFamily: e.target.value })}>
+                    {EDITOR_FONTS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                  </select>
+                </label>
+                <label className="field">Size
+                  <input type="number" min={10} max={22} value={editor.fontSize}
+                    onChange={(e) => updateEditor({ ...editor, fontSize: Math.min(22, Math.max(10, Number(e.target.value) || 12)) })} />
+                </label>
+                <label className="field">Line spacing
+                  <select value={editor.lineHeight} onChange={(e) => updateEditor({ ...editor, lineHeight: Number(e.target.value) })}>
+                    <option value={1.3}>Compact</option><option value={1.5}>Standard</option><option value={1.75}>Spacious</option>
+                  </select>
+                </label>
+                <label className="field">Tab width
+                  <select value={editor.tabSize} onChange={(e) => updateEditor({ ...editor, tabSize: Number(e.target.value) })}>
+                    <option value={2}>2</option><option value={4}>4</option><option value={8}>8</option>
+                  </select>
+                </label>
               </div>
+              <div className="row wrap" style={{ gap: 18 }}>
+                <label className="row"><input type="checkbox" checked={editor.wrap}
+                  onChange={(e) => updateEditor({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
+                <label className="row"><input type="checkbox" checked={editor.syntaxColors}
+                  onChange={(e) => updateEditor({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
+              </div>
+              <pre className="editor-settings-preview">GET /api/items?id=7 HTTP/1.1{"\n"}Host: example.com{"\n"}Accept: application/json</pre>
             </div>
           </>
         )}

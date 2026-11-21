@@ -175,6 +175,13 @@ function fromBinary(binStr: string): string {
   return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
+function decodeHtmlEntities(value: string): string {
+  // A textarea parses entities as text without creating active HTML elements.
+  const textarea = document.createElement("textarea");
+  textarea.innerHTML = value;
+  return textarea.value;
+}
+
 function toHexDump(str: string): string {
   const bytes = new TextEncoder().encode(str);
   const lines: string[] = [];
@@ -391,19 +398,13 @@ export default function DecoderView() {
 
       // 5. HTML Entities
       if (/&[a-zA-Z0-9#]+;/.test(cur)) {
-        const el = document.createElement("div");
-        el.innerHTML = cur;
-        const dec = el.textContent || el.innerText || "";
+        const dec = decodeHtmlEntities(cur);
         if (dec !== cur) {
           cur = dec;
           steps.push({
             id: Math.random().toString(36).slice(2),
             name: "HTML Decode",
-            fn: (s) => {
-              const d = document.createElement("div");
-              d.innerHTML = s;
-              return d.textContent || d.innerText || "";
-            },
+            fn: decodeHtmlEntities,
             output: cur,
           });
           unwrapped = true;
@@ -507,11 +508,7 @@ export default function DecoderView() {
         });
         break;
       case "html":
-        applyTransform("HTML Decode", (s) => {
-          const el = document.createElement("div");
-          el.innerHTML = s;
-          return el.textContent || el.innerText || "";
-        });
+        applyTransform("HTML Decode", decodeHtmlEntities);
         break;
       case "unicode":
         applyTransform("Unicode Unescape", (s) =>

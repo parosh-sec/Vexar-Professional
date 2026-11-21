@@ -48,12 +48,13 @@ type MCPStatus struct {
 
 func (a *App) newMCPServer() *mcp.Server {
 	return mcp.NewServer(mcp.Deps{
-		Store:      a.store,
-		Scanner:    a.scanner,
-		Scope:      a.targetMatcher,
-		ScopeHosts: func() []string { return a.GetScope().Hosts },
-		Version:    appVersion,
-		OnActivity: func(act mcp.Activity) { wruntime.EventsEmit(a.ctx, "mcp:activity", act) },
+		Store:            a.store,
+		Scanner:          a.scanner,
+		Scope:            a.targetMatcher,
+		ScopeHosts:       func() []string { return a.GetScope().Hosts },
+		InsecureUpstream: func() bool { return a.GetNetworkSettings().InsecureUpstream },
+		Version:          appVersion,
+		OnActivity:       func(act mcp.Activity) { wruntime.EventsEmit(a.ctx, "mcp:activity", act) },
 	}, func() mcp.Options {
 		a.mcpMu.Lock()
 		defer a.mcpMu.Unlock()

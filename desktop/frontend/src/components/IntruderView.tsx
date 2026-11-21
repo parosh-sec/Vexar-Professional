@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ResizableSplit from "./ResizableSplit";
+import RawMessage from "./RawMessage";
 import {
   api,
   on,
@@ -10,6 +11,7 @@ import {
   IntruderResult,
   PayloadSpec,
   Processor,
+  downloadFile,
 } from "../lib/api";
 
 interface Props {
@@ -88,6 +90,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [paused, setPaused] = useState(false);
   const [results, setResults] = useState<IntruderResult[]>([]);
   const [error, setError] = useState("");
+  const [resultFilter, setResultFilter] = useState<"all" | "matched" | "errors" | "changed">("all");
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [selectedFlow, setSelectedFlow] = useState<FlowView | null>(null);
+  const [selectedError, setSelectedError] = useState("");
   const bufRef = useRef<IntruderResult[]>([]);
   const templateRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -196,6 +202,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const start = async () => {
     setError("");
     setResults([]);
+    setSelectedIndex(null);
+    setSelectedFlow(null);
     bufRef.current = [];
     // Set before awaiting: a short attack can emit "intruder:done" before the call returns.
     setRunning(true);
@@ -237,6 +245,31 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   };
 
   const multiSet = type === "pitchfork" || type === "cluster_bomb";
+  const shownResults = useMemo(() => results.filter((r) => {
+    if (resultFilter === "matched") return r.matched;
+    if (resultFilter === "errors") return !!r.error || r.statusCode >= 400;
+    if (resultFilter === "changed") return r.statusCode !== results[0]?.statusCode || r.length !== results[0]?.length;
+    return true;
+  }), [results, resultFilter]);
+
+  const inspectResult = async (index: number) => {
+    setSelectedIndex(index);
+    setSelectedFlow(null);
+    setSelectedError("");
+    try {
+      setSelectedFlow(await api.getIntruderFlow(index));
+    } catch (e: any) {
+      setSelectedError(String(e?.message ?? e));
+    }
+  };
+
+  const exportResults = () => {
+    const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const columns = ["index", "payloads", "status", "length", "durationMs", "matched", "extracted", "error"];
+    const lines = shownResults.map((r) => [r.index, r.payloads.join(" | "), r.statusCode, r.length,
+      r.durationMs, r.matched, r.extracted ?? "", r.error ?? ""].map(quote).join(","));
+    downloadFile(`vexar-intruder-${Date.now()}.csv`, [columns.join(","), ...lines].join("\n"), "text/csv");
+  };
   const patchSet = (i: number, p: Partial<PSet>) =>
     setPayloadSets((prev) => prev.map((s, j) => (j === i ? { ...s, ...p } : s)));
   const toggleProc = (i: number, proc: Processor) =>
@@ -507,6 +540,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             <span className="pill">{results.length}</span>
             {running && <span className="dim">{paused ? "paused" : "running…"}</span>}
             <span className="grow" />
+            <select value={resultFilter} onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)} title="Filter attack results">
+              <option value="all">All results</option>
+              <option value="matched">Grep matches</option>
+              <option value="errors">Errors and 4xx/5xx</option>
+              <option value="changed">Different from first result</option>
+            </select>
+            <button onClick={exportResults} disabled={shownResults.length === 0}>Export CSV</button>
             <button onClick={() => setResults([])} disabled={running}>
               Clear
             </button>
@@ -525,8 +565,11 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {results.map((r) => (
-                  <tr key={r.index}>
+                {shownResults.map((r) => (
+                  <tr key={r.index} className={selectedIndex === r.index ? "sel" : ""}
+                    onClick={() => inspectResult(r.index)} tabIndex={0}
+                    onKeyDown={(e) => { if (e.key === "Enter") inspectResult(r.index); }}
+                    style={{ cursor: "pointer" }}>
                     <td className="dim">{r.index}</td>
                     <td className="mono">{r.payloads.join(" · ")}</td>
                     <td>{r.error ? "ERR" : r.statusCode}</td>
@@ -542,7 +585,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                     )}
                   </tr>
                 ))}
-                {results.length === 0 && (
+                {shownResults.length === 0 && (
                   <tr>
                     <td colSpan={extract ? 7 : 6} className="empty">
                       Configure an attack and press Start.
@@ -552,6 +595,21 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               </tbody>
             </table>
           </div>
+          {selectedIndex !== null && (
+            <div className="split-v" style={{ height: "45%", minHeight: 200, borderTop: "1px solid var(--border)" }}>
+              <div className="toolbar">
+                <b>Result #{selectedIndex}</b>
+                <span className="dim">Last 100 exchanges retained; messages capped at 64 KiB.</span>
+                <span className="grow" />
+                <button onClick={() => { setSelectedIndex(null); setSelectedFlow(null); }}>Close</button>
+              </div>
+              {selectedError ? <div className="pad err-text">{selectedError}</div> : selectedFlow ? (
+                <ResizableSplit direction="horizontal" storageKey="intruder.result" initialSize={50}
+                  first={<RawMessage title="Request" value={selectedFlow.requestRaw} />}
+                  second={<RawMessage title={`Response ${selectedFlow.statusCode}`} value={selectedFlow.error || selectedFlow.responseRaw} />} />
+              ) : <div className="pad dim">Loading exchange…</div>}
+            </div>
+          )}
         </div>
       }
     />

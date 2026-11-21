@@ -17,6 +17,7 @@ type Tab struct {
 	Scheme string `json:"scheme"`
 	Host   string `json:"host"`
 	Raw    []byte `json:"raw"`
+	Group  string `json:"group,omitempty"`
 
 	// History holds past sends, newest last.
 	History []*proxy.Flow `json:"history"`
@@ -38,6 +39,13 @@ func New(insecure bool) *Repeater {
 	}
 }
 
+// SetInsecureUpstream changes TLS verification for future sends.
+func (r *Repeater) SetInsecureUpstream(insecure bool) {
+	r.mu.Lock()
+	r.sender = proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure})
+	r.mu.Unlock()
+}
+
 // NewTab creates a tab seeded with the given request. name may be empty.
 func (r *Repeater) NewTab(name, scheme, host string, raw []byte) *Tab {
 	r.mu.Lock()
@@ -46,7 +54,7 @@ func (r *Repeater) NewTab(name, scheme, host string, raw []byte) *Tab {
 	if name == "" {
 		name = defaultName(r.seq)
 	}
-	t := &Tab{ID: r.seq, Name: name, Scheme: scheme, Host: host, Raw: raw}
+	t := &Tab{ID: r.seq, Name: name, Scheme: scheme, Host: host, Raw: append([]byte(nil), raw...), Group: "Default"}
 	r.tabs[t.ID] = t
 	return t
 }
@@ -78,9 +86,10 @@ func (r *Repeater) Send(ctx context.Context, id int64) (*proxy.Flow, bool) {
 		return nil, false
 	}
 	scheme, host, raw := t.Scheme, t.Host, append([]byte(nil), t.Raw...)
+	sender := r.sender
 	r.mu.Unlock()
 
-	f := r.sender.Send(ctx, raw, scheme, host)
+	f := sender.Send(ctx, raw, scheme, host)
 
 	r.mu.Lock()
 	if t, ok := r.tabs[id]; ok {
@@ -96,9 +105,62 @@ func (r *Repeater) Tabs() []*Tab {
 	defer r.mu.Unlock()
 	out := make([]*Tab, 0, len(r.tabs))
 	for _, t := range r.tabs {
-		out = append(out, t)
+		copyTab := *t
+		copyTab.Raw = append([]byte(nil), t.Raw...)
+		copyTab.History = append([]*proxy.Flow(nil), t.History...)
+		out = append(out, &copyTab)
 	}
 	return out
+}
+
+// Restore replaces the open workspace, including send history. The caller
+// must provide valid, unique IDs; invalid entries are skipped.
+func (r *Repeater) Restore(tabs []*Tab) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tabs = make(map[int64]*Tab, len(tabs))
+	r.seq = 0
+	for _, t := range tabs {
+		if t == nil || t.ID <= 0 || r.tabs[t.ID] != nil {
+			continue
+		}
+		copyTab := *t
+		copyTab.Raw = append([]byte(nil), t.Raw...)
+		copyTab.History = append([]*proxy.Flow(nil), t.History...)
+		if copyTab.Group == "" {
+			copyTab.Group = "Default"
+		}
+		r.tabs[t.ID] = &copyTab
+		if t.ID > r.seq {
+			r.seq = t.ID
+		}
+	}
+}
+
+// Sync applies the current editor state while retaining each tab's send
+// history. It is called immediately before a project save.
+func (r *Repeater) Sync(tabs []*Tab) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[int64]*Tab, len(tabs))
+	for _, t := range tabs {
+		if t == nil || t.ID <= 0 || next[t.ID] != nil {
+			continue
+		}
+		copyTab := *t
+		copyTab.Raw = append([]byte(nil), t.Raw...)
+		if old := r.tabs[t.ID]; old != nil {
+			copyTab.History = append([]*proxy.Flow(nil), old.History...)
+		}
+		if copyTab.Group == "" {
+			copyTab.Group = "Default"
+		}
+		next[t.ID] = &copyTab
+		if t.ID > r.seq {
+			r.seq = t.ID
+		}
+	}
+	r.tabs = next
 }
 
 // Close removes a tab.

@@ -77,6 +77,17 @@ export interface RepeaterTab {
   scheme: string;
   host: string;
   raw: string;
+  group: string;
+}
+
+export interface RepeaterWorkspaceTab extends RepeaterTab {
+  response?: FlowView | null;
+  prevResponse?: FlowView | null;
+}
+
+export interface NetworkSettings {
+  listenerAddr: string;
+  insecureUpstream: boolean;
 }
 
 export type AttackType =
@@ -301,6 +312,8 @@ interface WailsBackend {
   GetStatus(): Promise<ProxyStatus>;
   StartProxy(addr: string): Promise<ProxyStatus>;
   StopProxy(): Promise<void>;
+  GetNetworkSettings(): Promise<NetworkSettings>;
+  SetNetworkSettings(settings: NetworkSettings): Promise<NetworkSettings>;
   GetRootCAPEM(): Promise<string>;
   GetCAInfo(): Promise<CAInfo>;
   RegenerateCA(): Promise<CAInfo>;
@@ -335,6 +348,7 @@ interface WailsBackend {
   StopActiveScan(flowId: number): Promise<void>;
   ExportHAR(): Promise<void>;
   SaveProject(): Promise<void>;
+  SaveProjectWithWorkspace(workspace: RepeaterTab[]): Promise<void>;
   LoadProject(): Promise<void>;
   GetWSSessions(): Promise<WSSession[]>;
   ClearWSSessions(): Promise<void>;
@@ -351,14 +365,16 @@ interface WailsBackend {
   RepeaterUpdate(id: number, scheme: string, host: string, raw: string): Promise<boolean>;
   RepeaterSend(id: number): Promise<FlowView>;
   RepeaterSendGroup(ids: number[], inParallel: boolean): Promise<FlowView[]>;
-  RepeaterSendGroupMode(ids: number[], mode: "parallel" | "single_packet" | "sequence"): Promise<FlowView[]>;
+  RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence"): Promise<FlowView[]>;
   RepeaterAbort(id: number): Promise<void>;
   RepeaterAbortAll(): Promise<void>;
   RepeaterClose(id: number): Promise<void>;
+  GetRepeaterWorkspace(): Promise<RepeaterWorkspaceTab[]>;
   PreviewIntruder(cfg: IntruderConfig): Promise<IntruderPreview>;
   StartIntruder(cfg: IntruderConfig): Promise<void>;
   PauseIntruder(paused: boolean): Promise<void>;
   StopIntruder(): Promise<void>;
+  GetIntruderFlow(index: number): Promise<FlowView>;
   DecodeJWT(token: string): Promise<JwtToken>;
   SignJWT(
     header: string,
@@ -405,6 +421,8 @@ export const api = {
   getStatus: () => backend().GetStatus(),
   startProxy: (addr: string) => backend().StartProxy(addr),
   stopProxy: () => backend().StopProxy(),
+  getNetworkSettings: () => backend().GetNetworkSettings(),
+  setNetworkSettings: (settings: NetworkSettings) => backend().SetNetworkSettings(settings),
   getRootCA: () => backend().GetRootCAPEM(),
   getCAInfo: () => backend().GetCAInfo(),
   regenerateCA: () => backend().RegenerateCA(),
@@ -440,6 +458,7 @@ export const api = {
   stopActiveScan: (flowId: number) => backend().StopActiveScan(flowId),
   exportHAR: () => backend().ExportHAR(),
   saveProject: () => backend().SaveProject(),
+  saveProjectWithWorkspace: (workspace: RepeaterTab[]) => backend().SaveProjectWithWorkspace(workspace),
   loadProject: () => backend().LoadProject(),
   getWSSessions: () => backend().GetWSSessions(),
   clearWSSessions: () => backend().ClearWSSessions(),
@@ -459,15 +478,17 @@ export const api = {
   repeaterSend: (id: number) => backend().RepeaterSend(id),
   repeaterSendGroup: (ids: number[], inParallel: boolean) =>
     backend().RepeaterSendGroup(ids, inParallel),
-  repeaterSendGroupMode: (ids: number[], mode: "parallel" | "single_packet" | "sequence") =>
+  repeaterSendGroupMode: (ids: number[], mode: "parallel" | "sequence") =>
     backend().RepeaterSendGroupMode(ids, mode),
   repeaterAbort: (id: number) => backend().RepeaterAbort(id),
   repeaterAbortAll: () => backend().RepeaterAbortAll(),
   repeaterClose: (id: number) => backend().RepeaterClose(id),
+  getRepeaterWorkspace: () => backend().GetRepeaterWorkspace(),
   previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
   startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),
   pauseIntruder: (paused: boolean) => backend().PauseIntruder(paused),
   stopIntruder: () => backend().StopIntruder(),
+  getIntruderFlow: (index: number) => backend().GetIntruderFlow(index),
   decodeJWT: (token: string) => backend().DecodeJWT(token),
   signJWT: (header: string, payload: string, alg: string, secret: string) =>
     backend().SignJWT(header, payload, alg, secret),
@@ -656,7 +677,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "0.3.3" },
+        creator: { name: "VEXAR Professional", version: "1.0.0" },
         entries,
       },
     },

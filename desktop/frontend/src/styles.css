@@ -1,5 +1,5 @@
 :root {
-  /* ---- VEXAR Professional — Enterprise Dark Slate & Charcoal (Burp Suite Pro Standard) ---- */
+  /* VEXAR dark palette */
   --bg: #1c1d22;
   --bg-elev: #24262d;
   --bg-elev-2: #2c2f38;
@@ -13,7 +13,7 @@
   --text-dim: #9aa0ac;
   --text-muted: #6b7280;
 
-  /* Burp Suite Pro Signature Enterprise Amber-Orange */
+  /* Accent colors */
   --accent: #e05d26;
   --accent-dim: #c54c1b;
   --accent-subtle: rgba(224, 93, 38, 0.15);
@@ -35,7 +35,7 @@
 }
 
 [data-theme="light"] {
-  /* ---- Professional Enterprise Light (Burp Suite Standard) ---- */
+  /* VEXAR light palette */
   --bg: #f4f5f7;
   --bg-elev: #ffffff;
   --bg-elev-2: #eaedf1;
@@ -347,8 +347,19 @@ button:disabled {
   cursor: default;
 }
 button:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--accent-subtle);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
 }
 
 button.primary {
@@ -586,8 +597,8 @@ select:focus {
   border: none;
   border-radius: 0;
   resize: none;
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--editor-font-family, var(--mono));
+  font-size: var(--editor-font-size, 12px);
   line-height: 1.55;
   padding: 12px;
   white-space: pre;
@@ -603,13 +614,14 @@ select:focus {
   flex: 1;
   margin: 0;
   overflow: auto;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.55;
+  font-family: var(--editor-font-family, var(--mono));
+  font-size: var(--editor-font-size, 12px);
+  line-height: var(--editor-line-height, 1.5);
   padding: 12px;
   background: var(--editor-bg);
-  white-space: pre-wrap;
-  word-break: break-all;
+  white-space: var(--editor-white-space, pre-wrap);
+  word-break: var(--editor-word-break, break-all);
+  tab-size: var(--editor-tab-size, 2);
 }
 .http-line {
   min-height: 18px;
@@ -1807,12 +1819,12 @@ td.empty {
   height: 100%;
   margin: 0;
   padding: 10px 12px;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
-  tab-size: 2;
-  white-space: pre-wrap;
-  word-break: break-all;
+  font-family: var(--editor-font-family, var(--mono));
+  font-size: var(--editor-font-size, 12px);
+  line-height: var(--editor-line-height, 1.5);
+  tab-size: var(--editor-tab-size, 2);
+  white-space: var(--editor-white-space, pre-wrap);
+  word-break: var(--editor-word-break, break-all);
   box-sizing: border-box;
 }
 .code-editor-backdrop {
@@ -1820,6 +1832,13 @@ td.empty {
   pointer-events: none;
   background: var(--editor-bg);
   overflow: hidden;
+}
+.code-editor-backdrop [class^="tok-"],
+.code-editor-backdrop [class*=" tok-"] {
+  font-weight: 400;
+}
+.code-editor-backdrop .tok-header-colon {
+  margin-right: 0;
 }
 .code-editor-textarea {
   z-index: 2;
@@ -1839,4 +1858,17 @@ td.empty {
 .code-editor-textarea::selection {
   background: rgba(224, 93, 38, 0.4);
   color: #ffffff;
+}
+.editor-settings-preview {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--editor-bg);
+  color: var(--text);
+  font-family: var(--editor-font-family, var(--mono));
+  font-size: var(--editor-font-size, 12px);
+  line-height: var(--editor-line-height, 1.5);
+  tab-size: var(--editor-tab-size, 2);
+  white-space: var(--editor-white-space, pre-wrap);
+  overflow: auto;
 }

@@ -47,6 +47,8 @@ type Deps struct {
 	ScopeHosts func() []string
 	// Send dispatches a raw request; nil uses a fresh proxy.Sender.
 	Send func(raw []byte, scheme, host string) *proxy.Flow
+	// InsecureUpstream reads the operator's current TLS setting.
+	InsecureUpstream func() bool
 	// Version is reported to clients.
 	Version string
 	// OnActivity, if set, is called after each tool call so the user can
@@ -89,8 +91,9 @@ type Server struct {
 // NewServer returns a server backed by deps; opts is consulted on each call.
 func NewServer(deps Deps, opts func() Options) *Server {
 	if deps.Send == nil {
-		sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: true})
 		deps.Send = func(raw []byte, scheme, host string) *proxy.Flow {
+			insecure := deps.InsecureUpstream != nil && deps.InsecureUpstream()
+			sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure})
 			return sender.Send(context.Background(), raw, scheme, host)
 		}
 	}

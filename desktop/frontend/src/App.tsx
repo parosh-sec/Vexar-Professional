@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, on, FlowView, MCPStatus, ProxyStatus, TrustStatus } from "./lib/api";
+import { api, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
 import { applyFontSize, FontSize, getFontSize } from "./lib/theme";
 import { isTypingTarget } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
@@ -56,7 +56,7 @@ const TABS: TabDef[] = [
   { key: "findings", label: "Scanner", icon: "search" },
   { key: "websocket", label: "WebSocket", icon: "radio" },
   { key: "ai", label: "AI Assistant", icon: "bot" },
-  { key: "settings", label: "CA / Settings", icon: "settings" },
+  { key: "settings", label: "Settings", icon: "settings" },
 ];
 
 export default function App() {
@@ -75,6 +75,7 @@ export default function App() {
 
   // Cross-tab hand-offs from History / Findings.
   const [repeaterQueue, setRepeaterQueue] = useState<number[]>([]);
+  const [repeaterWorkspace, setRepeaterWorkspace] = useState<RepeaterTab[]>([]);
   const [intruderSeed, setIntruderSeed] = useState<FlowView | null>(null);
   const [focusFlow, setFocusFlow] = useState<number | null>(null);
 
@@ -296,7 +297,7 @@ export default function App() {
           className="icon-btn"
           disabled={!!busy}
           title="Save project"
-          onClick={() => run("Save project", api.saveProject)}
+          onClick={() => run("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}
         >
           <Icon name="save" size={14} />
           <span className="wide-only">Save</span>
@@ -387,15 +388,17 @@ export default function App() {
             onQueueChange={setQueueCount}
           />
         )}
-        {tab === "repeater" && (
+        <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0 }}>
           <RepeaterView
             pending={repeaterQueue}
             clearPending={() => setRepeaterQueue([])}
+            isVisible={tab === "repeater"}
+            onWorkspaceChange={setRepeaterWorkspace}
           />
-        )}
-        {tab === "intruder" && (
+        </div>
+        <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0 }}>
           <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
-        )}
+        </div>
         {tab === "comparer" && <ComparerView />}
         {tab === "jwt" && <JwtView />}
         {tab === "decoder" && <DecoderView />}

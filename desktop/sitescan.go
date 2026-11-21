@@ -144,7 +144,7 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 			})
 			res, runErr := activescan.Run(ctx, activescan.Config{
 				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
-				InsecureUpstream: true, Aggressive: opts.Aggressive,
+				InsecureUpstream: a.GetNetworkSettings().InsecureUpstream, Aggressive: opts.Aggressive,
 				Plus: opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 			})

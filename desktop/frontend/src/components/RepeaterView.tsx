@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, DiffResult, FlowView, RepeaterTab } from "../lib/api";
+import { api, DiffResult, FlowView, on, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import DiffLines from "./DiffLines";
 import ResizableSplit from "./ResizableSplit";
@@ -35,6 +35,8 @@ interface RaceResultItem {
 interface Props {
   pending: number[];
   clearPending: () => void;
+  isVisible: boolean;
+  onWorkspaceChange: (tabs: RepeaterTab[]) => void;
 }
 
 const GROUP_COLORS: Record<string, string> = {
@@ -71,7 +73,7 @@ function toHexDump(str: string, maxLen = 4096): string {
   return lines.join("\n");
 }
 
-export default function RepeaterView({ pending, clearPending }: Props) {
+export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange }: Props) {
   const [tabs, setTabs] = useState<LocalTab[]>([]);
   const [active, setActive] = useState<number | null>(null);
   const [activeGroup, setActiveGroup] = useState<string>("All");
@@ -85,9 +87,11 @@ export default function RepeaterView({ pending, clearPending }: Props) {
 
   // Response viewing format: "raw" | "headers" | "hex" | "preview"
   const [respFormat, setRespFormat] = useState<"raw" | "headers" | "hex" | "preview">("raw");
+  const [showPreviousResponse, setShowPreviousResponse] = useState(false);
 
   // Race condition testing state
   const [raceResults, setRaceResults] = useState<RaceResultItem[] | null>(null);
+  const [groupResultMode, setGroupResultMode] = useState<"parallel" | "sequence">("parallel");
   const [raceBusy, setRaceBusy] = useState(false);
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const sendMenuRef = useRef<HTMLDivElement>(null);
@@ -125,8 +129,6 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       window.removeEventListener("mousedown", handleClick);
       window.removeEventListener("keydown", onKey);
     };
-    window.addEventListener("mousedown", handleClick);
-    return () => window.removeEventListener("mousedown", handleClick);
   }, [sendMenuOpen]);
 
   // Tab renaming
@@ -139,6 +141,28 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       localStorage.setItem("vexar.repeater.groups", JSON.stringify(g));
     } catch {}
   };
+
+  useEffect(() => {
+    onWorkspaceChange(tabs.map(({ id, name, scheme, host, raw, group }) => ({ id, name, scheme, host, raw, group })));
+  }, [tabs, onWorkspaceChange]);
+
+  useEffect(() => on("project:loaded", () => {
+    api.getRepeaterWorkspace().then((loaded) => {
+      const restored: LocalTab[] = loaded.map((t) => ({
+        id: t.id, name: t.name, scheme: t.scheme, host: t.host, raw: t.raw,
+        group: t.group || "Default", response: t.response ?? null,
+        prevResponse: t.prevResponse ?? null, sending: false,
+      }));
+      setTabs(restored);
+      setActive(restored.length ? restored[restored.length - 1].id : null);
+      setRaceResults(null);
+      setGroups((prev) => {
+        const next = [...new Set([...prev, ...restored.map((t) => t.group)])];
+        try { localStorage.setItem("vexar.repeater.groups", JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }).catch((e) => notify(`Could not restore Repeater tabs: ${e?.message ?? e}`, "error"));
+  }), []);
 
   useEffect(() => {
     if (pending.length === 0) return;
@@ -203,19 +227,21 @@ export default function RepeaterView({ pending, clearPending }: Props) {
   const [diff, setDiff] = useState<DiffResult | null>(null);
 
   const send = async (t: LocalTab) => {
+    setShowPreviousResponse(false);
     patch(t.id, { sending: true });
-    await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
     try {
+      await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
       const resp = await api.repeaterSend(t.id);
       patch(t.id, { prevResponse: t.response, response: resp, sending: false });
-    } catch {
+    } catch (e: any) {
       patch(t.id, { sending: false });
+      notify(`Repeater send failed: ${e?.message ?? e}`, "error");
     }
   };
 
-  // Group execution: parallel, single_packet (single packet attack barrier), or sequence
+  // Group execution: concurrent or sequential requests.
   const sendGroupMode = async (
-    mode: "parallel" | "single_packet" | "sequence",
+    mode: "parallel" | "sequence",
     targetGroupName?: string,
     forceAll = false
   ) => {
@@ -240,21 +266,17 @@ export default function RepeaterView({ pending, clearPending }: Props) {
     setRaceBusy(true);
     const modeLabel = forceAll
       ? `Parallel Across All Tabs (${groupTabs.length})`
-      : mode === "single_packet"
-      ? `Single-Packet Attack [${targetGroup}]`
       : mode === "parallel"
       ? `Parallel Threads [${targetGroup}]`
       : `Sequential Execution [${targetGroup}]`;
 
     notify(`Dispatching ${groupTabs.length} requests via ${modeLabel}…`, "ok");
 
-    // Ensure all tabs are synced to backend first
-    for (const t of groupTabs) {
-      await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
-      patch(t.id, { sending: true });
-    }
-
     try {
+      for (const t of groupTabs) {
+        await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
+        patch(t.id, { sending: true });
+      }
       const ids = groupTabs.map((t) => t.id);
       const results = await api.repeaterSendGroupMode(ids, mode);
 
@@ -279,6 +301,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       });
 
       setRaceResults(raceList);
+      setGroupResultMode(mode);
       notify(`${modeLabel} completed across ${raceList.length} requests.`, "ok");
     } catch (e: any) {
       notify(`Group send failed: ${e?.message ?? e}`, "error");
@@ -343,7 +366,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       });
     }
     setTabs((prev) => [...prev, ...created]);
-    notify(`Created ${count} duplicate tabs in group "${raceGroup}" for race testing.`, "ok");
+    notify(`Created ${count} duplicate tabs in group "${raceGroup}".`, "ok");
   };
 
   const closeOtherTabs = (keepId: number) => {
@@ -403,10 +426,13 @@ export default function RepeaterView({ pending, clearPending }: Props) {
   };
 
   const cur = tabs.find((t) => t.id === active) ?? null;
+  const displayedResponse = cur && showPreviousResponse && cur.prevResponse ? cur.prevResponse : cur?.response;
+  useEffect(() => setShowPreviousResponse(false), [active]);
 
   // Global Ctrl+D shortcut to duplicate active tab, Ctrl+Shift+D for batch duplicate with prompt
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (!isVisible) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         if (cur) {
           e.preventDefault();
@@ -420,7 +446,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [cur]);
+  }, [cur, isVisible]);
 
   const visibleTabs = useMemo(() => {
     if (activeGroup === "All") return tabs;
@@ -440,6 +466,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
   // Keyboard shortcut Ctrl+Enter to send active tab
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!isVisible) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         if (cur && !cur.sending) {
           e.preventDefault();
@@ -449,7 +476,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cur]);
+  }, [cur, isVisible]);
 
   return (
     <div className="split-v">
@@ -645,7 +672,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   }}
                 >
                   <div className="send-menu-header">
-                    Send Mode & Race Testing
+                    Group send
                   </div>
                   <button
                     className="export-menu-item"
@@ -655,7 +682,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                     }}
                   >
                     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ fontWeight: 600 }}>🚀 Send Active Request</span>
+                      <span style={{ fontWeight: 600 }}>Send current request</span>
                       <span className="dim" style={{ fontSize: 10.5 }}>Replay only the current tab</span>
                     </div>
                     <span className="ext">Ctrl+Enter</span>
@@ -673,21 +700,10 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                     onClick={() => sendGroupMode("parallel")}
                   >
                     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ color: "var(--accent)", fontWeight: 600 }}>⚡ Send Group in Parallel</span>
-                      <span className="dim" style={{ fontSize: 10.5 }}>Concurrent multi-threaded burst</span>
+                      <span style={{ fontWeight: 600 }}>Send group in parallel</span>
+                      <span className="dim" style={{ fontSize: 10.5 }}>Concurrent requests on separate connections</span>
                     </div>
                     <span className="ext">Parallel</span>
-                  </button>
-
-                  <button
-                    className="export-menu-item"
-                    onClick={() => sendGroupMode("single_packet")}
-                  >
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ color: "#f59e0b", fontWeight: 600 }}>⚡ Single-Packet Attack</span>
-                      <span className="dim" style={{ fontSize: 10.5 }}>Microsecond race gate synchronization</span>
-                    </div>
-                    <span className="ext">Race Gate</span>
                   </button>
 
                   <button
@@ -695,7 +711,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                     onClick={() => sendGroupMode("sequence")}
                   >
                     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ fontWeight: 600 }}>▶ Send Group in Sequence</span>
+                      <span style={{ fontWeight: 600 }}>Send group in sequence</span>
                       <span className="dim" style={{ fontSize: 10.5 }}>Sequential execution one-by-one</span>
                     </div>
                     <span className="ext">Sequence</span>
@@ -707,7 +723,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                       onClick={() => sendGroupMode("parallel", undefined, true)}
                     >
                       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                        <span style={{ color: "#ec4899", fontWeight: 600 }}>⚡ Send ALL Tabs in Parallel</span>
+                        <span style={{ fontWeight: 600 }}>Send all tabs in parallel</span>
                         <span className="dim" style={{ fontSize: 10.5 }}>Broadcast across all {tabs.length} tabs regardless of group</span>
                       </div>
                       <span className="ext">All ({tabs.length})</span>
@@ -717,7 +733,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
 
                   <div style={{ padding: "8px 14px", display: "flex", flexDirection: "column", gap: 6, background: "rgba(0,0,0,0.18)" }}>
-                    <span className="dim" style={{ fontSize: 10.5, fontWeight: 600 }}>Quick Race Setup:</span>
+                    <span className="dim" style={{ fontSize: 10.5, fontWeight: 600 }}>Duplicate tabs:</span>
                     <div className="row" style={{ gap: 6 }}>
                       <button
                         style={{ fontSize: 10.5, padding: "3px 8px" }}
@@ -818,8 +834,8 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                 }}
               >
                 <div className="row" style={{ gap: 6 }}>
-                  <span style={{ color: "var(--accent)" }}>⚡ Race Condition Results</span>
-                  <span className="dim">({raceResults.length} parallel requests sent)</span>
+                  <span>Group results</span>
+                  <span className="dim">({raceResults.length} {groupResultMode === "parallel" ? "parallel" : "sequential"} requests sent)</span>
                 </div>
                 <button
                   style={{ padding: "1px 6px", fontSize: 10.5 }}
@@ -934,9 +950,15 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                         </button>
                       ))}
                     </div>
-                    {cur.response && (
+                    {cur.prevResponse && (
+                      <button onClick={() => setShowPreviousResponse((v) => !v)}
+                        title="Switch between the last two responses">
+                        {showPreviousResponse ? "Show latest" : "Show previous"}
+                      </button>
+                    )}
+                    {displayedResponse && (
                       <span className="dim mono" style={{ fontSize: 11 }}>
-                        {cur.response.statusCode} · {cur.response.respLength}B · {cur.response.durationMs}ms
+                        {showPreviousResponse ? "Previous · " : ""}{displayedResponse.statusCode} · {displayedResponse.respLength}B · {displayedResponse.durationMs}ms
                       </span>
                     )}
                   </div>
@@ -945,14 +967,14 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   {respFormat === "raw" && (
                     <RawMessage
                       title=""
-                      value={cur.response ? cur.response.error || cur.response.responseRaw : ""}
+                      value={displayedResponse ? displayedResponse.error || displayedResponse.responseRaw : ""}
                       placeholder="Send the request to see the response."
                     />
                   )}
 
                   {respFormat === "headers" && (
                     <div className="pane pad" style={{ overflowY: "auto" }}>
-                      {cur.response && cur.response.respHeaders ? (
+                      {displayedResponse && displayedResponse.respHeaders ? (
                         <table className="race-table">
                           <thead>
                             <tr>
@@ -961,7 +983,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                             </tr>
                           </thead>
                           <tbody>
-                            {Object.entries(cur.response.respHeaders).map(([k, v]) => (
+                            {Object.entries(displayedResponse.respHeaders).map(([k, v]) => (
                               <tr key={k}>
                                 <td className="mono" style={{ fontWeight: 600 }}>{k}</td>
                                 <td className="mono">{v}</td>
@@ -980,28 +1002,31 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   {respFormat === "hex" && (
                     <div className="pane pad" style={{ overflowY: "auto" }}>
                       <pre className="mono" style={{ fontSize: 11, margin: 0, lineHeight: 1.4 }}>
-                        {cur.response
-                          ? toHexDump(cur.response.responseRaw)
+                        {displayedResponse
+                          ? toHexDump(displayedResponse.responseRaw)
                           : "Send the request to view hex dump."}
                       </pre>
                     </div>
                   )}
 
                   {respFormat === "preview" && (
-                    <div className="pane pad" style={{ background: "#ffffff", color: "#000000", overflow: "auto" }}>
-                      {cur.response ? (
-                        <div
-                          style={{ fontFamily: "sans-serif", fontSize: 13 }}
-                          dangerouslySetInnerHTML={{
-                            __html: cur.response.responseRaw.includes("\r\n\r\n")
-                              ? cur.response.responseRaw.split("\r\n\r\n").slice(1).join("\r\n\r\n")
-                              : cur.response.responseRaw,
-                          }}
-                        />
+                    <div className="pane" style={{ background: "#ffffff", color: "#000000", overflow: "hidden" }}>
+                      {displayedResponse ? (
+                        displayedResponse.mime?.toLowerCase().includes("html") ? (
+                          <iframe
+                            title="Isolated response preview"
+                            sandbox=""
+                            referrerPolicy="no-referrer"
+                            style={{ width: "100%", height: "100%", border: 0, background: "#fff" }}
+                            srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><meta name="referrer" content="no-referrer">${displayedResponse.responseRaw.includes("\r\n\r\n")
+                              ? displayedResponse.responseRaw.split("\r\n\r\n").slice(1).join("\r\n\r\n")
+                              : displayedResponse.responseRaw}`}
+                          />
+                        ) : (
+                          <div className="dim" style={{ padding: 16 }}>Preview is available for HTML responses. Use Raw for this content type.</div>
+                        )
                       ) : (
-                        <div style={{ color: "#666666", padding: "20px 0", textAlign: "center" }}>
-                          No response to preview.
-                        </div>
+                        <div className="dim" style={{ padding: 16 }}>No response to preview.</div>
                       )}
                     </div>
                   )}
@@ -1085,15 +1110,11 @@ export default function RepeaterView({ pending, clearPending }: Props) {
           y={groupCtx.y}
           items={[
             {
-              label: `⚡ Send Group in Parallel [${groupCtx.group}]`,
+              label: `Send group in parallel [${groupCtx.group}]`,
               onClick: () => sendGroupMode("parallel", groupCtx.group),
             },
             {
-              label: `⚡ Single-Packet Attack [${groupCtx.group}]`,
-              onClick: () => sendGroupMode("single_packet", groupCtx.group),
-            },
-            {
-              label: `▶ Send Group in Sequence [${groupCtx.group}]`,
+              label: `Send group in sequence [${groupCtx.group}]`,
               onClick: () => sendGroupMode("sequence", groupCtx.group),
             },
             { separator: true },

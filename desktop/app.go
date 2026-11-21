@@ -6,9 +6,11 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +34,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "0.3.3"
+const appVersion = "1.0.0"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -43,15 +45,20 @@ type App struct {
 	store *history.Store
 	rep   *repeater.Repeater
 
-	mu      sync.Mutex
-	proxy   *proxy.Proxy
-	running bool
-	addr    string
+	mu               sync.Mutex
+	proxy            *proxy.Proxy
+	running          bool
+	addr             string
+	insecureUpstream bool
 
 	attackMu     sync.Mutex
 	attackCancel context.CancelFunc
 	// attack is the running attack, kept so the UI can pause/resume it.
 	attack *intruder.Attack
+	// Keep a bounded set of completed Intruder exchanges for row inspection.
+	intruderResultMu sync.Mutex
+	intruderFlows    map[int]*FlowView
+	intruderOrder    []int
 
 	scopeMu      sync.Mutex
 	scopeEnabled bool // record only target traffic
@@ -92,6 +99,11 @@ type activeScanHandle struct {
 // NewApp constructs the application backend, loading (or creating) the root CA.
 func NewApp() (*App, error) {
 	dir := configDir()
+	network, networkErr := loadNetworkSettings(networkSettingsPath())
+	if networkErr != nil {
+		log.Printf("vexar: network settings could not be loaded: %v; using defaults", networkErr)
+		network = defaultNetworkSettings()
+	}
 	ca, err := cert.NewAuthority(dir)
 	if err != nil {
 		return nil, err
@@ -99,8 +111,9 @@ func NewApp() (*App, error) {
 	return &App{
 		ca:               ca,
 		store:            history.New(0),
-		rep:              repeater.New(true),
-		addr:             "127.0.0.1:8080",
+		rep:              repeater.New(network.InsecureUpstream),
+		addr:             network.ListenerAddr,
+		insecureUpstream: network.InsecureUpstream,
 		rules:            rules.NewSet(),
 		scanner:          scanner.New(),
 		ws:               newWSStore(),
@@ -153,7 +166,10 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	if addr == "" {
 		addr = a.addr
 	}
-	p, err := proxy.New(proxy.Config{Addr: addr, CA: a.ca, InsecureUpstream: true})
+	if err := validateNetworkSettings(NetworkSettings{ListenerAddr: addr}); err != nil {
+		return ProxyStatus{}, err
+	}
+	p, err := proxy.New(proxy.Config{Addr: addr, CA: a.ca, InsecureUpstream: a.insecureUpstream})
 	if err != nil {
 		return ProxyStatus{}, err
 	}
@@ -172,6 +188,9 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	a.proxy = p
 	a.running = true
 	a.addr = p.Addr()
+	if addr != "" {
+		_ = saveNetworkSettings(networkSettingsPath(), NetworkSettings{ListenerAddr: addr, InsecureUpstream: a.insecureUpstream})
+	}
 	return ProxyStatus{Running: true, Addr: a.addr}, nil
 }
 
@@ -455,7 +474,7 @@ func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
 		Scheme:           f.Scheme,
 		Host:             f.Host,
 		Raw:              f.Request.Raw,
-		InsecureUpstream: true,
+		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
 		Aggressive:       aggressive,
 		Plus:             plus,
 	}
@@ -554,6 +573,19 @@ func (a *App) SaveProject() error {
 	return a.saveProjectTo(path)
 }
 
+// SaveProjectWithWorkspace first captures unsent Repeater edits from the UI.
+func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
+	tabs := make([]*repeater.Tab, 0, len(workspace))
+	for _, t := range workspace {
+		tabs = append(tabs, &repeater.Tab{
+			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
+			Raw: []byte(t.Raw), Group: t.Group,
+		})
+	}
+	a.rep.Sync(tabs)
+	return a.SaveProject()
+}
+
 func (a *App) saveProjectTo(path string) error {
 	flows := a.store.Snapshot()
 	dtos := make([]project.FlowDTO, 0, len(flows))
@@ -561,11 +593,25 @@ func (a *App) saveProjectTo(path string) error {
 		dtos = append(dtos, project.FromFlow(f))
 	}
 	sc := a.GetScope()
+	repTabs := a.rep.Tabs()
+	sort.Slice(repTabs, func(i, j int) bool { return repTabs[i].ID < repTabs[j].ID })
+	repDTOs := make([]project.RepeaterDTO, 0, len(repTabs))
+	for _, t := range repTabs {
+		d := project.RepeaterDTO{
+			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
+			Raw: t.Raw, Group: t.Group,
+		}
+		for _, sent := range t.History {
+			d.History = append(d.History, project.FromFlow(sent))
+		}
+		repDTOs = append(repDTOs, d)
+	}
 	return project.Save(path, project.File{
 		Version:    appVersion,
 		Flows:      dtos,
 		Rules:      a.rules.List(),
 		Findings:   a.scanner.Findings(),
+		Repeater:   repDTOs,
 		ScopeOn:    sc.Enabled,
 		ScopeHosts: sc.Hosts,
 	})
@@ -590,12 +636,29 @@ func (a *App) loadProjectFrom(path string) error {
 	if err != nil {
 		return err
 	}
+	validatedRules := rules.NewSet()
+	if err := validatedRules.Replace(f.Rules); err != nil {
+		return fmt.Errorf("load project rules: %w", err)
+	}
 	a.store.Clear()
 	a.scanner.Clear()
 	// Re-inspecting each loaded flow regenerates findings deterministically.
 	for _, fl := range f.FlowList() {
 		a.store.Add(fl)
 	}
+	a.scanner.Restore(f.Findings)
+	repTabs := make([]*repeater.Tab, 0, len(f.Repeater))
+	for _, d := range f.Repeater {
+		t := &repeater.Tab{
+			ID: d.ID, Name: d.Name, Scheme: d.Scheme, Host: d.Host,
+			Raw: d.Raw, Group: d.Group,
+		}
+		for _, sent := range d.History {
+			t.History = append(t.History, sent.ToFlow())
+		}
+		repTabs = append(repTabs, t)
+	}
+	a.rep.Restore(repTabs)
 	if err := a.rules.Replace(f.Rules); err != nil {
 		return fmt.Errorf("load project rules: %w", err)
 	}
@@ -627,6 +690,7 @@ func (a *App) ImportHAR() error {
 	}
 	a.store.Clear()
 	a.scanner.Clear()
+	a.rep.Restore(nil)
 	for _, fl := range flows {
 		a.store.Add(fl)
 	}
@@ -734,10 +798,36 @@ type RepeaterTabView struct {
 	Scheme string `json:"scheme"`
 	Host   string `json:"host"`
 	Raw    string `json:"raw"`
+	Group  string `json:"group"`
 }
 
 func toRepeaterTabView(t *repeater.Tab) *RepeaterTabView {
-	return &RepeaterTabView{ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host, Raw: string(t.Raw)}
+	return &RepeaterTabView{ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host, Raw: string(t.Raw), Group: t.Group}
+}
+
+// RepeaterWorkspaceTabView includes the latest two responses for the editor.
+type RepeaterWorkspaceTabView struct {
+	RepeaterTabView
+	Response     *FlowView `json:"response,omitempty"`
+	PrevResponse *FlowView `json:"prevResponse,omitempty"`
+}
+
+// GetRepeaterWorkspace returns tabs restored from the open project.
+func (a *App) GetRepeaterWorkspace() []RepeaterWorkspaceTabView {
+	tabs := a.rep.Tabs()
+	sort.Slice(tabs, func(i, j int) bool { return tabs[i].ID < tabs[j].ID })
+	out := make([]RepeaterWorkspaceTabView, 0, len(tabs))
+	for _, t := range tabs {
+		v := RepeaterWorkspaceTabView{RepeaterTabView: *toRepeaterTabView(t)}
+		if n := len(t.History); n > 0 {
+			v.Response = toFlowView(t.History[n-1])
+			if n > 1 {
+				v.PrevResponse = toFlowView(t.History[n-2])
+			}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // RepeaterFromFlow opens a new repeater tab seeded from a captured flow.
@@ -801,9 +891,7 @@ func (a *App) RepeaterAbortAll() {
 // RepeaterClose removes a tab.
 func (a *App) RepeaterClose(id int64) { a.rep.Close(id) }
 
-// RepeaterSendGroupMode dispatches multiple repeater tabs according to the specified
-// mode: "parallel", "single_packet" (microsecond barrier for race conditions),
-// or "sequence" (one by one).
+// RepeaterSendGroupMode dispatches multiple tabs concurrently or sequentially.
 func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, error) {
 	if len(ids) == 0 {
 		return []*FlowView{}, nil
@@ -817,9 +905,7 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 				results[i] = f
 			}
 		}
-	case "single_packet":
-		// Synchronized barrier burst: goroutines spin up, wait for countdown,
-		// and release requests simultaneously across goroutines.
+	case "parallel":
 		var wg sync.WaitGroup
 		barrier := make(chan struct{})
 		ready := make(chan struct{}, len(ids))
@@ -840,27 +926,8 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 		}
 		close(barrier)
 		wg.Wait()
-	default: // "parallel"
-		var wg sync.WaitGroup
-		barrier := make(chan struct{})
-		ready := make(chan struct{}, len(ids))
-		for i, id := range ids {
-			wg.Add(1)
-			go func(idx int, tabID int64) {
-				defer wg.Done()
-				ready <- struct{}{}
-				<-barrier
-				f, err := a.RepeaterSend(tabID)
-				if err == nil {
-					results[idx] = f
-				}
-			}(i, id)
-		}
-		for i := 0; i < len(ids); i++ {
-			<-ready
-		}
-		close(barrier)
-		wg.Wait()
+	default:
+		return nil, fmt.Errorf("unsupported group send mode %q", mode)
 	}
 	return results, nil
 }
@@ -946,10 +1013,25 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 	a.attackCancel = cancel
 	a.attack = att
 	a.attackMu.Unlock()
+	a.intruderResultMu.Lock()
+	a.intruderFlows = make(map[int]*FlowView)
+	a.intruderOrder = nil
+	a.intruderResultMu.Unlock()
 
 	go func() {
 		defer cancel() // release the context once the run drains
 		for res := range att.Run(ctx) {
+			inspection := intruderInspectionView(res.Flow)
+			a.intruderResultMu.Lock()
+			a.intruderFlows[res.Index] = inspection
+			a.intruderOrder = append(a.intruderOrder, res.Index)
+			if len(a.intruderOrder) > 100 {
+				oldest := a.intruderOrder[0]
+				a.intruderOrder = a.intruderOrder[1:]
+				delete(a.intruderFlows, oldest)
+			}
+			a.intruderResultMu.Unlock()
+			res.Flow = nil // full messages are fetched only when a result is selected
 			wruntime.EventsEmit(a.ctx, "intruder:result", res)
 		}
 		wruntime.EventsEmit(a.ctx, "intruder:done", total)
@@ -963,6 +1045,36 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 		a.attackMu.Unlock()
 	}()
 	return nil
+}
+
+// GetIntruderFlow opens a recent attack result without streaming raw bodies in
+// every result event. Older results are evicted after 100 completed requests.
+func (a *App) GetIntruderFlow(index int) (*FlowView, error) {
+	a.intruderResultMu.Lock()
+	f := a.intruderFlows[index]
+	a.intruderResultMu.Unlock()
+	if f == nil {
+		return nil, fmt.Errorf("attack result %d is no longer retained", index)
+	}
+	return f, nil
+}
+
+const maxIntruderInspectionBytes = 64 << 10
+
+func intruderInspectionView(f *proxy.Flow) *FlowView {
+	if f == nil {
+		return nil
+	}
+	view := toFlowView(f)
+	truncate := func(raw string) string {
+		if len(raw) <= maxIntruderInspectionBytes {
+			return raw
+		}
+		return raw[:maxIntruderInspectionBytes] + "\n\n[Inspection copy truncated at 64 KiB]"
+	}
+	view.RequestRaw = truncate(view.RequestRaw)
+	view.ResponseRaw = truncate(view.ResponseRaw)
+	return view
 }
 
 // PauseIntruder freezes (true) or resumes (false) dispatching on the running
@@ -1001,7 +1113,7 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		GrepMatch:        cfg.GrepMatch,
 		ExtractGrep:      cfg.ExtractGrep,
 		DelayMs:          cfg.DelayMs,
-		InsecureUpstream: true,
+		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
 	})
 	if err != nil {
 		return nil, nil, err

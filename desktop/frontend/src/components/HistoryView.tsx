@@ -33,6 +33,7 @@ function statusClass(code: number): string {
 }
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const PAGE_SIZE = 200;
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
 
@@ -146,6 +147,7 @@ export default function HistoryView({
   // Multi-selection state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
+  const [page, setPage] = useState(0);
 
   // Export menus & busy state
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -190,6 +192,13 @@ export default function HistoryView({
     if (!inScopeOnly || targetHosts.length === 0) return rows;
     return rows.filter((r) => matchesTarget(r.host, targetHosts));
   }, [rows, inScopeOnly, targetHosts]);
+  const pageCount = Math.max(1, Math.ceil(visibleRows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageRows = useMemo(() => visibleRows.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE),
+    [visibleRows, currentPage]);
+
+  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly]);
+  useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
 
   const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
     setSelectedIds((prev) => {
@@ -199,7 +208,7 @@ export default function HistoryView({
         const end = Math.max(lastClickedIdx, idx);
         const shouldAdd = !prev.has(id);
         for (let i = start; i <= end; i++) {
-          const rowId = visibleRows[i]?.id;
+          const rowId = pageRows[i]?.id;
           if (rowId !== undefined) {
             if (shouldAdd) next.add(rowId);
             else next.delete(rowId);
@@ -215,12 +224,12 @@ export default function HistoryView({
   };
 
   const toggleSelectAll = () => {
-    const allSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.id));
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(visibleRows.map((r) => r.id)));
-    }
+    const allSelected = pageRows.length > 0 && pageRows.every((r) => selectedIds.has(r.id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      pageRows.forEach((r) => allSelected ? next.delete(r.id) : next.add(r.id));
+      return next;
+    });
   };
 
   const batchSendToRepeater = () => {
@@ -809,6 +818,13 @@ export default function HistoryView({
             ? `${visibleRows.length} / ${rows.length} flows`
             : `${visibleRows.length} flows`}
         </span>
+        {visibleRows.length > PAGE_SIZE && (
+          <div className="row" style={{ gap: 4 }}>
+            <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
+            <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
+            <button title="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>›</button>
+          </div>
+        )}
         <div className="export-dropdown">
           <button
             className="icon-btn"
@@ -970,21 +986,21 @@ export default function HistoryView({
                       type="checkbox"
                       className="hist-checkbox"
                       checked={
-                        visibleRows.length > 0 &&
-                        visibleRows.every((r) => selectedIds.has(r.id))
+                        pageRows.length > 0 &&
+                        pageRows.every((r) => selectedIds.has(r.id))
                       }
                       ref={(el) => {
                         if (el) {
                           const all =
-                            visibleRows.length > 0 &&
-                            visibleRows.every((r) => selectedIds.has(r.id));
+                            pageRows.length > 0 &&
+                            pageRows.every((r) => selectedIds.has(r.id));
                           const some =
-                            visibleRows.some((r) => selectedIds.has(r.id)) && !all;
+                            pageRows.some((r) => selectedIds.has(r.id)) && !all;
                           el.indeterminate = some;
                         }
                       }}
                       onChange={toggleSelectAll}
-                      title="Select / Deselect all visible flows"
+                      title="Select / Deselect this page"
                     />
                   </th>
                   <th style={{ width: 44 }}>#</th>
@@ -997,7 +1013,7 @@ export default function HistoryView({
                 </tr>
               </thead>
               <tbody>
-                {visibleRows.map((r, idx) => (
+                {pageRows.map((r, idx) => (
                   <tr
                     key={r.id}
                     className={(selId === r.id ? "sel " : "") + (selectedIds.has(r.id) ? "row-checked" : "")}
