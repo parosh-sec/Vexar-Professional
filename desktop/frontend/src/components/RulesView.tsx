@@ -55,7 +55,7 @@ export default function RulesView() {
       </div>
       {error && (
         <div className="pad">
-          <div className="callout" style={{ borderLeftColor: "var(--err)" }}>
+          <div className="callout" style={{ borderColor: "var(--err)", color: "var(--err)" }}>
             {error}
           </div>
         </div>

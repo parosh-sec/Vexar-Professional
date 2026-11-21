@@ -497,7 +497,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             </span>
           )}
         </div>
-        {error && <div className="callout" style={{ borderLeftColor: "var(--err)" }}>{error}</div>}
+        {error && <div className="callout" style={{ borderColor: "var(--err)", color: "var(--err)" }}>{error}</div>}
       </div>
       }
       second={

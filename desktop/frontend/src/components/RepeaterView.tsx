@@ -249,7 +249,8 @@ export default function RepeaterView({ pending, clearPending }: Props) {
     }
   };
 
-  const duplicateTab = async (t: LocalTab) => {
+  const duplicateTab = async (t: LocalTab, targetGroup?: string) => {
+    const grp = targetGroup || t.group;
     const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
     const created: LocalTab = {
       id: newT.id,
@@ -260,11 +261,38 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       response: null,
       prevResponse: null,
       sending: false,
-      group: t.group,
+      group: grp,
     };
     setTabs((prev) => [...prev, created]);
     setActive(created.id);
-    notify(`Duplicated "${t.name}"`, "ok");
+    notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
+  };
+
+  const batchDuplicateForRace = async (t: LocalTab, count: number) => {
+    const raceGroup = t.group === "Default" ? "Race Test" : t.group;
+    if (!groups.includes(raceGroup)) {
+      saveGroups([...groups, raceGroup]);
+    }
+    if (t.group === "Default") {
+      patch(t.id, { group: raceGroup });
+    }
+    const created: LocalTab[] = [];
+    for (let i = 1; i <= count; i++) {
+      const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
+      created.push({
+        id: newT.id,
+        name: `${t.name} #${i + 1}`,
+        scheme: t.scheme,
+        host: t.host,
+        raw: t.raw,
+        response: null,
+        prevResponse: null,
+        sending: false,
+        group: raceGroup,
+      });
+    }
+    setTabs((prev) => [...prev, ...created]);
+    notify(`Created ${count} duplicate tabs in group "${raceGroup}" for race testing.`, "ok");
   };
 
   const closeOtherTabs = (keepId: number) => {
@@ -290,6 +318,20 @@ export default function RepeaterView({ pending, clearPending }: Props) {
   };
 
   const cur = tabs.find((t) => t.id === active) ?? null;
+
+  // Global Ctrl+D shortcut to duplicate active tab
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        if (cur) {
+          e.preventDefault();
+          duplicateTab(cur);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [cur]);
 
   const visibleTabs = useMemo(() => {
     if (activeGroup === "All") return tabs;
@@ -409,6 +451,16 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   </span>
                 )}
                 <span
+                  className="rep-tab-dup"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    duplicateTab(t);
+                  }}
+                  title="Duplicate tab (Ctrl+D)"
+                >
+                  <Icon name="copy" size={11} />
+                </span>
+                <span
                   className="rep-tab-close"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -430,77 +482,141 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       {cur ? (
         <div className="split-v">
           {/* Main Action Toolbar */}
-          <div className="toolbar" style={{ position: "relative" }}>
-            {/* Send Split Dropdown */}
-            <div className="row" style={{ gap: 1 }}>
-              <button
-                className="primary"
-                onClick={() => send(cur)}
-                disabled={cur.sending || raceBusy}
-                title="Send current request (Ctrl+Enter)"
-              >
-                <Icon name="play" size={13} />
-                {cur.sending ? "Sending…" : "Send"}
-              </button>
-              <button
-                className="primary"
-                style={{ padding: "5px 7px" }}
-                disabled={cur.sending || raceBusy}
-                onClick={() => setSendMenuOpen((v) => !v)}
-                title="Send options & race condition testing"
-              >
-                ▾
-              </button>
-            </div>
-
-            {/* Send Dropdown Menu */}
-            {sendMenuOpen && (
-              <div
-                ref={sendMenuRef}
-                className="export-menu"
-                style={{ position: "absolute", top: "100%", left: 0, marginTop: 4, minWidth: 290, zIndex: 120 }}
-              >
+          <div className="toolbar">
+            {/* Anchored Send Split Dropdown */}
+            <div className="send-control-group" style={{ position: "relative", display: "inline-flex" }}>
+              <div className="row" style={{ gap: 1 }}>
                 <button
-                  className="export-menu-item"
-                  onClick={() => {
-                    setSendMenuOpen(false);
-                    send(cur);
+                  className="primary send-btn"
+                  onClick={() => send(cur)}
+                  disabled={cur.sending || raceBusy}
+                  title="Send current request (Ctrl+Enter)"
+                >
+                  <Icon name={cur.sending ? "zap" : "play"} size={13} />
+                  {cur.sending ? "Sending…" : raceBusy ? "Testing Race…" : "Send"}
+                </button>
+                <button
+                  className="primary send-arrow-btn"
+                  style={{ padding: "5px 8px" }}
+                  disabled={cur.sending || raceBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSendMenuOpen((v) => !v);
                   }}
+                  title="Send options & race condition testing"
                 >
-                  <span>▶ Send Active Request</span>
-                  <span className="ext">Ctrl+Enter</span>
-                </button>
-                <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
-                <div className="dim" style={{ fontSize: 10, padding: "4px 14px", textTransform: "uppercase", fontWeight: 700 }}>
-                  Group: {cur?.group || "Default"} ({tabs.filter((t) => t.group === (cur?.group || "Default")).length} tabs)
-                </div>
-                <button
-                  className="export-menu-item"
-                  onClick={() => sendGroupMode("parallel")}
-                >
-                  <span style={{ color: "var(--accent)", fontWeight: 600 }}>
-                    ⚡ Send Group in Parallel
-                  </span>
-                  <span className="ext">Concurrent</span>
-                </button>
-                <button
-                  className="export-menu-item"
-                  onClick={() => sendGroupMode("single_packet")}
-                >
-                  <span style={{ color: "#f59e0b", fontWeight: 600 }}>
-                    ⚡ Single-Packet Attack
-                  </span>
-                  <span className="ext">Race Gate</span>
-                </button>
-                <button
-                  className="export-menu-item"
-                  onClick={() => sendGroupMode("sequence")}
-                >
-                  <span>▶ Send Group in Sequence</span>
-                  <span className="ext">Step by Step</span>
+                  ▾
                 </button>
               </div>
-            )}
+
+              {/* Send Dropdown Menu (Anchored directly under Send button) */}
+              {sendMenuOpen && (
+                <div
+                  ref={sendMenuRef}
+                  className="export-menu send-options-menu"
+                  style={{
+                    position: "absolute",
+                    top: "100%",
+                    left: 0,
+                    marginTop: 4,
+                    minWidth: 320,
+                    zIndex: 120,
+                  }}
+                >
+                  <div className="send-menu-header">
+                    Send Mode & Race Testing
+                  </div>
+                  <button
+                    className="export-menu-item"
+                    onClick={() => {
+                      setSendMenuOpen(false);
+                      send(cur);
+                    }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ fontWeight: 600 }}>🚀 Send Active Request</span>
+                      <span className="dim" style={{ fontSize: 10.5 }}>Replay only the current tab</span>
+                    </div>
+                    <span className="ext">Ctrl+Enter</span>
+                  </button>
+
+                  <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
+
+                  <div className="send-menu-group-info">
+                    <span>Group: <b>{cur?.group || "Default"}</b></span>
+                    <span className="badge">{tabs.filter((t) => t.group === (cur?.group || "Default")).length} tabs</span>
+                  </div>
+
+                  <button
+                    className="export-menu-item"
+                    onClick={() => sendGroupMode("parallel")}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ color: "var(--accent)", fontWeight: 600 }}>⚡ Send Group in Parallel</span>
+                      <span className="dim" style={{ fontSize: 10.5 }}>Concurrent multi-threaded burst</span>
+                    </div>
+                    <span className="ext">Parallel</span>
+                  </button>
+
+                  <button
+                    className="export-menu-item"
+                    onClick={() => sendGroupMode("single_packet")}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ color: "#f59e0b", fontWeight: 600 }}>⚡ Single-Packet Attack</span>
+                      <span className="dim" style={{ fontSize: 10.5 }}>Microsecond race gate synchronization</span>
+                    </div>
+                    <span className="ext">Race Gate</span>
+                  </button>
+
+                  <button
+                    className="export-menu-item"
+                    onClick={() => sendGroupMode("sequence")}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ fontWeight: 600 }}>▶ Send Group in Sequence</span>
+                      <span className="dim" style={{ fontSize: 10.5 }}>Sequential execution one-by-one</span>
+                    </div>
+                    <span className="ext">Sequence</span>
+                  </button>
+
+                  <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
+
+                  <div style={{ padding: "8px 14px", display: "flex", flexDirection: "column", gap: 6, background: "rgba(0,0,0,0.18)" }}>
+                    <span className="dim" style={{ fontSize: 10.5, fontWeight: 600 }}>Quick Race Setup:</span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        style={{ fontSize: 10.5, padding: "3px 8px" }}
+                        onClick={() => {
+                          setSendMenuOpen(false);
+                          batchDuplicateForRace(cur, 2);
+                        }}
+                      >
+                        +2 Tabs
+                      </button>
+                      <button
+                        style={{ fontSize: 10.5, padding: "3px 8px" }}
+                        onClick={() => {
+                          setSendMenuOpen(false);
+                          batchDuplicateForRace(cur, 5);
+                        }}
+                      >
+                        +5 Tabs
+                      </button>
+                      <button
+                        style={{ fontSize: 10.5, padding: "3px 8px" }}
+                        onClick={() => {
+                          setSendMenuOpen(false);
+                          batchDuplicateForRace(cur, 10);
+                        }}
+                      >
+                        +10 Tabs
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <label className="field">
               Scheme

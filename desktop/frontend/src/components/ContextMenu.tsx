@@ -36,21 +36,26 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
   }, [x, y]);
 
   useEffect(() => {
-    const close = (e: Event) => {
-      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
+    const handleDown = (e: MouseEvent) => {
+      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) {
+        return;
+      }
       onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("resize", close);
+    const timer = setTimeout(() => {
+      window.addEventListener("mousedown", handleDown);
+    }, 20);
+    window.addEventListener("scroll", onClose, true);
+    window.addEventListener("resize", onClose);
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("resize", close);
+      clearTimeout(timer);
+      window.removeEventListener("mousedown", handleDown);
+      window.removeEventListener("scroll", onClose, true);
+      window.removeEventListener("resize", onClose);
       window.removeEventListener("keydown", onKey);
     };
   }, [onClose]);
@@ -58,7 +63,7 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
   return createPortal(
     <div
       ref={ref}
-      className="ctx-menu"
+      className="context-menu ctx-menu"
       style={{ left: pos.x, top: pos.y }}
       role="menu"
     >
