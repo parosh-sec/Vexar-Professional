@@ -33,3 +33,9 @@ Thumbs.db
 # Local certificates and runtime state
 .vexar/
 opencode.local.json
+
+# Release artifacts
+/dist-release/
+/release/
+*.tar.gz
+*.zip
