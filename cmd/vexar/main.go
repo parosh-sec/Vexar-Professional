@@ -23,12 +23,13 @@ import (
 	"github.com/vexar/vexar/internal/launcher"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 )
 
 func main() {
-	// AI assistants (Claude Code/Desktop, Opencode) reach a running VEXAR via
+	// AI assistants reach a running VEXAR via
 	// "vexar mcp-stdio", which bridges stdio JSON-RPC to the local HTTP
 	// endpoint (desktop app or "vexar -mcp").
 	if len(os.Args) > 1 && os.Args[1] == "mcp-stdio" {
@@ -46,9 +47,10 @@ func main() {
 		maxFlows = flag.Int("max-flows", 100000, "maximum retained transactions")
 		browser  = flag.Bool("browser", false, "open Chrome/Edge/Brave in a dedicated profile already routed through the proxy")
 		scopeArg = flag.String("scope", "", "comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test")
-		aiFlag   = flag.Bool("mcp", false, "let AI assistants (Claude Code/Desktop, Opencode) use VEXAR over MCP on 127.0.0.1:8765")
+		aiFlag   = flag.Bool("mcp", false, "let AI assistants use VEXAR over MCP on 127.0.0.1:8765")
 		aiRead   = flag.Bool("mcp-readonly", false, "with -mcp: the assistant may read traffic but not send requests")
-		aiRaw    = flag.Bool("mcp-no-mask", false, "with -mcp: show cookies, tokens and passwords to the assistant unmasked")
+		aiMask   = flag.Bool("mcp-mask", false, "with -mcp: mask recognized credentials in tool responses")
+		aiRaw    = flag.Bool("mcp-no-mask", false, "deprecated alias: raw MCP responses are already the default")
 	)
 	flag.Parse()
 
@@ -67,6 +69,8 @@ func main() {
 
 	store := history.New(*maxFlows)
 	findings := scanner.New()
+	rep := repeater.New(*insecure)
+	ws := newWebSocketCapture()
 	store.Subscribe(func(id int64) {
 		if f, ok := store.Get(id); ok {
 			findings.Inspect(f)
@@ -83,6 +87,9 @@ func main() {
 		store.Add(f)
 		printFlow(f)
 	})
+	p.OnWSOpen(ws.onOpen)
+	p.OnWSFrame(ws.onFrame)
+	p.OnWSClose(ws.onClose)
 
 	if err := p.Start(); err != nil {
 		fatal("starting proxy: %v", err)
@@ -101,7 +108,7 @@ func main() {
 	}
 
 	if *aiFlag {
-		startMCP(*caDir, store, findings, scopeHosts, *aiRead, !*aiRaw)
+		startMCP(*caDir, store, findings, rep, ws, scopeHosts, *insecure, *aiRead, *aiMask && !*aiRaw)
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -116,7 +123,7 @@ func main() {
 
 // startMCP serves the AI assistant endpoint for this session and prints how
 // to connect Claude Code/Desktop and Opencode (remote HTTP + local stdio).
-func startMCP(dir string, store *history.Store, findings *scanner.Scanner, hosts []string, readOnly, mask bool) {
+func startMCP(dir string, store *history.Store, findings *scanner.Scanner, rep *repeater.Repeater, ws *webSocketCapture, hosts []string, insecure, readOnly, mask bool) {
 	cfg, err := mcp.LoadConfig(dir)
 	if err != nil {
 		fatal("loading AI settings: %v", err)
@@ -131,11 +138,14 @@ func startMCP(dir string, store *history.Store, findings *scanner.Scanner, hosts
 		cfg.Level = mcp.LevelRead
 	}
 	srv := mcp.NewServer(mcp.Deps{
-		Store:      store,
-		Scanner:    findings,
-		Scope:      func() func(string) bool { return scope.Matcher(hosts) },
-		ScopeHosts: func() []string { return hosts },
-		Version:    "cli",
+		Store:            store,
+		Scanner:          findings,
+		Repeater:         rep,
+		WebSockets:       ws.list,
+		Scope:            func() func(string) bool { return scope.Matcher(hosts) },
+		ScopeHosts:       func() []string { return hosts },
+		InsecureUpstream: func() bool { return insecure },
+		Version:          "cli",
 	}, func() mcp.Options {
 		// AllowDelete is a persisted user setting, not a session flag: the
 		// desktop app (or a hand-edited mcp.json) decides whether assistants
@@ -155,6 +165,7 @@ func startMCP(dir string, store *history.Store, findings *scanner.Scanner, hosts
 	}
 	fmt.Printf("  Claude Code:    claude mcp add --transport http vexar %s --header \"Authorization: Bearer %s\"\n", cfg.URL(), cfg.Token)
 	exe, _ := os.Executable()
+	fmt.Printf("  Codex CLI:      codex mcp add vexar -- %q mcp-stdio\n", exe)
 	fmt.Printf("  Claude Desktop: add {\"command\": %q, \"args\": [\"mcp-stdio\"]} under mcpServers.vexar\n", exe)
 	fmt.Printf("  Opencode (remote): add to opencode.json under mcp.vexar: {\"type\":\"remote\",\"url\":%q,\"headers\":{\"Authorization\":\"Bearer {env:VEXAR_MCP_TOKEN}\"},\"oauth\":false}\n", cfg.URL())
 	fmt.Println(`    then: export VEXAR_MCP_TOKEN="$(jq -r .token ~/.vexar/mcp.json)"  # no secret in the file`)
@@ -186,6 +197,9 @@ func humanBytes(n int) string {
 }
 
 func defaultCADir() string {
+	if dir := os.Getenv("VEXAR_DATA_DIR"); dir != "" {
+		return dir
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ".vexar"

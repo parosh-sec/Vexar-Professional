@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,13 @@ func TestAddDesktopEntryKeepsOtherServersAndBacksUp(t *testing.T) {
 	}
 	if bak, _ := os.ReadFile(path + ".bak"); string(bak) != original {
 		t.Fatalf("backup = %q, want the original file", bak)
+	}
+}
+
+func TestCodexCommandUsesLocalStdioBridge(t *testing.T) {
+	command := codexCommand()
+	if !strings.HasPrefix(command, "codex mcp add vexar -- ") || !strings.HasSuffix(command, " mcp-stdio") {
+		t.Fatalf("unexpected Codex command: %q", command)
 	}
 }
 

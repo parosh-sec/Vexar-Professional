@@ -94,7 +94,7 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 | **Comparer** | Side-by-side differential comparison of requests, responses, or raw text payloads with additions/deletions statistics. |
 | **Match & Replace** | Header and body modification engine with regex pattern matching, User-Agent emulation, and CSP stripping. |
 | **WebSocket Inspector** | RFC 6455 frame-level bridge, inspection, session history, and live bidirectional traffic tracking. |
-| **AI Assistant (MCP)** | Built-in Model Context Protocol server enabling local and cloud LLMs (Claude, Cursor, Opencode) to analyze in-scope findings safely. |
+| **MCP** | Local MCP server for captured traffic, findings, Repeater, WebSocket frames, and scoped testing. Supports stdio clients such as Codex, Claude, and OpenCode; ChatGPT requires a separate Secure MCP Tunnel. |
 | **Theme System** | Information-dense slate design with instant Dark, Light, and System theme switching. |
 
 ---
@@ -102,6 +102,7 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 ## Installation & Downloads
 
 Pre-built binaries and native packages for Linux x86_64 are available on the [GitHub Releases Page](https://github.com/cypher-21/Vexar-Professional/releases/latest).
+The checkout builds version 1.0.1 locally; the download links below refer to the previously published 1.0.0 release until a new release is uploaded.
 
 ### Option 1: Debian / Ubuntu / Kali (.deb package)
 Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
@@ -171,12 +172,20 @@ Launch the native desktop interface:
 #### 2. Compile the Headless CLI
 ```bash
 cd ..
-go build -o vexar ./cmd/vexar
+go build -o vexar-cli ./cmd/vexar
 ```
 Run the headless proxy:
 ```bash
-./vexar -addr 127.0.0.1:8080 -scope "target.internal"
+./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 ```
+
+Package and verify the local 1.0.1 build from the repository root:
+```bash
+./scripts/package-release.sh v1.0.1
+cd dist-release && sha256sum -c checksums.txt && cd ..
+python3 scripts/smoke-release.py
+```
+Set `VEXAR_DATA_DIR` to use an isolated data directory for the desktop app, CLI, and their MCP stdio bridges.
 
 ---
 
@@ -236,8 +245,8 @@ Usage of vexar:
         Maximum number of retained transactions in memory (default 100000)
   -mcp
         Enable local Model Context Protocol (MCP) server on 127.0.0.1:8765
-  -mcp-no-mask
-        Disable automated masking of credentials and session tokens for AI assistants
+  -mcp-mask
+        Mask recognized credentials and session tokens in MCP responses (off by default)
   -mcp-readonly
         Restrict AI assistants to read-only queries (blocks active HTTP requests)
   -scope string

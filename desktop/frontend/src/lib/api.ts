@@ -244,6 +244,8 @@ export interface MCPStatus {
   sent: number;
   budget: number;
   claudeCode: string;
+  codexCLI?: string;
+  stdioCommand?: string;
   claudeDesktop: string;
   claudeDesktopPath: string;
   opencodeRemote?: string;

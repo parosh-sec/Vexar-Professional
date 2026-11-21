@@ -2,8 +2,8 @@
 Name=VEXAR Professional
 Comment=Web Application Security Testing Desktop Application
 GenericName=Web Application Security Testing Intercepting Proxy
-Exec=vexar-desktop %u
-TryExec=vexar-desktop
+Exec=vexar %u
+TryExec=vexar
 Icon=vexar
 Terminal=false
 Type=Application

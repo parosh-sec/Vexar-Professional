@@ -298,6 +298,7 @@ export default function HistoryView({
     refresh();
     // Live-append on each new captured flow, and after a project load.
     const offFlow = on("proxy:flow", () => refresh());
+    const offChanged = on("history:changed", () => refresh());
     const offProj = on("project:loaded", () => refresh());
     const offScan = on("activescan:done", (d: { flowId?: number; message?: string }) => {
       setScanning((prev) => {
@@ -310,6 +311,7 @@ export default function HistoryView({
     });
     return () => {
       offFlow();
+      offChanged();
       offProj();
       offScan();
     };
@@ -1048,8 +1050,8 @@ export default function HistoryView({
                     <td className="method">
                       {r.method}
                       {r.highlight === "ai" ? (
-                        <span className="ai-tag" title={r.comment || "Sent by an AI assistant"}>
-                          AI
+                        <span className="ai-tag" title={r.comment || "Sent through MCP"}>
+                          MCP
                         </span>
                       ) : (
                         highlightColor(r.highlight) && (

@@ -57,6 +57,7 @@ export default function ScannerView({ onOpenFlow }: Props) {
     api.getScope().then(setScope).catch(() => {});
     const offs = [
       on("scanner:finding", () => refresh()),
+      on("scanner:changed", () => refresh()),
       on("project:loaded", () => refresh()),
       // Targets added from the site map or history show up here too.
       on("scope:changed", (s: ScopeConfig) => setScope(s)),
@@ -226,8 +227,8 @@ export default function ScannerView({ onOpenFlow }: Props) {
                 </td>
                 <td>
                   {f.source === "ai" && (
-                    <span className="ai-tag" title="Reported by an AI assistant">
-                      AI
+                    <span className="ai-tag" title="Reported through MCP">
+                      MCP
                     </span>
                   )}
                   {f.title}

@@ -129,6 +129,17 @@ func (s *Store) Annotate(id int64, comment, highlight string) bool {
 	return true
 }
 
+// Annotation returns the current comment and highlight under the store lock.
+func (s *Store) Annotation(id int64) (comment, highlight string, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	f, ok := s.byID[id]
+	if !ok {
+		return "", "", false
+	}
+	return f.Comment, f.Highlight, true
+}
+
 // Filter narrows which entries List returns.
 type Filter struct {
 	// Text matches (case-insensitive) against host, path and method.

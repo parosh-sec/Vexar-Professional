@@ -817,7 +817,7 @@ textarea.payloads {
   color: var(--text-dim);
 }
 
-/* Glass Cards Grid */
+/* MCP client setup */
 .setup-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -828,12 +828,9 @@ textarea.payloads {
   flex-direction: column;
   gap: 10px;
   background: var(--bg-elev);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 6px;
   padding: 14px 16px;
-  box-shadow: var(--glass-specular), 0 4px 16px rgba(0, 0, 0, 0.06);
 }
 .setup-card p,
 .setup-card ol {
@@ -1061,9 +1058,8 @@ td > .ai-tag:first-child {
   align-items: center;
   gap: 10px;
   background: var(--bg-elev);
-  backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 6px;
   padding: 12px 14px;
 }
 .ai-option {

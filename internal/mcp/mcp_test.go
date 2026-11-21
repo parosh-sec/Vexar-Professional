@@ -15,6 +15,7 @@ import (
 
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 )
@@ -22,25 +23,28 @@ import (
 // fixture is a Server over a real history store and scanner, with a backend
 // that echoes what it receives and reflects ?q= (an XSS-style sink).
 type fixture struct {
-	srv     *Server
-	store   *history.Store
-	scanner *scanner.Scanner
-	backend *httptest.Server
-	host    string // backend host:port
-	opts    Options
-	scope   []string
-	got     chan *http.Request
-	gotBody chan string
+	srv      *Server
+	store    *history.Store
+	scanner  *scanner.Scanner
+	repeater *repeater.Repeater
+	backend  *httptest.Server
+	host     string // backend host:port
+	opts     Options
+	scope    []string
+	got      chan *http.Request
+	gotBody  chan string
+	ws       []WebSocketSession
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	fx := &fixture{
-		store:   history.New(0),
-		scanner: scanner.New(),
-		opts:    Options{Level: LevelReadWrite, Mask: true},
-		got:     make(chan *http.Request, 16),
-		gotBody: make(chan string, 16),
+		store:    history.New(0),
+		scanner:  scanner.New(),
+		repeater: repeater.New(false),
+		opts:     Options{Level: LevelReadWrite, Mask: true},
+		got:      make(chan *http.Request, 16),
+		gotBody:  make(chan string, 16),
 	}
 	fx.backend = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -55,8 +59,10 @@ func newFixture(t *testing.T) *fixture {
 	fx.srv = NewServer(Deps{
 		Store:      fx.store,
 		Scanner:    fx.scanner,
+		Repeater:   fx.repeater,
 		Scope:      func() func(string) bool { return scope.Matcher(fx.scope) },
 		ScopeHosts: func() []string { return fx.scope },
+		WebSockets: func() []WebSocketSession { return fx.ws },
 		Version:    "test",
 	}, func() Options { return fx.opts })
 	return fx
@@ -123,14 +129,87 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 8 {
-		t.Fatalf("tools = %d, want 8", len(tools))
+	if len(tools) != 17 {
+		t.Fatalf("tools = %d, want 17", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
 	}
 	if _, isRequest := fx.srv.HandleMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); isRequest {
 		t.Fatal("a notification must not get a reply")
+	}
+}
+
+func TestRepeaterAndTriageTools(t *testing.T) {
+	fx := newFixture(t)
+	f := fx.capture(t, "GET /?q=before HTTP/1.1\r\nHost: "+fx.host+"\r\n\r\n")
+	if out, bad := fx.call(t, "create_repeater_tab", map[string]any{"from_flow_id": f.ID, "name": "MCP check"}); bad || !strings.Contains(out, "tab #1") {
+		t.Fatalf("create tab: %q error=%v", out, bad)
+	}
+	if out, bad := fx.call(t, "list_repeater_tabs", map[string]any{}); bad || !strings.Contains(out, "MCP check") {
+		t.Fatalf("list tabs: %q error=%v", out, bad)
+	}
+	raw := "GET /?q=after HTTP/1.1\r\nHost: " + fx.host + "\r\n\r\n"
+	if out, bad := fx.call(t, "update_repeater_request", map[string]any{"id": 1, "raw": raw}); bad {
+		t.Fatalf("update tab: %q", out)
+	}
+	if out, bad := fx.call(t, "send_repeater_tab", map[string]any{"id": 1}); bad || !strings.Contains(out, "hello after") {
+		t.Fatalf("send tab: %q error=%v", out, bad)
+	}
+	if tabs := fx.repeater.Tabs(); len(tabs) != 1 || len(tabs[0].History) != 1 {
+		t.Fatalf("tab history: %+v", tabs)
+	}
+	if out, bad := fx.call(t, "get_repeater_tab", map[string]any{"id": 1}); bad || !strings.Contains(out, "hello after") || strings.Contains(out, "s3cr3t-session") {
+		t.Fatalf("read tab: %q error=%v", out, bad)
+	}
+	if out, bad := fx.call(t, "annotate_flow", map[string]any{"id": f.ID, "comment": "reviewed", "highlight": "blue"}); bad {
+		t.Fatalf("annotate: %q", out)
+	}
+	if got, _ := fx.store.Get(f.ID); got.Comment != "reviewed" || got.Highlight != "blue" {
+		t.Fatalf("annotation missing: %+v", got)
+	}
+	fx.scanner.Add(scanner.Finding{Severity: scanner.Low, Title: "Check", Host: fx.host, Detail: "test"})
+	findingID := fx.scanner.Findings()[0].ID
+	if out, bad := fx.call(t, "set_finding_status", map[string]any{"id": findingID, "status": "confirmed"}); bad {
+		t.Fatalf("triage: %q", out)
+	}
+	if fx.scanner.Findings()[0].Status != scanner.StatusConfirmed {
+		t.Fatal("finding status not updated")
+	}
+	fx.opts.Level = LevelRead
+	for _, tc := range []struct {
+		name string
+		args any
+	}{
+		{"create_repeater_tab", map[string]any{"from_flow_id": f.ID}},
+		{"update_repeater_request", map[string]any{"id": 1, "raw": raw}},
+		{"send_repeater_tab", map[string]any{"id": 1}},
+		{"annotate_flow", map[string]any{"id": f.ID, "comment": "blocked"}},
+		{"set_finding_status", map[string]any{"id": findingID, "status": "resolved"}},
+		{"add_finding", map[string]any{"severity": "low", "title": "blocked", "detail": "blocked", "flow_id": f.ID}},
+	} {
+		if out, bad := fx.call(t, tc.name, tc.args); !bad {
+			t.Errorf("%s allowed in read-only mode: %q", tc.name, out)
+		}
+	}
+}
+
+func TestWebSocketReadTools(t *testing.T) {
+	fx := newFixture(t)
+	fx.ws = []WebSocketSession{{ID: 9, Host: fx.host, URL: "ws://" + fx.host + "/chat", Open: true,
+		Frames: []WebSocketFrame{{Direction: "client->server", Opcode: "text", Text: `{"token":"secret-123","message":"hello"}`, Length: 40},
+			{Direction: "server->client", Opcode: "binary", Length: 12}}}}
+	if out, bad := fx.call(t, "list_websocket_sessions", map[string]any{}); bad || !strings.Contains(out, "#9") {
+		t.Fatalf("list sessions: %q error=%v", out, bad)
+	}
+	if out, bad := fx.call(t, "get_websocket_frames", map[string]any{"session_id": 9, "limit": 1}); bad || !strings.Contains(out, "hello") || strings.Contains(out, "binary") {
+		t.Fatalf("frames page: %q error=%v", out, bad)
+	}
+	if out, _ := fx.call(t, "get_websocket_frames", map[string]any{"session_id": 9, "limit": 1}); strings.Contains(out, "secret-123") || !strings.Contains(out, "[[VEXAR_SECRET_") {
+		t.Fatalf("WebSocket secret was not masked: %q", out)
+	}
+	if out, bad := fx.call(t, "get_websocket_frames", map[string]any{"session_id": 9, "filter": "hello"}); bad || !strings.Contains(out, "1 matching frame") {
+		t.Fatalf("frames filter: %q error=%v", out, bad)
 	}
 }
 
@@ -158,12 +237,13 @@ func TestHandlerRequiresTokenAndLoopbackOrigin(t *testing.T) {
 		auth, origin, body string
 		want               int
 	}{
-		"no token":        {"", "", ping, 401},
-		"wrong token":     {"Bearer nope", "", ping, 401},
-		"foreign origin":  {"Bearer tok", "https://evil.example", ping, 403},
-		"ok":              {"Bearer tok", "", ping, 200},
-		"local origin ok": {"Bearer tok", "http://localhost:6274", ping, 200},
-		"notification":    {"Bearer tok", "", `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 202},
+		"no token":         {"", "", ping, 401},
+		"wrong token":      {"Bearer nope", "", ping, 401},
+		"foreign origin":   {"Bearer tok", "https://evil.example", ping, 403},
+		"ok":               {"Bearer tok", "", ping, 200},
+		"lowercase bearer": {"bearer tok", "", ping, 200},
+		"local origin ok":  {"Bearer tok", "http://localhost:6274", ping, 200},
+		"notification":     {"Bearer tok", "", `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 202},
 	} {
 		if got := post(tc.auth, tc.origin, tc.body); got != tc.want {
 			t.Errorf("%s: status %d, want %d", name, got, tc.want)
@@ -173,6 +253,53 @@ func TestHandlerRequiresTokenAndLoopbackOrigin(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("GET status %d", resp.StatusCode)
+	}
+}
+
+func TestHandlerRejectsUnsupportedVersionAndOversizeMessage(t *testing.T) {
+	fx := newFixture(t)
+	handler := fx.srv.Handler("tok")
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("MCP-Protocol-Version", "2099-01-01")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported version: HTTP %d", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/mcp", strings.NewReader(strings.Repeat("x", (16<<20)+1)))
+	req.Header.Set("Authorization", "Bearer tok")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize message: HTTP %d", w.Code)
+	}
+}
+
+func TestJSONRPCValidation(t *testing.T) {
+	s := NewServer(Deps{Version: "test"}, func() Options { return Options{Level: LevelRead} })
+	for _, tc := range []struct {
+		raw  string
+		code int
+	}{
+		{`{`, -32700},
+		{`{"jsonrpc":"1.0","id":1,"method":"ping"}`, -32600},
+		{`{"jsonrpc":"2.0","id":1}`, -32600},
+	} {
+		out, ok := s.HandleMessage([]byte(tc.raw))
+		if !ok {
+			t.Fatalf("no response for %s", tc.raw)
+		}
+		var response struct {
+			Error rpcError `json:"error"`
+		}
+		if err := json.Unmarshal(out, &response); err != nil || response.Error.Code != tc.code {
+			t.Fatalf("request %s: %s, %v", tc.raw, out, err)
+		}
+	}
+	if out, ok := s.HandleMessage([]byte(`{"jsonrpc":"2.0","id":null,"method":"ping"}`)); !ok || !strings.Contains(string(out), `"result"`) {
+		t.Fatalf("null id request not answered: %s", out)
 	}
 }
 
@@ -460,9 +587,10 @@ func TestConfigDefaultsAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Enabled || c.Level != LevelReadWrite || !c.Mask || c.Addr != DefaultAddr || len(c.Token) != 64 {
+	if c.Enabled || c.Level != LevelRead || c.Mask || c.Addr != DefaultAddr || len(c.Token) != 64 {
 		t.Fatalf("defaults = %+v", c)
 	}
+	c.Mask = true
 	c.Enabled = true
 	if err := SaveConfig(dir, c); err != nil {
 		t.Fatal(err)

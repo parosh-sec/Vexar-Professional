@@ -173,6 +173,21 @@ func (b *secretBox) maskBody(head, body string) string {
 	return jwtRe.ReplaceAllStringFunc(body, b.mask)
 }
 
+// maskPayload handles standalone WebSocket text frames without HTTP headers.
+func (b *secretBox) maskPayload(body string) string {
+	var value any
+	if json.Unmarshal([]byte(body), &value) == nil {
+		b.maskJSON(value)
+		if out, err := json.Marshal(value); err == nil {
+			return jwtRe.ReplaceAllStringFunc(string(out), b.mask)
+		}
+	}
+	if strings.Contains(body, "=") {
+		body = b.maskQuery(body)
+	}
+	return jwtRe.ReplaceAllStringFunc(body, b.mask)
+}
+
 func (b *secretBox) maskJSON(v any) {
 	switch t := v.(type) {
 	case map[string]any:

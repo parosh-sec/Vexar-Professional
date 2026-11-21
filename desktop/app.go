@@ -34,7 +34,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.0"
+const appVersion = "1.0.1"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -1133,6 +1133,9 @@ func (a *App) withProxy(fn func(*proxy.Proxy)) {
 }
 
 func configDir() string {
+	if dir := os.Getenv("VEXAR_DATA_DIR"); dir != "" {
+		return dir
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ".vexar"

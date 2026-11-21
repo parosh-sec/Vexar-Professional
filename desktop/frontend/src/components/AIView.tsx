@@ -73,7 +73,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
   const newToken = async () => {
     if (
       !confirm(
-        "Connected assistants stop working until they use the new token: run the Claude Code command again and re-export VEXAR_MCP_TOKEN for Opencode remote. Claude Desktop and Opencode local pick it up by itself.\n\nCreate a new token?"
+        "Remote MCP clients will need the new token. Local stdio clients, including Codex, read it automatically through the VEXAR bridge.\n\nCreate a new token?"
       )
     )
       return;
@@ -81,7 +81,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
     try {
       apply(await api.regenerateMCPToken());
       setActivity([]);
-      setMsg({ ok: true, text: "New token created. Run the Claude Code command below again (Opencode remote: re-export VEXAR_MCP_TOKEN)." });
+      setMsg({ ok: true, text: "Token changed. Reconfigure remote clients; local stdio clients will reconnect through the bridge." });
     } catch (e) {
       setMsg({ ok: false, text: errText(e) });
     }
@@ -137,12 +137,10 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
         <div className="pane pad col" style={{ width: "100%", height: "100%", overflowY: "auto" }}>
           <div className="row" style={{ gap: 8, alignItems: "center" }}>
             <Icon name="bot" size={18} />
-            <h3 style={{ margin: 0 }}>AI Assistant Integration (MCP)</h3>
+            <h3 style={{ margin: 0 }}>MCP access</h3>
           </div>
           <div className="callout">
-            Let Claude or Opencode assist in penetration testing. You browse the target through VEXAR;
-            the assistant reads your captured flows, finds vulnerabilities, probes them with targeted requests,
-            and logs findings directly into the Scanner module over a local MCP endpoint (<span className="mono">127.0.0.1</span>).
+            Connect an MCP client to inspect captured traffic, test targets, and record findings. The endpoint listens on <span className="mono">127.0.0.1</span> and requires a token.
           </div>
 
           <div className="ai-switch">
@@ -153,7 +151,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                 disabled={busy}
                 onChange={(e) => change(e.target.checked, st.level, st.mask, st.allowDelete)}
               />
-              <b>Enable MCP AI Endpoint</b>
+              <b>Enable MCP server</b>
             </label>
             <span className="grow" />
             <span className={"status-dot" + (st.running ? " on" : "")} />
@@ -186,7 +184,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <b>Read only</b>
               <span className="dim">
                 {" "}
-                Browse history, site map and findings. Cannot send network traffic or mutate data.
+                Browse history, site map, Repeater tabs, and findings. Cannot send requests or change project data.
               </span>
             </span>
           </label>
@@ -202,7 +200,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <b>Read and test</b>
               <span className="dim">
                 {" "}
-                Send requests and trigger active scans against authorized targets (budget: {st.budget}/session). Flows tagged <span className="ai-tag">AI</span>.
+                Send requests and trigger active scans against authorized targets (budget: {st.budget}/session). Flows tagged <span className="ai-tag">MCP</span>.
               </span>
             </span>
           </label>
@@ -232,10 +230,10 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               onChange={(e) => change(st.enabled, st.level, e.target.checked, st.allowDelete)}
             />
             <span>
-              <b>Mask sensitive credentials</b>
+              <b>Mask credentials in MCP responses</b>
               <span className="dim">
                 {" "}
-                Session tokens and passwords are masked before leaving VEXAR and replaced on transmit.
+                Off by default. MCP clients receive real request and response data, including tokens and passwords. Turn on to replace recognized credentials with placeholders.
               </span>
             </span>
           </label>
@@ -260,6 +258,14 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
 
           <h4 style={{ margin: "12px 0 4px" }}>Client Setup</h4>
           <div className="setup-grid">
+            <div className="setup-card">
+              <b>Codex CLI and IDE</b>
+              <p className="dim" style={{ fontSize: 11.5 }}>Run once in a terminal. Codex uses the local stdio bridge and keeps the token out of its config.</p>
+              <pre className="code-box">{st.codexCLI || "Update VEXAR to get the Codex command."}</pre>
+              <button className="primary" disabled={!st.codexCLI} onClick={() => copy("codex", st.codexCLI || "")}>
+                <Icon name="copy" size={13} />{copied === "codex" ? "Copied!" : "Copy command"}
+              </button>
+            </div>
             <div className="setup-card">
               <b>Claude Code (CLI)</b>
               <p className="dim" style={{ fontSize: 11.5 }}>Run once in terminal:</p>
@@ -297,19 +303,36 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
             </div>
 
             <div className="setup-card">
-              <b>Opencode (Remote / Local)</b>
+              <b>OpenCode</b>
               <p className="dim" style={{ fontSize: 11.5 }}>
-                Configure <span className="mono">opencode.json</span>:
+                Add the local bridge to <span className="mono">opencode.json</span>. The remote option uses the MCP token.
               </p>
               <div className="row" style={{ gap: 6 }}>
-                <button className="primary" onClick={() => copy("op-export", opExport)}>
+                <button className="primary" onClick={() => copy("op-local", st.opencodeLocal || "")} disabled={!st.opencodeLocal}>
+                  <Icon name="copy" size={13} />
+                  {copied === "op-local" ? "Copied!" : "Local config"}
+                </button>
+                <button onClick={() => copy("op-export", opExport)}>
                   <Icon name="copy" size={13} />
                   {copied === "op-export" ? "Copied!" : "Token export"}
                 </button>
                 <button onClick={() => copy("op-remote", opRemote)}>
                   <Icon name="copy" size={13} />
-                  {copied === "op-remote" ? "Copied!" : "Config"}
+                  {copied === "op-remote" ? "Copied!" : "Remote config"}
                 </button>
+              </div>
+            </div>
+            <div className="setup-card">
+              <b>ChatGPT</b>
+              <p className="dim" style={{ fontSize: 11.5 }}>
+                ChatGPT cannot connect to this local address directly. In a supported workspace, configure a Secure MCP Tunnel with this local stdio command, then add the tunnel as a custom MCP server in ChatGPT.
+              </p>
+              <pre className="code-box">{st.stdioCommand || ""}</pre>
+              <div className="row">
+                <button onClick={() => copy("tunnel-stdio", st.stdioCommand || "")} disabled={!st.stdioCommand}>
+                  <Icon name="copy" size={13} />{copied === "tunnel-stdio" ? "Copied!" : "Copy bridge command"}
+                </button>
+                <a href="https://developers.openai.com/api/docs/guides/secure-mcp-tunnels" target="_blank" rel="noreferrer">Tunnel setup</a>
               </div>
             </div>
           </div>
@@ -318,7 +341,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
       second={
         <div className="split-v pad" style={{ width: "100%", height: "100%", gap: 10, overflowY: "auto" }}>
           <div>
-            <h4 style={{ margin: "0 0 6px" }}>Sample Security Prompts</h4>
+            <h4 style={{ margin: "0 0 6px" }}>Example tasks</h4>
             <div className="col" style={{ gap: 6 }}>
               {PROMPTS.map((p, i) => (
                 <div key={i} className="ai-prompt row" style={{ padding: "6px 10px", fontSize: 12 }}>
@@ -334,9 +357,9 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
 
           <div className="split-v" style={{ flex: 1, minHeight: 250, marginTop: 8 }}>
             <div className="row" style={{ marginBottom: 6 }}>
-              <h4 style={{ margin: 0 }}>Live Activity Feed</h4>
+              <h4 style={{ margin: 0 }}>Recent MCP calls</h4>
               <span className="pill">{activity.length}</span>
-              <span className="dim" style={{ fontSize: 11.5 }}>Real-time MCP calls from connected assistants</span>
+              <span className="dim" style={{ fontSize: 11.5 }}>Calls from connected clients</span>
             </div>
             <div className="table-scroll-container" style={{ border: "1px solid var(--border)", borderRadius: 8 }}>
               <table className="results-table">
@@ -360,7 +383,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                       <td colSpan={3} className="empty">
                         {st.running
                           ? "Listening on 127.0.0.1. Assistant requests will stream here live."
-                          : "Enable MCP AI Endpoint on the left to begin streaming activity."}
+                          : "Enable the MCP server to accept client connections."}
                       </td>
                     </tr>
                   )}

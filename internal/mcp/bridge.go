@@ -63,7 +63,7 @@ func forward(client *http.Client, dir string, msg []byte) []byte {
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fail("VEXAR isn't reachable at %s. Open VEXAR and turn on AI access in the AI Assistant tab (or run vexar -mcp). (%v)", cfg.URL(), err)
+		return fail("VEXAR isn't reachable at %s. Open VEXAR and enable the server in the MCP tab (or run vexar -mcp). (%v)", cfg.URL(), err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)

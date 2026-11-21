@@ -21,12 +21,13 @@ import (
 
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 )
 
 // Access levels.
 const (
-	// LevelRead lets the assistant read traffic and record findings only.
+	// LevelRead lets the client inspect captured state without changing it.
 	LevelRead = "read"
 	// LevelReadWrite also lets it send requests and run active scans against
 	// in-scope hosts.
@@ -38,8 +39,10 @@ const DefaultBudget = 500
 
 // Deps connects the server to VEXAR's live state.
 type Deps struct {
-	Store   *history.Store
-	Scanner *scanner.Scanner
+	Store      *history.Store
+	Scanner    *scanner.Scanner
+	Repeater   *repeater.Repeater
+	WebSockets func() []WebSocketSession
 	// Scope returns the matcher for the user's targets, or nil when none are set;
 	// actions are refused without one.
 	Scope func() func(host string) bool
@@ -53,7 +56,26 @@ type Deps struct {
 	Version string
 	// OnActivity, if set, is called after each tool call so the user can
 	// follow what the assistant does.
-	OnActivity func(Activity)
+	OnActivity        func(Activity)
+	OnFlowChanged     func(int64)
+	OnFindingChanged  func(int64)
+	OnRepeaterChanged func(int64)
+}
+
+// WebSocketSession is the captured frame data exposed to read-only MCP tools.
+type WebSocketSession struct {
+	ID     int64
+	Host   string
+	URL    string
+	Open   bool
+	Frames []WebSocketFrame
+}
+
+type WebSocketFrame struct {
+	Direction string
+	Opcode    string
+	Text      string
+	Length    int
 }
 
 // Activity records one tool call.
@@ -145,9 +167,18 @@ func (s *Server) Handler(token string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+		if version := r.Header.Get("MCP-Protocol-Version"); version != "" && !supportsVersion(version) {
+			http.Error(w, "unsupported MCP protocol version", http.StatusBadRequest)
+			return
+		}
+		const maxMCPMessageBytes = 16 << 20
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxMCPMessageBytes+1))
 		if err != nil {
 			http.Error(w, "read error", http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxMCPMessageBytes {
+			http.Error(w, "MCP message exceeds 16 MiB", http.StatusRequestEntityTooLarge)
 			return
 		}
 		resp, isRequest := s.HandleMessage(body)
@@ -161,11 +192,11 @@ func (s *Server) Handler(token string) http.Handler {
 }
 
 func validBearer(header, token string) bool {
-	const prefix = "Bearer "
-	if token == "" || !strings.HasPrefix(header, prefix) {
+	scheme, provided, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if token == "" || !ok || !strings.EqualFold(scheme, "Bearer") {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(header, prefix)), []byte(token)) == 1
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(provided)), []byte(token)) == 1
 }
 
 func loopbackOrigin(origin string) bool {
@@ -204,14 +235,26 @@ type rpcResponse struct {
 // supportedVersions lists protocol revisions this server speaks, newest first.
 var supportedVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
+func supportsVersion(version string) bool {
+	for _, supported := range supportedVersions {
+		if version == supported {
+			return true
+		}
+	}
+	return false
+}
+
 // HandleMessage processes one JSON-RPC message. It returns the encoded
 // response and true for requests, or nil and false for notifications.
 func (s *Server) HandleMessage(msg []byte) ([]byte, bool) {
 	var req rpcRequest
-	if err := json.Unmarshal(msg, &req); err != nil || req.Method == "" {
+	if err := json.Unmarshal(msg, &req); err != nil {
 		return encode(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}}), true
 	}
-	if len(req.ID) == 0 || string(req.ID) == "null" {
+	if req.JSONRPC != "2.0" || req.Method == "" {
+		return encode(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "invalid request"}}), true
+	}
+	if len(req.ID) == 0 {
 		return nil, false // notifications (initialized, cancelled...) need no reply
 	}
 	resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
@@ -269,6 +312,6 @@ func (s *Server) initialize(params json.RawMessage) any {
 
 const instructions = `VEXAR is an intercepting proxy. The user browses a target through it; you can review what was captured and help find security issues.
 
-Work like a careful tester: start with list_flows and get_sitemap to understand the application, read interesting requests with get_flow, and form concrete hypotheses (IDOR, injection, auth/session flaws, missing access control, information leaks). Verify them with send_request or active_scan before reporting, then record each confirmed or strongly suspected issue with add_finding, including the evidence (flow IDs, what changed, what came back).
+Work like a careful tester: start with list_flows and get_sitemap to understand the application, read interesting requests with get_flow, and form concrete hypotheses (IDOR, injection, auth/session flaws, missing access control, information leaks). Check get_scope for your permissions. If testing is enabled, verify hypotheses with send_request or active_scan and record supported issues with add_finding, including the evidence (flow IDs, what changed, what came back). In read-only mode, report hypotheses to the operator without sending requests or changing VEXAR data.
 
 Only the user's targets may be tested; get_scope lists them. You can read all captured traffic, but leave other sites alone. Keep requests minimal and non-destructive: never delete or modify real data, never brute-force credentials, and stop if something looks unsafe. Values like [[VEXAR_SECRET_3]] are masked secrets (cookies, tokens, passwords): copy them unchanged into send_request and VEXAR substitutes the real value.`

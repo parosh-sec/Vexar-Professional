@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +13,7 @@ import (
 	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/sitemap"
@@ -20,10 +22,13 @@ import (
 // Markers on flows the assistant sent, so the user can tell them apart.
 const (
 	aiHighlight = "ai"
-	aiComment   = "Sent by AI assistant (MCP)"
+	aiComment   = "Sent via MCP"
 )
 
-const defaultMaxBody = 20000
+const (
+	defaultMaxBody = 20000
+	maxToolBody    = 100000
+)
 
 type tool struct {
 	Name        string         `json:"name"`
@@ -44,10 +49,10 @@ func obj(props map[string]any, required ...string) map[string]any {
 var (
 	readOnly = map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	recorder = map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
-	prober   = map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true}
+	prober   = map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
 )
 
-var maxBodyProp = map[string]any{"type": "integer", "minimum": 0, "description": "Truncate each body to this many bytes (default 20000)."}
+var maxBodyProp = map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolBody, "description": "Truncate each body to this many bytes (default 20000, maximum 100000)."}
 
 var toolDefs = []tool{
 	{
@@ -128,6 +133,67 @@ var toolDefs = []tool{
 		}, "severity", "title", "detail"),
 		Annotations: recorder,
 	},
+	{
+		Name: "annotate_flow", Title: "Annotate a captured flow",
+		Description: "Set a comment and color on a captured request in Proxy History. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"id":        map[string]any{"type": "integer"},
+			"comment":   map[string]any{"type": "string"},
+			"highlight": map[string]any{"type": "string", "enum": []string{"", "red", "orange", "yellow", "green", "blue", "purple"}},
+		}, "id"), Annotations: recorder,
+	},
+	{
+		Name: "set_finding_status", Title: "Triage a finding",
+		Description: "Set a finding to new, confirmed, resolved, or false positive. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"id":     map[string]any{"type": "integer"},
+			"status": map[string]any{"type": "string", "enum": []string{"new", "confirmed", "resolved", "false-positive"}},
+		}, "id", "status"), Annotations: recorder,
+	},
+	{
+		Name: "list_repeater_tabs", Title: "List Repeater tabs",
+		Description: "Show open Repeater tabs, their targets and send counts.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "get_repeater_tab", Title: "Read a Repeater tab",
+		Description: "Read the editable request and latest response from a Repeater tab. Secrets are masked when enabled.",
+		InputSchema: obj(map[string]any{"id": map[string]any{"type": "integer"}, "max_body_bytes": maxBodyProp}, "id"), Annotations: readOnly,
+	},
+	{
+		Name: "create_repeater_tab", Title: "Create a Repeater tab",
+		Description: "Copy a captured in-scope request into a Repeater tab. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{"from_flow_id": map[string]any{"type": "integer"}, "name": map[string]any{"type": "string"}}, "from_flow_id"), Annotations: recorder,
+	},
+	{
+		Name: "update_repeater_request", Title: "Edit a Repeater request",
+		Description: "Replace a tab's raw request and optionally its target. Sending is separate. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"id": map[string]any{"type": "integer"}, "raw": map[string]any{"type": "string"},
+			"scheme": map[string]any{"type": "string", "enum": []string{"http", "https"}},
+			"host":   map[string]any{"type": "string"},
+		}, "id", "raw"), Annotations: recorder,
+	},
+	{
+		Name: "send_repeater_tab", Title: "Send a Repeater tab",
+		Description: "Send an in-scope Repeater request, save its response in the tab and Proxy History, and count it against the MCP request budget.",
+		InputSchema: obj(map[string]any{"id": map[string]any{"type": "integer"}, "max_body_bytes": maxBodyProp}, "id"), Annotations: prober,
+	},
+	{
+		Name: "list_websocket_sessions", Title: "List captured WebSocket sessions",
+		Description: "List captured WebSocket connections, their state, and frame counts.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "get_websocket_frames", Title: "Read captured WebSocket frames",
+		Description: "Read a page of frames from one captured WebSocket session. Binary payloads are summarized; text frames are masked when credential masking is enabled.",
+		InputSchema: obj(map[string]any{
+			"session_id": map[string]any{"type": "integer"},
+			"offset":     map[string]any{"type": "integer", "minimum": 0},
+			"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+			"filter":     map[string]any{"type": "string", "description": "Case-insensitive match against text frame contents."},
+		}, "session_id"), Annotations: readOnly,
+	},
 }
 
 type toolResult struct {
@@ -179,6 +245,24 @@ func (s *Server) runTool(name string, args json.RawMessage) (toolResult, bool) {
 		return s.activeScan(args), true
 	case "add_finding":
 		return s.addFinding(args), true
+	case "annotate_flow":
+		return s.annotateFlow(args), true
+	case "set_finding_status":
+		return s.setFindingStatus(args), true
+	case "list_repeater_tabs":
+		return s.listRepeaterTabs(), true
+	case "get_repeater_tab":
+		return s.getRepeaterTab(args), true
+	case "create_repeater_tab":
+		return s.createRepeaterTab(args), true
+	case "update_repeater_request":
+		return s.updateRepeaterRequest(args), true
+	case "send_repeater_tab":
+		return s.sendRepeaterTab(args), true
+	case "list_websocket_sessions":
+		return s.listWebSocketSessions(), true
+	case "get_websocket_frames":
+		return s.getWebSocketFrames(args), true
 	}
 	return toolResult{}, false
 }
@@ -242,6 +326,24 @@ func describeCall(name string, args json.RawMessage) string {
 		return fmt.Sprintf("Ran %s of flow #%d", kind, a.FlowID)
 	case "add_finding":
 		return fmt.Sprintf("Reported [%s] %s", strings.ToUpper(a.Severity), a.Title)
+	case "annotate_flow":
+		return fmt.Sprintf("Annotated flow #%d", a.ID)
+	case "set_finding_status":
+		return fmt.Sprintf("Triaged finding #%d", a.ID)
+	case "list_repeater_tabs":
+		return "Listed Repeater tabs"
+	case "get_repeater_tab":
+		return fmt.Sprintf("Read Repeater tab #%d", a.ID)
+	case "create_repeater_tab":
+		return fmt.Sprintf("Created Repeater tab from flow #%d", a.FromFlow)
+	case "update_repeater_request":
+		return fmt.Sprintf("Edited Repeater tab #%d", a.ID)
+	case "send_repeater_tab":
+		return fmt.Sprintf("Sent Repeater tab #%d", a.ID)
+	case "list_websocket_sessions":
+		return "Listed WebSocket sessions"
+	case "get_websocket_frames":
+		return "Read WebSocket frames"
 	}
 	return name
 }
@@ -335,6 +437,9 @@ func (s *Server) getFlow(args json.RawMessage) toolResult {
 func maxBody(p *int) int {
 	if p == nil || *p < 0 {
 		return defaultMaxBody
+	}
+	if *p > maxToolBody {
+		return maxToolBody
 	}
 	return *p
 }
@@ -445,7 +550,11 @@ func (s *Server) listFindings() toolResult {
 		if f.FlowID != 0 {
 			flow = fmt.Sprintf(" (flow #%d)", f.FlowID)
 		}
-		fmt.Fprintf(&b, "[%s] %s on %s%s%s: %s\n", strings.ToUpper(string(f.Severity)), f.Title, f.Host, flow, src, f.Detail)
+		status := f.Status
+		if status == "" {
+			status = scanner.StatusNew
+		}
+		fmt.Fprintf(&b, "#%d [%s, %s] %s on %s%s%s: %s\n", f.ID, strings.ToUpper(string(f.Severity)), status, f.Title, f.Host, flow, src, f.Detail)
 	}
 	return textResult("%s", b.String())
 }
@@ -462,7 +571,7 @@ func (s *Server) getScope() toolResult {
 	if o.Level == LevelReadWrite {
 		fmt.Fprintf(&b, "Access: read all captured traffic; send requests and scan targets only. Requests left this session: %d.\n", s.budget(o)-s.Sent())
 	} else {
-		b.WriteString("Access: read-only. You can analyse traffic and record findings but not send requests.\n")
+		b.WriteString("Access: read-only. You can inspect captured state but not change it or send requests.\n")
 	}
 	if o.Mask {
 		b.WriteString("Secrets are masked as [[VEXAR_SECRET_n]]; send them back unchanged and VEXAR substitutes the real values.\n")
@@ -480,7 +589,7 @@ func (s *Server) budget(o Options) int {
 // allowed checks that the assistant may send traffic to host.
 func (s *Server) allowed(host string) (string, bool) {
 	if s.opts().Level != LevelReadWrite {
-		return "VEXAR gives you read-only access, so requests can't be sent. The user can allow it in VEXAR's AI Assistant tab.", false
+		return "VEXAR gives you read-only access, so requests can't be sent. The user can allow it in the MCP tab.", false
 	}
 	inScope := s.deps.Scope()
 	if inScope == nil {
@@ -658,6 +767,9 @@ func (s *Server) activeScan(args json.RawMessage) toolResult {
 }
 
 func (s *Server) addFinding(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("read-and-test access is required to record findings")
+	}
 	var a struct {
 		Severity string `json:"severity"`
 		Title    string `json:"title"`
@@ -692,6 +804,296 @@ func (s *Server) addFinding(args json.RawMessage) toolResult {
 		return textResult("A finding with this severity and title already exists for %s.", fnd.Host)
 	}
 	return textResult("Recorded \"%s\" (%s) in VEXAR's Findings for the user to review.", a.Title, sev)
+}
+
+func (s *Server) canEdit() bool { return s.opts().Level == LevelReadWrite }
+
+func (s *Server) annotateFlow(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("read-and-test access is required to annotate history")
+	}
+	var a struct {
+		ID        int64   `json:"id"`
+		Comment   *string `json:"comment"`
+		Highlight *string `json:"highlight"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 {
+		return errorResult("valid flow id is required")
+	}
+	comment, highlight, ok := s.deps.Store.Annotation(a.ID)
+	if !ok {
+		return errorResult("flow #%d not found", a.ID)
+	}
+	if a.Comment != nil {
+		comment = *a.Comment
+	}
+	if a.Highlight != nil {
+		highlight = *a.Highlight
+	}
+	switch highlight {
+	case "", "red", "orange", "yellow", "green", "blue", "purple":
+	default:
+		return errorResult("invalid highlight color")
+	}
+	if !s.deps.Store.Annotate(a.ID, comment, highlight) {
+		return errorResult("flow #%d not found", a.ID)
+	}
+	if s.deps.OnFlowChanged != nil {
+		s.deps.OnFlowChanged(a.ID)
+	}
+	return textResult("Annotated flow #%d.", a.ID)
+}
+
+func (s *Server) setFindingStatus(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("read-and-test access is required to triage findings")
+	}
+	var a struct {
+		ID     int64          `json:"id"`
+		Status scanner.Status `json:"status"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 {
+		return errorResult("valid finding id is required")
+	}
+	switch a.Status {
+	case scanner.StatusNew, scanner.StatusConfirmed, scanner.StatusResolved, scanner.StatusFalsePos:
+	default:
+		return errorResult("invalid finding status")
+	}
+	if !s.deps.Scanner.SetStatus(a.ID, a.Status) {
+		return errorResult("finding #%d not found", a.ID)
+	}
+	if s.deps.OnFindingChanged != nil {
+		s.deps.OnFindingChanged(a.ID)
+	}
+	return textResult("Finding #%d is %s.", a.ID, a.Status)
+}
+
+func (s *Server) repeaterTab(id int64) (*repeater.Tab, bool) {
+	if s.deps.Repeater == nil {
+		return nil, false
+	}
+	for _, tab := range s.deps.Repeater.Tabs() {
+		if tab.ID == id {
+			return tab, true
+		}
+	}
+	return nil, false
+}
+
+func (s *Server) listRepeaterTabs() toolResult {
+	if s.deps.Repeater == nil {
+		return errorResult("Repeater is unavailable")
+	}
+	tabs := s.deps.Repeater.Tabs()
+	sort.Slice(tabs, func(i, j int) bool { return tabs[i].ID < tabs[j].ID })
+	if len(tabs) == 0 {
+		return textResult("No Repeater tabs are open.")
+	}
+	var b strings.Builder
+	for _, t := range tabs {
+		fmt.Fprintf(&b, "#%d %s — %s://%s (%s, %d sends)\n", t.ID, t.Name, t.Scheme, t.Host, t.Group, len(t.History))
+	}
+	return textResult("%s", b.String())
+}
+
+func (s *Server) getRepeaterTab(args json.RawMessage) toolResult {
+	var a struct {
+		ID      int64 `json:"id"`
+		MaxBody *int  `json:"max_body_bytes"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 {
+		return errorResult("valid tab id is required")
+	}
+	t, ok := s.repeaterTab(a.ID)
+	if !ok {
+		return errorResult("Repeater tab #%d not found", a.ID)
+	}
+	raw := string(t.Raw)
+	if s.opts().Mask {
+		raw = s.secrets.maskMessage(raw)
+	}
+	raw = clip(raw, maxToolBody)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Tab #%d: %s (%s://%s, group %s)\n\n--- Editable request ---\n%s", t.ID, t.Name, t.Scheme, t.Host, t.Group, raw)
+	if len(t.History) > 0 {
+		b.WriteString("\n\n--- Latest exchange ---\n")
+		b.WriteString(s.describeFlow(t.History[len(t.History)-1], maxBody(a.MaxBody)))
+	}
+	return textResult("%s", b.String())
+}
+
+func (s *Server) createRepeaterTab(args json.RawMessage) toolResult {
+	if s.deps.Repeater == nil {
+		return errorResult("Repeater is unavailable")
+	}
+	var a struct {
+		FromFlow int64  `json:"from_flow_id"`
+		Name     string `json:"name"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.FromFlow <= 0 {
+		return errorResult("from_flow_id is required")
+	}
+	f, ok := s.deps.Store.Get(a.FromFlow)
+	if !ok {
+		return errorResult("flow #%d not found", a.FromFlow)
+	}
+	if msg, ok := s.allowed(f.Host); !ok {
+		return errorResult("%s", msg)
+	}
+	t := s.deps.Repeater.NewTab(strings.TrimSpace(a.Name), f.Scheme, f.Host, f.Request.Raw)
+	if s.deps.OnRepeaterChanged != nil {
+		s.deps.OnRepeaterChanged(t.ID)
+	}
+	return textResult("Created Repeater tab #%d from flow #%d.", t.ID, a.FromFlow)
+}
+
+func (s *Server) updateRepeaterRequest(args json.RawMessage) toolResult {
+	var a struct {
+		ID     int64  `json:"id"`
+		Raw    string `json:"raw"`
+		Scheme string `json:"scheme"`
+		Host   string `json:"host"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 || strings.TrimSpace(a.Raw) == "" {
+		return errorResult("valid tab id and raw request are required")
+	}
+	t, ok := s.repeaterTab(a.ID)
+	if !ok {
+		return errorResult("Repeater tab #%d not found", a.ID)
+	}
+	if a.Scheme == "" {
+		a.Scheme = t.Scheme
+	}
+	if a.Host == "" {
+		a.Host = t.Host
+	}
+	if a.Scheme != "http" && a.Scheme != "https" {
+		return errorResult("scheme must be http or https")
+	}
+	if msg, ok := s.allowed(a.Host); !ok {
+		return errorResult("%s", msg)
+	}
+	if !s.deps.Repeater.Update(a.ID, a.Scheme, a.Host, []byte(s.secrets.unmask(a.Raw))) {
+		return errorResult("Repeater tab #%d not found", a.ID)
+	}
+	if s.deps.OnRepeaterChanged != nil {
+		s.deps.OnRepeaterChanged(a.ID)
+	}
+	return textResult("Updated Repeater tab #%d. Send it with send_repeater_tab.", a.ID)
+}
+
+func (s *Server) sendRepeaterTab(args json.RawMessage) toolResult {
+	var a struct {
+		ID      int64 `json:"id"`
+		MaxBody *int  `json:"max_body_bytes"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 {
+		return errorResult("valid tab id is required")
+	}
+	t, ok := s.repeaterTab(a.ID)
+	if !ok {
+		return errorResult("Repeater tab #%d not found", a.ID)
+	}
+	if msg, ok := s.allowed(t.Host); !ok {
+		return errorResult("%s", msg)
+	}
+	method, _, _ := strings.Cut(strings.TrimSpace(string(t.Raw)), " ")
+	o := s.opts()
+	if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+		return errorResult("DELETE requests are disabled in MCP settings")
+	}
+	s.mu.Lock()
+	if s.sent >= s.budget(o) {
+		s.mu.Unlock()
+		return errorResult("request budget for this session (%d) is used up", s.budget(o))
+	}
+	s.sent++
+	s.mu.Unlock()
+	f, ok := s.deps.Repeater.Send(context.Background(), a.ID)
+	if !ok || f == nil {
+		return errorResult("Repeater tab #%d was closed", a.ID)
+	}
+	f.Highlight, f.Comment = aiHighlight, aiComment
+	s.deps.Store.Add(f)
+	if s.deps.OnRepeaterChanged != nil {
+		s.deps.OnRepeaterChanged(a.ID)
+	}
+	if f.Error != "" {
+		return errorResult("request failed (recorded as flow #%d): %s", f.ID, f.Error)
+	}
+	return textResult("Tab #%d sent; recorded as flow #%d.\n\n--- Response ---\n%s", a.ID, f.ID, s.render(f.Response, maxBody(a.MaxBody)))
+}
+
+func (s *Server) listWebSocketSessions() toolResult {
+	if s.deps.WebSockets == nil {
+		return errorResult("WebSocket capture is unavailable")
+	}
+	sessions := s.deps.WebSockets()
+	if len(sessions) == 0 {
+		return textResult("No WebSocket sessions have been captured.")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d WebSocket session(s):\n", len(sessions))
+	for _, session := range sessions {
+		state := "closed"
+		if session.Open {
+			state = "open"
+		}
+		fmt.Fprintf(&b, "#%d %s %s (%s, %d frames)\n", session.ID, session.Host, s.maskTarget(session.URL), state, len(session.Frames))
+	}
+	return textResult("%s", b.String())
+}
+
+func (s *Server) getWebSocketFrames(args json.RawMessage) toolResult {
+	if s.deps.WebSockets == nil {
+		return errorResult("WebSocket capture is unavailable")
+	}
+	var a struct {
+		SessionID int64  `json:"session_id"`
+		Offset    int    `json:"offset"`
+		Limit     int    `json:"limit"`
+		Filter    string `json:"filter"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.SessionID <= 0 || a.Offset < 0 {
+		return errorResult("valid session_id and nonnegative offset are required")
+	}
+	if a.Limit <= 0 || a.Limit > 100 {
+		a.Limit = 50
+	}
+	for _, session := range s.deps.WebSockets() {
+		if session.ID != a.SessionID {
+			continue
+		}
+		var frames []WebSocketFrame
+		for _, frame := range session.Frames {
+			if a.Filter == "" || strings.Contains(strings.ToLower(frame.Text), strings.ToLower(a.Filter)) {
+				frames = append(frames, frame)
+			}
+		}
+		if a.Offset > len(frames) {
+			a.Offset = len(frames)
+		}
+		end := a.Offset + a.Limit
+		if end > len(frames) {
+			end = len(frames)
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Session #%d: %d matching frame(s), showing %d–%d.\n", a.SessionID, len(frames), a.Offset, end)
+		for i, frame := range frames[a.Offset:end] {
+			body := fmt.Sprintf("[binary or control frame, %d bytes]", frame.Length)
+			if frame.Text != "" {
+				body = frame.Text
+				if s.opts().Mask {
+					body = s.secrets.maskPayload(body)
+				}
+				body = clip(body, 2000)
+			}
+			fmt.Fprintf(&b, "#%d %s %s: %s\n", a.Offset+i, frame.Direction, frame.Opcode, body)
+		}
+		return textResult("%s", b.String())
+	}
+	return errorResult("WebSocket session #%d not found", a.SessionID)
 }
 
 func hostOnly(authority string) string {

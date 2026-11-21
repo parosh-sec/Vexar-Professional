@@ -164,6 +164,22 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     }).catch((e) => notify(`Could not restore Repeater tabs: ${e?.message ?? e}`, "error"));
   }), []);
 
+  useEffect(() => on("repeater:mcp-changed", (id: number) => {
+    api.getRepeaterWorkspace().then((loaded) => {
+      const changed = loaded.find((t) => t.id === id);
+      if (!changed) return;
+      const next: LocalTab = {
+        id: changed.id, name: changed.name, scheme: changed.scheme,
+        host: changed.host, raw: changed.raw, group: changed.group || "Default",
+        response: changed.response ?? null, prevResponse: changed.prevResponse ?? null,
+        sending: false,
+      };
+      setTabs((prev) => prev.some((t) => t.id === id)
+        ? prev.map((t) => t.id === id ? next : t) : [...prev, next]);
+      setGroups((prev) => prev.includes(next.group) ? prev : [...prev, next.group]);
+    }).catch((e) => notify(`Could not refresh Repeater tab: ${e?.message ?? e}`, "error"));
+  }), []);
+
   useEffect(() => {
     if (pending.length === 0) return;
     (async () => {

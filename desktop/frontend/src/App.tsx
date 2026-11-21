@@ -55,7 +55,7 @@ const TABS: TabDef[] = [
   { key: "rules", label: "Match/Replace", icon: "replace" },
   { key: "findings", label: "Scanner", icon: "search" },
   { key: "websocket", label: "WebSocket", icon: "radio" },
-  { key: "ai", label: "AI Assistant", icon: "bot" },
+  { key: "ai", label: "MCP", icon: "bot" },
   { key: "settings", label: "Settings", icon: "settings" },
 ];
 
@@ -281,7 +281,7 @@ export default function App() {
             onClick={() => setTab("ai")}
           >
             <span className="status-dot on" />
-            AI on
+            MCP on
           </button>
         )}
         <button

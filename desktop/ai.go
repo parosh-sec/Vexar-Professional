@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/vexar/vexar/internal/mcp"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -26,6 +27,10 @@ type MCPStatus struct {
 	Budget      int    `json:"budget"`
 	// ClaudeCode is the command that registers VEXAR with Claude Code.
 	ClaudeCode string `json:"claudeCode"`
+	// CodexCLI registers the local stdio bridge without storing a token.
+	CodexCLI string `json:"codexCLI"`
+	// StdioCommand is for other local clients and private MCP tunnels.
+	StdioCommand string `json:"stdioCommand"`
 	// ClaudeDesktop is the config entry for Claude Desktop, which launches this
 	// binary as a stdio bridge.
 	ClaudeDesktop     string `json:"claudeDesktop"`
@@ -48,13 +53,29 @@ type MCPStatus struct {
 
 func (a *App) newMCPServer() *mcp.Server {
 	return mcp.NewServer(mcp.Deps{
-		Store:            a.store,
-		Scanner:          a.scanner,
-		Scope:            a.targetMatcher,
-		ScopeHosts:       func() []string { return a.GetScope().Hosts },
-		InsecureUpstream: func() bool { return a.GetNetworkSettings().InsecureUpstream },
-		Version:          appVersion,
-		OnActivity:       func(act mcp.Activity) { wruntime.EventsEmit(a.ctx, "mcp:activity", act) },
+		Store:    a.store,
+		Scanner:  a.scanner,
+		Repeater: a.rep,
+		WebSockets: func() []mcp.WebSocketSession {
+			captured := a.ws.List()
+			out := make([]mcp.WebSocketSession, 0, len(captured))
+			for _, session := range captured {
+				item := mcp.WebSocketSession{ID: session.ID, Host: session.Host, URL: session.URL, Open: session.Open}
+				for _, frame := range session.Frames {
+					item.Frames = append(item.Frames, mcp.WebSocketFrame{Direction: frame.Direction, Opcode: frame.Opcode, Text: frame.Text, Length: frame.Length})
+				}
+				out = append(out, item)
+			}
+			return out
+		},
+		Scope:             a.targetMatcher,
+		ScopeHosts:        func() []string { return a.GetScope().Hosts },
+		InsecureUpstream:  func() bool { return a.GetNetworkSettings().InsecureUpstream },
+		Version:           appVersion,
+		OnActivity:        func(act mcp.Activity) { wruntime.EventsEmit(a.ctx, "mcp:activity", act) },
+		OnFlowChanged:     func(id int64) { wruntime.EventsEmit(a.ctx, "history:changed", id) },
+		OnFindingChanged:  func(id int64) { wruntime.EventsEmit(a.ctx, "scanner:changed", id) },
+		OnRepeaterChanged: func(id int64) { wruntime.EventsEmit(a.ctx, "repeater:mcp-changed", id) },
 	}, func() mcp.Options {
 		a.mcpMu.Lock()
 		defer a.mcpMu.Unlock()
@@ -113,11 +134,16 @@ func (a *App) GetMCPStatus() MCPStatus {
 		AllowDelete: cfg.AllowDelete, URL: cfg.URL(),
 		Error: errText, Budget: mcp.DefaultBudget,
 		ClaudeCode:        fmt.Sprintf(`claude mcp add --transport http vexar %s --header "Authorization: Bearer %s"`, cfg.URL(), cfg.Token),
+		CodexCLI:          codexCommand(),
+		StdioCommand:      stdioCommand(),
 		ClaudeDesktopPath: claudeDesktopConfigPath(),
 		OpencodeExport:    `export VEXAR_MCP_TOKEN="$(jq -r .token ~/.vexar/mcp.json)"`,
 		OpencodeExportWin: `$env:VEXAR_MCP_TOKEN = (Get-Content $HOME/.vexar/mcp.json | ConvertFrom-Json).token`,
 	}
-	if svc != nil && svc.Addr() != "" {
+	if svc != nil && svc.ServeErr() != nil {
+		st.Error = svc.ServeErr().Error()
+	}
+	if svc != nil && svc.Addr() != "" && svc.ServeErr() == nil {
 		st.Running = true
 		st.Sent = svc.Server.Sent()
 	}
@@ -127,6 +153,21 @@ func (a *App) GetMCPStatus() MCPStatus {
 	st.OpencodeRemote = marshalSnippet(opencodeRemoteEntry(cfg.URL()))
 	st.OpencodeLocal = marshalSnippet(opencodeLocalEntry())
 	return st
+}
+
+func codexCommand() string {
+	return "codex mcp add vexar -- " + stdioCommand()
+}
+
+func stdioCommand() string {
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "vexar"
+	}
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(exe, "'", "''") + "' mcp-stdio"
+	}
+	return "'" + strings.ReplaceAll(exe, "'", "'\"'\"'") + "' mcp-stdio"
 }
 
 // marshalSnippet encodes a ready-to-copy config snippet. String maps cannot
@@ -160,14 +201,15 @@ func (a *App) SetMCPSettings(enabled bool, level string, mask, allowDelete bool)
 		return a.GetMCPStatus(), fmt.Errorf("unknown access level %q", level)
 	}
 	a.mcpMu.Lock()
-	toggled := a.mcpCfg.Enabled != enabled
-	a.mcpCfg.Enabled, a.mcpCfg.Level, a.mcpCfg.Mask = enabled, level, mask
-	a.mcpCfg.AllowDelete = allowDelete
 	cfg := a.mcpCfg
-	a.mcpMu.Unlock()
+	toggled := cfg.Enabled != enabled
+	cfg.Enabled, cfg.Level, cfg.Mask, cfg.AllowDelete = enabled, level, mask, allowDelete
 	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
+		a.mcpMu.Unlock()
 		return a.GetMCPStatus(), err
 	}
+	a.mcpCfg = cfg
+	a.mcpMu.Unlock()
 	if toggled {
 		a.restartMCP()
 	}
@@ -184,12 +226,14 @@ func (a *App) RegenerateMCPToken() (MCPStatus, error) {
 		return a.GetMCPStatus(), err
 	}
 	a.mcpMu.Lock()
-	a.mcpCfg.Token = tok
 	cfg := a.mcpCfg
-	a.mcpMu.Unlock()
+	cfg.Token = tok
 	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
+		a.mcpMu.Unlock()
 		return a.GetMCPStatus(), err
 	}
+	a.mcpCfg = cfg
+	a.mcpMu.Unlock()
 	a.restartMCP()
 	return a.GetMCPStatus(), nil
 }

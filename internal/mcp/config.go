@@ -30,10 +30,10 @@ type Config struct {
 
 func configPath(dir string) string { return filepath.Join(dir, "mcp.json") }
 
-// LoadConfig reads the config, filling defaults (off, read-write, masking on,
+// LoadConfig reads the config, filling defaults (off, read-only, masking off,
 // a fresh token) for anything missing.
 func LoadConfig(dir string) (Config, error) {
-	c := Config{Level: LevelReadWrite, Mask: true, Addr: DefaultAddr}
+	c := Config{Level: LevelRead, Mask: false, Addr: DefaultAddr}
 	data, err := os.ReadFile(configPath(dir))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -45,7 +45,7 @@ func LoadConfig(dir string) (Config, error) {
 		}
 	}
 	if c.Level != LevelRead && c.Level != LevelReadWrite {
-		c.Level = LevelReadWrite
+		c.Level = LevelRead
 	}
 	if c.Addr == "" {
 		c.Addr = DefaultAddr
@@ -69,7 +69,25 @@ func SaveConfig(dir string, c Config) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(configPath(dir), data, 0o600)
+	tmp, err := os.CreateTemp(dir, ".mcp-config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), configPath(dir))
 }
 
 // NewToken returns a random 256-bit bearer token. crypto/rand failures are

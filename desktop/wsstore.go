@@ -118,7 +118,9 @@ func (s *wsStore) List() []WSSession {
 	out := make([]WSSession, 0, len(s.order))
 	for _, id := range s.order {
 		if sess := s.sessions[id]; sess != nil {
-			out = append(out, *sess)
+			copySession := *sess
+			copySession.Frames = append([]WSFrameView(nil), sess.Frames...)
+			out = append(out, copySession)
 		}
 	}
 	return out

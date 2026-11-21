@@ -94,7 +94,7 @@ desktop/build/bin/vexar
 If you want to run VEXAR in a headless environment, inside Docker, or as a background service:
 ```bash
 cd ..
-go build -o vexar ./cmd/vexar
+go build -o vexar-cli ./cmd/vexar
 ```
 
 ---
@@ -105,8 +105,8 @@ To integrate VEXAR Professional into your desktop application menu, application 
 
 1. Copy the executable to `/usr/local/bin`:
    ```bash
-   sudo cp desktop/build/bin/vexar /usr/local/bin/vexar-desktop
-   sudo cp vexar /usr/local/bin/vexar
+   sudo cp desktop/build/bin/vexar /usr/local/bin/vexar
+   sudo cp vexar-cli /usr/local/bin/vexar-cli
    ```
 
 2. Register the application icon:

@@ -1,106 +1,57 @@
-# VEXAR Professional — Model Context Protocol (MCP) Integration
+# VEXAR MCP
 
-VEXAR Professional includes a built-in **Model Context Protocol (MCP)** server, enabling local and cloud AI assistants (such as Claude Desktop, Cursor, Opencode, and custom agents) to collaborate directly with your web application security testing workflows.
+VEXAR exposes captured HTTP traffic, findings, Repeater tabs, and WebSocket frames to MCP clients. It can also send scoped requests and run active scans when the operator enables **Read and test**.
 
----
+## Start the server
 
-## 1. Safety & Security Guarantees
+Open **MCP** in VEXAR and enable the server. It listens on `127.0.0.1:8765/mcp` by default and requires a bearer token. The settings file is `~/.vexar/mcp.json` (mode `0600`). The default permission is **Read only**, with credential masking off. Add target hosts in **Scanner → Targets** before allowing network actions.
 
-Security testing with AI assistants requires strict boundaries. VEXAR enforces multiple layers of safety:
+The `mcp-stdio` command is a local bridge to the running VEXAR application. It reads the current address and token from the settings file. VEXAR must remain open with MCP enabled.
 
-- **Strict Scope Enforcement**: An AI assistant is restricted exclusively to hosts explicitly defined in your **Target Scope**. Out-of-scope transactions are never returned to the model, and requests targeting out-of-scope hosts are blocked.
-- **Automated Credential Masking**: Authorization headers, Bearer tokens, passwords, and sensitive session cookies are masked (`vx_mask_...`) before being shared with the model, preventing credential leakage to LLM providers.
-- **Read-Only Mode**: Configure the MCP server in read-only mode to allow assistants to analyze recorded traffic and vulnerability findings without permitting them to transmit HTTP requests.
-- **Audit Logging**: Every query, inspection, and action executed by an AI assistant is logged in **CA / Settings → AI Assistant** for complete visibility.
+## Connect a client
 
----
+Use the absolute VEXAR executable path shown in the MCP screen if `vexar` is not on `PATH`.
 
-## 2. Integration Modes
+### Codex CLI and IDE
 
-VEXAR supports two connection methods:
-1. **Remote HTTP Endpoint**: Listens on `http://127.0.0.1:8765/mcp` authenticated via a Bearer token.
-2. **Local Stdio Bridge**: Launches the `vexar` binary with `mcp-stdio`, communicating over standard I/O pipes without opening network ports.
+Run the command displayed in **MCP → Client Setup**. Its form is:
 
----
-
-## 3. Configuration Examples
-
-### Claude Desktop
-Add VEXAR to your Claude Desktop configuration file:
-- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Linux**: `~/.config/Claude/claude_desktop_config.json`
-- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "vexar": {
-      "command": "vexar",
-      "args": ["mcp-stdio"]
-    }
-  }
-}
+```sh
+codex mcp add vexar -- /absolute/path/to/vexar mcp-stdio
+codex mcp list
 ```
 
-*Note: You can also click **Add to Claude Desktop** directly in VEXAR under **AI Assistant** to configure this automatically.*
+The CLI and IDE share MCP configuration. The stdio bridge keeps the bearer token out of Codex configuration. See the [Codex MCP documentation](https://developers.openai.com/codex/mcp).
 
----
+### Claude Code and Claude Desktop
 
-### Opencode Configuration
-In `opencode.json` (Remote HTTP bridge):
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "vexar": {
-      "type": "remote",
-      "url": "http://127.0.0.1:8765/mcp",
-      "headers": {
-        "Authorization": "Bearer {env:VEXAR_MCP_TOKEN}"
-      },
-      "oauth": false,
-      "enabled": true
-    }
-  }
-}
-```
+The MCP screen provides a Claude Code registration command. It contains the bearer token; treat the copied command as a credential. Claude Desktop can be configured from the MCP screen, or with a standard `mcpServers.vexar` stdio entry using the VEXAR executable and `mcp-stdio` argument.
 
-Or using the local stdio bridge in `opencode.local.json`:
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "vexar": {
-      "type": "local",
-      "command": ["vexar", "mcp-stdio"],
-      "enabled": true
-    }
-  }
-}
-```
+### OpenCode and other local clients
 
----
+The MCP screen provides a local `opencode.json` entry and an optional remote HTTP entry. Prefer local stdio when the client runs on the same computer. Other clients can use the same executable with the `mcp-stdio` argument or connect to the loopback HTTP endpoint with the token.
 
-### Cursor / VS Code MCP Plugins
-Configure the server command in your workspace settings:
-- **Name**: `vexar`
-- **Type**: `stdio`
-- **Command**: `vexar`
-- **Args**: `["mcp-stdio"]`
+### ChatGPT
 
----
+ChatGPT cannot connect directly to a local loopback MCP server. A supported ChatGPT workspace can use [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) with the VEXAR stdio command shown in the MCP screen, then add that tunnel as a custom MCP server. Tunnel setup and the ChatGPT workspace connection happen outside VEXAR. This repository does not provision a tunnel or publish a ChatGPT plugin automatically.
 
-## 4. Available MCP Tools
+## Permissions and data
 
-When connected, AI assistants can invoke the following tools:
+- **Read only:** Clients can read captured traffic, findings, scope, Repeater tabs, and WebSocket frames. They cannot send requests or change project data.
+- **Read and test:** Clients can send requests and active scans to configured target hosts. Each outbound request counts against the session budget (500 by default). `DELETE` is disabled separately by default.
+- **Masking:** Off by default, so MCP clients receive real captured credentials and bodies within the tool's documented size limits. If enabled, VEXAR replaces recognized credential fields with stable `[[VEXAR_SECRET_n]]` placeholders in tool output and restores those placeholders when a client sends a request. Existing saved settings keep their selected value.
+- **Captured traffic:** Read tools can see all retained captures, including hosts outside target scope. Scope restricts outbound testing, not read access.
+- **Activity:** The MCP screen shows a bounded log of tool calls. Restarting the MCP endpoint resets the request budget and activity log.
 
-| Tool Name | Description |
-|---|---|
-| `get_proxy_status` | Returns the current proxy listener status and target scope. |
-| `list_history` | Searches and filters recorded HTTP flows matching target criteria. |
-| `get_flow` | Retrieves the complete request and response of a specific transaction. |
-| `send_request` | Sends a crafted HTTP request to an in-scope target and returns the response. |
-| `get_findings` | Lists passive and active vulnerability findings identified by the scanner. |
-| `get_sitemap` | Retrieves the hierarchical endpoint tree for a given target domain. |
-| `decode_jwt` | Decodes and analyzes claims and header structure of a JSON Web Token. |
-| `diff_flows` | Compares two HTTP transactions and computes a line-level diff. |
+## Tools
+
+| Read and inspect | Edit or test |
+| --- | --- |
+| `list_flows`, `get_flow`, `get_sitemap` | `send_request`, `active_scan` |
+| `list_findings`, `get_scope` | `add_finding`, `set_finding_status`, `annotate_flow` |
+| `list_repeater_tabs`, `get_repeater_tab` | `create_repeater_tab`, `update_repeater_request`, `send_repeater_tab` |
+| `list_websocket_sessions`, `get_websocket_frames` | — |
+
+All edit and network tools require **Read and test**. `send_repeater_tab` writes the exchange to the tab's history and Proxy History. The UI refreshes when MCP changes history annotations, finding status, or Repeater tabs.
+
+The server supports MCP stdio and stateless Streamable HTTP with JSON responses. It negotiates protocol versions through `2025-11-25`; it does not offer server-initiated SSE, OAuth, or the `2026-07-28` stateless lifecycle.
