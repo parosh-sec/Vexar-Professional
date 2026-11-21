@@ -42,24 +42,33 @@
 
 | Artifact | Architecture | Description |
 | :--- | :--- | :--- |
-| `vexar-v1.0.0-linux-amd64.tar.gz` | Linux x86_64 | Full Desktop GUI application + Desktop entry + Icons |
-| `vexar-cli-v1.0.0-linux-amd64.tar.gz` | Linux x86_64 | Standalone Command-Line Interface (CLI) binary |
-| `vexar-extension-v1.0.0.zip` | All | Chrome / Chromium companion extension |
-| `checksums.txt` | — | SHA256 integrity checksums |
+| **`vexar_1.0.0_amd64.deb`** | Debian / Ubuntu / Kali | Native installable package (`apt install ./vexar_1.0.0_amd64.deb`) |
+| **`vexar-linux-amd64`** | Linux x86_64 | Direct standalone GUI binary (`chmod +x` & run) |
+| **`vexar-cli-linux-amd64`** | Linux x86_64 | Direct standalone CLI binary |
+| **`vexar-v1.0.0-linux-amd64.tar.gz`** | Linux x86_64 | Desktop GUI + Desktop entry launcher + Icons |
+| **`vexar-cli-v1.0.0-linux-amd64.tar.gz`** | Linux x86_64 | Standalone Command-Line Interface (CLI) archive |
+| **`vexar-extension-v1.0.0.zip`** | All | Chrome / Chromium companion extension |
+| **`checksums.txt`** | — | SHA256 integrity verification hashes |
 
 ---
 
-### Quick Installation (Linux GUI)
+### Quick Installation
 
+#### Option 1: Debian / Ubuntu / Kali (.deb package)
+```bash
+sudo apt install ./vexar_1.0.0_amd64.deb
+vexar
+```
+
+#### Option 2: Standalone Executable (Zero-installation)
+```bash
+chmod +x vexar-linux-amd64
+./vexar-linux-amd64
+```
+
+#### Option 3: Tarball Archive
 ```bash
 tar -xzvf vexar-v1.0.0-linux-amd64.tar.gz
 chmod +x vexar
 ./vexar
-```
-
-To install as a system application:
-```bash
-sudo cp vexar /usr/local/bin/
-sudo cp vexar.desktop /usr/share/applications/
-sudo cp assets/logo.svg /usr/share/icons/hicolor/scalable/apps/vexar.svg
 ```

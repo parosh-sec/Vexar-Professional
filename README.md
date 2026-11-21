@@ -99,7 +99,47 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 
 ---
 
-## Quickstart
+## Installation & Downloads
+
+Pre-built binaries and native packages for Linux x86_64 are available on the [GitHub Releases Page](https://github.com/cypher-21/Vexar-Professional/releases/latest).
+
+### Option 1: Debian / Ubuntu / Kali (.deb package)
+Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
+```bash
+# Download latest .deb package
+curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar_1.0.0_amd64.deb
+
+# Install via apt (automatically resolves any GTK/WebKit dependencies)
+sudo apt install ./vexar_1.0.0_amd64.deb
+
+# Launch GUI from terminal or search "VEXAR" in your application menu
+vexar
+```
+
+### Option 2: Direct Standalone Binary (Zero-installation)
+Download the standalone executable directly, mark as executable, and run immediately:
+```bash
+# Desktop GUI Application
+curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar-linux-amd64
+chmod +x vexar-linux-amd64
+./vexar-linux-amd64
+
+# Headless CLI Tool
+curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar-cli-linux-amd64
+chmod +x vexar-cli-linux-amd64
+./vexar-cli-linux-amd64 -addr 127.0.0.1:8080
+```
+
+### Option 3: Tarball Archive (.tar.gz)
+```bash
+tar -xzvf vexar-v1.0.0-linux-amd64.tar.gz
+chmod +x vexar
+./vexar
+```
+
+---
+
+## Quickstart (Building from Source)
 
 ### Prerequisites
 - **Go**: Version `1.24+`
