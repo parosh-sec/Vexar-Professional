@@ -121,6 +121,7 @@ export default function HistoryView({
   const [poc, setPoc] = useState<string | null>(null);
   const [pocErr, setPocErr] = useState("");
   const [selected, setSelected] = useState<FlowView | null>(null);
+  const view = selected;
   const [selId, setSelId] = useState<number | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
   const [layout, setLayout] = useState<"vertical" | "horizontal">(() => {
@@ -325,6 +326,54 @@ export default function HistoryView({
     return () => window.removeEventListener("vexar:focus-filter", focus);
   }, []);
 
+  // Keyboard shortcuts: Ctrl+R -> Send to Repeater, Ctrl+I -> Send to Intruder
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === "r") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (selectedIds.size > 1) {
+          batchSendToRepeater();
+        } else if (selId != null) {
+          onSendToRepeater(selId);
+          notify(`Flow #${selId} queued into Repeater.`, "ok");
+        } else if (visibleRows.length > 0) {
+          onSendToRepeater(visibleRows[0].id);
+          notify(`Flow #${visibleRows[0].id} queued into Repeater.`, "ok");
+        }
+      } else if (key === "i") {
+        if (view) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSendToIntruder(view);
+          notify(`Flow #${view.id} sent to Intruder.`, "ok");
+        }
+      }
+    };
+
+    const handleCustomSend = () => {
+      if (selectedIds.size > 1) {
+        batchSendToRepeater();
+      } else if (selId != null) {
+        onSendToRepeater(selId);
+        notify(`Flow #${selId} queued into Repeater.`, "ok");
+      } else if (visibleRows.length > 0) {
+        onSendToRepeater(visibleRows[0].id);
+        notify(`Flow #${visibleRows[0].id} queued into Repeater.`, "ok");
+      }
+    };
+
+    window.addEventListener("keydown", handleKey, true);
+    window.addEventListener("vexar:send-to-repeater", handleCustomSend);
+    return () => {
+      window.removeEventListener("keydown", handleKey, true);
+      window.removeEventListener("vexar:send-to-repeater", handleCustomSend);
+    };
+  }, [selId, selectedIds, view, visibleRows, onSendToRepeater, onSendToIntruder]);
+
   const select = async (id: number) => {
     setSelId(id);
     setPoc(null);
@@ -347,8 +396,6 @@ export default function HistoryView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusFlow]);
-
-  const view = selected;
 
   // Only targets may be scanned; offer to add this request's host.
   const activeScan = async (flow: FlowView, aggressive: boolean) => {
@@ -583,12 +630,18 @@ export default function HistoryView({
         {
           label: isMulti ? `Send ${selectedIds.size} to Repeater` : "Send to Repeater",
           icon: "repeat",
+          hint: "Ctrl+R",
           onClick: () => {
             if (isMulti) batchSendToRepeater();
             else onSendToRepeater(ctx.id);
           },
         },
-        { label: "Send to Intruder", icon: "zap", onClick: () => void sendFlowToIntruder(ctx.id) },
+        {
+          label: "Send to Intruder",
+          icon: "zap",
+          hint: "Ctrl+I",
+          onClick: () => void sendFlowToIntruder(ctx.id),
+        },
         { separator: true },
         {
           label: "Do Intercept: Intercept responses to this request",
@@ -951,6 +1004,7 @@ export default function HistoryView({
                     onClick={() => select(r.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
+                      e.stopPropagation();
                       void select(r.id);
                       setCtx({ x: e.clientX, y: e.clientY, id: r.id });
                     }}

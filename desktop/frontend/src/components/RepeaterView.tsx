@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, DiffResult, FlowView, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import DiffLines from "./DiffLines";
@@ -90,10 +91,19 @@ export default function RepeaterView({ pending, clearPending }: Props) {
   const [raceBusy, setRaceBusy] = useState(false);
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const sendMenuRef = useRef<HTMLDivElement>(null);
+  const sendBtnRef = useRef<HTMLButtonElement>(null);
+  const [sendMenuPos, setSendMenuPos] = useState({ x: 0, y: 0 });
 
   // Tab Context Menu state
   const [tabCtx, setTabCtx] = useState<{ x: number; y: number; tab: LocalTab } | null>(null);
   const [groupCtx, setGroupCtx] = useState<{ x: number; y: number; group: string } | null>(null);
+
+  // Position the send menu below the arrow button using fixed coordinates
+  useLayoutEffect(() => {
+    if (!sendMenuOpen || !sendBtnRef.current) return;
+    const rect = sendBtnRef.current.getBoundingClientRect();
+    setSendMenuPos({ x: rect.left, y: rect.bottom + 4 });
+  }, [sendMenuOpen]);
 
   // Close send menu on click outside
   useEffect(() => {
@@ -102,6 +112,18 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
         setSendMenuOpen(false);
       }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSendMenuOpen(false);
+    };
+    const timer = setTimeout(() => {
+      window.addEventListener("mousedown", handleClick);
+    }, 20);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("mousedown", handleClick);
+      window.removeEventListener("keydown", onKey);
     };
     window.addEventListener("mousedown", handleClick);
     return () => window.removeEventListener("mousedown", handleClick);
@@ -266,23 +288,35 @@ export default function RepeaterView({ pending, clearPending }: Props) {
     }
   };
 
-  const duplicateTab = async (t: LocalTab, targetGroup?: string) => {
+  const duplicateTab = async (t: LocalTab, targetGroup?: string, count = 1) => {
     const grp = targetGroup || t.group;
-    const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
-    const created: LocalTab = {
-      id: newT.id,
-      name: `${t.name} (copy)`,
-      scheme: t.scheme,
-      host: t.host,
-      raw: t.raw,
-      response: null,
-      prevResponse: null,
-      sending: false,
-      group: grp,
-    };
-    setTabs((prev) => [...prev, created]);
-    setActive(created.id);
-    notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
+    if (count <= 1) {
+      const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
+      const created: LocalTab = {
+        id: newT.id,
+        name: `${t.name} (copy)`,
+        scheme: t.scheme,
+        host: t.host,
+        raw: t.raw,
+        response: null,
+        prevResponse: null,
+        sending: false,
+        group: grp,
+      };
+      setTabs((prev) => [...prev, created]);
+      setActive(created.id);
+      notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
+    } else {
+      await batchDuplicateForRace(t, count);
+    }
+  };
+
+  const duplicateTabWithPrompt = async (t: LocalTab) => {
+    const input = prompt("How many duplicates? (1 for single copy, or enter a number for batch)", "1");
+    if (input === null) return;
+    const n = parseInt(input.trim(), 10);
+    if (!n || n < 1) return;
+    await duplicateTab(t, undefined, n);
   };
 
   const batchDuplicateForRace = async (t: LocalTab, count: number) => {
@@ -370,13 +404,17 @@ export default function RepeaterView({ pending, clearPending }: Props) {
 
   const cur = tabs.find((t) => t.id === active) ?? null;
 
-  // Global Ctrl+D shortcut to duplicate active tab
+  // Global Ctrl+D shortcut to duplicate active tab, Ctrl+Shift+D for batch duplicate with prompt
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         if (cur) {
           e.preventDefault();
-          duplicateTab(cur);
+          if (e.shiftKey) {
+            duplicateTabWithPrompt(cur);
+          } else {
+            duplicateTab(cur);
+          }
         }
       }
     };
@@ -515,9 +553,13 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   className="rep-tab-dup"
                   onClick={(e) => {
                     e.stopPropagation();
-                    duplicateTab(t);
+                    if (e.shiftKey) {
+                      duplicateTabWithPrompt(t);
+                    } else {
+                      duplicateTab(t);
+                    }
                   }}
-                  title="Duplicate tab (Ctrl+D)"
+                  title="Duplicate tab (Ctrl+D, Shift+Click or right-click for batch)"
                 >
                   <Icon name="copy" size={11} />
                 </span>
@@ -557,11 +599,17 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   {cur.sending ? "Sending…" : raceBusy ? "Testing Race…" : "Send"}
                 </button>
                 <button
+                  ref={sendBtnRef}
                   className="primary send-arrow-btn"
                   style={{ padding: "5px 8px" }}
                   disabled={cur.sending || raceBusy}
                   onClick={(e) => {
                     e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setSendMenuPos({
+                      x: Math.min(rect.left, window.innerWidth - 330),
+                      y: rect.bottom + 4,
+                    });
                     setSendMenuOpen((v) => !v);
                   }}
                   title="Send options & race condition testing"
@@ -580,19 +628,20 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   ✕ Cancel
                 </button>
               )}
+            </div>
 
-              {/* Send Dropdown Menu (Anchored directly under Send button) */}
-              {sendMenuOpen && (
+            {/* Send Dropdown Menu (Rendered via portal into document.body so overflow never clips it) */}
+            {sendMenuOpen &&
+              createPortal(
                 <div
                   ref={sendMenuRef}
                   className="export-menu send-options-menu"
                   style={{
-                    position: "absolute",
-                    top: "100%",
-                    left: 0,
-                    marginTop: 4,
+                    position: "fixed",
+                    top: sendMenuPos.y,
+                    left: sendMenuPos.x,
                     minWidth: 320,
-                    zIndex: 120,
+                    zIndex: 10001,
                   }}
                 >
                   <div className="send-menu-header">
@@ -699,9 +748,9 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                       </button>
                     </div>
                   </div>
-                </div>
+                </div>,
+                document.body
               )}
-            </div>
 
             <label className="field">
               Scheme
@@ -975,6 +1024,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
           items={[
             {
               label: "Rename Tab",
+              icon: "code",
               onClick: () => {
                 setEditingTabId(tabCtx.tab.id);
                 setEditingName(tabCtx.tab.name);
@@ -982,10 +1032,20 @@ export default function RepeaterView({ pending, clearPending }: Props) {
             },
             {
               label: "Duplicate Tab",
+              icon: "copy",
+              hint: "Ctrl+D",
               onClick: () => duplicateTab(tabCtx.tab),
             },
             {
+              label: "Duplicate Multiple Tabs…",
+              icon: "copy",
+              hint: "Ctrl+Shift+D",
+              onClick: () => duplicateTabWithPrompt(tabCtx.tab),
+            },
+            {
               label: "Send Request",
+              icon: "play",
+              hint: "Ctrl+Enter",
               onClick: () => send(tabCtx.tab),
             },
             { separator: true },

@@ -173,6 +173,12 @@ export default function App() {
         window.dispatchEvent(new CustomEvent("vexar:focus-filter"));
         return;
       }
+      if (key === "r") {
+        // Prevent browser page reload on Ctrl+R, route to Repeater action
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("vexar:send-to-repeater"));
+        return;
+      }
       if (key === "l" && e.shiftKey) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("vexar:cycle-theme"));
