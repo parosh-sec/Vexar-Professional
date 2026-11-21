@@ -93,6 +93,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
 
   // Tab Context Menu state
   const [tabCtx, setTabCtx] = useState<{ x: number; y: number; tab: LocalTab } | null>(null);
+  const [groupCtx, setGroupCtx] = useState<{ x: number; y: number; group: string } | null>(null);
 
   // Close send menu on click outside
   useEffect(() => {
@@ -167,6 +168,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
     setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, ...p } : t)));
 
   const close = (id: number) => {
+    api.repeaterAbort(id);
     api.repeaterClose(id);
     setTabs((prev) => prev.filter((t) => t.id !== id));
     if (active === id) {
@@ -190,22 +192,37 @@ export default function RepeaterView({ pending, clearPending }: Props) {
   };
 
   // Group execution: parallel, single_packet (single packet attack barrier), or sequence
-  const sendGroupMode = async (mode: "parallel" | "single_packet" | "sequence") => {
+  const sendGroupMode = async (
+    mode: "parallel" | "single_packet" | "sequence",
+    targetGroupName?: string,
+    forceAll = false
+  ) => {
     setSendMenuOpen(false);
-    const targetGroup = cur?.group || (activeGroup !== "All" ? activeGroup : "Default");
-    const groupTabs = tabs.filter((t) => activeGroup === "All" || t.group === targetGroup);
+    let targetGroup = targetGroupName || (activeGroup !== "All" ? activeGroup : cur?.group || "Default");
+    let groupTabs: LocalTab[] = [];
+
+    if (forceAll) {
+      groupTabs = [...tabs];
+    } else {
+      groupTabs = tabs.filter((t) => t.group === targetGroup);
+      if (groupTabs.length === 0 && cur) {
+        groupTabs = [cur];
+      }
+    }
+
     if (groupTabs.length === 0) {
-      notify("No tabs found in the active group to send.", "warn");
+      notify("No tabs found to send.", "warn");
       return;
     }
 
     setRaceBusy(true);
-    const modeLabel =
-      mode === "single_packet"
-        ? "Single-Packet Attack (Synchronized burst)"
-        : mode === "parallel"
-        ? "Parallel Threads"
-        : "Sequential Execution";
+    const modeLabel = forceAll
+      ? `Parallel Across All Tabs (${groupTabs.length})`
+      : mode === "single_packet"
+      ? `Single-Packet Attack [${targetGroup}]`
+      : mode === "parallel"
+      ? `Parallel Threads [${targetGroup}]`
+      : `Sequential Execution [${targetGroup}]`;
 
     notify(`Dispatching ${groupTabs.length} requests via ${modeLabel}…`, "ok");
 
@@ -297,7 +314,10 @@ export default function RepeaterView({ pending, clearPending }: Props) {
 
   const closeOtherTabs = (keepId: number) => {
     const others = tabs.filter((t) => t.id !== keepId);
-    others.forEach((t) => api.repeaterClose(t.id));
+    others.forEach((t) => {
+      api.repeaterAbort(t.id);
+      api.repeaterClose(t.id);
+    });
     setTabs((prev) => prev.filter((t) => t.id === keepId));
     setActive(keepId);
     notify(`Closed ${others.length} other tabs`, "info");
@@ -315,6 +335,37 @@ export default function RepeaterView({ pending, clearPending }: Props) {
       if (cur) patch(cur.id, { group: trimmed });
       notify(`Group "${trimmed}" created.`, "ok");
     }
+  };
+
+  const closeGroupTabs = (groupName: string) => {
+    const toClose = tabs.filter((t) => t.group === groupName);
+    if (toClose.length === 0) return;
+    toClose.forEach((t) => {
+      api.repeaterAbort(t.id);
+      api.repeaterClose(t.id);
+    });
+    const remaining = tabs.filter((t) => t.group !== groupName);
+    setTabs(remaining);
+    if (cur && cur.group === groupName) {
+      setActive(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+    }
+    notify(`Closed ${toClose.length} tabs in group "${groupName}".`, "info");
+  };
+
+  const deleteGroup = (groupName: string) => {
+    closeGroupTabs(groupName);
+    saveGroups(groups.filter((g) => g !== groupName));
+    if (activeGroup === groupName) setActiveGroup("All");
+    notify(`Group "${groupName}" removed.`, "info");
+  };
+
+  const abortSending = () => {
+    setRaceBusy(false);
+    api.repeaterAbortAll();
+    tabs.forEach((t) => {
+      if (t.sending) patch(t.id, { sending: false });
+    });
+    notify("Execution aborted by operator.", "warn");
   };
 
   const cur = tabs.find((t) => t.id === active) ?? null;
@@ -383,6 +434,11 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                 key={g}
                 className={`rep-group-chip ${activeGroup === g ? "active" : ""}`}
                 onClick={() => setActiveGroup(g)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setGroupCtx({ x: e.clientX, y: e.clientY, group: g });
+                }}
               >
                 <span className="rep-group-dot" style={{ background: color }} />
                 <span>{g}</span>
@@ -442,6 +498,11 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                 ) : (
                   <span>{t.name}</span>
                 )}
+                {t.sending && (
+                  <span className="dim" style={{ fontSize: 9.5, color: "var(--accent)" }}>
+                    ● sending…
+                  </span>
+                )}
                 {t.response && (
                   <span
                     className={`status-pill status-${String(t.response.statusCode || "")[0]}xx`}
@@ -484,7 +545,7 @@ export default function RepeaterView({ pending, clearPending }: Props) {
           {/* Main Action Toolbar */}
           <div className="toolbar">
             {/* Anchored Send Split Dropdown */}
-            <div className="send-control-group" style={{ position: "relative", display: "inline-flex" }}>
+            <div className="send-control-group" style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
               <div className="row" style={{ gap: 1 }}>
                 <button
                   className="primary send-btn"
@@ -508,6 +569,17 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                   ▾
                 </button>
               </div>
+
+              {(cur.sending || raceBusy) && (
+                <button
+                  className="danger cancel-btn"
+                  onClick={abortSending}
+                  title="Cancel in-flight request or race condition execution"
+                  style={{ marginLeft: 6, padding: "5px 10px", fontSize: 11.5, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 4 }}
+                >
+                  ✕ Cancel
+                </button>
+              )}
 
               {/* Send Dropdown Menu (Anchored directly under Send button) */}
               {sendMenuOpen && (
@@ -579,6 +651,19 @@ export default function RepeaterView({ pending, clearPending }: Props) {
                     </div>
                     <span className="ext">Sequence</span>
                   </button>
+
+                  {tabs.length > 1 && (
+                    <button
+                      className="export-menu-item"
+                      onClick={() => sendGroupMode("parallel", undefined, true)}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                        <span style={{ color: "#ec4899", fontWeight: 600 }}>⚡ Send ALL Tabs in Parallel</span>
+                        <span className="dim" style={{ fontSize: 10.5 }}>Broadcast across all {tabs.length} tabs regardless of group</span>
+                      </div>
+                      <span className="ext">All ({tabs.length})</span>
+                    </button>
+                  )}
 
                   <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
 
@@ -923,8 +1008,51 @@ export default function RepeaterView({ pending, clearPending }: Props) {
               danger: true,
               onClick: () => closeOtherTabs(tabCtx.tab.id),
             },
+            {
+              label: `Close Group "${tabCtx.tab.group}" (${tabs.filter((t) => t.group === tabCtx.tab.group).length})`,
+              danger: true,
+              onClick: () => closeGroupTabs(tabCtx.tab.group),
+            },
           ]}
           onClose={() => setTabCtx(null)}
+        />
+      )}
+
+      {/* Group Context Menu */}
+      {groupCtx && (
+        <ContextMenu
+          x={groupCtx.x}
+          y={groupCtx.y}
+          items={[
+            {
+              label: `⚡ Send Group in Parallel [${groupCtx.group}]`,
+              onClick: () => sendGroupMode("parallel", groupCtx.group),
+            },
+            {
+              label: `⚡ Single-Packet Attack [${groupCtx.group}]`,
+              onClick: () => sendGroupMode("single_packet", groupCtx.group),
+            },
+            {
+              label: `▶ Send Group in Sequence [${groupCtx.group}]`,
+              onClick: () => sendGroupMode("sequence", groupCtx.group),
+            },
+            { separator: true },
+            {
+              label: `Close Group "${groupCtx.group}" (${tabs.filter((t) => t.group === groupCtx.group).length} tabs)`,
+              danger: true,
+              onClick: () => closeGroupTabs(groupCtx.group),
+            },
+            ...(groupCtx.group !== "Default"
+              ? [
+                  {
+                    label: `Delete Group "${groupCtx.group}"`,
+                    danger: true,
+                    onClick: () => deleteGroup(groupCtx.group),
+                  },
+                ]
+              : []),
+          ]}
+          onClose={() => setGroupCtx(null)}
         />
       )}
     </div>

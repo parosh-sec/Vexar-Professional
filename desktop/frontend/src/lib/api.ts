@@ -352,6 +352,8 @@ interface WailsBackend {
   RepeaterSend(id: number): Promise<FlowView>;
   RepeaterSendGroup(ids: number[], inParallel: boolean): Promise<FlowView[]>;
   RepeaterSendGroupMode(ids: number[], mode: "parallel" | "single_packet" | "sequence"): Promise<FlowView[]>;
+  RepeaterAbort(id: number): Promise<void>;
+  RepeaterAbortAll(): Promise<void>;
   RepeaterClose(id: number): Promise<void>;
   PreviewIntruder(cfg: IntruderConfig): Promise<IntruderPreview>;
   StartIntruder(cfg: IntruderConfig): Promise<void>;
@@ -459,6 +461,8 @@ export const api = {
     backend().RepeaterSendGroup(ids, inParallel),
   repeaterSendGroupMode: (ids: number[], mode: "parallel" | "single_packet" | "sequence") =>
     backend().RepeaterSendGroupMode(ids, mode),
+  repeaterAbort: (id: number) => backend().RepeaterAbort(id),
+  repeaterAbortAll: () => backend().RepeaterAbortAll(),
   repeaterClose: (id: number) => backend().RepeaterClose(id),
   previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
   startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),

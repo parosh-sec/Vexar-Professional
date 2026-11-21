@@ -72,6 +72,10 @@ type App struct {
 	scanner *scanner.Scanner
 	ws      *wsStore
 
+	// Repeater in-flight cancellation
+	repCancels  map[int64]context.CancelFunc
+	repCancelMu sync.Mutex
+
 	// AI assistant (MCP) endpoint.
 	mcpMu  sync.Mutex
 	mcpCfg mcp.Config
@@ -102,6 +106,7 @@ func NewApp() (*App, error) {
 		ws:               newWSStore(),
 		scopeHosts:       []string{},
 		activeScanCancel: map[int64]*activeScanHandle{},
+		repCancels:       map[int64]context.CancelFunc{},
 	}, nil
 }
 
@@ -756,11 +761,41 @@ func (a *App) RepeaterUpdate(id int64, scheme, host, raw string) bool {
 
 // RepeaterSend dispatches a tab's request and returns the resulting flow view.
 func (a *App) RepeaterSend(id int64) (*FlowView, error) {
-	f, ok := a.rep.Send(context.Background(), id)
+	ctx, cancel := context.WithCancel(context.Background())
+	a.repCancelMu.Lock()
+	a.repCancels[id] = cancel
+	a.repCancelMu.Unlock()
+	defer func() {
+		a.repCancelMu.Lock()
+		delete(a.repCancels, id)
+		a.repCancelMu.Unlock()
+	}()
+
+	f, ok := a.rep.Send(ctx, id)
 	if !ok {
 		return nil, fmt.Errorf("repeater tab %d not found", id)
 	}
 	return toFlowView(f), nil
+}
+
+// RepeaterAbort cancels an in-flight request for a tab.
+func (a *App) RepeaterAbort(id int64) {
+	a.repCancelMu.Lock()
+	if cancel, ok := a.repCancels[id]; ok {
+		cancel()
+		delete(a.repCancels, id)
+	}
+	a.repCancelMu.Unlock()
+}
+
+// RepeaterAbortAll cancels all in-flight repeater requests.
+func (a *App) RepeaterAbortAll() {
+	a.repCancelMu.Lock()
+	for id, cancel := range a.repCancels {
+		cancel()
+		delete(a.repCancels, id)
+	}
+	a.repCancelMu.Unlock()
 }
 
 // RepeaterClose removes a tab.
@@ -808,16 +843,21 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 	default: // "parallel"
 		var wg sync.WaitGroup
 		barrier := make(chan struct{})
+		ready := make(chan struct{}, len(ids))
 		for i, id := range ids {
 			wg.Add(1)
 			go func(idx int, tabID int64) {
 				defer wg.Done()
+				ready <- struct{}{}
 				<-barrier
 				f, err := a.RepeaterSend(tabID)
 				if err == nil {
 					results[idx] = f
 				}
 			}(i, id)
+		}
+		for i := 0; i < len(ids); i++ {
+			<-ready
 		}
 		close(barrier)
 		wg.Wait()
