@@ -24,6 +24,7 @@ type ActiveScanJob struct {
 }
 
 type ScanActivity struct {
+	ID      int64  `json:"id"`
 	Time    int64  `json:"time"`
 	Source  string `json:"source"`
 	FlowID  int64  `json:"flowId,omitempty"`
@@ -62,6 +63,8 @@ func (a *App) updateScanJob(job *ActiveScanJob, change func(*ActiveScanJob)) {
 func (a *App) logScan(source string, flowID int64, message string) {
 	entry := ScanActivity{Time: time.Now().UnixMilli(), Source: source, FlowID: flowID, Message: message}
 	a.activeScanMu.Lock()
+	a.scanActivitySeq++
+	entry.ID = a.scanActivitySeq
 	a.scanActivity = append(a.scanActivity, entry)
 	if len(a.scanActivity) > 400 {
 		a.scanActivity = append([]ScanActivity(nil), a.scanActivity[len(a.scanActivity)-400:]...)

@@ -765,11 +765,11 @@ export default function HistoryView({
         onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "json"),
       },
       { separator: true },
-      { label: "Highlight: Green", icon: "check", onClick: () => void setHighlightColor(ctx.id, "green") },
-      { label: "Highlight: Orange", icon: "check", onClick: () => void setHighlightColor(ctx.id, "orange") },
-      { label: "Highlight: Red", icon: "alert", onClick: () => void setHighlightColor(ctx.id, "red") },
-      { label: "Highlight: Blue", icon: "check", onClick: () => void setHighlightColor(ctx.id, "blue") },
-      { label: "Clear Highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
+      { label: "Highlight", icon: "check", submenu: [
+        ...HIGHLIGHTS.map((color) => ({ label: color[0].toUpperCase() + color.slice(1), onClick: () => void setHighlightColor(ctx.id, color) })),
+        { separator: true } as ContextMenuItem,
+        { label: "Clear highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
+      ] },
       { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
       { separator: true },
       {
@@ -1137,7 +1137,7 @@ export default function HistoryView({
                 {pageRows.map((r, idx) => (
                   <tr
                     key={r.id}
-                    className={(selId === r.id ? "sel " : "") + (selectedIds.has(r.id) ? "row-checked" : "")}
+                    className={[(selId === r.id ? "sel" : ""), (selectedIds.has(r.id) ? "row-checked" : ""), (highlightColor(r.highlight) ? `history-highlight-${r.highlight}` : "")].filter(Boolean).join(" ")}
                     onClick={() => select(r.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -1172,22 +1172,7 @@ export default function HistoryView({
                         <span className="ai-tag" title={r.comment || "Sent through MCP"}>
                           MCP
                         </span>
-                      ) : (
-                        highlightColor(r.highlight) && (
-                          <span
-                            title={r.comment || r.highlight}
-                            style={{
-                              display: "inline-block",
-                              width: 10,
-                              height: 10,
-                              borderRadius: 5,
-                              marginLeft: 6,
-                              background: highlightColor(r.highlight),
-                              verticalAlign: "baseline",
-                            }}
-                          />
-                        )
-                      )}
+                      ) : null}
                       {r.comment && r.highlight !== "ai" && (
                         <span className="dim" title={r.comment}>
                           {" *"}

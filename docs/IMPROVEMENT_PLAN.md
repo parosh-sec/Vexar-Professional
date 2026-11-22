@@ -51,6 +51,13 @@ MCP remains unchanged during these increments at the operator's request.
 - Add a UI integration harness with Wails bridge fixtures that deliberately return `null`, empty arrays, rejected promises, delayed replies, and out-of-order events. Exercise every tab's empty state and a project reload. This is the next reliability gate; passing TypeScript and Go tests alone did not catch the bridge serialization mismatch.
 - Add structured, opt-in error reporting with component name, build hash, active tab, and sanitized stack. Keep raw HTTP messages out of crash reports. A recoverable tab-level boundary would preserve the rest of the workspace when one component fails.
 
+## History highlighting and scan traffic increment
+
+- History now has one Highlight context-menu entry with six colors and Clear. The selected color shades the entire row, with a colored edge and a separate selected-row outline.
+- Request scans and site audits record every baseline/probe exchange. Scanner shows a searchable, sortable traffic list with source flow, check, URL, status, wire response size, duration, and errors. Selecting a probe reveals the retained raw request and response. Findings link to a related probe when one is available. The text event log remains for check and job state changes.
+- Traffic retention is the latest 500 exchanges in memory; raw previews are capped at 128 KiB per side with explicit original byte counts and a truncation notice. The CSV export covers the current filtered summary. This is a live inspection aid, not a persistent audit artifact yet.
+- Next scanner precision step: persist exact probe evidence with each finding, add control/confirmation pairs for each rule, and benchmark positive and negative fixtures. Move rule enablement and request budgets to project settings only after the evidence model is stable.
+
 ## Prioritized cross-tool recommendations
 
 1. **Scanner and findings:** Store probe/response evidence, baseline and confirmation attempts, rule version, insertion point, confidence reason, and exact occurrence URLs. Build a fixture corpus for false-positive measurement before expanding vulnerability signatures. Add per-rule toggles, host rate limits, pause/resume, and saved scan jobs.

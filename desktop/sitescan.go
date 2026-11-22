@@ -154,6 +154,9 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 				InsecureUpstream: a.GetNetworkSettings().InsecureUpstream, Aggressive: opts.Aggressive,
 				Plus: opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
+				OnExchange: func(check string, raw []byte, exchange *proxy.Flow) int64 {
+					return a.recordScanTraffic("site", f.ID, check, raw, exchange)
+				},
 			})
 			if runErr != nil {
 				scanErrs++

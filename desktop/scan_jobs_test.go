@@ -31,8 +31,11 @@ func TestRequestScanJobAppearsAndCompletes(t *testing.T) {
 	for time.Now().Before(deadline) {
 		job := a.GetActiveScanJobs()[0]
 		if job.Status != "running" && job.Status != "stopping" {
-			if job.TotalSteps == 0 || job.Requests == 0 || len(a.GetScanActivity()) == 0 {
+			if job.TotalSteps == 0 || job.Requests == 0 || len(a.GetScanActivity()) == 0 || a.GetScanActivity()[0].ID == 0 {
 				t.Fatalf("missing progress or activity: %+v", job)
+			}
+			if len(a.GetScanTraffic()) != job.Requests {
+				t.Fatalf("logged %d exchanges for %d requests", len(a.GetScanTraffic()), job.Requests)
 			}
 			return
 		}

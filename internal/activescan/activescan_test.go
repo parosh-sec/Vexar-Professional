@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/vexar/vexar/internal/proxy"
 )
 
 // vulnerableEcho reflects the "q" parameter verbatim and, for the "id"
@@ -26,14 +28,39 @@ func vulnerableEcho() *httptest.Server {
 	}))
 }
 
+func TestScanReportsEverySentExchange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") }))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	var seen []string
+	_, err := Run(context.Background(), Config{Scheme: "http", Host: u.Host,
+		Raw: []byte("GET /?q=hello HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n"),
+		OnExchange: func(check string, raw []byte, flow *proxy.Flow) int64 {
+			if flow == nil || !strings.HasPrefix(string(raw), "GET ") {
+				t.Fatalf("missing raw request for %q", check)
+			}
+			seen = append(seen, check)
+			return int64(len(seen))
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) < 2 || seen[0] != "Baseline request" {
+		t.Fatalf("incomplete scan traffic: %v", seen)
+	}
+}
+
 func TestActiveScanFindsReflectionAndSQL(t *testing.T) {
 	srv := vulnerableEcho()
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 
 	raw := []byte("GET /?q=hello&id=1 HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	var trafficID int64
 	findings, err := Run(context.Background(), Config{
 		Scheme: "http", Host: u.Host, Raw: raw, InsecureUpstream: true,
+		OnExchange: func(_ string, _ []byte, _ *proxy.Flow) int64 { trafficID++; return trafficID },
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -41,6 +68,9 @@ func TestActiveScanFindsReflectionAndSQL(t *testing.T) {
 
 	var reflected, sqli bool
 	for _, f := range findings {
+		if f.ScanTrafficID == 0 {
+			t.Errorf("finding lacks related probe: %+v", f)
+		}
 		if strings.Contains(f.Title, "Reflected input in q") {
 			reflected = true
 		}

@@ -9,7 +9,8 @@ export type ContextMenuItem =
       hint?: string;
       danger?: boolean;
       disabled?: boolean;
-      onClick: () => void;
+      onClick?: () => void;
+      submenu?: ContextMenuItem[];
     }
   | { separator: true };
 
@@ -26,6 +27,7 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [pos, setPos] = useState({ x, y });
+  const [activeSubmenu, setActiveSubmenu] = useState<{ title: string; items: ContextMenuItem[] } | null>(null);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -45,7 +47,10 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
       onCloseRef.current();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
+      if (e.key === "Escape") {
+        if (activeSubmenu) setActiveSubmenu(null);
+        else onCloseRef.current();
+      }
     };
     const onResize = () => {
       onCloseRef.current();
@@ -64,7 +69,7 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [activeSubmenu]);
 
   return createPortal(
     <div
@@ -73,7 +78,8 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
       style={{ left: pos.x, top: pos.y }}
       role="menu"
     >
-      {items.map((item, i) =>
+      {activeSubmenu && <button className="ctx-item ctx-back" role="menuitem" onClick={() => setActiveSubmenu(null)}>← {activeSubmenu.title}</button>}
+      {(activeSubmenu?.items ?? items).map((item, i) =>
         "separator" in item ? (
           <div key={i} className="ctx-sep" />
         ) : (
@@ -82,15 +88,17 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
             role="menuitem"
             className={"ctx-item" + (item.danger ? " danger" : "")}
             disabled={item.disabled}
+            aria-haspopup={item.submenu ? "menu" : undefined}
             onClick={() => {
-              item.onClick();
-              onClose();
+              if (item.submenu) setActiveSubmenu({ title: item.label, items: item.submenu });
+              else { item.onClick?.(); onClose(); }
             }}
           >
             <span className="ctx-icon-slot">
               {item.icon ? <Icon name={item.icon} size={13} /> : null}
             </span>
             <span className="ctx-label">{item.label}</span>
+            {item.submenu && <span aria-hidden="true">›</span>}
             {item.hint && <kbd className="ctx-hint">{item.hint}</kbd>}
           </button>
         )

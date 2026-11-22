@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { api, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, SingleScanOptions, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { api, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, ScanTraffic, ScanTrafficSummary, SingleScanOptions, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import EmptyState from "./EmptyState";
+import RawMessage from "./RawMessage";
 
 const SEV_ORDER: Record<Severity, number> = {
   high: 0,
@@ -47,6 +48,15 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
   const [statusErr, setStatusErr] = useState("");
   const [jobs, setJobs] = useState<ActiveScanJob[]>([]);
   const [activity, setActivity] = useState<ScanActivity[]>([]);
+  const [traffic, setTraffic] = useState<ScanTrafficSummary[]>([]);
+  const [trafficDetail, setTrafficDetail] = useState<ScanTraffic | null>(null);
+  const [trafficSource, setTrafficSource] = useState("all");
+  const [trafficStatus, setTrafficStatus] = useState("all");
+  const [trafficSort, setTrafficSort] = useState("newest");
+  const [trafficFlow, setTrafficFlow] = useState<number | null>(null);
+  const [trafficSearch, setTrafficSearch] = useState("");
+  const [trafficError, setTrafficError] = useState("");
+  const trafficPanel = useRef<HTMLElement>(null);
   const [scanFlow, setScanFlow] = useState<FlowView | null>(null);
   const [scanOptions, setScanOptions] = useState<SingleScanOptions>(defaultScanOptions);
   const [scanError, setScanError] = useState("");
@@ -65,8 +75,18 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
   useEffect(() => {
     refresh();
     api.getScope().then(setScope).catch(() => {});
-    api.getActiveScanJobs().then(setJobs).catch(() => {});
-    api.getScanActivity().then(setActivity).catch(() => {});
+    api.getActiveScanJobs().then((loaded) => setJobs((current) => {
+      const byFlow = new Map([...loaded, ...current].map((job) => [job.flowId, job]));
+      return [...byFlow.values()].sort((a, b) => b.startedAt - a.startedAt);
+    })).catch(() => {});
+    api.getScanActivity().then((loaded) => setActivity((current) => {
+      const byID = new Map([...loaded, ...current].map((entry) => [entry.id, entry]));
+      return [...byID.values()].sort((a, b) => a.id - b.id).slice(-400);
+    })).catch(() => {});
+    api.getScanTraffic().then((loaded) => setTraffic((current) => {
+      const byID = new Map([...loaded, ...current].map((entry) => [entry.id, entry]));
+      return [...byID.values()].sort((a, b) => b.id - a.id).slice(0, 500);
+    })).catch(() => {});
     const offs = [
       on("scanner:finding", () => refresh()),
       on("scanner:changed", () => refresh()),
@@ -75,6 +95,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
       on("scope:changed", (s: ScopeConfig) => setScope(s)),
       on("activescan:job", (job: ActiveScanJob) => setJobs((current) => [job, ...current.filter((item) => item.flowId !== job.flowId)].sort((a, b) => b.startedAt - a.startedAt))),
       on("scan:activity", (entry: ScanActivity) => setActivity((current) => [...current, entry].slice(-400))),
+      on("scan:traffic", (entry: ScanTrafficSummary) => setTraffic((current) => [entry, ...current.filter((item) => item.id !== entry.id)].slice(0, 500))),
     ];
     return () => offs.forEach((off) => off());
   }, []);
@@ -99,6 +120,21 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
     if (!t) return;
     setScope(await api.addTarget(t));
     setNewTarget("");
+  };
+
+  const visibleTraffic = traffic.filter((entry) =>
+    (trafficSource === "all" || entry.source === trafficSource) &&
+    (trafficFlow === null || entry.flowId === trafficFlow) &&
+    (trafficStatus === "all" || (trafficStatus === "error" ? !!entry.error : Math.floor(entry.statusCode / 100) === Number(trafficStatus))) &&
+    (!trafficSearch || `${entry.check} ${entry.method} ${entry.url} ${entry.statusCode} ${entry.error ?? ""}`.toLowerCase().includes(trafficSearch.toLowerCase()))
+  ).sort((a, b) => trafficSort === "slowest" ? b.durationMs - a.durationMs : trafficSort === "largest" ? b.responseBytes - a.responseBytes : b.id - a.id);
+
+  const selectTraffic = (id: number) => { setTrafficError(""); api.getScanTrafficEntry(id).then(setTrafficDetail).catch((e) => setTrafficError(String(e?.message ?? e))); };
+
+  const exportTraffic = () => {
+    const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const fields: (keyof ScanTrafficSummary)[] = ["id", "time", "source", "flowId", "check", "method", "url", "statusCode", "durationMs", "requestBytes", "responseBytes", "error"];
+    downloadFile(`vexar-scan-traffic-${Date.now()}.csv`, [fields.join(","), ...visibleTraffic.map((item) => fields.map((key) => quote(item[key])).join(","))].join("\n"), "text/csv");
   };
 
   const saveScope = async (cfg: ScopeConfig) => {
@@ -146,7 +182,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
   };
 
   return (
-    <div className="split-v">
+    <div className="split-v scanner-view">
       <div className="scanner-targets">
         <div className="row wrap">
           <b>Targets</b>
@@ -221,16 +257,38 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
       <section className="scan-work-panel">
         <div className="row"><b>Request scans</b><span className="dim">Progress and controls for scans started from History</span></div>
         {jobs.length === 0 ? <p className="dim">No request scans started in this session.</p> : <div className="scan-job-list">{jobs.map((job) => <div className="scan-job" key={`${job.flowId}-${job.startedAt}`}>
-          <div className="row wrap"><strong className="mono scan-job-url" title={job.url}>{job.url}</strong><span className={`scan-job-status ${job.status}`}>{job.status}</span><span className="dim">{job.aggressive ? "Aggressive" : "Standard"}{job.plus ? " + extended" : ""}</span><span className="grow" /><button onClick={() => onOpenFlow(job.flowId)}>Request</button>{(job.status === "running" || job.status === "stopping") && <button disabled={job.status === "stopping"} onClick={() => api.stopActiveScan(job.flowId)}>Stop</button>}</div>
+          <div className="row wrap"><strong className="mono scan-job-url" title={job.url}>{job.url}</strong><span className={`scan-job-status ${job.status}`}>{job.status}</span><span className="dim">{job.aggressive ? "Aggressive" : "Standard"}{job.plus ? " + extended" : ""}</span><span className="grow" /><button onClick={() => setTrafficFlow(job.flowId)}>Traffic</button><button onClick={() => onOpenFlow(job.flowId)}>Request</button>{(job.status === "running" || job.status === "stopping") && <button disabled={job.status === "stopping"} onClick={() => api.stopActiveScan(job.flowId)}>Stop</button>}</div>
           <div className="row wrap dim"><span>{job.current}</span><span className="grow" /><span>{job.totalSteps ? `${job.step}/${job.totalSteps} checks` : "Preparing"}</span><span>{job.requests} requests</span><span>{job.found} findings</span></div>
           {job.totalSteps > 0 && <progress value={job.step} max={job.totalSteps} />}
           {job.error && <div className="err-text">{job.error}</div>}
         </div>)}</div>}
       </section>
 
+      <section className="scan-work-panel" ref={trafficPanel}>
+        <div className="row wrap"><b>Scan traffic</b><span className="dim">Each sent probe and its response; latest 500 retained in this session</span><span className="grow" />
+          <select aria-label="Scan traffic source" value={trafficSource} onChange={(e) => setTrafficSource(e.target.value)}><option value="all">All scans</option><option value="request">Request scans</option><option value="site">Site audits</option></select>
+          <select aria-label="Scan traffic status" value={trafficStatus} onChange={(e) => setTrafficStatus(e.target.value)}><option value="all">All statuses</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option><option value="error">Errors</option></select>
+          <select aria-label="Sort scan traffic" value={trafficSort} onChange={(e) => setTrafficSort(e.target.value)}><option value="newest">Newest</option><option value="slowest">Slowest</option><option value="largest">Largest</option></select>
+          <input aria-label="Search scan traffic" placeholder="Search check, URL, status…" value={trafficSearch} onChange={(e) => setTrafficSearch(e.target.value)} />
+          {trafficFlow !== null && <button onClick={() => setTrafficFlow(null)}>Request #{trafficFlow} ×</button>}
+          <button disabled={visibleTraffic.length === 0} onClick={exportTraffic}>Export CSV</button>
+        </div>
+        {trafficError && <span className="err-text">{trafficError}</span>}
+        <div className="scan-traffic-list" role="table" aria-label="Scanner requests">
+          {visibleTraffic.length === 0 ? <span className="dim">No matching scanner requests yet.</span> : visibleTraffic.map((entry) => <button key={entry.id} className={trafficDetail?.id === entry.id ? "sel" : ""} onClick={() => selectTraffic(entry.id)} title={entry.error || entry.url}>
+            <time>{new Date(entry.time).toLocaleTimeString()}</time><span className="scan-source" title={`Source flow #${entry.flowId}`}>{entry.source} #{entry.flowId}</span><span className="mono scan-traffic-check">{entry.check}</span><span className="method">{entry.method || "—"}</span><span className="mono scan-traffic-url">{entry.url || "Request failed"}</span><span>{entry.error ? "ERR" : entry.statusCode || "—"}</span><span>{entry.responseBytes} B</span><span>{entry.durationMs} ms</span>
+          </button>)}
+        </div>
+        {trafficDetail && <div className="scan-traffic-detail">
+          <div className="row wrap"><b>Probe #{trafficDetail.id}</b><span className="dim">{trafficDetail.check}</span><span className="grow" />{trafficDetail.error && <span className="err-text">{trafficDetail.error}</span>}<button onClick={() => setTrafficDetail(null)}>Close</button></div>
+          {(trafficDetail.requestTruncated || trafficDetail.responseTruncated) && <div className="dim">Large message preview capped at 128 KiB per side. Sizes above show the original byte counts.</div>}
+          <div className="scan-traffic-messages"><RawMessage title="Sent request" value={trafficDetail.requestRaw} /><RawMessage title="Received response" value={trafficDetail.responseRaw || trafficDetail.error || "No response"} /></div>
+        </div>}
+      </section>
+
       <section className="scan-work-panel">
-        <div className="row"><b>Scan activity</b><span className="dim">Recent request and site audit events</span></div>
-        <div className="scan-activity-log" role="log" aria-live="polite">{activity.length === 0 ? <span className="dim">No scan activity yet.</span> : activity.slice().reverse().map((entry, index) => <div key={`${entry.time}-${index}`}><time>{new Date(entry.time).toLocaleTimeString()}</time><span className="scan-source">{entry.source}{entry.flowId ? ` #${entry.flowId}` : ""}</span><span>{entry.message}</span></div>)}</div>
+        <div className="row"><b>Scan events</b><span className="dim">Checks, findings, errors, and stop state</span></div>
+        <div className="scan-activity-log" role="log" aria-live="polite">{activity.length === 0 ? <span className="dim">No scan activity yet.</span> : activity.slice().reverse().map((entry) => <div key={entry.id}><time>{new Date(entry.time).toLocaleTimeString()}</time><span className="scan-source">{entry.source}{entry.flowId ? ` #${entry.flowId}` : ""}</span><span>{entry.message}</span></div>)}</div>
       </section>
 
       <div className="toolbar">
@@ -327,6 +385,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
                   </select>
                 </td>
                 <td>
+                  {!!f.scanTrafficId && <button title="Open the related scanner request and response" onClick={() => { selectTraffic(f.scanTrafficId!); trafficPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Probe</button>}
                   {f.flowId > 0 && <button onClick={() => onOpenFlow(f.flowId)}>View</button>}
                 </td>
               </tr>

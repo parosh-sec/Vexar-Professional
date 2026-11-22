@@ -35,7 +35,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.3"
+const appVersion = "1.0.4"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -77,6 +77,9 @@ type App struct {
 	activeScanCancel map[int64]*activeScanHandle
 	activeScanJobs   map[int64]*ActiveScanJob
 	scanActivity     []ScanActivity
+	scanActivitySeq  int64
+	scanTraffic      []ScanTraffic
+	scanTrafficSeq   int64
 
 	rules   *rules.Set
 	scanner *scanner.Scanner
@@ -530,6 +533,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		BeforeSend: func() bool {
 			n := requests.Add(1)
 			if n > int64(opts.MaxRequests) {
+				requests.Add(-1)
 				limitReached.Store(true)
 				return false
 			}
@@ -539,6 +543,9 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		OnProgress: func(step, total int, label string) {
 			a.updateScanJob(job, func(j *ActiveScanJob) { j.Step, j.TotalSteps, j.Current = step, total, label })
 			a.logScan("request", flowID, label)
+		},
+		OnExchange: func(check string, raw []byte, exchange *proxy.Flow) int64 {
+			return a.recordScanTraffic("request", flowID, check, raw, exchange)
 		},
 	}
 	ctx, cancel := context.WithCancel(context.Background())

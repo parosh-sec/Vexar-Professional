@@ -69,6 +69,8 @@ type Config struct {
 	BeforeSend func() bool
 	// OnProgress reports the current check to a UI or job logger.
 	OnProgress func(done, total int, label string)
+	// OnExchange reports each baseline and probe exchange, including failed sends.
+	OnExchange func(check string, requestRaw []byte, flow *proxy.Flow) int64
 }
 
 // filterPoints drops insertion points the caller opted out of. The result is
@@ -170,8 +172,12 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		total += 2
 	}
 	step := 0
+	currentCheck := "Baseline request"
+	var currentTrafficID int64
 	progress := func(label string) {
 		step++
+		currentCheck = label
+		currentTrafficID = 0
 		if cfg.OnProgress != nil {
 			cfg.OnProgress(step, total, label)
 		}
@@ -187,16 +193,21 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		return nil, errors.New("activescan: request budget exhausted")
 	}
 	baseFlow := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host)
+	if cfg.OnExchange != nil {
+		currentTrafficID = cfg.OnExchange(currentCheck, cfg.Raw, baseFlow)
+	}
 	r := &runner{
-		ctx:      ctx,
-		sender:   sender,
-		cfg:      cfg,
-		req:      baseReq,
-		reqBody:  baseBody,
-		base:     baseFlow,
-		baseURL:  cfg.Scheme + "://" + cfg.Host + baseReq.URL.RequestURI(),
-		baseBody: baseFlow.Response.DecodedBodyString(),
-		baseDur:  baseFlow.Duration,
+		ctx:        ctx,
+		sender:     sender,
+		cfg:        cfg,
+		checkLabel: &currentCheck,
+		evidenceID: &currentTrafficID,
+		req:        baseReq,
+		reqBody:    baseBody,
+		base:       baseFlow,
+		baseURL:    cfg.Scheme + "://" + cfg.Host + baseReq.URL.RequestURI(),
+		baseBody:   baseFlow.Response.DecodedBodyString(),
+		baseDur:    baseFlow.Duration,
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
 	progress("Baseline response received")
@@ -241,16 +252,18 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 
 // runner carries per-scan state across the checks.
 type runner struct {
-	ctx       context.Context
-	sender    *proxy.Sender
-	cfg       Config
-	req       *http.Request // the parsed base request; clone it to change it
-	reqBody   []byte
-	base      *proxy.Flow // the baseline exchange
-	baseURL   string
-	baseBody  string
-	baseLower string
-	baseDur   int64 // baseline round-trip in milliseconds
+	ctx        context.Context
+	sender     *proxy.Sender
+	cfg        Config
+	checkLabel *string
+	evidenceID *int64
+	req        *http.Request // the parsed base request; clone it to change it
+	reqBody    []byte
+	base       *proxy.Flow // the baseline exchange
+	baseURL    string
+	baseBody   string
+	baseLower  string
+	baseDur    int64 // baseline round-trip in milliseconds
 
 	seq      int64
 	findings []scanner.Finding
@@ -266,7 +279,7 @@ func (r *runner) addAt(sev scanner.Severity, title, detail, url string) {
 	r.seq++
 	r.findings = append(r.findings, scanner.Finding{
 		ID: r.seq, Severity: sev, Title: title, Detail: detail,
-		Host: r.cfg.Host, URL: url, Confidence: "tentative",
+		Host: r.cfg.Host, URL: url, Confidence: "tentative", ScanTrafficID: *r.evidenceID,
 	})
 }
 
@@ -288,6 +301,9 @@ func (r *runner) dispatch(raw []byte, pinned bool) *proxy.Flow {
 		f = r.sender.SendTo(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
 	} else {
 		f = r.sender.Send(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
+	}
+	if r.cfg.OnExchange != nil {
+		*r.evidenceID = r.cfg.OnExchange(*r.checkLabel, raw, f)
 	}
 	if f.Error != "" {
 		return nil

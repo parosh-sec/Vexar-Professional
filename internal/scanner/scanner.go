@@ -26,15 +26,16 @@ const (
 
 // Finding is one detected issue.
 type Finding struct {
-	ID         int64    `json:"id"`
-	RuleID     string   `json:"ruleId,omitempty"`
-	Confidence string   `json:"confidence,omitempty"`
-	Severity   Severity `json:"severity"`
-	Title      string   `json:"title"`
-	Detail     string   `json:"detail"`
-	Host       string   `json:"host"`
-	URL        string   `json:"url"`
-	FlowID     int64    `json:"flowId"`
+	ID            int64    `json:"id"`
+	RuleID        string   `json:"ruleId,omitempty"`
+	Confidence    string   `json:"confidence,omitempty"`
+	Severity      Severity `json:"severity"`
+	Title         string   `json:"title"`
+	Detail        string   `json:"detail"`
+	Host          string   `json:"host"`
+	URL           string   `json:"url"`
+	FlowID        int64    `json:"flowId"`
+	ScanTrafficID int64    `json:"scanTrafficId,omitempty"`
 	// Kind separates passive observations and unverified leads from tested issues.
 	Kind        string `json:"kind,omitempty"`
 	Occurrences int    `json:"occurrences,omitempty"`

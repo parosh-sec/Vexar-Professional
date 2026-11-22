@@ -232,10 +232,33 @@ export interface ActiveScanJob {
 }
 
 export interface ScanActivity {
+  id: number;
   time: number;
   source: "request" | "site";
   flowId?: number;
   message: string;
+}
+
+export interface ScanTrafficSummary {
+  id: number;
+  time: number;
+  source: "request" | "site";
+  flowId: number;
+  check: string;
+  method: string;
+  url: string;
+  statusCode: number;
+  durationMs: number;
+  requestBytes: number;
+  responseBytes: number;
+  error?: string;
+}
+
+export interface ScanTraffic extends ScanTrafficSummary {
+  requestRaw: string;
+  responseRaw: string;
+  requestTruncated: boolean;
+  responseTruncated: boolean;
 }
 
 export interface SiteScanDone {
@@ -286,6 +309,7 @@ export interface Finding {
   host: string;
   url: string;
   flowId: number;
+  scanTrafficId?: number;
   kind?: "observation" | "lead" | "issue";
   occurrences?: number;
   /** "ai" when an AI assistant reported it over MCP. */
@@ -426,6 +450,8 @@ interface WailsBackend {
   ActiveScanWithOptions(flowId: number, opts: SingleScanOptions): Promise<void>;
   GetActiveScanJobs(): Promise<ActiveScanJob[]>;
   GetScanActivity(): Promise<ScanActivity[]>;
+  GetScanTraffic(): Promise<ScanTrafficSummary[]>;
+  GetScanTrafficEntry(id: number): Promise<ScanTraffic>;
   StopActiveScan(flowId: number): Promise<void>;
   ExportHAR(): Promise<void>;
   SaveProject(): Promise<void>;
@@ -560,6 +586,8 @@ export const api = {
   activeScanWithOptions: (flowId: number, opts: SingleScanOptions) => backend().ActiveScanWithOptions(flowId, opts),
   getActiveScanJobs: () => backend().GetActiveScanJobs().then(asList),
   getScanActivity: () => backend().GetScanActivity().then(asList),
+  getScanTraffic: () => backend().GetScanTraffic().then(asList),
+  getScanTrafficEntry: (id: number) => backend().GetScanTrafficEntry(id),
   stopActiveScan: (flowId: number) => backend().StopActiveScan(flowId),
   exportHAR: () => backend().ExportHAR(),
   saveProject: () => backend().SaveProject(),
