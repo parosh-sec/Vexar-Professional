@@ -2,6 +2,16 @@
 
 This plan records what the current implementation does, what this iteration changed, and the next work that needs separate validation. A scanner result is a lead until a tester confirms the behavior.
 
+## Completed in 1.0.5
+
+- **Navigation Overhaul**: Repositioned the primary tool tabs to mirror natural pentesting workflows: Proxy History (1), WebSocket (2), Intercept (3), Site Map (4), Repeater (5), Intruder (6), Scanner (7), Decoder (8), JWT (9), Comparer (10), Match/Replace (11), MCP (12), Settings (13).
+- **Burp Suite–Style Shortcuts**: Added standard keyboard shortcuts across all views: <kbd>Ctrl+R</kbd> (Send to Repeater), <kbd>Ctrl+I</kbd> (Send to Intruder), <kbd>Ctrl+Space</kbd> / <kbd>Ctrl+Enter</kbd> (Send request in Repeater, Forward in Intercept), <kbd>Ctrl+T</kbd> (Toggle Intercept), <kbd>Ctrl+Shift+D</kbd> / <kbd>Alt+D</kbd> (Drop in Intercept, Batch duplicate in Repeater), <kbd>Ctrl+D</kbd> (Duplicate tab), <kbd>Ctrl+W</kbd> (Close tab), and <kbd>Ctrl+1..9</kbd> (Tool tab switching).
+- **Response Interception & Armed Requests**: Added `ResolveWithResponseIntercept` and `ArmNextRequest` for targeted endpoint pausing without holding all live browser traffic.
+- **Active Scan Traffic Inspector & Profiles**: Added live probe request/response tracking (`GetScanTraffic`, `GetScanTrafficEntry`), rate-limiting `scanGate`, and up to 30 named `ScanProfile` presets.
+- **WebSocket Live Injection**: Enabled `SendWebSocketFrame` for injecting client text and binary frames directly into open proxy connections.
+- **Match/Replace Simulation**: Added `PreviewRules` to test rule chains on sample requests/responses in memory before applying them to live traffic.
+- **Project Scan State Persistence**: Integrated compressed `.vexar` project snapshots preserving all active scan jobs, activity logs, probe traffic, and intruder configurations.
+
 ## Completed in 1.0.3
 
 - Added a session start screen for a temporary session or saved project, with listener configuration and optional proxy start. Project file actions live in the workspace menu.

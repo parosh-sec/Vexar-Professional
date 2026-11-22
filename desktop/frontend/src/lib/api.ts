@@ -880,7 +880,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "1.0.3" },
+        creator: { name: "VEXAR Professional", version: "1.0.5" },
         entries,
       },
     },

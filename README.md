@@ -85,34 +85,53 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 
 | Module | Description |
 |---|---|
-| **Live Proxy & Intercept** | HTTP/1.1 interception with per-host certificates and editable requests and responses. |
-| **Repeater** | Multi-tab request editor with response comparison, raw/hex views, and sequential or concurrent group sends. |
-| **Intruder** | Parameter attack engine with Sniper, Battering Ram, Pitchfork, and Cluster Bomb modes, regex extraction, and payload transformations. |
-| **Scanner & ActiveScan++** | Consolidated passive observations and active checks for reflected input, SQLi, SSTI, CRLF, SSRF, and related leads. Confirm findings manually. |
-| **Site Map** | Hierarchical discovery tree categorized by origin, path segments, and asset types with one-click recursive scanning. |
+| **Live Proxy & Intercept** | HTTP/1.1 and HTTP/2 cleartext/TLS interception with selective response interception and targeted armed requests. |
+| **WebSocket Inspector** | RFC 6455 frame-level bridge, inspection, session history, and live frame injection (`SendWebSocketFrame`). |
+| **Repeater** | Multi-tab request editor with response diffing, hex dumps, and sequential or concurrent group sends (race conditions). |
+| **Intruder** | Parameter attack engine with Sniper, Battering Ram, Pitchfork, and Cluster Bomb modes with live attack metrics. |
+| **Scanner & ActiveScan++** | ActiveScan++ detection, background scan jobs, rate-limited scan gates, scan profiles, and live probe traffic inspector. |
+| **Site Map** | Hierarchical discovery tree categorized by origin and paths with safe vs. unsafe site scan planning and armed request triggers. |
+| **Decoder** | Multi-layer encoder/decoder for URL, Base64, Hex, HTML Entities, Unicode, Gzip, and MD5/SHA hashes. |
 | **JWT Workbench** | Decode, modify, sign, and verify JSON Web Tokens (HS256/384/512 and `none` unsigned attack simulation). |
-| **Decoder** | Multi-layer encoder/decoder for URL, Base64, Base64URL, Hex, HTML Entities, Unicode, and MD5/SHA-1/SHA-256/SHA-512 hashes. |
 | **Comparer** | Side-by-side differential comparison of requests, responses, or raw text payloads with additions/deletions statistics. |
-| **Match & Replace** | Header and body modification engine with regex pattern matching, User-Agent emulation, and CSP stripping. |
-| **WebSocket Inspector** | RFC 6455 frame-level bridge, inspection, session history, and live bidirectional traffic tracking. |
-| **MCP** | Local MCP server for captured traffic, findings, Repeater, WebSocket frames, and scoped testing. Supports stdio clients such as Codex, Claude, and OpenCode; ChatGPT requires a separate Secure MCP Tunnel. |
+| **Match & Replace** | Header and body modification engine with live simulation preview and User-Agent / CSP presets. |
+| **MCP Suite** | Local MCP server (HTTP & Stdio) with 18+ tools, credential masking, and automated assistant orchestration. |
 | **Theme System** | Information-dense slate design with instant Dark, Light, and System theme switching. |
+
+---
+
+## Keyboard Shortcuts (Burp Suite Style)
+
+VEXAR Professional incorporates standard Burp Suite shortcuts across all testing views:
+
+| Shortcut | Action | Where it Works |
+| :--- | :--- | :--- |
+| <kbd>Ctrl+R</kbd> | **Send to Repeater** | Proxy History, Intercept, Site Map, Scanner findings |
+| <kbd>Ctrl+I</kbd> | **Send to Intruder** | Proxy History, Intercept, Repeater active tab, Site Map |
+| <kbd>Ctrl+Space</kbd> / <kbd>Ctrl+Enter</kbd> | **Send Request / Forward** | Sends in Repeater; Forwards held item in Intercept |
+| <kbd>Ctrl+T</kbd> | **Toggle Intercept** | Globally toggles request interception on / off |
+| <kbd>Ctrl+Shift+D</kbd> / <kbd>Alt+D</kbd> | **Drop / Batch Duplicate** | Drops held transaction in Intercept; Batch duplicates in Repeater |
+| <kbd>Ctrl+D</kbd> | **Duplicate Tab** | Clones active Repeater tab |
+| <kbd>Ctrl+W</kbd> | **Close Tab** | Closes active Repeater tab |
+| <kbd>Ctrl+1</kbd> .. <kbd>Ctrl+9</kbd> | **Switch Top Tool** | 1: History, 2: WS, 3: Intercept, 4: Site Map, 5: Repeater, 6: Intruder, 7: Scanner, 8: Decoder, 9: JWT |
+| <kbd>Ctrl+K</kbd> | **Focus Search / Filter** | Focuses table search and filter drawers |
+| <kbd>Ctrl+F</kbd> | **Find in Message** | In-message search across headers and bodies |
+| <kbd>?</kbd> | **Shortcuts Cheat Sheet** | Opens keyboard shortcuts modal dialog |
 
 ---
 
 ## Installation & Downloads
 
 Pre-built binaries and native packages for Linux x86_64 are available on the [GitHub Releases Page](https://github.com/cypher-21/Vexar-Professional/releases/latest).
-The checkout builds version 1.0.5 locally; the download links below refer to the previously published 1.0.0 release until a new release is uploaded.
 
 ### Option 1: Debian / Ubuntu / Kali (.deb package)
 Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
 ```bash
 # Download latest .deb package
-curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar_1.0.0_amd64.deb
+curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar_1.0.5_amd64.deb
 
 # Install via apt (automatically resolves any GTK/WebKit dependencies)
-sudo apt install ./vexar_1.0.0_amd64.deb
+sudo apt install ./vexar_1.0.5_amd64.deb
 
 # Launch GUI from terminal or search "VEXAR" in your application menu
 vexar
@@ -134,7 +153,7 @@ chmod +x vexar-cli-linux-amd64
 
 ### Option 3: Tarball Archive (.tar.gz)
 ```bash
-tar -xzvf vexar-v1.0.0-linux-amd64.tar.gz
+tar -xzvf vexar-v1.0.5-linux-amd64.tar.gz
 chmod +x vexar
 ./vexar
 ```

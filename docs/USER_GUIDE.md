@@ -9,14 +9,15 @@
 2. [Target Scope & Filtering](#2-target-scope--filtering)
 3. [Repeater & Race Condition Testing](#3-repeater--race-condition-testing)
 4. [Intruder (Fuzzing & Parameter Attacks)](#4-intruder-fuzzing--parameter-attacks)
-5. [Scanner & ActiveScan++](#5-scanner--activescan)
+5. [Scanner, ActiveScan++ & Scan Traffic Inspector](#5-scanner-activescan--scan-traffic-inspector)
 6. [Site Map & Discovery Tree](#6-site-map--discovery-tree)
 7. [Comparer & Differential Analysis](#7-comparer--differential-analysis)
 8. [Decoder & Transformer](#8-decoder--transformer)
 9. [JWT Workbench](#9-jwt-workbench)
 10. [Match & Replace Rules](#10-match--replace-rules)
-11. [WebSocket Frame Inspector](#11-websocket-frame-inspector)
+11. [WebSocket Frame Inspector & Injection](#11-websocket-frame-inspector--injection)
 12. [Project Persistence & HAR Export](#12-project-persistence--har-export)
+13. [Burp Suite Keyboard Shortcuts](#13-burp-suite-keyboard-shortcuts)
 
 ---
 
@@ -30,12 +31,15 @@ The core engine sits between clients (browsers, mobile applications, API testing
 - Click **Open browser** to launch a sandboxed Chromium session pre-configured to route through VEXAR and trust its dynamic leaf certificates.
 
 ### Traffic Interception (Intercept Tab)
-- Toggle **Intercept is off / Intercept is on** to pause requests or responses before transmission.
+- Toggle **Requests: passing through / Requests: intercepting** (<kbd>Ctrl+T</kbd>) to pause requests or responses before transmission.
 - **Actions on Held Flows**:
-  - **Forward**: Sends the current transaction with any edits applied in the raw editor.
-  - **Drop**: Terminates the connection without forwarding to the remote host.
+  - **Forward** (<kbd>Ctrl+Space</kbd>): Sends the current transaction with any edits applied in the raw editor.
+  - **Drop** (<kbd>Ctrl+Shift+D</kbd> or <kbd>Alt+D</kbd>): Terminates the connection without forwarding to the remote host.
   - **Forward All**: Releases all currently queued transactions in sequence.
-- **Response Interception**: Enable *Intercept responses* in settings to inspect and tamper with server responses before they reach the client browser.
+  - **Send to Repeater** (<kbd>Ctrl+R</kbd>): Clones the in-flight transaction directly to a new Repeater tab for offline replay.
+  - **Send to Intruder** (<kbd>Ctrl+I</kbd>): Seeds the in-flight transaction directly into Intruder.
+- **Selective Response Interception**: Check **Hold this response** on any forwarded request to hold only that server's response before delivering it to the client.
+- **Armed Requests**: Target-specific interception without pausing all browser traffic. Right-click any URL in Site Map or History and select **Intercept next matching request**. The next live browser hit to that endpoint pauses automatically.
 
 ---
 
@@ -176,21 +180,43 @@ Define automatic modification rules applied to requests and responses passing th
 - Strip security headers (`Content-Security-Policy`, `X-Frame-Options`) during testing.
 - Inject custom authentication tokens or debug headers.
 - Regex pattern matching with dynamic capture group replacements.
+- **Rule Previews**: Simulate rule sequences step-by-step against sample payloads in memory before activating on live traffic.
 
 ---
 
-## 11. WebSocket Frame Inspector
+## 11. WebSocket Frame Inspector & Injection
 
-Intercept and inspect RFC 6455 WebSocket traffic:
+Intercept, inspect, and tamper with RFC 6455 WebSocket traffic:
 - Live session history and connection lifecycle tracking.
 - Bidirectional frame capture (Client-to-Server and Server-to-Client).
 - Opcode breakdown (Text, Binary, Ping, Pong, Close).
 - UTF-8 text formatting and hex views for binary WebSocket payloads.
+- **Live Frame Injection**: Inject custom client text or binary frames directly into open WebSocket sessions via `SendWebSocketFrame`.
 
 ---
 
 ## 12. Project Persistence & HAR Export
 
-- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings) to an encrypted or plain `.vxr` project file.
+- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings, repeater tabs, scan jobs, scan traffic, intruder results) to a compressed `.vexar` project file.
 - **Import / Export HAR**: Fully compliant with HTTP Archive (HAR 1.2) standards for interoperability with external tools.
 - **Batch Export**: Select specific flows in Proxy History and export as cURL commands, raw requests, or HAR files.
+
+---
+
+## 13. Burp Suite Keyboard Shortcuts
+
+VEXAR provides industry-standard Burp Suite keyboard shortcuts for rapid, high-throughput security testing:
+
+| Shortcut | Action | Scope / Context |
+| :--- | :--- | :--- |
+| <kbd>Ctrl+R</kbd> | **Send to Repeater** | Proxy History, Intercept, Site Map, Scanner findings |
+| <kbd>Ctrl+I</kbd> | **Send to Intruder** | Proxy History, Intercept, Repeater active tab, Site Map |
+| <kbd>Ctrl+Space</kbd> / <kbd>Ctrl+Enter</kbd> | **Send Request / Forward** | Sends in Repeater; Forwards in Intercept |
+| <kbd>Ctrl+T</kbd> | **Toggle Intercept** | Globally toggles request interception on / off |
+| <kbd>Ctrl+Shift+D</kbd> / <kbd>Alt+D</kbd> | **Drop / Batch Duplicate** | Drops held transaction in Intercept; Batch duplicates in Repeater |
+| <kbd>Ctrl+D</kbd> | **Duplicate Tab** | Clones active Repeater tab |
+| <kbd>Ctrl+W</kbd> | **Close Tab** | Closes active Repeater tab |
+| <kbd>Ctrl+1</kbd> .. <kbd>Ctrl+9</kbd> | **Switch Top Tool** | 1: History, 2: WS, 3: Intercept, 4: Site Map, 5: Repeater, 6: Intruder, 7: Scanner, 8: Decoder, 9: JWT |
+| <kbd>Ctrl+K</kbd> | **Focus Search / Filter** | Focuses table search and filter drawers |
+| <kbd>Ctrl+F</kbd> | **Find in Message** | In-message search across headers and bodies |
+| <kbd>?</kbd> | **Shortcuts Cheat Sheet** | Opens keyboard shortcuts modal dialog |
