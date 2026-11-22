@@ -70,6 +70,7 @@ export function applyFontSize(size: FontSize): FontSize {
   if (typeof document !== "undefined") {
     const px = FONT_SIZES[size]?.px || "12.5px";
     document.documentElement.style.fontSize = px;
+    document.documentElement.style.setProperty("--ui-font-scale", String(parseFloat(px) / 13));
     try {
       localStorage.setItem(FONT_STORAGE_KEY, size);
     } catch {}

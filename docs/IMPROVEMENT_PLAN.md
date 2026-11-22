@@ -5,12 +5,15 @@ This plan records what the current implementation does, what this iteration chan
 ## Completed in 1.0.3
 
 - Added a session start screen for a temporary session or saved project, with listener configuration and optional proxy start. Project file actions live in the workspace menu.
-- Kept every module tab reachable in a narrow window. Tabs collapse to labeled tooltips and icons, then use a visible scrollbar at very small widths.
+- Kept every module tab reachable in a narrow window. Navigation now retains both icon and name and wraps when space is limited.
 - Put Repeater response modes and text actions on one toolbar. Compact HTTP/HTTPS controls, target, group, send, and Compare share one command bar. Editing the request's `Host` header updates the destination until the operator has explicitly overridden it.
 - Fixed the editable message layer so syntax colors and search marks are visible.
 - Consolidated passive observations by host, counted occurrences, parsed cookie attributes correctly, and separated passive observations from the default findings view.
 - Reduced two active scan false positives: a JSON reflection no longer becomes an XSS lead, and a redirect target must match the parsed `Location` host.
 - Added paginated MCP findings with structured output and byte-exact, paginated flow reads when masking is off.
+- Fixed Repeater request editing and selection alignment, including the unwanted horizontal scroll in wrapped mode.
+- Moved History search, method, status, body, scope, and presets into an expandable Filters panel. Increased Repeater group control sizes.
+- Connected Appearance font size choices to fixed-size UI text, so the selected scale applies across the interface. Editor font settings remain separate.
 
 ## Next: scanner reliability
 
@@ -21,11 +24,11 @@ This plan records what the current implementation does, what this iteration chan
 
 ## Next: daily testing workflow
 
-1. History: indexed, server-side paging and filters for status range, MIME, extension, headers, notes, source, and regex; keep request and response search navigation reliable on large messages.
+1. History: indexed, server-side paging and additional filters for status range, MIME, extension, headers, notes, source, and regex; keep request and response search navigation reliable on large messages.
 2. Repeater: complete response timeline, request/response pairs for each send, binary-safe hex, request diff, and clear protocol support boundaries.
 3. Intruder: saved attack configurations, richer payload transforms, multiple extraction rules, response clustering, baseline comparison, and persistent result paging.
 4. WebSocket: retain binary payload bytes, frame search/export, and an explicitly scoped frame editor and sender.
-5. Settings: move scan rules, retention, request limits, and per-project preferences into visible settings sections.
+5. Settings: move scan rules, retention, request limits, and per-project preferences into visible settings sections. Review remaining inline font sizes and native controls for consistent scaling.
 
 ## Next: MCP agent workflow
 

@@ -548,7 +548,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       <div className="rep-header">
         {/* Tab Groups Strip */}
         <div className="rep-group-bar">
-          <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>Groups:</span>
+          <span className="dim rep-group-label">Groups:</span>
           <span
             className={`rep-group-chip ${activeGroup === "All" ? "active" : ""}`}
             onClick={() => setActiveGroup("All")}
@@ -576,8 +576,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             );
           })}
           <button
-            className="icon-btn"
-            style={{ padding: "1px 6px", fontSize: 10.5 }}
+            className="icon-btn rep-group-new"
             title="Create new tab group"
             onClick={createNewGroup}
           >
