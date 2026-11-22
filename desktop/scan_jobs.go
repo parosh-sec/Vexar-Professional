@@ -44,7 +44,7 @@ func (a *App) GetActiveScanJobs() []ActiveScanJob {
 func (a *App) GetScanActivity() []ScanActivity {
 	a.activeScanMu.Lock()
 	defer a.activeScanMu.Unlock()
-	return append([]ScanActivity(nil), a.scanActivity...)
+	return append(make([]ScanActivity, 0, len(a.scanActivity)), a.scanActivity...)
 }
 
 func (a *App) updateScanJob(job *ActiveScanJob, change func(*ActiveScanJob)) {

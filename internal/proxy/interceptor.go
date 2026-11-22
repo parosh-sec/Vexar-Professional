@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -46,6 +48,12 @@ type Resolution struct {
 	EditedRaw []byte // when non-nil, replaces the on-the-wire bytes
 }
 
+type ArmedRequest struct {
+	Host  string `json:"host"`
+	Path  string `json:"path"`
+	Count int    `json:"count"`
+}
+
 // Interceptor holds transactions when enabled and releases them once a
 // Decision arrives. When disabled it passes everything through untouched.
 //
@@ -54,6 +62,8 @@ type Interceptor struct {
 	mu                 sync.RWMutex
 	enabled            bool
 	interceptResponses bool
+	responseOnce       map[int64]bool
+	nextRequests       map[string]int
 
 	pending map[int64]*Held
 	// onHold is invoked (without locks held) whenever an item is queued, so
@@ -62,7 +72,61 @@ type Interceptor struct {
 }
 
 func newInterceptor() *Interceptor {
-	return &Interceptor{pending: make(map[int64]*Held)}
+	return &Interceptor{pending: make(map[int64]*Held), responseOnce: make(map[int64]bool), nextRequests: make(map[string]int)}
+}
+
+func requestKey(host, rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return strings.ToLower(host) + " " + rawURL
+	}
+	return strings.ToLower(host) + " " + u.RequestURI()
+}
+
+// ArmNextRequest holds one future request to this exact authority and path/query.
+func (ic *Interceptor) ArmNextRequest(host, path string) {
+	ic.mu.Lock()
+	ic.nextRequests[requestKey(host, path)]++
+	ic.mu.Unlock()
+}
+
+func (ic *Interceptor) ArmedRequests() []ArmedRequest {
+	ic.mu.RLock()
+	defer ic.mu.RUnlock()
+	out := make([]ArmedRequest, 0, len(ic.nextRequests))
+	for key, count := range ic.nextRequests {
+		host, path, _ := strings.Cut(key, " ")
+		out = append(out, ArmedRequest{Host: host, Path: path, Count: count})
+	}
+	return out
+}
+
+func (ic *Interceptor) CancelArmedRequest(host, path string) {
+	ic.mu.Lock()
+	delete(ic.nextRequests, requestKey(host, path))
+	ic.mu.Unlock()
+}
+
+// ResolveWithResponseIntercept forwards a held request and pauses only its response.
+func (ic *Interceptor) ResolveWithResponseIntercept(id int64, editedRaw []byte) {
+	ic.mu.Lock()
+	h, ok := ic.pending[id]
+	if !ok || h.Direction != DirectionRequest {
+		ic.mu.Unlock()
+		return
+	}
+	select {
+	case h.resolve <- resolution{decision: DecisionForward, editedRaw: editedRaw}:
+		ic.responseOnce[id] = true
+	default:
+	}
+	ic.mu.Unlock()
+}
+
+func (ic *Interceptor) clearResponseIntercept(id int64) {
+	ic.mu.Lock()
+	delete(ic.responseOnce, id)
+	ic.mu.Unlock()
 }
 
 // SetEnabled toggles request interception. Disabling it does not auto-forward
@@ -78,6 +142,19 @@ func (ic *Interceptor) SetInterceptResponses(v bool) {
 	ic.mu.Lock()
 	ic.interceptResponses = v
 	ic.mu.Unlock()
+}
+
+func (ic *Interceptor) clearOneShot() {
+	ic.mu.Lock()
+	ic.responseOnce = make(map[int64]bool)
+	ic.nextRequests = make(map[string]int)
+	ic.mu.Unlock()
+}
+
+func (ic *Interceptor) ResponsesEnabled() bool {
+	ic.mu.RLock()
+	defer ic.mu.RUnlock()
+	return ic.interceptResponses
 }
 
 // Enabled reports whether request interception is active.
@@ -98,7 +175,21 @@ func (ic *Interceptor) setOnHold(fn func(*Held)) {
 // forward-through resolution immediately.
 func (ic *Interceptor) hold(id int64, dir Direction, host, method, url string, raw []byte) Resolution {
 	ic.mu.Lock()
-	active := ic.enabled && (dir == DirectionRequest || ic.interceptResponses)
+	active := false
+	if dir == DirectionRequest {
+		key := requestKey(host, url)
+		if ic.nextRequests[key] > 0 {
+			ic.nextRequests[key]--
+			if ic.nextRequests[key] == 0 {
+				delete(ic.nextRequests, key)
+			}
+			active = true
+		}
+		active = active || ic.enabled
+	} else {
+		active = ic.interceptResponses || ic.responseOnce[id]
+		delete(ic.responseOnce, id)
+	}
 	if !active {
 		ic.mu.Unlock()
 		return Resolution{Decision: DecisionForward}
@@ -140,6 +231,11 @@ func (ic *Interceptor) Resolve(id int64, decision Decision, editedRaw []byte) {
 	}
 	select {
 	case h.resolve <- resolution{decision: decision, editedRaw: editedRaw}:
+		if decision == DecisionDrop {
+			ic.mu.Lock()
+			delete(ic.responseOnce, id)
+			ic.mu.Unlock()
+		}
 	default:
 		// Already resolved; ignore the duplicate.
 	}

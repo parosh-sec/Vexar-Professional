@@ -14,6 +14,19 @@ func testApp() *App {
 	return &App{store: history.New(0), scanner: scanner.New(), rules: rules.NewSet()}
 }
 
+func TestEmptyBridgeListsAreArrays(t *testing.T) {
+	a := testApp()
+	if a.GetPendingHeld() == nil {
+		t.Fatal("pending holds serialized as null")
+	}
+	if a.GetArmedIntercepts() == nil {
+		t.Fatal("armed requests serialized as null")
+	}
+	if a.GetScanActivity() == nil {
+		t.Fatal("scan activity serialized as null")
+	}
+}
+
 func TestSetFindingStatusBinding(t *testing.T) {
 	a := testApp()
 	if err := a.SetFindingStatus(1, "confirmed"); err == nil {

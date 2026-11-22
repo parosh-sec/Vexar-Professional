@@ -288,6 +288,42 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 	return page
 }
 
+// ListSitePage returns retained exchanges for one site-map path, newest first.
+// Directories include descendants; leaf endpoints match the exact path.
+func (s *Store) ListSitePage(scheme, host, path string, descendants bool, offset, limit int) Page {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	if path == "" {
+		path = "/"
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	page := Page{Entries: make([]Entry, 0, limit)}
+	for i := len(s.order) - 1; i >= 0; i-- {
+		f := s.byID[s.order[i]]
+		if f == nil || !strings.EqualFold(f.Scheme, scheme) || !strings.EqualFold(f.Host, host) {
+			continue
+		}
+		flowPath := f.Path
+		if q := strings.IndexByte(flowPath, '?'); q >= 0 {
+			flowPath = flowPath[:q]
+		}
+		matches := flowPath == path || (descendants && (path == "/" || strings.HasPrefix(flowPath, strings.TrimSuffix(path, "/")+"/")))
+		if !matches {
+			continue
+		}
+		if page.Total >= offset && len(page.Entries) < limit {
+			page.Entries = append(page.Entries, toEntry(f))
+		}
+		page.Total++
+	}
+	return page
+}
+
 // EntriesByID returns lightweight entries for an explicit selection.
 func (s *Store) EntriesByID(ids []int64) []Entry {
 	s.mu.RLock()

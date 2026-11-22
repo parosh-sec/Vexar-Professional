@@ -92,6 +92,8 @@ export interface HeldView {
   raw: string;
 }
 
+export interface ArmedIntercept { host: string; path: string; count: number; }
+
 export interface RepeaterTab {
   id: number;
   name: string;
@@ -369,6 +371,8 @@ export interface DiffResult {
 
 export interface SiteMapNode {
   name: string;
+  scheme: string;
+  host: string;
   path: string;
   url?: string;
   method?: string;
@@ -431,10 +435,17 @@ interface WailsBackend {
   ClearWSSessions(): Promise<void>;
   ImportHAR(): Promise<void>;
   GetSiteMap(): Promise<SiteMapNode[]>;
+  GetSiteMapEntries(scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number): Promise<HistoryPage>;
   DiffText(before: string, after: string): Promise<DiffResult>;
   SetIntercept(enabled: boolean): Promise<void>;
   SetInterceptResponses(enabled: boolean): Promise<void>;
+  GetInterceptResponses(): Promise<boolean>;
+  GetPendingHeld(): Promise<HeldView[]>;
+  ArmInterceptForFlow(id: number): Promise<void>;
+  GetArmedIntercepts(): Promise<ArmedIntercept[]>;
+  CancelArmedIntercept(host: string, path: string): Promise<void>;
   ForwardHeld(id: number, raw: string): Promise<void>;
+  ForwardHeldWithResponseIntercept(id: number, raw: string): Promise<void>;
   DropHeld(id: number): Promise<void>;
   ForwardAll(): Promise<void>;
   RepeaterFromFlow(id: number): Promise<RepeaterTab>;
@@ -496,6 +507,15 @@ function backend(): WailsBackend {
   return b;
 }
 
+// Wails serializes a nil Go slice as null. Keep list consumers on an array contract.
+export function asList<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function asHistoryPage(value: HistoryPage | null | undefined): HistoryPage {
+  return { entries: asList(value?.entries), total: value?.total ?? 0 };
+}
+
 export const api = {
   getStatus: () => backend().GetStatus(),
   startProxy: (addr: string) => backend().StartProxy(addr),
@@ -521,38 +541,45 @@ export const api = {
   stopSiteScan: () => backend().StopSiteScan(),
   siteScanStatus: () => backend().SiteScanStatus(),
   listHistory: (text: string, methods: string[], searchBodies: boolean, hideStatus: number[]) =>
-    backend().ListHistory(text, methods, searchBodies, hideStatus),
-  listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query),
-  listHistorySnapshot: (query: HistoryQuery) => backend().ListHistorySnapshot(query),
-  historyEntriesByID: (ids: number[]) => backend().HistoryEntriesByID(ids),
+    backend().ListHistory(text, methods, searchBodies, hideStatus).then(asList),
+  listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query).then(asHistoryPage),
+  listHistorySnapshot: (query: HistoryQuery) => backend().ListHistorySnapshot(query).then(asList),
+  historyEntriesByID: (ids: number[]) => backend().HistoryEntriesByID(ids).then(asList),
   clearHistory: () => backend().ClearHistory(),
   annotateFlow: (id: number, comment: string, highlight: string) =>
     backend().AnnotateFlow(id, comment, highlight),
   getFlow: (id: number) => backend().GetFlow(id),
-  getRules: () => backend().GetRules(),
+  getRules: () => backend().GetRules().then(asList),
   setRules: (rules: Rule[]) => backend().SetRules(rules),
-  getFindings: () => backend().GetFindings(),
+  getFindings: () => backend().GetFindings().then(asList),
   setFindingStatus: (id: number, status: FindingStatus) =>
     backend().SetFindingStatus(id, status),
   clearFindings: () => backend().ClearFindings(),
   activeScan: (flowId: number, aggressive: boolean, plus: boolean) =>
     backend().ActiveScan(flowId, aggressive, plus),
   activeScanWithOptions: (flowId: number, opts: SingleScanOptions) => backend().ActiveScanWithOptions(flowId, opts),
-  getActiveScanJobs: () => backend().GetActiveScanJobs(),
-  getScanActivity: () => backend().GetScanActivity(),
+  getActiveScanJobs: () => backend().GetActiveScanJobs().then(asList),
+  getScanActivity: () => backend().GetScanActivity().then(asList),
   stopActiveScan: (flowId: number) => backend().StopActiveScan(flowId),
   exportHAR: () => backend().ExportHAR(),
   saveProject: () => backend().SaveProject(),
   saveProjectWithWorkspace: (workspace: RepeaterTab[]) => backend().SaveProjectWithWorkspace(workspace),
   loadProject: () => backend().LoadProject(),
-  getWSSessions: () => backend().GetWSSessions(),
+  getWSSessions: () => backend().GetWSSessions().then(asList),
   clearWSSessions: () => backend().ClearWSSessions(),
   importHAR: () => backend().ImportHAR(),
-  getSiteMap: () => backend().GetSiteMap(),
+  getSiteMap: () => backend().GetSiteMap().then(asList),
+  getSiteMapEntries: (scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number) => backend().GetSiteMapEntries(scheme, host, path, descendants, offset, limit).then(asHistoryPage),
   diffText: (before: string, after: string) => backend().DiffText(before, after),
   setIntercept: (on: boolean) => backend().SetIntercept(on),
   setInterceptResponses: (on: boolean) => backend().SetInterceptResponses(on),
+  getInterceptResponses: () => backend().GetInterceptResponses(),
+  getPendingHeld: () => backend().GetPendingHeld().then(asList),
+  armInterceptForFlow: (id: number) => backend().ArmInterceptForFlow(id),
+  getArmedIntercepts: () => backend().GetArmedIntercepts().then(asList),
+  cancelArmedIntercept: (host: string, path: string) => backend().CancelArmedIntercept(host, path),
   forwardHeld: (id: number, raw: string) => backend().ForwardHeld(id, raw),
+  forwardHeldWithResponseIntercept: (id: number, raw: string) => backend().ForwardHeldWithResponseIntercept(id, raw),
   dropHeld: (id: number) => backend().DropHeld(id),
   forwardAll: () => backend().ForwardAll(),
   repeaterFromFlow: (id: number) => backend().RepeaterFromFlow(id),
@@ -568,8 +595,8 @@ export const api = {
   repeaterAbort: (id: number) => backend().RepeaterAbort(id),
   repeaterAbortAll: () => backend().RepeaterAbortAll(),
   repeaterClose: (id: number) => backend().RepeaterClose(id),
-  getRepeaterWorkspace: () => backend().GetRepeaterWorkspace(),
-  getRepeaterSendSummaries: (id: number) => backend().GetRepeaterSendSummaries(id),
+  getRepeaterWorkspace: () => backend().GetRepeaterWorkspace().then(asList),
+  getRepeaterSendSummaries: (id: number) => backend().GetRepeaterSendSummaries(id).then(asList),
   getRepeaterSend: (id: number, index: number) => backend().GetRepeaterSend(id, index),
   previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
   startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),
@@ -588,7 +615,7 @@ export const api = {
     allowDelete: boolean
   ) => backend().SetMCPSettings(enabled, level, mask, allowDelete),
   regenerateMCPToken: () => backend().RegenerateMCPToken(),
-  getMCPActivity: () => backend().GetMCPActivity(),
+  getMCPActivity: () => backend().GetMCPActivity().then(asList),
   addToClaudeDesktop: () => backend().AddToClaudeDesktop(),
 };
 

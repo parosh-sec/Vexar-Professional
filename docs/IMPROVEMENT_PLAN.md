@@ -39,6 +39,18 @@ MCP remains unchanged during these increments at the operator's request.
 - Single-request settings now include insertion-point classes, parameter and request budgets, aggressive mode, extended checks, and the time-delay threshold. The complete VEXAR wordmark uses the accent color.
 - Remaining scanner risks: job history and activity log are session-local; the request-scan budget is a cap, not a request scheduler; and findings still need reproducible evidence and rule-level confirmation. Validate the History menu placement and scan controls manually in a narrow window and with a real target before publishing.
 
+## Intercept and Site Map increment
+
+1. **Live interception:** Remove the misleading History action that merely enabled global response interception. A held request now offers **Hold this response** in its toolbar and right-click menu. Forwarding it marks only that transaction's response for interception. The Intercept view reloads pending items when opened, so switching tabs does not lose a held request.
+2. **Site Map exchanges:** The tree remains an endpoint index. Selecting a node pages through retained captured exchanges, and selecting a row shows its exact request and response. A path with children includes descendant traffic; a leaf shows only its own path. Row and node actions send a captured request to Repeater or arm the next matching live request for Intercept. The Intercept tab lists armed URLs and allows cancellation. An armed URL waits for new browser traffic; it does not retroactively intercept a completed response or replay a request.
+3. **Next validation:** Manually verify the right-click menu, forward/hold response sequence, and Site Map exchange selection at normal and narrow widths. Follow with a production browser test through HTTPS and a saved-project round trip. The Site Map reflects retained proxy history (currently capped at 100,000 flows); it does not discover pages the browser never requested.
+
+## Empty-list crash follow-up
+
+- The Intercept view crashed when `GetPendingHeld` returned a nil Go slice, which Wails serialized as `null`, and the view spread it as an array. Empty pending holds, armed targets, and scan activity now return empty slices. Frontend API wrappers normalize list and history-page responses before any component renders them.
+- Add a UI integration harness with Wails bridge fixtures that deliberately return `null`, empty arrays, rejected promises, delayed replies, and out-of-order events. Exercise every tab's empty state and a project reload. This is the next reliability gate; passing TypeScript and Go tests alone did not catch the bridge serialization mismatch.
+- Add structured, opt-in error reporting with component name, build hash, active tab, and sanitized stack. Keep raw HTTP messages out of crash reports. A recoverable tab-level boundary would preserve the rest of the workspace when one component fails.
+
 ## Prioritized cross-tool recommendations
 
 1. **Scanner and findings:** Store probe/response evidence, baseline and confirmation attempts, rule version, insertion point, confidence reason, and exact occurrence URLs. Build a fixture corpus for false-positive measurement before expanding vulnerability signatures. Add per-rule toggles, host rate limits, pause/resume, and saved scan jobs.

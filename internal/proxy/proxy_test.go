@@ -293,6 +293,49 @@ func TestInterceptsAndEditsResponse(t *testing.T) {
 	}
 }
 
+func TestOneShotRequestAndSelectedResponseIntercept(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "response")
+	}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	p, ca := newProxy(t)
+	ic := p.Interceptor()
+	ic.ArmNextRequest(u.Host, "/selected?q=1")
+	if len(ic.ArmedRequests()) != 1 {
+		t.Fatal("armed request not visible")
+	}
+	var held []proxy.Direction
+	var heldMu sync.Mutex
+	p.OnHold(func(h *proxy.Held) {
+		heldMu.Lock()
+		held = append(held, h.Direction)
+		heldMu.Unlock()
+		if h.Direction == proxy.DirectionRequest {
+			ic.ResolveWithResponseIntercept(h.ID, nil)
+		} else {
+			ic.Resolve(h.ID, proxy.DecisionForward, nil)
+		}
+	})
+	client := clientThrough(t, p, ca)
+	for _, path := range []string{"/other", "/selected?q=1", "/selected?q=1"} {
+		resp, err := client.Get(backend.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if len(held) != 2 || held[0] != proxy.DirectionRequest || held[1] != proxy.DirectionResponse {
+		t.Fatalf("one-shot interception held %v", held)
+	}
+	if len(ic.ArmedRequests()) != 0 {
+		t.Fatal("one-shot request remained armed")
+	}
+}
+
 func replaceBytes(raw []byte, old, new string) []byte {
 	i := indexOf(raw, []byte(old))
 	if i < 0 {

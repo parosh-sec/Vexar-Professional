@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, on, HeldView } from "../lib/api";
+import { api, on, HeldView, ArmedIntercept, ProxyStatus } from "../lib/api";
 import RawMessage from "./RawMessage";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
+import ContextMenu from "./ContextMenu";
+import { notify } from "../lib/toast";
 
 interface Props {
   intercepting: boolean;
@@ -18,22 +20,41 @@ export default function InterceptView({
   const [queue, setQueue] = useState<HeldView[]>([]);
   const [interceptResponses, setInterceptResponses] = useState(false);
   const [draft, setDraft] = useState("");
+  const [holdThisResponse, setHoldThisResponse] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [armed, setArmed] = useState<ArmedIntercept[]>([]);
 
   useEffect(() => {
+    const refreshArmed = () => api.getArmedIntercepts().then(setArmed).catch(() => {});
+    refreshArmed();
     const off = on("intercept:hold", (h: HeldView) => {
+      refreshArmed();
       setQueue((q) => {
-        const next = [...q, h];
+        const next = q.some((item) => item.id === h.id && item.direction === h.direction) ? q : [...q, h];
         onQueueChange(next.length);
         return next;
       });
     });
-    return off;
+    api.getPendingHeld().then((pending) => setQueue((q) => {
+      const next = [...pending, ...q.filter((item) => !pending.some((h) => h.id === item.id && h.direction === item.direction))];
+      onQueueChange(next.length);
+      return next;
+    })).catch(() => {});
+    api.getInterceptResponses().then(setInterceptResponses).catch(() => {});
+    const offArmed = on("intercept:armed", refreshArmed);
+    const offProxy = on("proxy:status", (status: ProxyStatus) => {
+      if (!status.running) { setArmed([]); setQueue([]); onQueueChange(0); }
+      else refreshArmed();
+    });
+    return () => { off(); offArmed(); offProxy(); };
   }, [onQueueChange]);
 
   const current = queue[0];
   useEffect(() => {
     setDraft(current ? current.raw : "");
-  }, [current?.id]);
+    setHoldThisResponse(false);
+    setMenu(null);
+  }, [current?.id, current?.direction]);
 
   const pop = () => {
     setQueue((q) => {
@@ -43,10 +64,18 @@ export default function InterceptView({
     });
   };
 
-  const forward = () => {
+  const forward = async () => {
     if (!current) return;
-    api.forwardHeld(current.id, draft !== current.raw ? draft : "");
-    pop();
+    try {
+      if (current.direction === "request" && holdThisResponse) {
+        await api.forwardHeldWithResponseIntercept(current.id, draft !== current.raw ? draft : "");
+      } else {
+        await api.forwardHeld(current.id, draft !== current.raw ? draft : "");
+      }
+      pop();
+    } catch (e: any) {
+      notify(`Could not forward: ${e?.message ?? e}`, "error");
+    }
   };
 
   const drop = () => {
@@ -81,7 +110,7 @@ export default function InterceptView({
           onClick={() => toggle(!intercepting)}
         >
           <Icon name={intercepting ? "play" : "pause"} size={13} />
-          {intercepting ? "Intercept is ON" : "Intercept is OFF"}
+          {intercepting ? "Requests: intercepting" : "Requests: passing through"}
         </button>
 
         <button
@@ -108,6 +137,11 @@ export default function InterceptView({
           Forward all ({queue.length})
         </button>
 
+        {current?.direction === "request" && <label className="row" title="Pause only this request's response after forwarding">
+          <input type="checkbox" checked={holdThisResponse} onChange={(e) => setHoldThisResponse(e.target.checked)} />
+          <span>Hold this response</span>
+        </label>}
+
         {queue.length > 1 && (
           <span className="pill" style={{ background: "var(--accent-subtle)", color: "var(--accent)" }}>
             {queue.length - 1} more queued
@@ -129,6 +163,8 @@ export default function InterceptView({
         </label>
       </div>
 
+      {armed.length > 0 && <div className="intercept-armed"><b>Waiting for next request</b>{armed.map((item) => <div className="row" key={`${item.host} ${item.path}`}><span className="mono grow" title={`${item.host}${item.path}`}>{item.host}{item.path}</span>{item.count > 1 && <span className="dim">×{item.count}</span>}<button onClick={() => api.cancelArmedIntercept(item.host, item.path).then(() => api.getArmedIntercepts().then(setArmed))}>Cancel</button></div>)}</div>}
+
       {current ? (
         <div className="split-v" style={{ flex: 1 }}>
           <div className="toolbar" style={{ background: "var(--bg-elev-2)", borderBottom: "1px solid var(--border)" }}>
@@ -142,16 +178,20 @@ export default function InterceptView({
             <span className="dim">{draft.length} bytes</span>
           </div>
 
-          <RawMessage
-            title="Raw Message (Editable)"
-            value={draft}
-            editable
-            onChange={setDraft}
-          />
+          <div className="grow" style={{ minHeight: 0 }} onContextMenu={(e) => {
+            if (current.direction !== "request") return;
+            e.preventDefault();
+            setMenu({ x: e.clientX, y: e.clientY });
+          }}>
+            <RawMessage title="Raw Message (Editable)" value={draft} editable onChange={setDraft} />
+          </div>
+          {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
+            { label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request", icon: "pause", onClick: () => setHoldThisResponse(true) },
+          ]} />}
         </div>
       ) : (
-        <EmptyState icon="pause" title={intercepting ? "Intercepting traffic…" : "Interception is OFF"}>
-          {intercepting
+        <EmptyState icon="pause" title={intercepting || armed.length ? "Waiting for traffic…" : "Request interception is OFF"}>
+          {armed.length ? "The next request matching an armed URL will pause here. You can then choose to hold its response before forwarding." : intercepting
             ? "Waiting for browser requests… traffic will pause here for real-time inspection and editing before forwarding."
             : "Traffic passes straight through without stopping. Toggle Intercept ON above to hold requests for modification."}
         </EmptyState>

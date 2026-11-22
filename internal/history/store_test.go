@@ -21,6 +21,26 @@ func mkFlow(id int64, method, host, path string, status int) *proxy.Flow {
 	}
 }
 
+func TestListSitePagePreservesEndpointExchanges(t *testing.T) {
+	s := New(0)
+	s.Add(mkFlow(1, "GET", "site.test", "/api?a=1", 200))
+	s.Add(mkFlow(2, "POST", "site.test", "/api", 201))
+	s.Add(mkFlow(3, "GET", "site.test", "/api/child", 200))
+	s.Add(mkFlow(4, "GET", "other.test", "/api", 200))
+	exact := s.ListSitePage("https", "site.test", "/api", false, 0, 100)
+	if exact.Total != 2 || exact.Entries[0].ID != 2 || exact.Entries[1].ID != 1 {
+		t.Fatalf("exact exchanges: %+v", exact)
+	}
+	directory := s.ListSitePage("https", "site.test", "/api", true, 0, 2)
+	if directory.Total != 3 || len(directory.Entries) != 2 || directory.Entries[0].ID != 3 {
+		t.Fatalf("directory page: %+v", directory)
+	}
+	root := s.ListSitePage("https", "site.test", "/", true, 1, 2)
+	if root.Total != 3 || len(root.Entries) != 2 {
+		t.Fatalf("root page: %+v", root)
+	}
+}
+
 func TestAddAndGet(t *testing.T) {
 	s := New(0)
 	s.Add(mkFlow(1, "GET", "a.com", "/", 200))

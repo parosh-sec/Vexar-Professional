@@ -812,6 +812,11 @@ func (a *App) GetSiteMap() []*sitemap.Node {
 	return sitemap.Build(a.store.Snapshot())
 }
 
+// GetSiteMapEntries pages the captured exchanges for a selected tree node.
+func (a *App) GetSiteMapEntries(scheme, host, path string, descendants bool, offset, limit int) history.Page {
+	return a.store.ListSitePage(scheme, host, path, descendants, offset, limit)
+}
+
 // ---- Diff -------------------------------------------------------------------
 
 // maxDiffInputBytes caps each side of a UI diff so a huge response cannot
@@ -908,6 +913,52 @@ func (a *App) GetFlow(id int64) (*FlowView, error) {
 
 // ---- Interception ----------------------------------------------------------
 
+// GetPendingHeld restores the queue when the Intercept view opens after a hold event.
+func (a *App) GetPendingHeld() []HeldView {
+	out := make([]HeldView, 0)
+	a.withProxy(func(p *proxy.Proxy) {
+		for _, h := range p.Interceptor().Pending() {
+			out = append(out, toHeldView(h))
+		}
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ArmInterceptForFlow pauses the next live request with the captured authority and path.
+func (a *App) ArmInterceptForFlow(flowID int64) error {
+	f, ok := a.store.Get(flowID)
+	if !ok {
+		return fmt.Errorf("flow %d not found", flowID)
+	}
+	a.mu.Lock()
+	p := a.proxy
+	a.mu.Unlock()
+	if p == nil {
+		return fmt.Errorf("start the proxy before arming interception")
+	}
+	p.Interceptor().ArmNextRequest(f.Host, f.Path)
+	a.emit("intercept:armed", true)
+	return nil
+}
+
+func (a *App) GetArmedIntercepts() []proxy.ArmedRequest {
+	out := make([]proxy.ArmedRequest, 0)
+	a.withProxy(func(p *proxy.Proxy) { out = p.Interceptor().ArmedRequests() })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Host == out[j].Host {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].Host < out[j].Host
+	})
+	return out
+}
+
+func (a *App) CancelArmedIntercept(host, path string) {
+	a.withProxy(func(p *proxy.Proxy) { p.Interceptor().CancelArmedRequest(host, path) })
+	a.emit("intercept:armed", true)
+}
+
 // SetIntercept toggles request interception.
 func (a *App) SetIntercept(enabled bool) {
 	a.withProxy(func(p *proxy.Proxy) { p.Interceptor().SetEnabled(enabled) })
@@ -918,6 +969,12 @@ func (a *App) SetInterceptResponses(enabled bool) {
 	a.withProxy(func(p *proxy.Proxy) { p.Interceptor().SetInterceptResponses(enabled) })
 }
 
+func (a *App) GetInterceptResponses() bool {
+	enabled := false
+	a.withProxy(func(p *proxy.Proxy) { enabled = p.Interceptor().ResponsesEnabled() })
+	return enabled
+}
+
 // ForwardHeld forwards a held item, optionally replacing its bytes with raw.
 func (a *App) ForwardHeld(id int64, raw string) {
 	a.withProxy(func(p *proxy.Proxy) {
@@ -926,6 +983,17 @@ func (a *App) ForwardHeld(id int64, raw string) {
 			edited = []byte(raw)
 		}
 		p.Interceptor().Resolve(id, proxy.DecisionForward, edited)
+	})
+}
+
+// ForwardHeldWithResponseIntercept forwards this held request and pauses its response.
+func (a *App) ForwardHeldWithResponseIntercept(id int64, raw string) {
+	a.withProxy(func(p *proxy.Proxy) {
+		var edited []byte
+		if raw != "" {
+			edited = []byte(raw)
+		}
+		p.Interceptor().ResolveWithResponseIntercept(id, edited)
 	})
 }
 

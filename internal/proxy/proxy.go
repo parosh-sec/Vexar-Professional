@@ -283,6 +283,7 @@ func (p *Proxy) Stop(ctx context.Context) error {
 	// the caller passed a context without a deadline).
 	p.interceptor.SetEnabled(false)
 	p.interceptor.SetInterceptResponses(false)
+	p.interceptor.clearOneShot()
 	p.interceptor.ForwardAll()
 	return srv.Shutdown(ctx)
 }
@@ -470,6 +471,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	// One ID per transaction: the held request, the held response and the
 	// recorded flow must all carry the same number.
 	id := nextFlowID()
+	defer p.interceptor.clearResponseIntercept(id)
 
 	// Request-side interception.
 	res := p.interceptor.hold(id, DirectionRequest, authority, req.Method, req.URL.String(), rawReq)

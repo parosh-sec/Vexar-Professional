@@ -14,7 +14,9 @@ import (
 // (a request was made to exactly its Path); interior directory nodes have no
 // Method. Count is the number of observed requests at or below the node.
 type Node struct {
-	Name       string  `json:"name"`             // path segment label, or the host at the root
+	Name       string  `json:"name"` // path segment label, or the host at the root
+	Scheme     string  `json:"scheme"`
+	Host       string  `json:"host"`
 	Path       string  `json:"path"`             // full path from the host root ("/api/users")
 	URL        string  `json:"url,omitempty"`    // full URL, when this node is an endpoint
 	Method     string  `json:"method,omitempty"` // last observed method at this exact path
@@ -35,7 +37,7 @@ func Build(flows []*proxy.Flow) []*Node {
 		hostKey := f.Scheme + "://" + f.Host
 		root, ok := roots[hostKey]
 		if !ok {
-			root = &Node{Name: f.Host, Path: "/"}
+			root = &Node{Name: f.Host, Scheme: f.Scheme, Host: f.Host, Path: "/"}
 			roots[hostKey] = root
 			order = append(order, hostKey)
 		}
@@ -46,7 +48,12 @@ func Build(flows []*proxy.Flow) []*Node {
 	for _, k := range order {
 		out = append(out, roots[k])
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].Scheme < out[j].Scheme
+		}
+		return out[i].Name < out[j].Name
+	})
 	for _, r := range out {
 		sortTree(r)
 	}
@@ -66,7 +73,7 @@ func insert(root *Node, f *proxy.Flow, hostKey string) {
 		built += "/" + seg
 		child := findChild(cur, seg)
 		if child == nil {
-			child = &Node{Name: seg, Path: built}
+			child = &Node{Name: seg, Scheme: f.Scheme, Host: f.Host, Path: built}
 			cur.Children = append(cur.Children, child)
 		}
 		child.Count++

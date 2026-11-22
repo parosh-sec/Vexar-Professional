@@ -328,6 +328,16 @@ body::before {
 .scan-activity-log { max-height: 160px; overflow: auto; font: 12px/1.6 var(--mono); background: var(--bg); border: 1px solid var(--border); padding: 7px 10px; }
 .scan-activity-log > div { display: flex; gap: 12px; border-bottom: 1px solid var(--border); }
 .scan-activity-log time, .scan-source { color: var(--text-dim); flex: none; }
+.sitemap-exchanges { display: grid; gap: 6px; min-height: 80px; }
+.sitemap-exchange-list { display: grid; gap: 2px; max-height: 210px; overflow: auto; }
+.sitemap-exchange-list > button { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; min-width: 0; }
+.sitemap-exchange-list > button .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sitemap-flow-detail { display: grid; gap: 6px; min-height: 340px; }
+.sitemap-flow-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 300px; gap: 6px; }
+.sitemap-flow-messages > .msg { min-width: 0; border: 1px solid var(--border); }
+@media (max-width: 900px) { .sitemap-flow-messages { grid-template-columns: minmax(0, 1fr); } }
+.intercept-armed { display: grid; gap: 5px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
+.intercept-armed .row .mono { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 620px) {
   .workspace-nav { flex-wrap: wrap; }
   .workspace-nav .tabs { flex-basis: calc(100% - 65px); }

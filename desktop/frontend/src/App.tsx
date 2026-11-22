@@ -67,6 +67,12 @@ export default function App() {
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
   const [queueCount, setQueueCount] = useState(0);
+
+  useEffect(() => {
+    const refreshHeld = () => api.getPendingHeld().then((held) => setQueueCount(held.length)).catch(() => {});
+    refreshHeld();
+    return on("intercept:hold", refreshHeld);
+  }, []);
   const [busy, setBusy] = useState("");
   const [ai, setAi] = useState<MCPStatus | null>(null);
   const [trust, setTrust] = useState<TrustStatus | null>(null);
@@ -382,7 +388,7 @@ export default function App() {
         {tab === "rules" && <RulesView />}
         {tab === "findings" && <ScannerView onOpenFlow={openFlow} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />}
         {tab === "websocket" && <WebSocketView />}
-        {tab === "sitemap" && <SiteMapView onOpenFindings={() => setTab("findings")} />}
+        {tab === "sitemap" && <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onOpenIntercept={() => setTab("intercept")} />}
         {tab === "ai" && <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />}
         {tab === "settings" && <SettingsView />}
       </div>

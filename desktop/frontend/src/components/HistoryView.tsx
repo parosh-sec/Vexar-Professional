@@ -746,17 +746,6 @@ export default function HistoryView({
         onClick: () => void sendFlowToIntruder(ctx.id),
       },
       { separator: true },
-      {
-        label: "Do Intercept: Intercept responses to this request",
-        icon: "pause",
-        onClick: async () => {
-          try {
-            await api.setInterceptResponses(true);
-            notify("Response interception enabled in Intercept tab.", "ok");
-          } catch { }
-        },
-      },
-      { separator: true },
       { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
       { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
       { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },

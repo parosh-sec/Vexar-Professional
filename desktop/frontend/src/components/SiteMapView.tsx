@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { api, copyText, on, SiteMapNode } from "../lib/api";
+import { api, copyText, on, SiteMapNode, Entry, FlowView, HistoryPage } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon, { IconName } from "./Icon";
 import { notify } from "../lib/toast";
+import RawMessage from "./RawMessage";
+import ContextMenu from "./ContextMenu";
 
 function statusClass(code?: number): string {
   if (!code) return "dim";
@@ -44,17 +46,19 @@ function TreeNode({
   selected,
   onSelect,
   onScan,
+  onContext,
 }: {
   node: SiteMapNode;
   depth: number;
   selected?: SiteMapNode | null;
   onSelect: (n: SiteMapNode) => void;
   onScan?: (host: string) => void;
+  onContext: (node: SiteMapNode, x: number, y: number) => void;
 }) {
   const kids = node.children ?? [];
   const [open, setOpen] = useState(depth < 2);
   const hasKids = kids.length > 0;
-  const isSelected = selected === node;
+  const isSelected = selected?.scheme === node.scheme && selected?.host === node.host && selected?.path === node.path;
 
   const icon = getNodeIcon(node, depth, hasKids, open);
 
@@ -76,6 +80,7 @@ function TreeNode({
             setOpen(!open);
           }
         }}
+        onContextMenu={(e) => { e.preventDefault(); onSelect(node); onContext(node, e.clientX, e.clientY); }}
       >
         <span
           className="dim"
@@ -100,7 +105,7 @@ function TreeNode({
 
         <span
           className="mono grow"
-          title={node.url || node.path}
+          title={node.url || (depth === 0 ? `${node.scheme}://${node.host}/` : node.path)}
           style={{
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -109,7 +114,7 @@ function TreeNode({
             color: depth === 0 ? "var(--text)" : "inherit"
           }}
         >
-          {depth === 0 ? node.name : "/" + node.name}
+          {depth === 0 ? `${node.scheme}://${node.name}` : "/" + node.name}
         </span>
 
         {node.statusCode ? (
@@ -143,6 +148,7 @@ function TreeNode({
             selected={selected}
             onSelect={onSelect}
             onScan={onScan}
+            onContext={onContext}
           />
         ))}
     </div>
@@ -151,15 +157,50 @@ function TreeNode({
 
 interface Props {
   onOpenFindings: () => void;
+  onSendToRepeater: (flowId: number) => void;
+  onOpenIntercept: () => void;
 }
 
-export default function SiteMapView({ onOpenFindings }: Props) {
+export default function SiteMapView({ onOpenFindings, onSendToRepeater, onOpenIntercept }: Props) {
   const [roots, setRoots] = useState<SiteMapNode[]>([]);
   const [selected, setSelected] = useState<SiteMapNode | null>(null);
   const [scanHost, setScanHost] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [entries, setEntries] = useState<HistoryPage>({ entries: [], total: 0 });
+  const [selectedFlow, setSelectedFlow] = useState<FlowView | null>(null);
+  const [context, setContext] = useState<{ x: number; y: number; flowId: number; url: string } | null>(null);
   const { progress } = useSiteScan();
 
   const refresh = useCoalescedRefresh(async () => setRoots(await api.getSiteMap()));
+
+  useEffect(() => {
+    if (!selected) return;
+    const find = (node: SiteMapNode): SiteMapNode | undefined => {
+      if (node.scheme === selected.scheme && node.host === selected.host && node.path === selected.path) return node;
+      for (const child of node.children ?? []) {
+        const match = find(child);
+        if (match) return match;
+      }
+    };
+    const next = roots.map(find).find(Boolean);
+    if (!next) { setSelected(null); setSelectedFlow(null); }
+    else if (next !== selected) setSelected(next);
+  }, [roots]);
+
+  const selectNode = (node: SiteMapNode) => { setSelected(node); setPage(0); setSelectedFlow(null); };
+  useEffect(() => {
+    if (!selected) { setEntries({ entries: [], total: 0 }); return; }
+    let active = true;
+    api.getSiteMapEntries(selected.scheme, selected.host, selected.path, !!selected.children?.length, page * 100, 100)
+      .then((result) => { if (active) setEntries(result); }).catch(() => {});
+    return () => { active = false; };
+  }, [selected?.scheme, selected?.host, selected?.path, selected?.children?.length, page, roots]);
+
+  const openExchange = (entry: Entry) => api.getFlow(entry.id).then(setSelectedFlow).catch((e) => notify(String(e?.message ?? e), "error"));
+  const armIntercept = async (id: number) => {
+    try { await api.armInterceptForFlow(id); notify("The next matching live request will pause in Intercept.", "ok"); onOpenIntercept(); }
+    catch (e: any) { notify(String(e?.message ?? e), "error"); }
+  };
 
   useEffect(() => {
     refresh();
@@ -210,8 +251,9 @@ export default function SiteMapView({ onOpenFindings }: Props) {
                   node={r}
                   depth={0}
                   selected={selected}
-                  onSelect={setSelected}
+                  onSelect={selectNode}
                   onScan={progress ? undefined : setScanHost}
+                  onContext={(node, x, y) => setContext({ x, y, flowId: node.flowId ?? 0, url: node.url ?? "" })}
                 />
               ))}
             </div>
@@ -272,7 +314,21 @@ export default function SiteMapView({ onOpenFindings }: Props) {
                     <Icon name="search" size={13} />
                     Scan host
                   </button>
+                  {!!selected.flowId && <button onClick={() => onSendToRepeater(selected.flowId!)}>Send latest to Repeater</button>}
+                  {!!selected.flowId && <button onClick={() => armIntercept(selected.flowId!)} title="Pause the next matching live browser request">Intercept next request</button>}
                 </div>
+
+                <div className="sitemap-exchanges">
+                  <div className="row"><b>Captured exchanges ({entries.total})</b><span className="grow" />{page > 0 && <button onClick={() => setPage(page - 1)}>Previous</button>}{(page + 1) * 100 < entries.total && <button onClick={() => setPage(page + 1)}>Next</button>}</div>
+                  <div className="sitemap-exchange-list">{entries.entries.length === 0 ? <span className="dim">No captured exchanges for this path.</span> : entries.entries.map((entry) => <button key={entry.id} className={selectedFlow?.id === entry.id ? "sel" : ""} onClick={() => openExchange(entry)} onContextMenu={(e) => { e.preventDefault(); setContext({ x: e.clientX, y: e.clientY, flowId: entry.id, url: `${entry.scheme}://${entry.host}${entry.path}` }); }}>
+                    <span className="mono">#{entry.id}</span><span className="method">{entry.method}</span><span className="mono grow" title={entry.path}>{entry.path}</span><span className={statusClass(entry.statusCode)}>{entry.statusCode || "—"}</span><span className="dim">{entry.length} B</span>
+                  </button>)}</div>
+                </div>
+
+                {selectedFlow && <div className="sitemap-flow-detail">
+                  <div className="row"><b>Exchange #{selectedFlow.id}</b><span className="grow" /><button onClick={() => onSendToRepeater(selectedFlow.id)}>Send to Repeater</button><button onClick={() => armIntercept(selectedFlow.id)}>Intercept next request</button></div>
+                  <div className="sitemap-flow-messages"><RawMessage title="Request" value={selectedFlow.requestRaw} /><RawMessage title="Response" value={selectedFlow.responseRaw || selectedFlow.error || "No response captured"} /></div>
+                </div>}
 
                 {selected.children && selected.children.length > 0 && (
                   <div style={{ marginTop: 8 }}>
@@ -289,7 +345,7 @@ export default function SiteMapView({ onOpenFindings }: Props) {
                             cursor: "pointer",
                             fontSize: 12,
                           }}
-                          onClick={() => setSelected(c)}
+                          onClick={() => selectNode(c)}
                         >
                           <Icon name={c.children?.length ? "folder" : "file"} size={13} />
                           <span className="mono grow">{c.name}</span>
@@ -308,6 +364,12 @@ export default function SiteMapView({ onOpenFindings }: Props) {
           }
         />
       )}
+      {context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[
+        { label: "Send to Repeater", icon: "repeat", disabled: !context.flowId, onClick: () => onSendToRepeater(context.flowId) },
+        { label: "Intercept next matching request", icon: "pause", disabled: !context.flowId, onClick: () => armIntercept(context.flowId) },
+        { separator: true },
+        { label: "Copy URL", icon: "copy", disabled: !context.url, onClick: () => void copyNodeUrl(context.url) },
+      ]} />}
     </div>
   );
 }
