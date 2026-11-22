@@ -62,13 +62,46 @@ func (a *App) newMCPServer() *mcp.Server {
 			for _, session := range captured {
 				item := mcp.WebSocketSession{ID: session.ID, Host: session.Host, URL: session.URL, Open: session.Open}
 				for _, frame := range session.Frames {
-					item.Frames = append(item.Frames, mcp.WebSocketFrame{Direction: frame.Direction, Opcode: frame.Opcode, Text: frame.Text, Length: frame.Length})
+					item.Frames = append(item.Frames, mcp.WebSocketFrame{Direction: frame.Direction, Opcode: frame.Opcode, Text: frame.Text, Length: frame.Length, DataBase64: frame.DataBase64, Truncated: frame.Truncated})
 				}
 				out = append(out, item)
 			}
 			return out
 		},
-		Scope:             a.targetMatcher,
+		Scope: a.targetMatcher,
+		ScanJobs: func() []mcp.ScanJob {
+			jobs := a.GetActiveScanJobs()
+			out := make([]mcp.ScanJob, 0, len(jobs))
+			for _, job := range jobs {
+				out = append(out, mcp.ScanJob{FlowID: job.FlowID, URL: job.URL, Status: job.Status, Step: job.Step, TotalSteps: job.TotalSteps, Requests: job.Requests, Found: job.Found, Current: job.Current, Error: job.Error})
+			}
+			return out
+		},
+		CancelScan: a.StopActiveScan,
+		PauseScan:  a.PauseActiveScan,
+		ScanActivity: func() []mcp.ScanActivity {
+			entries := a.GetScanActivity()
+			out := make([]mcp.ScanActivity, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, mcp.ScanActivity{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Message: e.Message})
+			}
+			return out
+		},
+		ScanExchanges: func() []mcp.ScanExchange {
+			entries := a.GetScanTraffic()
+			out := make([]mcp.ScanExchange, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, mcp.ScanExchange{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Check: e.Check, Method: e.Method, URL: e.URL, StatusCode: e.StatusCode, DurationMs: e.DurationMs, RequestBytes: e.RequestBytes, ResponseBytes: e.ResponseBytes, Error: e.Error})
+			}
+			return out
+		},
+		ScanExchange: func(id int64) (*mcp.ScanExchange, error) {
+			e, err := a.GetScanTrafficEntry(id)
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.ScanExchange{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Check: e.Check, Method: e.Method, URL: e.URL, StatusCode: e.StatusCode, DurationMs: e.DurationMs, RequestBytes: e.RequestBytes, ResponseBytes: e.ResponseBytes, Error: e.Error, RequestRaw: e.RequestRaw, ResponseRaw: e.ResponseRaw, RequestTruncated: e.RequestTruncated, ResponseTruncated: e.ResponseTruncated}, nil
+		},
 		ScopeHosts:        func() []string { return a.GetScope().Hosts },
 		InsecureUpstream:  func() bool { return a.GetNetworkSettings().InsecureUpstream },
 		Version:           appVersion,

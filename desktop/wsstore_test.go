@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"bytes"
 	"testing"
 
 	"github.com/vexar/vexar/internal/proxy"
@@ -43,6 +45,17 @@ func TestWSStoreLifecycle(t *testing.T) {
 	if sess.Frames[1].IsText {
 		t.Fatalf("binary frame misclassified as text: %+v", sess.Frames[1])
 	}
+	decoded,err := base64.StdEncoding.DecodeString(sess.Frames[1].DataBase64)
+	if err != nil || !bytes.Equal(decoded,[]byte{0xff,0x00}) { t.Fatalf("binary frame changed: %v, %v",decoded,err) }
+}
+
+func TestWSStoreReportsPayloadTruncation(t *testing.T) {
+	s := newWSStore()
+	s.onOpen(1,"x","wss://x/")
+	s.onFrame(1,"x","wss://x/",proxy.WSFrame{Opcode:proxy.WSOpBinary,Payload:bytes.Repeat([]byte{0xa5},maxWSFrameCaptureBytes+7)})
+	frame := s.List()[0].Frames[0]
+	data,err := base64.StdEncoding.DecodeString(frame.DataBase64)
+	if err != nil || !frame.Truncated || frame.Length != maxWSFrameCaptureBytes+7 || len(data) != maxWSFrameCaptureBytes { t.Fatalf("frame capture bounds: %+v, %v",frame,err) }
 }
 
 func TestWSStoreFrameCap(t *testing.T) {

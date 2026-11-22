@@ -60,6 +60,52 @@ type Deps struct {
 	OnFlowChanged     func(int64)
 	OnFindingChanged  func(int64)
 	OnRepeaterChanged func(int64)
+	// ScanJobs and CancelScan expose desktop-managed request scans to agents.
+	ScanJobs      func() []ScanJob
+	CancelScan    func(flowID int64)
+	PauseScan     func(flowID int64, paused bool)
+	ScanActivity  func() []ScanActivity
+	ScanExchanges func() []ScanExchange
+	ScanExchange  func(id int64) (*ScanExchange, error)
+}
+
+type ScanActivity struct {
+	ID      int64  `json:"id"`
+	Time    int64  `json:"time"`
+	Source  string `json:"source"`
+	FlowID  int64  `json:"flowId"`
+	Message string `json:"message"`
+}
+type ScanExchange struct {
+	ID                int64  `json:"id"`
+	Time              int64  `json:"time"`
+	Source            string `json:"source"`
+	FlowID            int64  `json:"flowId"`
+	Check             string `json:"check"`
+	Method            string `json:"method"`
+	URL               string `json:"url"`
+	StatusCode        int    `json:"statusCode"`
+	DurationMs        int64  `json:"durationMs"`
+	RequestBytes      int    `json:"requestBytes"`
+	ResponseBytes     int    `json:"responseBytes"`
+	Error             string `json:"error,omitempty"`
+	RequestRaw        string `json:"requestRaw,omitempty"`
+	ResponseRaw       string `json:"responseRaw,omitempty"`
+	RequestTruncated  bool   `json:"requestTruncated,omitempty"`
+	ResponseTruncated bool   `json:"responseTruncated,omitempty"`
+}
+
+// ScanJob is the bounded status projection returned by MCP scan tools.
+type ScanJob struct {
+	FlowID     int64  `json:"flowId"`
+	URL        string `json:"url"`
+	Status     string `json:"status"`
+	Step       int    `json:"step"`
+	TotalSteps int    `json:"totalSteps"`
+	Requests   int    `json:"requests"`
+	Found      int    `json:"found"`
+	Current    string `json:"current"`
+	Error      string `json:"error,omitempty"`
 }
 
 // WebSocketSession is the captured frame data exposed to read-only MCP tools.
@@ -72,10 +118,12 @@ type WebSocketSession struct {
 }
 
 type WebSocketFrame struct {
-	Direction string
-	Opcode    string
-	Text      string
-	Length    int
+	Direction  string
+	Opcode     string
+	Text       string
+	Length     int
+	DataBase64 string
+	Truncated  bool
 }
 
 // Activity records one tool call.

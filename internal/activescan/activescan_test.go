@@ -108,6 +108,43 @@ func TestSQLErrorRequiresQuoteSpecificReproduction(t *testing.T) {
 	}
 }
 
+func TestTraversalRequiresProbeSpecificReproduction(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		vulnerable bool
+	}{{"generic error", false}, {"specific traversal", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				value := r.URL.Query().Get("file")
+				if (tc.vulnerable && strings.Contains(value, "../")) || (!tc.vulnerable && value != "readme") {
+					fmt.Fprint(w, "root:x:0:0")
+				} else {
+					fmt.Fprint(w, "readme")
+				}
+			}))
+			defer srv.Close()
+			u, _ := url.Parse(srv.URL)
+			var evidence int64
+			findings, err := Run(context.Background(), Config{Scheme: "http", Host: u.Host, Raw: []byte("GET /?file=readme HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n"), OnExchange: func(string, []byte, *proxy.Flow) int64 { evidence++; return evidence }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := false
+			for _, finding := range findings {
+				if strings.Contains(finding.Title, "path traversal") {
+					seen = true
+					if finding.Confidence != "firm" || len(finding.EvidenceIDs) < 4 {
+						t.Fatalf("unconfirmed finding: %+v", finding)
+					}
+				}
+			}
+			if seen != tc.vulnerable {
+				t.Fatalf("traversal reported=%t, want=%t: %+v", seen, tc.vulnerable, findings)
+			}
+		})
+	}
+}
+
 func TestJSONReflectionIsNotReportedAsXSS(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

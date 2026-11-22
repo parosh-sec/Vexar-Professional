@@ -154,6 +154,39 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   }, [seed, clearSeed]);
 
   useEffect(() => {
+    let live = true;
+    let hydration = 0;
+    const hydrate = async (restoreConfig: boolean, replaceResults = false) => {
+      const request = ++hydration;
+      try {
+        const session = await api.getIntruderSession();
+        if (!live || request !== hydration) return;
+        const saved = session.config;
+        if (restoreConfig && saved?.template) {
+          setScheme(saved.scheme); setHost(saved.host); setTemplate(saved.template); setMarker(saved.marker || "§");
+          setType(saved.type); setThreads(saved.threads); setDelayMs(saved.delayMs); setGrep(saved.grepMatch);
+          setExtract((saved.extractGreps || []).join("\n") || saved.extractGrep || "");
+          if (saved.specs?.length) setPayloadSets(saved.specs.map((spec) => ({ mode: spec.numbers ? "numbers" : "list", list: (spec.list || []).join("\n"), from: spec.numbers?.from ?? 1, to: spec.numbers?.to ?? 100, step: spec.numbers?.step ?? 1, pad: spec.numbers?.pad ?? 0, processors: spec.processors || [] })));
+        }
+        setRunning(session.status === "running" || session.status === "paused");
+        setPaused(session.status === "paused");
+        const loaded: IntruderResult[] = [];
+        for (let offset = 0; offset < session.total && live && request === hydration; offset += 500) {
+          const page = await api.getIntruderResultsPage(offset, 500);
+          loaded.push(...page.results);
+        }
+        if (live && request === hydration) setResults((current) => {
+          const byIndex = new Map([...loaded, ...(replaceResults ? [] : current)].map((item) => [item.index, item]));
+          return [...byIndex.values()].sort((a, b) => a.index - b.index);
+        });
+      } catch (e) { if (live && request === hydration) setError(String((e as any)?.message ?? e)); }
+    };
+    hydrate(!seed);
+    const off = on("project:loaded", () => { bufRef.current = []; setResults([]); setSelectedFlow(null); setSelectedIndex(null); hydrate(true, true); });
+    return () => { live = false; off(); };
+  }, []);
+
+  useEffect(() => {
     const offR = on("intruder:result", (r: IntruderResult) => {
       bufRef.current.push(r);
     });
@@ -193,6 +226,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       marker,
       grepMatch: grep,
       extractGrep: extract,
+      extractGreps: extract.split("\n").map((line) => line.trim()).filter(Boolean),
       threads,
       delayMs,
       payloads: [],
@@ -456,8 +490,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           <input value={grep} onChange={(e) => setGrep(e.target.value)} />
         </label>
         <label className="field" title="First match (or capture group) is copied into the Extract column">
-          Grep-extract (regexp, harvests one value per response)
-          <input
+          Grep-extract (one regexp per line, up to 10)
+          <textarea rows={3}
             value={extract}
             onChange={(e) => setExtract(e.target.value)}
             placeholder="e.g. csrf=([A-Za-z0-9]+)"
@@ -678,8 +712,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                       {r.matched ? "✓" : ""}
                     </td>
                     {extract && (
-                      <td className="mono dim" title={r.extracted || ""}>
-                        {r.extracted || "—"}
+                      <td className="mono dim" title={(r.extractedValues || []).join(" | ") || r.extracted || ""}>
+                        {(r.extractedValues || []).filter(Boolean).join(" | ") || r.extracted || "—"}
                       </td>
                     )}
                   </tr>

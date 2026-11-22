@@ -58,6 +58,50 @@ var maxBodyProp = map[string]any{"type": "integer", "minimum": 0, "maximum": max
 
 var toolDefs = []tool{
 	{
+		Name: "search_history", Title: "Search structured HTTP history",
+		Description: "Page captured exchanges using method, text, status, length, duration, MIME, extension, parameter, and annotation filters. Returns structured entries with stable flow IDs.",
+		InputSchema: obj(map[string]any{
+			"text": map[string]any{"type": "string"}, "methods": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"search_bodies": map[string]any{"type": "boolean"}, "min_status": map[string]any{"type": "integer"}, "max_status": map[string]any{"type": "integer"},
+			"min_length": map[string]any{"type": "integer"}, "max_length": map[string]any{"type": "integer"},
+			"min_duration_ms": map[string]any{"type": "integer"}, "max_duration_ms": map[string]any{"type": "integer"},
+			"mime": map[string]any{"type": "string"}, "extension": map[string]any{"type": "string"},
+			"has_parameters": map[string]any{"type": "boolean"}, "annotated": map[string]any{"type": "boolean"},
+			"edited": map[string]any{"type": "boolean"}, "listener": map[string]any{"type": "string"},
+			"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+		}), Annotations: readOnly,
+	},
+	{
+		Name: "list_scan_jobs", Title: "Inspect request scan jobs",
+		Description: "Show status and progress for request scans, including paused and completed jobs.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "cancel_scan_job", Title: "Stop a request scan",
+		Description: "Stop a running request scan by its source flow ID. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{"flow_id": map[string]any{"type": "integer"}}, "flow_id"), Annotations: prober,
+	},
+	{
+		Name: "pause_scan_job", Title: "Pause or resume a request scan",
+		Description: "Pause or resume a running request scan. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{"flow_id": map[string]any{"type": "integer"}, "paused": map[string]any{"type": "boolean"}}, "flow_id", "paused"), Annotations: recorder,
+	},
+	{
+		Name: "list_scan_activity", Title: "Read scanner activity log",
+		Description: "Page recent scanner progress and error messages, including request and site audits.",
+		InputSchema: obj(map[string]any{"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}), Annotations: readOnly,
+	},
+	{
+		Name: "list_scan_exchanges", Title: "List scanner probe exchanges",
+		Description: "Page recent scanner requests and responses with check name, status, length and duration. Use get_scan_exchange for exact evidence.",
+		InputSchema: obj(map[string]any{"flow_id": map[string]any{"type": "integer"}, "offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}), Annotations: readOnly,
+	},
+	{
+		Name: "get_scan_exchange", Title: "Read a scanner probe exchange",
+		Description: "Read a retained scanner request and response. With masking off, exact captured bytes are returned as base64; with masking on, preview text is masked.",
+		InputSchema: obj(map[string]any{"id": map[string]any{"type": "integer"}}, "id"), Annotations: readOnly,
+	},
+	{
 		Name: "list_flows", Title: "List captured requests",
 		Description: "List HTTP(S) transactions captured by VEXAR, newest first: ID, method, URL, status, size and type. Use filter to narrow by method, host or path (and bodies with search_bodies).",
 		InputSchema: obj(map[string]any{
@@ -226,6 +270,14 @@ var toolDefs = []tool{
 			"filter":     map[string]any{"type": "string", "description": "Case-insensitive match against text frame contents."},
 		}, "session_id"), Annotations: readOnly,
 	},
+	{
+		Name: "get_websocket_frame_bytes", Title: "Read WebSocket frame bytes",
+		Description: "Read a bounded base64 chunk of one captured frame, including binary data. Unavailable while credential masking is enabled; large frames report truncation.",
+		InputSchema: obj(map[string]any{
+			"session_id": map[string]any{"type": "integer"}, "index": map[string]any{"type": "integer", "minimum": 0},
+			"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 65536},
+		}, "session_id", "index"), Annotations: readOnly,
+	},
 }
 
 type toolResult struct {
@@ -262,6 +314,20 @@ func (s *Server) callTool(name string, args json.RawMessage) (toolResult, bool) 
 
 func (s *Server) runTool(name string, args json.RawMessage) (toolResult, bool) {
 	switch name {
+	case "search_history":
+		return s.searchHistory(args), true
+	case "list_scan_jobs":
+		return s.listScanJobs(), true
+	case "cancel_scan_job":
+		return s.cancelScanJob(args), true
+	case "pause_scan_job":
+		return s.pauseScanJob(args), true
+	case "list_scan_activity":
+		return s.listScanActivity(args), true
+	case "list_scan_exchanges":
+		return s.listScanExchanges(args), true
+	case "get_scan_exchange":
+		return s.getScanExchange(args), true
 	case "list_flows":
 		return s.listFlows(args), true
 	case "get_flow":
@@ -298,6 +364,8 @@ func (s *Server) runTool(name string, args json.RawMessage) (toolResult, bool) {
 		return s.listWebSocketSessions(), true
 	case "get_websocket_frames":
 		return s.getWebSocketFrames(args), true
+	case "get_websocket_frame_bytes":
+		return s.getWebSocketFrameBytes(args), true
 	}
 	return toolResult{}, false
 }

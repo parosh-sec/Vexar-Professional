@@ -56,13 +56,18 @@ interface FilterPreset {
   durationMin?: string;
   durationMax?: string;
   mime?: string;
+  extension?: string;
+  hasParameters?: boolean;
+  annotated?: boolean;
+  edited?: boolean;
+  listener?: string;
 }
 
 const PRESETS_KEY = "vexar.filterPresets";
 const PRESETS_VERSION = 1;
 
 function isPreset(p: any): p is FilterPreset {
-  const optionalStrings = ["statusMin", "statusMax", "lengthMin", "lengthMax", "durationMin", "durationMax", "mime"];
+  const optionalStrings = ["statusMin", "statusMax", "lengthMin", "lengthMax", "durationMin", "durationMax", "mime", "extension", "listener"];
   return (
     p != null &&
     typeof p.name === "string" &&
@@ -136,6 +141,11 @@ export default function HistoryView({
   const [durationMin, setDurationMin] = useState("");
   const [durationMax, setDurationMax] = useState("");
   const [mime, setMime] = useState("");
+  const [extension, setExtension] = useState("");
+  const [hasParameters, setHasParameters] = useState(false);
+  const [annotated, setAnnotated] = useState(false);
+  const [edited, setEdited] = useState(false);
+  const [listener, setListener] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [presets, setPresets] = useState<FilterPreset[]>(loadPresets);
   const [scanning, setScanning] = useState<Set<number>>(new Set());
@@ -244,14 +254,14 @@ export default function HistoryView({
     maxLengthSet: hasNonnegativeBound(lengthMax),
     minDuration: numeric(durationMin), maxDuration: numeric(durationMax),
     maxDurationSet: hasNonnegativeBound(durationMax),
-    mime, offset: page * PAGE_SIZE, limit: PAGE_SIZE,
+    mime, extension, hasParameters, annotated, edited, listener, offset: page * PAGE_SIZE, limit: PAGE_SIZE,
   };
   const visibleRows = rows;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = rows;
 
-  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
+  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
   useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
 
   const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
@@ -382,7 +392,7 @@ export default function HistoryView({
   useEffect(() => {
     const timer = window.setTimeout(refresh, 180);
     return () => window.clearTimeout(timer);
-  }, [page, filter, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
+  }, [page, filter, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
 
   useEffect(() => {
     if (!filtersOpen) return;
@@ -541,7 +551,7 @@ export default function HistoryView({
     if (!name?.trim()) return;
     const next = [
       ...presets.filter((p) => p.name !== name.trim()),
-      { name: name.trim(), filter, method, searchBodies, hideStatus, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime },
+      { name: name.trim(), filter, method, searchBodies, hideStatus, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener },
     ];
     setPresets(next);
     storePresets(next);
@@ -559,6 +569,11 @@ export default function HistoryView({
     setDurationMin(p.durationMin || "");
     setDurationMax(p.durationMax || "");
     setMime(p.mime || "");
+    setExtension(p.extension || "");
+    setHasParameters(!!p.hasParameters);
+    setAnnotated(!!p.annotated);
+    setEdited(!!p.edited);
+    setListener(p.listener || "");
     if (typeof p.inScopeOnly === "boolean") {
       setInScopeOnly(p.inScopeOnly);
       try { localStorage.setItem("vexar.history.inScope", p.inScopeOnly ? "1" : "0"); } catch {}
@@ -811,7 +826,7 @@ export default function HistoryView({
     ]
     : [];
 
-  const activeFilterCount = [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime].filter(Boolean).length;
+  const activeFilterCount = [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
 
   return (
     <div className="split-v">
@@ -897,6 +912,15 @@ export default function HistoryView({
                   <label className="history-filter-field">MIME Type
                     <input placeholder="Example: application/json" value={mime} onChange={(e) => setMime(e.target.value)} />
                   </label>
+                  <label className="history-filter-field">Path Extension
+                    <input placeholder="Example: js or .json" value={extension} onChange={(e) => setExtension(e.target.value)} />
+                  </label>
+                  <label className="history-filter-option"><input type="checkbox" checked={hasParameters} onChange={(e) => setHasParameters(e.target.checked)} /> Requests With Parameters</label>
+                  <label className="history-filter-option"><input type="checkbox" checked={annotated} onChange={(e) => setAnnotated(e.target.checked)} /> Highlighted or Commented</label>
+                  <label className="history-filter-option"><input type="checkbox" checked={edited} onChange={(e) => setEdited(e.target.checked)} /> Edited by Intercept or Match/Replace</label>
+                  <label className="history-filter-field">Proxy Listener
+                    <input placeholder="Example: 127.0.0.1:8080" value={listener} onChange={(e) => setListener(e.target.value)} />
+                  </label>
                 </section>
                 <section className="history-filter-section">
                   <h4>Scope</h4>
@@ -929,7 +953,7 @@ export default function HistoryView({
               <div className="history-filter-footer">
                 <button type="button" onClick={() => {
                   setFilter(""); setMethod(""); setHideStatus(""); setSearchBodies(false); setInScopeOnly(false);
-                  setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setDurationMin(""); setDurationMax(""); setMime("");
+                  setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setDurationMin(""); setDurationMax(""); setMime(""); setExtension(""); setHasParameters(false); setAnnotated(false); setEdited(false); setListener("");
                   try { localStorage.setItem("vexar.history.inScope", "0"); } catch {}
                 }}>Reset Filters</button>
                 <button type="button" className="primary" onClick={() => setFiltersOpen(false)}>Done</button>

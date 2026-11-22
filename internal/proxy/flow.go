@@ -31,6 +31,8 @@ type Flow struct {
 	URL      string    `json:"url"`  // full reconstructed URL
 	Started  time.Time `json:"started"`
 	Duration int64     `json:"durationMs"`
+	Listener string    `json:"listener,omitempty"`
+	Edited   bool      `json:"edited,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`

@@ -90,9 +90,10 @@ func TestWebSocketPlainEndToEnd(t *testing.T) {
 	}
 
 	opened := make(chan string, 1)
+	openedID := make(chan int64, 1)
 	closed := make(chan string, 1)
 	frames := make(chan WSFrame, 8)
-	p.OnWSOpen(func(id int64, host, url string) { opened <- host })
+	p.OnWSOpen(func(id int64, host, url string) { opened <- host; openedID <- id })
 	p.OnWSClose(func(id int64, host, url string) { closed <- host })
 	p.OnWSFrame(func(id int64, host, url string, f WSFrame) { frames <- f })
 
@@ -175,6 +176,20 @@ func TestWebSocketPlainEndToEnd(t *testing.T) {
 		t.Fatalf("missing capture: client->server=%v server->client=%v", sawClientToServer, sawServerToClient)
 	}
 
+	// Inject a binary frame into the same live tunnel and verify the echo and
+	// capture. A second writer must not corrupt the relayed frame stream.
+	id := <-openedID
+	if err := p.SendWebSocketFrame(id, WSOpBinary, []byte{0xff, 0x00}); err != nil {
+		t.Fatalf("replay binary frame: %v", err)
+	}
+	_, replayEcho, err := readWSFrame(br)
+	if err != nil || replayEcho.Opcode != WSOpBinary || string(replayEcho.Payload) != string([]byte{0xff, 0x00}) {
+		t.Fatalf("replay echo = %+v, err = %v", replayEcho, err)
+	}
+	if err := p.SendWebSocketFrame(id, WSOpText, []byte{0xff}); err == nil {
+		t.Fatal("invalid UTF-8 text frame accepted")
+	}
+
 	// Closing the client side must unwind the whole bridge (proves the
 	// cross-close logic actually unblocks the other direction) and fire
 	// OnWSClose rather than hanging forever.
@@ -186,6 +201,9 @@ func TestWebSocketPlainEndToEnd(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("OnWSClose never fired; bridge likely leaked a blocked goroutine")
+	}
+	if err := p.SendWebSocketFrame(id, WSOpText, []byte("late")); err == nil {
+		t.Fatal("replayed to a closed connection")
 	}
 }
 

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -152,7 +153,9 @@ func writeWSFrame(w io.Writer, opcode WSOpcode, masked bool, payload []byte) err
 	body := payload
 	if masked {
 		var key [4]byte
-		copy(key[:], []byte{0x12, 0x34, 0x56, 0x78})
+		if _, err := rand.Read(key[:]); err != nil {
+			return err
+		}
 		b.Write(key[:])
 		body = make([]byte, n)
 		for i, c := range payload {
@@ -160,6 +163,9 @@ func writeWSFrame(w io.Writer, opcode WSOpcode, masked bool, payload []byte) err
 		}
 	}
 	b.Write(body)
-	_, err := w.Write(b.Bytes())
+	written, err := w.Write(b.Bytes())
+	if err == nil && written != b.Len() {
+		return io.ErrShortWrite
+	}
 	return err
 }

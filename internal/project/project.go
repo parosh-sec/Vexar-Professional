@@ -36,14 +36,17 @@ var versionRe = regexp.MustCompile(`^(0|[01])(\.[0-9]+)*$`)
 // File is the on-disk project structure. Byte fields (raw messages, bodies)
 // marshal as base64 strings via encoding/json, so the file is plain JSON.
 type File struct {
-	Version    string            `json:"version"`
-	SavedAt    time.Time         `json:"savedAt"`
-	Flows      []FlowDTO         `json:"flows"`
-	Rules      []rules.Rule      `json:"rules"`
-	Findings   []scanner.Finding `json:"findings"`
-	Repeater   []RepeaterDTO     `json:"repeater,omitempty"`
-	ScopeOn    bool              `json:"scopeEnabled"`
-	ScopeHosts []string          `json:"scopeHosts"`
+	Version  string            `json:"version"`
+	SavedAt  time.Time         `json:"savedAt"`
+	Flows    []FlowDTO         `json:"flows"`
+	Rules    []rules.Rule      `json:"rules"`
+	Findings []scanner.Finding `json:"findings"`
+	Repeater []RepeaterDTO     `json:"repeater,omitempty"`
+	// ScanState is a compressed, versioned snapshot of desktop scan jobs and logs.
+	// Older projects omit it; the desktop validates its decoded size on load.
+	ScanState  []byte   `json:"scanState,omitempty"`
+	ScopeOn    bool     `json:"scopeEnabled"`
+	ScopeHosts []string `json:"scopeHosts"`
 }
 
 // RepeaterDTO stores an editable tab and its previous sends in a project.
@@ -68,6 +71,8 @@ type FlowDTO struct {
 	URL         string      `json:"url"`
 	StatusCode  int         `json:"statusCode"`
 	DurationMs  int64       `json:"durationMs"`
+	Listener    string      `json:"listener,omitempty"`
+	Edited      bool        `json:"edited,omitempty"`
 	Error       string      `json:"error,omitempty"`
 	Started     time.Time   `json:"started"`
 	Comment     string      `json:"comment,omitempty"`
@@ -94,6 +99,7 @@ func FromFlow(f *proxy.Flow) FlowDTO {
 		ID: f.ID, Scheme: f.Scheme, Method: f.Method, Host: f.Host,
 		Path: f.Path, URL: f.URL, StatusCode: f.StatusCode,
 		DurationMs: f.Duration, Error: f.Error, Started: f.Started,
+		Listener: f.Listener, Edited: f.Edited,
 		Comment: f.Comment, Highlight: f.Highlight,
 		ReqHeaders: f.Request.Headers, RespHeaders: f.Response.Headers,
 		ReqRaw: reqRaw, ReqBody: reqBody,
@@ -151,6 +157,7 @@ func (d FlowDTO) ToFlow() *proxy.Flow {
 		ID: d.ID, Scheme: d.Scheme, Method: d.Method, Host: d.Host,
 		Path: d.Path, URL: d.URL, StatusCode: d.StatusCode,
 		Duration: d.DurationMs, Error: d.Error, Started: d.Started,
+		Listener: d.Listener, Edited: d.Edited,
 		Comment: d.Comment, Highlight: d.Highlight,
 		Request: proxy.Message{
 			Raw: d.ReqRaw, Headers: reqH, Body: reqBody,

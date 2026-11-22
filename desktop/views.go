@@ -21,6 +21,8 @@ type FlowView struct {
 	URL         string            `json:"url"`
 	StatusCode  int               `json:"statusCode"`
 	DurationMs  int64             `json:"durationMs"`
+	Listener    string            `json:"listener,omitempty"`
+	Edited      bool              `json:"edited,omitempty"`
 	Error       string            `json:"error,omitempty"`
 	ReqHeaders  map[string]string `json:"reqHeaders"`
 	RespHeaders map[string]string `json:"respHeaders"`
@@ -44,6 +46,8 @@ func toFlowView(f *proxy.Flow) *FlowView {
 		URL:          f.URL,
 		StatusCode:   f.StatusCode,
 		DurationMs:   f.Duration,
+		Listener:     f.Listener,
+		Edited:       f.Edited,
 		Error:        f.Error,
 		ReqHeaders:   flatten(f.Request.Headers),
 		RespHeaders:  flatten(f.Response.Headers),

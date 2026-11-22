@@ -71,6 +71,7 @@ type Proxy struct {
 	onWSOpen  func(id int64, host, url string)
 	onWSFrame func(id int64, host, url string, f WSFrame)
 	onWSClose func(id int64, host, url string)
+	wsWriters map[int64]*wsLiveWriter
 }
 
 // New constructs a Proxy. cfg.CA is required.
@@ -457,6 +458,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	reqTruncated := errors.Is(reqBodyErr, errBodyTooLarge)
 	LimitAcceptEncoding(req.Header)
 	rawReq := requestToRaw(req, reqBody)
+	editedExchange := false
 
 	// Match-and-replace on the outbound request.
 	if rewritten := p.applyRewrite("request", host, rawReq); !bytes.Equal(rewritten, rawReq) {
@@ -465,6 +467,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 			reqBody, reqBodyErr = captureBody(&req.Body)
 			reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
 			rawReq = rewritten
+			editedExchange = true
 		}
 	}
 
@@ -485,17 +488,20 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 			reqBody, reqBodyErr = captureBody(&req.Body)
 			reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
 			rawReq = res.EditedRaw
+			editedExchange = true
 		}
 	}
 
 	f := &Flow{
-		ID:      id,
-		Scheme:  scheme,
-		Method:  req.Method,
-		Host:    authority,
-		Path:    req.URL.RequestURI(),
-		URL:     scheme + "://" + authority + req.URL.RequestURI(),
-		Started: start,
+		ID:       id,
+		Scheme:   scheme,
+		Method:   req.Method,
+		Host:     authority,
+		Path:     req.URL.RequestURI(),
+		URL:      scheme + "://" + authority + req.URL.RequestURI(),
+		Started:  start,
+		Listener: p.Addr(),
+		Edited:   editedExchange,
 		Request: Message{
 			Raw: rawReq, Headers: req.Header.Clone(), Body: reqBody,
 			ContentLength: req.ContentLength, Truncated: reqTruncated,
@@ -542,6 +548,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 				f.Error = "response body: " + cerr.Error()
 			}
 			rawResp = rewritten
+			f.Edited = true
 		}
 	}
 
@@ -565,6 +572,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 				f.Error = "response body: " + cerr.Error()
 			}
 			rawResp = res.EditedRaw
+			f.Edited = true
 		}
 	}
 

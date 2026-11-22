@@ -47,6 +47,8 @@ type Config struct {
 	// tokens echoed in responses can be harvested at a glance. Matches are
 	// capped at maxExtractLen.
 	ExtractGrep string
+	// ExtractGreps returns one captured value per expression, in order.
+	ExtractGreps []string
 
 	// DelayMs waits this long before every dispatch, including the first,
 	// so rate-limited targets and WAFs are not hammered. Zero means full speed.
@@ -74,8 +76,9 @@ type Result struct {
 	Matched    bool        `json:"matched"`
 	// Extracted holds the first ExtractGrep match (or its first capture
 	// group), capped at maxExtractLen. Empty when nothing matched.
-	Extracted string `json:"extracted,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Extracted       string   `json:"extracted,omitempty"`
+	ExtractedValues []string `json:"extractedValues,omitempty"`
+	Error           string   `json:"error,omitempty"`
 }
 
 // maxExtractLen caps Result.Extracted so a greedy regexp cannot balloon a result.
@@ -87,7 +90,7 @@ type Attack struct {
 	cfg     Config
 	sender  *proxy.Sender
 	grep    *regexp.Regexp
-	extract *regexp.Regexp
+	extract []*regexp.Regexp
 	// mu guards truncated: plan() runs on the dispatch goroutine while
 	// Count/Truncated may be read from the UI thread.
 	mu sync.Mutex
@@ -138,12 +141,19 @@ func NewAttack(tmpl *Template, cfg Config) (*Attack, error) {
 		}
 		a.grep = re
 	}
-	if cfg.ExtractGrep != "" {
-		re, err := regexp.Compile(cfg.ExtractGrep)
+	patterns := cfg.ExtractGreps
+	if len(patterns) == 0 && cfg.ExtractGrep != "" {
+		patterns = []string{cfg.ExtractGrep}
+	}
+	if len(patterns) > 10 {
+		return nil, errInvalid("at most 10 extract expressions are allowed")
+	}
+	for _, pattern := range patterns {
+		re, err := regexp.Compile(pattern)
 		if err != nil {
 			return nil, errInvalid("invalid extract regexp: " + err.Error())
 		}
-		a.extract = re
+		a.extract = append(a.extract, re)
 	}
 	return a, nil
 }
@@ -349,8 +359,12 @@ func (a *Attack) dispatch(ctx context.Context, j job) Result {
 	if a.grep != nil && f.Error == "" {
 		res.Matched = a.grep.Match(f.Response.DecodedBody())
 	}
-	if a.extract != nil && f.Error == "" {
-		res.Extracted = extractFirst(a.extract, f.Response.DecodedBody())
+	if len(a.extract) > 0 && f.Error == "" {
+		body := f.Response.DecodedBody()
+		for _, re := range a.extract {
+			res.ExtractedValues = append(res.ExtractedValues, extractFirst(re, body))
+		}
+		res.Extracted = res.ExtractedValues[0]
 	}
 	return res
 }

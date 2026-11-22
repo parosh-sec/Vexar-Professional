@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -35,7 +37,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.4"
+const appVersion = "1.0.5"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -57,9 +59,13 @@ type App struct {
 	// attack is the running attack, kept so the UI can pause/resume it.
 	attack *intruder.Attack
 	// Keep a bounded set of completed Intruder exchanges for row inspection.
-	intruderResultMu sync.Mutex
-	intruderFlows    map[int]*FlowView
-	intruderOrder    []int
+	intruderResultMu   sync.Mutex
+	intruderFlows      map[int]*FlowView
+	intruderOrder      []int
+	intruderResults    []intruder.Result
+	intruderConfig     IntruderConfig
+	intruderStatus     string
+	intruderGeneration int64
 
 	scopeMu      sync.Mutex
 	scopeEnabled bool // record only target traffic
@@ -68,6 +74,8 @@ type App struct {
 	siteScanMu     sync.Mutex
 	siteScanCancel context.CancelFunc
 	siteScanLast   *SiteScanProgress
+	siteScanGate   *scanGate
+	siteScanJob    *SiteScanJob
 	// siteScanStopped is set by StopSiteScan so the done event can tell an
 	// explicit stop apart from a clean finish.
 	siteScanStopped bool
@@ -80,6 +88,10 @@ type App struct {
 	scanActivitySeq  int64
 	scanTraffic      []ScanTraffic
 	scanTrafficSeq   int64
+	scanDefaults     SingleScanOptions
+	scanProfiles     []ScanProfile
+	scanRetention    int
+	scanGeneration   int64
 
 	rules   *rules.Set
 	scanner *scanner.Scanner
@@ -100,6 +112,7 @@ type App struct {
 // cannot forget its replacement.
 type activeScanHandle struct {
 	cancel context.CancelFunc
+	gate   *scanGate
 }
 
 // NewApp constructs the application backend, loading (or creating) the root CA.
@@ -463,14 +476,16 @@ type ActiveScanDone struct {
 }
 
 type SingleScanOptions struct {
-	Aggressive  bool `json:"aggressive"`
-	Plus        bool `json:"plus"`
-	SkipQuery   bool `json:"skipQuery"`
-	SkipBody    bool `json:"skipBody"`
-	SkipJSON    bool `json:"skipJson"`
-	MaxParams   int  `json:"maxParams"`
-	MaxRequests int  `json:"maxRequests"`
-	TimeDelayMs int  `json:"timeDelayMs"`
+	Aggressive    bool     `json:"aggressive"`
+	Plus          bool     `json:"plus"`
+	SkipQuery     bool     `json:"skipQuery"`
+	SkipBody      bool     `json:"skipBody"`
+	SkipJSON      bool     `json:"skipJson"`
+	MaxParams     int      `json:"maxParams"`
+	MaxRequests   int      `json:"maxRequests"`
+	TimeDelayMs   int      `json:"timeDelayMs"`
+	RateLimitMs   int      `json:"rateLimitMs"`
+	EnabledChecks []string `json:"enabledChecks"`
 }
 
 // ActiveScan runs a bounded set of probes against a single captured request and
@@ -486,6 +501,9 @@ func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
 
 // ActiveScanWithOptions starts a visible, cancellable single-request audit.
 func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error {
+	if err := activescan.ValidateCheckSelection(opts.EnabledChecks, opts.Aggressive, opts.Plus); err != nil {
+		return err
+	}
 	f, ok := a.store.Get(flowID)
 	if !ok {
 		return fmt.Errorf("flow %d not found", flowID)
@@ -514,10 +532,19 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	if opts.TimeDelayMs > 10000 {
 		opts.TimeDelayMs = 10000
 	}
+	if opts.RateLimitMs < 0 {
+		opts.RateLimitMs = 0
+	}
+	if opts.RateLimitMs > 5000 {
+		opts.RateLimitMs = 5000
+	}
 	job := &ActiveScanJob{FlowID: flowID, URL: f.URL, Aggressive: opts.Aggressive,
 		Plus: opts.Plus, Status: "running", StartedAt: time.Now().UnixMilli(), Current: "Preparing baseline"}
 	var requests atomic.Int64
 	var limitReached atomic.Bool
+	ctx, cancel := context.WithCancel(context.Background())
+	gate := &scanGate{}
+	var generation int64
 	cfg := activescan.Config{
 		Scheme:           f.Scheme,
 		Host:             f.Host,
@@ -530,7 +557,14 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		SkipQuery:        opts.SkipQuery,
 		SkipBody:         opts.SkipBody,
 		SkipJSON:         opts.SkipJSON,
+		EnabledChecks:    opts.EnabledChecks,
 		BeforeSend: func() bool {
+			if !a.isScanGeneration(generation) {
+				return false
+			}
+			if !gate.BeforeSend(ctx, f.Host, time.Duration(opts.RateLimitMs)*time.Millisecond) {
+				return false
+			}
 			n := requests.Add(1)
 			if n > int64(opts.MaxRequests) {
 				requests.Add(-1)
@@ -541,15 +575,20 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 			return true
 		},
 		OnProgress: func(step, total int, label string) {
+			if !a.isScanGeneration(generation) {
+				return
+			}
 			a.updateScanJob(job, func(j *ActiveScanJob) { j.Step, j.TotalSteps, j.Current = step, total, label })
 			a.logScan("request", flowID, label)
 		},
 		OnExchange: func(check string, raw []byte, exchange *proxy.Flow) int64 {
+			if !a.isScanGeneration(generation) {
+				return 0
+			}
 			return a.recordScanTraffic("request", flowID, check, raw, exchange)
 		},
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h := &activeScanHandle{cancel: cancel}
+	h := &activeScanHandle{cancel: cancel, gate: gate}
 	a.activeScanMu.Lock()
 	if a.activeScanCancel == nil {
 		a.activeScanCancel = make(map[int64]*activeScanHandle)
@@ -562,6 +601,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	}
 	a.activeScanCancel[flowID] = h
 	a.activeScanJobs[flowID] = job
+	generation = a.scanGeneration
 	jobSnapshot := *job
 	a.activeScanMu.Unlock()
 	a.emit("activescan:job", jobSnapshot)
@@ -576,6 +616,9 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 			cancel()
 		}()
 		findings, err := activescan.Run(ctx, cfg)
+		if !a.isScanGeneration(generation) {
+			return
+		}
 		for _, fnd := range findings {
 			fnd.FlowID = flowID
 			if a.scanner.Add(fnd) {
@@ -612,6 +655,31 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 }
 
 // StopActiveScan cancels a running single-flow scan.
+func (a *App) PauseActiveScan(flowID int64, paused bool) {
+	a.activeScanMu.Lock()
+	h := a.activeScanCancel[flowID]
+	job := a.activeScanJobs[flowID]
+	a.activeScanMu.Unlock()
+	if h == nil || job == nil {
+		return
+	}
+	h.gate.SetPaused(paused)
+	a.updateScanJob(job, func(j *ActiveScanJob) {
+		if paused && j.Status == "running" {
+			j.Status, j.Current = "paused", "Paused by operator"
+		}
+		if !paused && j.Status == "paused" {
+			j.Status, j.Current = "running", "Resuming scan"
+		}
+	})
+	if paused {
+		a.logScan("request", flowID, "Paused")
+	} else {
+		a.logScan("request", flowID, "Resumed")
+	}
+}
+
+// StopActiveScan cancels a running single-flow scan.
 func (a *App) StopActiveScan(flowID int64) {
 	a.activeScanMu.Lock()
 	job := a.activeScanJobs[flowID]
@@ -624,7 +692,7 @@ func (a *App) StopActiveScan(flowID int64) {
 	a.activeScanMu.Unlock()
 	if job != nil && hadHandle {
 		a.updateScanJob(job, func(j *ActiveScanJob) {
-			if j.Status == "running" {
+			if j.Status == "running" || j.Status == "paused" {
 				j.Status, j.Current = "stopping", "Stopping…"
 			}
 		})
@@ -644,6 +712,41 @@ func hostOnlyApp(authority string) string {
 
 // GetWSSessions returns all captured WebSocket connections and their frames.
 func (a *App) GetWSSessions() []WSSession { return a.ws.List() }
+
+// SendWSFrame replays a text or binary client frame on an open, in-scope
+// WebSocket connection. The payload is base64 so binary data survives Wails.
+func (a *App) SendWSFrame(sessionID int64, opcode, dataBase64 string) error {
+	host, open, found := a.ws.Info(sessionID)
+	if !found || !open {
+		return errors.New("WebSocket session is no longer open")
+	}
+	if err := a.checkTarget(host); err != nil {
+		return err
+	}
+	if len(dataBase64) > 90000 {
+		return errors.New("WebSocket replay payload exceeds 64 KiB")
+	}
+	payload, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil {
+		return fmt.Errorf("decode WebSocket payload: %w", err)
+	}
+	var op proxy.WSOpcode
+	switch opcode {
+	case "text":
+		op = proxy.WSOpText
+	case "binary":
+		op = proxy.WSOpBinary
+	default:
+		return errors.New("choose text or binary frame")
+	}
+	a.mu.Lock()
+	p := a.proxy
+	a.mu.Unlock()
+	if p == nil {
+		return errors.New("proxy is not running")
+	}
+	return p.SendWebSocketFrame(sessionID, op, payload)
+}
 
 // ClearWSSessions discards all captured WebSocket sessions and frames.
 func (a *App) ClearWSSessions() { a.ws.Clear() }
@@ -715,12 +818,17 @@ func (a *App) saveProjectTo(path string) error {
 		}
 		repDTOs = append(repDTOs, d)
 	}
+	scanState, err := a.snapshotScanState()
+	if err != nil {
+		return err
+	}
 	return project.Save(path, project.File{
 		Version:    appVersion,
 		Flows:      dtos,
 		Rules:      a.rules.List(),
 		Findings:   a.scanner.Findings(),
 		Repeater:   repDTOs,
+		ScanState:  scanState,
 		ScopeOn:    sc.Enabled,
 		ScopeHosts: sc.Hosts,
 	})
@@ -751,6 +859,9 @@ func (a *App) loadProjectFrom(path string) error {
 	validatedRules := rules.NewSet()
 	if err := validatedRules.Replace(f.Rules); err != nil {
 		return fmt.Errorf("load project rules: %w", err)
+	}
+	if err := a.restoreScanState(f.ScanState); err != nil {
+		return err
 	}
 	a.store.Clear()
 	a.scanner.Clear()
@@ -868,6 +979,11 @@ type HistoryQuery struct {
 	MaxDuration    int64    `json:"maxDuration"`
 	MaxDurationSet bool     `json:"maxDurationSet"`
 	MIME           string   `json:"mime"`
+	Extension      string   `json:"extension"`
+	HasParameters  bool     `json:"hasParameters"`
+	Annotated      bool     `json:"annotated"`
+	Edited         bool     `json:"edited"`
+	Listener       string   `json:"listener"`
 	Offset         int      `json:"offset"`
 	Limit          int      `json:"limit"`
 }
@@ -893,6 +1009,8 @@ func historyFilter(q HistoryQuery) history.Filter {
 		MinStatus: q.MinStatus, MaxStatus: q.MaxStatus,
 		MinLength: q.MinLength, MaxLength: q.MaxLength, MaxLengthSet: q.MaxLengthSet,
 		MinDuration: q.MinDuration, MaxDuration: q.MaxDuration, MaxDurationSet: q.MaxDurationSet, MIME: q.MIME,
+		Extension: q.Extension, HasParameters: q.HasParameters, Annotated: q.Annotated,
+		Edited: q.Edited, Listener: q.Listener,
 	}
 }
 
@@ -1066,6 +1184,38 @@ type RepeaterSendSummary struct {
 	Error      string `json:"error,omitempty"`
 }
 
+type RepeaterSendPage struct {
+	Summaries []RepeaterSendSummary `json:"summaries"`
+	Total     int                   `json:"total"`
+	Offset    int                   `json:"offset"`
+}
+
+func (a *App) GetRepeaterSendPage(id int64, offset, limit int) RepeaterSendPage {
+	flows := a.rep.History(id)
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = ((len(flows) - 1) / limit) * limit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(flows) {
+		offset = len(flows)
+	}
+	end := offset + limit
+	if end > len(flows) {
+		end = len(flows)
+	}
+	out := RepeaterSendPage{Summaries: make([]RepeaterSendSummary, 0, end-offset), Total: len(flows), Offset: offset}
+	for i := offset; i < end; i++ {
+		f := flows[i]
+		out.Summaries = append(out.Summaries, RepeaterSendSummary{Index: i, StatusCode: f.StatusCode, Length: len(f.Response.Body), DurationMs: f.Duration, Method: f.Method, Path: f.Path, Error: f.Error})
+	}
+	return out
+}
+
 func (a *App) GetRepeaterSendSummaries(id int64) []RepeaterSendSummary {
 	flows := a.rep.History(id)
 	out := make([]RepeaterSendSummary, 0, len(flows))
@@ -1213,8 +1363,9 @@ type IntruderConfig struct {
 	Specs     []intruder.PayloadSpec `json:"specs,omitempty"`
 	GrepMatch string                 `json:"grepMatch"`
 	// ExtractGrep harvests the first match (or capture group) per response.
-	ExtractGrep string `json:"extractGrep"`
-	Threads     int    `json:"threads"`
+	ExtractGrep  string   `json:"extractGrep"`
+	ExtractGreps []string `json:"extractGreps"`
+	Threads      int      `json:"threads"`
 	// DelayMs waits this long between dispatches (WAF/rate-limit courtesy).
 	DelayMs int `json:"delayMs"`
 }
@@ -1269,6 +1420,11 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 	a.attack = att
 	a.attackMu.Unlock()
 	a.intruderResultMu.Lock()
+	a.intruderGeneration++
+	generation := a.intruderGeneration
+	a.intruderConfig = cfg
+	a.intruderStatus = "running"
+	a.intruderResults = nil
 	a.intruderFlows = make(map[int]*FlowView)
 	a.intruderOrder = nil
 	a.intruderResultMu.Unlock()
@@ -1278,6 +1434,12 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 		for res := range att.Run(ctx) {
 			inspection := intruderInspectionView(res.Flow)
 			a.intruderResultMu.Lock()
+			if a.intruderGeneration != generation {
+				a.intruderResultMu.Unlock()
+				continue
+			}
+			res.Flow = nil // full messages are fetched only when a result is selected
+			a.intruderResults = append(a.intruderResults, res)
 			a.intruderFlows[res.Index] = inspection
 			a.intruderOrder = append(a.intruderOrder, res.Index)
 			if len(a.intruderOrder) > 100 {
@@ -1286,15 +1448,24 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 				delete(a.intruderFlows, oldest)
 			}
 			a.intruderResultMu.Unlock()
-			res.Flow = nil // full messages are fetched only when a result is selected
 			wruntime.EventsEmit(a.ctx, "intruder:result", res)
 		}
-		wruntime.EventsEmit(a.ctx, "intruder:done", total)
+		a.intruderResultMu.Lock()
+		current := a.intruderGeneration == generation
+		if current {
+			if ctx.Err() != nil {
+				a.intruderStatus = "stopped"
+			} else {
+				a.intruderStatus = "completed"
+			}
+		}
+		a.intruderResultMu.Unlock()
+		if current {
+			wruntime.EventsEmit(a.ctx, "intruder:done", total)
+		}
 		a.attackMu.Lock()
 		if a.attack == att {
 			a.attack = nil
-		}
-		if a.attackCancel != nil {
 			a.attackCancel = nil
 		}
 		a.attackMu.Unlock()
@@ -1340,6 +1511,13 @@ func (a *App) PauseIntruder(paused bool) {
 	a.attackMu.Unlock()
 	if att != nil {
 		att.SetPaused(paused)
+		a.intruderResultMu.Lock()
+		if paused {
+			a.intruderStatus = "paused"
+		} else {
+			a.intruderStatus = "running"
+		}
+		a.intruderResultMu.Unlock()
 	}
 }
 
@@ -1352,6 +1530,11 @@ func (a *App) StopIntruder() {
 	}
 	a.attack = nil
 	a.attackMu.Unlock()
+	a.intruderResultMu.Lock()
+	if a.intruderStatus == "running" || a.intruderStatus == "paused" {
+		a.intruderStatus = "stopped"
+	}
+	a.intruderResultMu.Unlock()
 }
 
 func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Template, error) {
@@ -1367,6 +1550,7 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		Concurrency:      cfg.Threads,
 		GrepMatch:        cfg.GrepMatch,
 		ExtractGrep:      cfg.ExtractGrep,
+		ExtractGreps:     cfg.ExtractGreps,
 		DelayMs:          cfg.DelayMs,
 		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
 	})

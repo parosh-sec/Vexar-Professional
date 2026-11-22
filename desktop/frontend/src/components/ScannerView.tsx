@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, ScanTraffic, ScanTrafficSummary, SingleScanOptions, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
+import { api, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, ScanTraffic, ScanTrafficSummary, SingleScanOptions, ScanProfile, SiteScanJob, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import EmptyState from "./EmptyState";
 import RawMessage from "./RawMessage";
+import { SCAN_RULES, toggleScanRule } from "../lib/scanRules";
 
 const SEV_ORDER: Record<Severity, number> = {
   high: 0,
@@ -35,7 +36,7 @@ interface Props {
   clearScanSeed: () => void;
 }
 
-const defaultScanOptions: SingleScanOptions = { aggressive: false, plus: false, skipQuery: false, skipBody: false, skipJson: false, maxParams: 20, maxRequests: 200, timeDelayMs: 3000 };
+const defaultScanOptions: SingleScanOptions = { aggressive: false, plus: false, skipQuery: false, skipBody: false, skipJson: false, maxParams: 20, maxRequests: 200, timeDelayMs: 3000, rateLimitMs: 0 };
 
 export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Props) {
   const [findings, setFindings] = useState<Finding[]>([]);
@@ -47,6 +48,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
   const [showObservations, setShowObservations] = useState(false);
   const [statusErr, setStatusErr] = useState("");
   const [jobs, setJobs] = useState<ActiveScanJob[]>([]);
+  const [siteJob, setSiteJob] = useState<SiteScanJob | null>(null);
   const [activity, setActivity] = useState<ScanActivity[]>([]);
   const [traffic, setTraffic] = useState<ScanTrafficSummary[]>([]);
   const [trafficDetail, setTrafficDetail] = useState<ScanTraffic | null>(null);
@@ -59,6 +61,8 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
   const trafficPanel = useRef<HTMLElement>(null);
   const [scanFlow, setScanFlow] = useState<FlowView | null>(null);
   const [scanOptions, setScanOptions] = useState<SingleScanOptions>(defaultScanOptions);
+  const [profiles, setProfiles] = useState<ScanProfile[]>([]);
+  const [profileName, setProfileName] = useState("");
   const [scanError, setScanError] = useState("");
   const { progress } = useSiteScan();
   const targets = scope?.hosts ?? [];
@@ -72,13 +76,25 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
     setFindings(list);
   };
 
+  const reloadScanState = () => {
+    api.getActiveScanJobs().then(setJobs).catch(() => {});
+    api.getSiteScanJob().then(setSiteJob).catch(() => {});
+    api.getScanActivity().then(setActivity).catch(() => {});
+    api.getScanTraffic().then(setTraffic).catch(() => {});
+    setTrafficDetail(null);
+    setTrafficFlow(null);
+  };
+
   useEffect(() => {
     refresh();
+    api.getScanDefaults().then(setScanOptions).catch(() => {});
+    api.getScanProfiles().then(setProfiles).catch(() => {});
     api.getScope().then(setScope).catch(() => {});
     api.getActiveScanJobs().then((loaded) => setJobs((current) => {
       const byFlow = new Map([...loaded, ...current].map((job) => [job.flowId, job]));
       return [...byFlow.values()].sort((a, b) => b.startedAt - a.startedAt);
     })).catch(() => {});
+    api.getSiteScanJob().then(setSiteJob).catch(() => {});
     api.getScanActivity().then((loaded) => setActivity((current) => {
       const byID = new Map([...loaded, ...current].map((entry) => [entry.id, entry]));
       return [...byID.values()].sort((a, b) => a.id - b.id).slice(-400);
@@ -90,10 +106,11 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
     const offs = [
       on("scanner:finding", () => refresh()),
       on("scanner:changed", () => refresh()),
-      on("project:loaded", () => refresh()),
+      on("project:loaded", () => { refresh(); reloadScanState(); api.getScanDefaults().then(setScanOptions).catch(() => {}); api.getScanProfiles().then(setProfiles).catch(() => {}); }),
       // Targets added from the site map or history show up here too.
       on("scope:changed", (s: ScopeConfig) => setScope(s)),
       on("activescan:job", (job: ActiveScanJob) => setJobs((current) => [job, ...current.filter((item) => item.flowId !== job.flowId)].sort((a, b) => b.startedAt - a.startedAt))),
+      on("sitescan:job", (job: SiteScanJob) => setSiteJob(job)),
       on("scan:activity", (entry: ScanActivity) => setActivity((current) => [...current, entry].slice(-400))),
       on("scan:traffic", (entry: ScanTrafficSummary) => setTraffic((current) => [entry, ...current.filter((item) => item.id !== entry.id)].slice(0, 500))),
     ];
@@ -242,6 +259,13 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
       {scanSeed !== null && <section className="scan-work-panel">
         <div className="row wrap"><b>Configure request scan</b><span className="dim mono">{scanFlow?.url ?? `Request #${scanSeed}`}</span></div>
         <div className="row wrap scan-options">
+          <select aria-label="Apply scan profile" value="" onChange={(e) => { const p = profiles.find((item) => item.name === e.target.value); if (p) { setScanOptions(p.options); setProfileName(p.name); } }}><option value="">Apply profile…</option>{profiles.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</select>
+          <input aria-label="Scan profile name" placeholder="Profile name" maxLength={60} value={profileName} onChange={(e) => setProfileName(e.target.value)} />
+          <button disabled={!profileName.trim()} onClick={() => api.saveScanProfile({ name: profileName.trim(), options: scanOptions }).then(setProfiles).catch((e) => setScanError(String(e?.message ?? e)))}>Save profile</button>
+          <button disabled={!profiles.some((p) => p.name === profileName)} onClick={() => api.deleteScanProfile(profileName).then(setProfiles).catch((e) => setScanError(String(e?.message ?? e)))}>Delete profile</button>
+          <button onClick={() => api.setScanDefaults(scanOptions).then(setScanOptions).catch((e) => setScanError(String(e?.message ?? e)))}>Make default</button>
+        </div>
+        <div className="row wrap scan-options">
           <label>Mode <select value={scanOptions.aggressive ? "aggressive" : "standard"} onChange={(e) => setScanOptions({ ...scanOptions, aggressive: e.target.value === "aggressive" })}><option value="standard">Standard</option><option value="aggressive">Aggressive</option></select></label>
           <label><input type="checkbox" checked={scanOptions.plus} onChange={(e) => setScanOptions({ ...scanOptions, plus: e.target.checked })} /> Extended checks</label>
           <label><input type="checkbox" checked={!scanOptions.skipQuery} onChange={(e) => setScanOptions({ ...scanOptions, skipQuery: !e.target.checked })} /> Query</label>
@@ -249,15 +273,23 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
           <label><input type="checkbox" checked={!scanOptions.skipJson} onChange={(e) => setScanOptions({ ...scanOptions, skipJson: !e.target.checked })} /> JSON body</label>
           <label>Max parameters <input type="number" min="1" max="100" value={scanOptions.maxParams} onChange={(e) => setScanOptions({ ...scanOptions, maxParams: Number(e.target.value) })} /></label>
           <label>Request budget <input type="number" min="1" max="1000" value={scanOptions.maxRequests} onChange={(e) => setScanOptions({ ...scanOptions, maxRequests: Number(e.target.value) })} /></label>
+          <label>Delay between requests (ms) <input type="number" min="0" max="5000" step="50" value={scanOptions.rateLimitMs} onChange={(e) => setScanOptions({ ...scanOptions, rateLimitMs: Number(e.target.value) })} /></label>
           {scanOptions.aggressive && <label>Delay probe (ms) <input type="number" min="500" max="10000" value={scanOptions.timeDelayMs} onChange={(e) => setScanOptions({ ...scanOptions, timeDelayMs: Number(e.target.value) })} /></label>}
         </div>
+        <details className="scan-rule-options"><summary>Checks {scanOptions.enabledChecks ? `(${scanOptions.enabledChecks.length} selected)` : "(all enabled)"}</summary><div className="row wrap scan-options">{SCAN_RULES.filter((rule) => rule.mode === "standard" || (rule.mode === "aggressive" && scanOptions.aggressive) || (rule.mode === "plus" && scanOptions.plus)).map((rule) => <label key={rule.key}><input type="checkbox" checked={scanOptions.enabledChecks === undefined || scanOptions.enabledChecks.includes(rule.key)} onChange={() => setScanOptions({ ...scanOptions, enabledChecks: toggleScanRule(scanOptions.enabledChecks, rule.key) })} /> {rule.label}</label>)}</div></details>
         <div className="row"><button className="primary" onClick={startConfiguredScan}>Start scan</button><button onClick={clearScanSeed}>Cancel</button>{scanError && <span className="err-text">{scanError}</span>}</div>
+      </section>}
+
+      {siteJob && <section className="scan-work-panel">
+        <div className="row wrap"><b>Site audit</b><span className="mono" title={siteJob.host}>{siteJob.host || "All targets"}</span><span className={`scan-job-status ${siteJob.status}`}>{siteJob.status}</span><span className="grow" /><button onClick={() => { setTrafficSource("site"); setTrafficFlow(null); trafficPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Traffic</button>{(siteJob.status === "running" || siteJob.status === "paused") && <button onClick={() => api.pauseSiteScan(siteJob.status === "running")}>{siteJob.status === "paused" ? "Resume" : "Pause"}</button>}{(siteJob.status === "running" || siteJob.status === "paused") && <button onClick={() => api.stopSiteScan()}>Stop</button>}</div>
+        <div className="row wrap dim"><span>{siteJob.current}</span><span className="grow" /><span>{siteJob.done}/{siteJob.total} captured requests</span><span>{siteJob.requests} probes</span><span>{siteJob.found} findings</span><span>{siteJob.errors} errors</span></div>
+        {siteJob.total > 0 && <progress value={siteJob.done} max={siteJob.total} />}
       </section>}
 
       <section className="scan-work-panel">
         <div className="row"><b>Request scans</b><span className="dim">Progress and controls for scans started from History</span></div>
         {jobs.length === 0 ? <p className="dim">No request scans started in this session.</p> : <div className="scan-job-list">{jobs.map((job) => <div className="scan-job" key={`${job.flowId}-${job.startedAt}`}>
-          <div className="row wrap"><strong className="mono scan-job-url" title={job.url}>{job.url}</strong><span className={`scan-job-status ${job.status}`}>{job.status}</span><span className="dim">{job.aggressive ? "Aggressive" : "Standard"}{job.plus ? " + extended" : ""}</span><span className="grow" /><button onClick={() => setTrafficFlow(job.flowId)}>Traffic</button><button onClick={() => onOpenFlow(job.flowId)}>Request</button>{(job.status === "running" || job.status === "stopping") && <button disabled={job.status === "stopping"} onClick={() => api.stopActiveScan(job.flowId)}>Stop</button>}</div>
+          <div className="row wrap"><strong className="mono scan-job-url" title={job.url}>{job.url}</strong><span className={`scan-job-status ${job.status}`}>{job.status}</span><span className="dim">{job.aggressive ? "Aggressive" : "Standard"}{job.plus ? " + extended" : ""}</span><span className="grow" /><button onClick={() => setTrafficFlow(job.flowId)}>Traffic</button><button onClick={() => onOpenFlow(job.flowId)}>Request</button>{(job.status === "running" || job.status === "paused") && <button onClick={() => api.pauseActiveScan(job.flowId, job.status === "running")}>{job.status === "paused" ? "Resume" : "Pause"}</button>}{(job.status === "running" || job.status === "paused" || job.status === "stopping") && <button disabled={job.status === "stopping"} onClick={() => api.stopActiveScan(job.flowId)}>Stop</button>}</div>
           <div className="row wrap dim"><span>{job.current}</span><span className="grow" /><span>{job.totalSteps ? `${job.step}/${job.totalSteps} checks` : "Preparing"}</span><span>{job.requests} requests</span><span>{job.found} findings</span></div>
           {job.totalSteps > 0 && <progress value={job.step} max={job.totalSteps} />}
           {job.error && <div className="err-text">{job.error}</div>}
@@ -265,7 +297,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
       </section>
 
       <section className="scan-work-panel" ref={trafficPanel}>
-        <div className="row wrap"><b>Scan traffic</b><span className="dim">Each sent probe and its response; latest 500 retained in this session</span><span className="grow" />
+        <div className="row wrap"><b>Scan traffic</b><span className="dim">Each sent probe and response; bounded history saved with the project</span><span className="grow" />
           <select aria-label="Scan traffic source" value={trafficSource} onChange={(e) => setTrafficSource(e.target.value)}><option value="all">All scans</option><option value="request">Request scans</option><option value="site">Site audits</option></select>
           <select aria-label="Scan traffic status" value={trafficStatus} onChange={(e) => setTrafficStatus(e.target.value)}><option value="all">All statuses</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option><option value="error">Errors</option></select>
           <select aria-label="Sort scan traffic" value={trafficSort} onChange={(e) => setTrafficSort(e.target.value)}><option value="newest">Newest</option><option value="slowest">Slowest</option><option value="largest">Largest</option></select>
@@ -305,7 +337,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
         {statusErr && <span className="err-text">{statusErr}</span>}
         <button onClick={() => setShowObservations((value) => !value)}
           aria-pressed={showObservations} title="Show passive observations and unverified leads">
-          {showObservations ? "Hide" : "Show"} observations ({observationCount})
+          {showObservations ? "Hide" : "Show"} leads & observations ({observationCount})
         </button>
         <select
           title="Filter by triage status"
@@ -366,9 +398,9 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
                   {f.ruleId && <div className="dim mono" style={{ fontSize: 10.5 }}>{f.ruleId}</div>}
                   {(f.occurrences ?? 1) > 1 && <span className="dim"> ×{f.occurrences}</span>}
                 </td>
-                <td className="dim">{f.confidence || "Unrated"}</td>
+                <td className="dim" title={f.confidenceReason || ""}>{f.confidence || "Unrated"}</td>
                 <td className="mono">{f.host}</td>
-                <td className="dim">{f.detail}</td>
+                <td className="dim">{f.detail}{f.confidenceReason && <div className="mono" style={{ marginTop: 4, fontSize: 11 }}>Confidence: {f.confidenceReason}</div>}</td>
                 <td>
                   <select
                     title="Triage status"
@@ -385,7 +417,7 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
                   </select>
                 </td>
                 <td>
-                  {!!f.scanTrafficId && <button title="Open the related scanner request and response" onClick={() => { selectTraffic(f.scanTrafficId!); trafficPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Probe</button>}
+                  {!!f.evidenceIds?.length ? <details><summary>Evidence ({f.evidenceIds.length})</summary>{f.evidenceIds.map((id) => <button key={id} title={`Open scan exchange #${id}`} onClick={() => { selectTraffic(id); trafficPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>#{id}</button>)}</details> : !!f.scanTrafficId && <button title="Open the related scanner request and response" onClick={() => { selectTraffic(f.scanTrafficId!); trafficPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>Probe</button>}
                   {f.flowId > 0 && <button onClick={() => onOpenFlow(f.flowId)}>View</button>}
                 </td>
               </tr>

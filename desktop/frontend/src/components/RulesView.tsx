@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, Rule, RulePart, RulePhase } from "../lib/api";
+import { api, Rule, RulePart, RulePhase, RulePreview } from "../lib/api";
 import EmptyState from "./EmptyState";
 
 const emptyRule = (): Rule => ({
@@ -17,6 +17,10 @@ export default function RulesView() {
   const [rules, setRules] = useState<Rule[]>([]);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [previewPhase, setPreviewPhase] = useState<RulePhase>("request");
+  const [previewHost, setPreviewHost] = useState("");
+  const [sample, setSample] = useState("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n");
+  const [preview, setPreview] = useState<RulePreview | null>(null);
 
   useEffect(() => {
     api.getRules().then(setRules).catch(() => setRules([]));
@@ -26,6 +30,12 @@ export default function RulesView() {
     setRules((prev) => prev.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const remove = (i: number) =>
     setRules((prev) => prev.filter((_, j) => j !== i));
+  const move = (i: number, direction: -1 | 1) => setRules((prev) => {
+    const next = [...prev]; const j = i + direction;
+    if (j < 0 || j >= next.length) return prev;
+    [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  });
 
   const save = async () => {
     setError("");
@@ -71,7 +81,7 @@ export default function RulesView() {
               <th>Match (regex)</th>
               <th>Replace</th>
               <th style={{ width: 140 }}>Host (optional)</th>
-              <th style={{ width: 40 }} />
+              <th style={{ width: 130 }}>Order</th>
             </tr>
           </thead>
           <tbody>
@@ -139,9 +149,9 @@ export default function RulesView() {
                   />
                 </td>
                 <td>
-                  <button className="danger" onClick={() => remove(i)}>
-                    ✕
-                  </button>
+                  <button disabled={i === 0} title="Move rule earlier" onClick={() => move(i, -1)}>↑</button>
+                  <button disabled={i === rules.length - 1} title="Move rule later" onClick={() => move(i, 1)}>↓</button>
+                  <button className="danger" title="Delete rule" onClick={() => remove(i)}>✕</button>
                 </td>
               </tr>
             ))}
@@ -162,6 +172,16 @@ export default function RulesView() {
           </tbody>
         </table>
       </div>
+      <section className="scan-work-panel">
+        <div className="row wrap"><b>Dry Run</b><span className="dim">Apply the unsaved rule order to a sample message.</span><span className="grow" />
+          <select aria-label="Preview phase" value={previewPhase} onChange={(e) => setPreviewPhase(e.target.value as RulePhase)}><option value="request">Request</option><option value="response">Response</option></select>
+          <input aria-label="Preview host" placeholder="Host" value={previewHost} onChange={(e) => setPreviewHost(e.target.value)} />
+          <button onClick={() => api.previewRules(previewPhase, previewHost, sample, rules).then((result) => { setPreview(result); setError(""); }).catch((e) => { setPreview(null); setError(String(e?.message ?? e)); })}>Preview</button>
+        </div>
+        <div className="row wrap"><textarea className="mono grow" rows={7} aria-label="Sample HTTP message" value={sample} onChange={(e) => setSample(e.target.value)} />
+          <textarea className="mono grow" rows={7} aria-label="Rule preview output" readOnly value={preview?.output ?? ""} placeholder="Preview output appears here" /></div>
+        {preview && <div className="row wrap dim">{preview.steps.map((step, i) => <span key={i} className="pill">{i + 1}. {step.name}: {step.enabled ? step.changed ? "changed" : "no match" : "skipped"}</span>)}</div>}
+      </section>
     </div>
   );
 }

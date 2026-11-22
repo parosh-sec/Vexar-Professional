@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, copyText, on, WSFrameView, WSSession } from "../lib/api";
+import { api, copyText, downloadFile, on, WSFrameView, WSSession } from "../lib/api";
 import { notify } from "../lib/toast";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
@@ -12,6 +12,9 @@ export default function WebSocketView() {
   const [filter, setFilter] = useState("");
   const [dirFilter, setDirFilter] = useState<"all" | "client" | "server">("all");
   const [formatView, setFormatView] = useState<"text" | "json" | "hex">("text");
+  const [replayOpcode, setReplayOpcode] = useState<"text" | "binary">("text");
+  const [replayPayload, setReplayPayload] = useState("");
+  const [replayBusy, setReplayBusy] = useState(false);
 
   const refresh = async () => {
     const list = await api.getWSSessions();
@@ -50,7 +53,43 @@ export default function WebSocketView() {
     }
   };
 
-  const renderFormattedPayload = (text: string) => {
+  const frameBytes = (frame: WSFrameView): Uint8Array => {
+    if (frame.dataBase64) return Uint8Array.from(atob(frame.dataBase64), (char) => char.charCodeAt(0));
+    return new TextEncoder().encode(frame.text || "");
+  };
+
+  const exportSession = (session: WSSession) => {
+    downloadFile(`vexar-websocket-${session.id}.json`, JSON.stringify({ id: session.id, url: session.url, host: session.host, frames: session.frames }, null, 2), "application/json");
+  };
+
+  const useFrameForReplay = (frame: WSFrameView) => {
+    if (frame.truncated) { notify("Captured frame is truncated and cannot be replayed.", "error"); return; }
+    setReplayOpcode(frame.isText ? "text" : "binary");
+    setReplayPayload(frame.isText ? frame.text : frame.dataBase64 || "");
+  };
+
+  const sendReplay = async () => {
+    if (!sel || !sel.open || replayBusy) return;
+    let encoded: string;
+    try {
+      if (replayOpcode === "text") {
+        const bytes = new TextEncoder().encode(replayPayload);
+        if (bytes.length > 65536) throw new Error("Payload exceeds 64 KiB");
+        encoded = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+      } else {
+        encoded = replayPayload.replace(/\s/g, "");
+        if (encoded.length > 90000) throw new Error("Payload exceeds 64 KiB");
+        atob(encoded);
+      }
+      setReplayBusy(true);
+      await api.sendWSFrame(sel.id, replayOpcode, encoded);
+      notify("Frame sent to server.", "ok");
+    } catch (error) { notify(String(error), "error"); }
+    finally { setReplayBusy(false); }
+  };
+
+  const renderFormattedPayload = (frame: WSFrameView) => {
+    const text = frame.text || "";
     if (formatView === "json") {
       try {
         const parsed = JSON.parse(text);
@@ -60,7 +99,7 @@ export default function WebSocketView() {
       }
     }
     if (formatView === "hex") {
-      const bytes = new TextEncoder().encode(text);
+      const bytes = frameBytes(frame);
       let dump = "";
       for (let i = 0; i < bytes.length; i += 16) {
         const chunk = bytes.slice(i, i + 16);
@@ -76,7 +115,7 @@ export default function WebSocketView() {
       }
       return dump;
     }
-    return text;
+    return frame.isText ? text : `[Binary frame: ${frame.length} bytes${frame.truncated ? ", first 64 KiB captured" : ""}. Select Hex or export the session for base64 data.]`;
   };
 
   return (
@@ -150,6 +189,7 @@ export default function WebSocketView() {
                   <span className={sel.open ? "pill status-2" : "pill dim"}>
                     {sel.open ? "OPEN" : "CLOSED"}
                   </span>
+                  <button onClick={() => exportSession(sel)}>Export Frames</button>
                   <select
                     value={dirFilter}
                     onChange={(e) => setDirFilter(e.target.value as any)}
@@ -238,11 +278,13 @@ export default function WebSocketView() {
                       </button>
                     </div>
                     <span className="dim" style={{ marginLeft: 6 }}>{selFrame.length} bytes</span>
+                    {selFrame.truncated && <span className="dim">Captured first 64 KiB</span>}
+                    <button disabled={selFrame.truncated} onClick={() => useFrameForReplay(selFrame)}>Use in Composer</button>
                     <button
                       className="icon-btn"
-                      onClick={() => copyPayload(selFrame.text || "")}
-                      disabled={!selFrame.text}
-                      title="Copy payload"
+                      onClick={() => copyPayload(selFrame.isText ? selFrame.text : selFrame.dataBase64 || "")}
+                      disabled={!selFrame.text && !selFrame.dataBase64}
+                      title={selFrame.isText ? "Copy payload" : "Copy base64 payload"}
                     >
                       <Icon name="copy" size={13} />
                     </button>
@@ -251,9 +293,19 @@ export default function WebSocketView() {
                     className="pane mono"
                     readOnly
                     spellCheck={false}
-                    value={renderFormattedPayload(selFrame.text || "")}
-                    style={{ resize: "none", padding: 12 }}
+                    value={renderFormattedPayload(selFrame)}
+                    style={{ resize: "none", padding: 12, minHeight: 80, flex: 1 }}
                   />
+                  <div className="toolbar" style={{ gap: 8 }}>
+                    <b>Send frame</b>
+                    <select value={replayOpcode} onChange={(e) => setReplayOpcode(e.target.value as "text" | "binary")}>
+                      <option value="text">Text</option>
+                      <option value="binary">Binary (base64)</option>
+                    </select>
+                    <span className="grow" />
+                    <button className="primary" disabled={!sel.open || replayBusy} onClick={sendReplay}>Send to Server</button>
+                  </div>
+                  <textarea className="mono" spellCheck={false} value={replayPayload} onChange={(e) => setReplayPayload(e.target.value)} placeholder={replayOpcode === "text" ? "Frame text" : "Base64 frame bytes"} style={{ resize: "vertical", minHeight: 64, maxHeight: 180, margin: 8 }} />
                 </div>
               ) : (
                 <EmptyState icon="radio" title="Select a Frame">

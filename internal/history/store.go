@@ -22,6 +22,8 @@ type Entry struct {
 	Length     int    `json:"length"`
 	MIME       string `json:"mime"`
 	DurationMs int64  `json:"durationMs"`
+	Listener   string `json:"listener,omitempty"`
+	Edited     bool   `json:"edited,omitempty"`
 	Comment    string `json:"comment,omitempty"`
 	Highlight  string `json:"highlight,omitempty"`
 	Error      string `json:"error,omitempty"`
@@ -164,6 +166,11 @@ type Filter struct {
 	MinDuration, MaxDuration int64
 	MaxDurationSet           bool
 	MIME                     string
+	Extension                string
+	HasParameters            bool
+	Annotated                bool
+	Edited                   bool
+	Listener                 string
 }
 
 func (f Filter) matches(e *proxy.Flow) bool {
@@ -190,6 +197,27 @@ func (f Filter) matches(e *proxy.Flow) bool {
 	}
 	if f.MIME != "" && !strings.Contains(strings.ToLower(mimeOf(e)), strings.ToLower(strings.TrimSpace(f.MIME))) {
 		return false
+	}
+	if f.Annotated && e.Comment == "" && e.Highlight == "" {
+		return false
+	}
+	if f.Edited && !e.Edited {
+		return false
+	}
+	if f.Listener != "" && !strings.Contains(strings.ToLower(e.Listener), strings.ToLower(strings.TrimSpace(f.Listener))) {
+		return false
+	}
+	if f.HasParameters && !strings.Contains(e.Path, "?") && !(len(e.Request.Body) > 0 && (strings.Contains(e.Request.Headers.Get("Content-Type"), "application/x-www-form-urlencoded") || strings.Contains(e.Request.Headers.Get("Content-Type"), "application/json"))) {
+		return false
+	}
+	if ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.Extension)), "."); ext != "" {
+		path := e.Path
+		if q := strings.IndexByte(path, '?'); q >= 0 {
+			path = path[:q]
+		}
+		if !strings.HasSuffix(strings.ToLower(path), "."+ext) {
+			return false
+		}
 	}
 	if f.Scope != nil && !f.Scope(hostOnly(e.Host)) {
 		return false
@@ -348,6 +376,8 @@ func toEntry(f *proxy.Flow) Entry {
 		Length:     len(f.Response.Body),
 		MIME:       mimeOf(f),
 		DurationMs: f.Duration,
+		Listener:   f.Listener,
+		Edited:     f.Edited,
 		Comment:    f.Comment,
 		Highlight:  f.Highlight,
 		Error:      f.Error,

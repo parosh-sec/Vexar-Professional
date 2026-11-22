@@ -26,16 +26,18 @@ const (
 
 // Finding is one detected issue.
 type Finding struct {
-	ID            int64    `json:"id"`
-	RuleID        string   `json:"ruleId,omitempty"`
-	Confidence    string   `json:"confidence,omitempty"`
-	Severity      Severity `json:"severity"`
-	Title         string   `json:"title"`
-	Detail        string   `json:"detail"`
-	Host          string   `json:"host"`
-	URL           string   `json:"url"`
-	FlowID        int64    `json:"flowId"`
-	ScanTrafficID int64    `json:"scanTrafficId,omitempty"`
+	ID               int64    `json:"id"`
+	RuleID           string   `json:"ruleId,omitempty"`
+	Confidence       string   `json:"confidence,omitempty"`
+	Severity         Severity `json:"severity"`
+	Title            string   `json:"title"`
+	Detail           string   `json:"detail"`
+	Host             string   `json:"host"`
+	URL              string   `json:"url"`
+	FlowID           int64    `json:"flowId"`
+	ScanTrafficID    int64    `json:"scanTrafficId,omitempty"`
+	EvidenceIDs      []int64  `json:"evidenceIds,omitempty"`
+	ConfidenceReason string   `json:"confidenceReason,omitempty"`
 	// Kind separates passive observations and unverified leads from tested issues.
 	Kind        string `json:"kind,omitempty"`
 	Occurrences int    `json:"occurrences,omitempty"`
@@ -136,8 +138,19 @@ func (s *Scanner) Add(f Finding) bool {
 	key := dedupKey(f.Severity, f.Title, host, f.URL)
 
 	s.mu.Lock()
-	if s.seen[key] != nil {
+	if previous := s.seen[key]; previous != nil {
+		previous.Occurrences++
+		promoted := confidenceRank(f.Confidence) > confidenceRank(previous.Confidence)
+		if promoted {
+			previous.Confidence, previous.ConfidenceReason, previous.Kind = f.Confidence, f.ConfidenceReason, f.Kind
+			previous.Detail, previous.ScanTrafficID = f.Detail, f.ScanTrafficID
+			previous.EvidenceIDs = append([]int64(nil), f.EvidenceIDs...)
+		}
+		updated, cb := *previous, s.onFind
 		s.mu.Unlock()
+		if promoted && cb != nil {
+			cb(updated)
+		}
 		return false
 	}
 	s.seq++
@@ -158,6 +171,21 @@ func (s *Scanner) Add(f Finding) bool {
 		cb(stored)
 	}
 	return true
+}
+
+func confidenceRank(value string) int {
+	switch value {
+	case "observed":
+		return 1
+	case "tentative":
+		return 2
+	case "firm":
+		return 3
+	case "certain":
+		return 4
+	default:
+		return 0
+	}
 }
 
 // Findings returns a copy of all recorded findings.

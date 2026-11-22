@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/proxy"
@@ -27,6 +28,7 @@ type SiteScanProgress struct {
 	Total   int    `json:"total"`
 	Current string `json:"current"`
 	Found   int    `json:"found"`
+	Paused  bool   `json:"paused"`
 }
 
 // SiteScanDone is emitted as "sitescan:done" when a site scan ends.
@@ -35,10 +37,34 @@ type SiteScanDone struct {
 	Scanned int    `json:"scanned"`
 	Found   int    `json:"found"`
 	Stopped bool   `json:"stopped"`
+	Limited bool   `json:"limited"`
 	// Errors counts requests whose probes failed to run (network/target
 	// errors); ErrorSample holds the first one for display.
 	Errors      int    `json:"errors"`
 	ErrorSample string `json:"errorSample,omitempty"`
+}
+
+type SiteScanJob struct {
+	Host       string `json:"host"`
+	Status     string `json:"status"`
+	StartedAt  int64  `json:"startedAt"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+	Done       int    `json:"done"`
+	Total      int    `json:"total"`
+	Found      int    `json:"found"`
+	Requests   int    `json:"requests"`
+	Errors     int    `json:"errors"`
+	Current    string `json:"current"`
+}
+
+func (a *App) GetSiteScanJob() *SiteScanJob {
+	a.siteScanMu.Lock()
+	defer a.siteScanMu.Unlock()
+	if a.siteScanJob == nil {
+		return nil
+	}
+	copyJob := *a.siteScanJob
+	return &copyJob
 }
 
 // SiteScanOptions tunes ScanSite from the UI.
@@ -53,9 +79,12 @@ type SiteScanOptions struct {
 	// parameters.
 	Plus bool `json:"plus"`
 	// SkipQuery/SkipBody/SkipJSON restrict insertion points.
-	SkipQuery bool `json:"skipQuery"`
-	SkipBody  bool `json:"skipBody"`
-	SkipJSON  bool `json:"skipJson"`
+	SkipQuery     bool     `json:"skipQuery"`
+	SkipBody      bool     `json:"skipBody"`
+	SkipJSON      bool     `json:"skipJson"`
+	RateLimitMs   int      `json:"rateLimitMs"`
+	MaxRequests   int      `json:"maxRequests"`
+	EnabledChecks []string `json:"enabledChecks"`
 }
 
 // PlanSiteScan counts the captured requests a scan would probe: on host
@@ -96,6 +125,9 @@ func (a *App) scanFilter(host string) (func(authority string) bool, error) {
 // since each probe repeats them. Progress arrives as sitescan:progress events,
 // then sitescan:done.
 func (a *App) ScanSite(host string, opts SiteScanOptions) error {
+	if err := activescan.ValidateCheckSelection(opts.EnabledChecks, opts.Aggressive, opts.Plus); err != nil {
+		return err
+	}
 	include, err := a.scanFilter(host)
 	if err != nil {
 		return err
@@ -118,14 +150,34 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 	plusHosts := &activescan.HostSet{}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	if opts.RateLimitMs < 0 {
+		opts.RateLimitMs = 0
+	}
+	if opts.RateLimitMs > 5000 {
+		opts.RateLimitMs = 5000
+	}
+	if opts.MaxRequests <= 0 {
+		opts.MaxRequests = a.GetScanDefaults().MaxRequests
+	}
+	if opts.MaxRequests > 20000 {
+		opts.MaxRequests = 20000
+	}
+	gate := &scanGate{}
+	a.activeScanMu.Lock()
+	generation := a.scanGeneration
+	a.activeScanMu.Unlock()
 	a.siteScanMu.Lock()
 	if a.siteScanCancel != nil {
 		a.siteScanMu.Unlock()
 		cancel()
 		return errors.New("a site scan is already running")
 	}
-	a.siteScanCancel, a.siteScanStopped = cancel, false
+	a.siteScanCancel, a.siteScanStopped, a.siteScanGate = cancel, false, gate
+	a.siteScanJob = &SiteScanJob{Host: host, Status: "running", StartedAt: time.Now().UnixMilli(), Total: len(flows), Current: "Preparing baseline"}
+	jobHandle := a.siteScanJob
+	initialJob := *a.siteScanJob
 	a.siteScanMu.Unlock()
+	a.emit("sitescan:job", initialJob)
 	scanTarget := host
 	if scanTarget == "" {
 		scanTarget = "all targets"
@@ -135,17 +187,18 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 	go func() {
 		defer func() {
 			a.siteScanMu.Lock()
-			a.siteScanCancel, a.siteScanLast, a.siteScanStopped = nil, nil, false
+			a.siteScanCancel, a.siteScanLast, a.siteScanStopped, a.siteScanGate = nil, nil, false, nil
 			a.siteScanMu.Unlock()
 			cancel()
 		}()
 		scanned, found, scanErrs := 0, 0, 0
+		requests, limited := 0, false
 		var errSample string
 		for _, f := range flows {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !a.isScanGeneration(generation) {
 				break
 			}
-			a.setSiteScanProgress(&SiteScanProgress{
+			a.setSiteScanProgress(jobHandle, &SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found,
 			})
 			a.logScan("site", f.ID, "Probing "+f.Method+" "+f.URL)
@@ -154,10 +207,36 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 				InsecureUpstream: a.GetNetworkSettings().InsecureUpstream, Aggressive: opts.Aggressive,
 				Plus: opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
+				EnabledChecks: opts.EnabledChecks,
+				BeforeSend: func() bool {
+					if !a.isScanGeneration(generation) {
+						return false
+					}
+					if requests >= opts.MaxRequests {
+						limited = true
+						return false
+					}
+					if !gate.BeforeSend(ctx, f.Host, time.Duration(opts.RateLimitMs)*time.Millisecond) {
+						return false
+					}
+					requests++
+					a.siteScanMu.Lock()
+					if a.siteScanJob == jobHandle {
+						a.siteScanJob.Requests = requests
+					}
+					a.siteScanMu.Unlock()
+					return true
+				},
 				OnExchange: func(check string, raw []byte, exchange *proxy.Flow) int64 {
+					if !a.isScanGeneration(generation) {
+						return 0
+					}
 					return a.recordScanTraffic("site", f.ID, check, raw, exchange)
 				},
 			})
+			if !a.isScanGeneration(generation) {
+				return
+			}
 			if runErr != nil {
 				scanErrs++
 				if errSample == "" {
@@ -176,14 +255,39 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 				a.logScan("site", f.ID, fmt.Sprintf("Finished request: %d leads", len(res)))
 			}
 			scanned++
-			a.setSiteScanProgress(&SiteScanProgress{
+			a.setSiteScanProgress(jobHandle, &SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found,
 			})
+			if limited {
+				a.logScan("site", 0, fmt.Sprintf("Request budget reached after %d sends", requests))
+				break
+			}
 		}
 		a.siteScanMu.Lock()
 		stopped := a.siteScanStopped || ctx.Err() != nil
-		a.siteScanMu.Unlock()
-		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Errors: scanErrs, ErrorSample: errSample})
+		if a.siteScanJob == jobHandle {
+			a.siteScanJob.Done, a.siteScanJob.Found, a.siteScanJob.Errors = scanned, found, scanErrs
+			a.siteScanJob.FinishedAt = time.Now().UnixMilli()
+			switch {
+			case stopped:
+				a.siteScanJob.Status = "stopped"
+			case limited:
+				a.siteScanJob.Status = "limited"
+			case scanErrs > 0:
+				a.siteScanJob.Status = "completed with errors"
+			default:
+				a.siteScanJob.Status = "completed"
+			}
+			job := *a.siteScanJob
+			a.siteScanMu.Unlock()
+			a.emit("sitescan:job", job)
+		} else {
+			a.siteScanMu.Unlock()
+		}
+		if !a.isScanGeneration(generation) {
+			return
+		}
+		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Limited: limited, Errors: scanErrs, ErrorSample: errSample})
 		a.logScan("site", 0, fmt.Sprintf("Audit %s: %d requests, %d findings, %d errors", map[bool]string{true: "stopped", false: "finished"}[stopped], scanned, found, scanErrs))
 	}()
 	return nil
@@ -201,23 +305,84 @@ func (a *App) SiteScanStatus() *SiteScanProgress {
 	return &p
 }
 
-func (a *App) setSiteScanProgress(p *SiteScanProgress) {
+func (a *App) setSiteScanProgress(handle *SiteScanJob, p *SiteScanProgress) {
 	a.siteScanMu.Lock()
+	if a.siteScanJob != handle {
+		a.siteScanMu.Unlock()
+		return
+	}
+	if a.siteScanGate != nil {
+		p.Paused = a.siteScanGate.Paused()
+	}
 	a.siteScanLast = p
+	var job *SiteScanJob
+	if a.siteScanJob != nil {
+		a.siteScanJob.Done, a.siteScanJob.Total, a.siteScanJob.Found, a.siteScanJob.Current = p.Done, p.Total, p.Found, p.Current
+		copyJob := *a.siteScanJob
+		job = &copyJob
+	}
 	a.siteScanMu.Unlock()
 	a.emit("sitescan:progress", *p)
+	if job != nil {
+		a.emit("sitescan:job", *job)
+	}
+}
+
+func (a *App) PauseSiteScan(paused bool) {
+	a.siteScanMu.Lock()
+	gate := a.siteScanGate
+	if gate != nil {
+		gate.SetPaused(paused)
+	}
+	if gate != nil && a.siteScanJob != nil {
+		if paused {
+			a.siteScanJob.Status = "paused"
+		} else {
+			a.siteScanJob.Status = "running"
+		}
+		job := *a.siteScanJob
+		defer a.emit("sitescan:job", job)
+	}
+	if a.siteScanLast != nil {
+		a.siteScanLast.Paused = paused
+	}
+	var progress *SiteScanProgress
+	if a.siteScanLast != nil {
+		p := *a.siteScanLast
+		progress = &p
+	}
+	a.siteScanMu.Unlock()
+	if progress != nil {
+		a.emit("sitescan:progress", *progress)
+	}
+	if gate != nil {
+		if paused {
+			a.logScan("site", 0, "Paused")
+		} else {
+			a.logScan("site", 0, "Resumed")
+		}
+	}
 }
 
 // StopSiteScan stops a running site scan after the current request.
 func (a *App) StopSiteScan() {
 	a.siteScanMu.Lock()
 	requested := false
+	var job *SiteScanJob
 	if a.siteScanCancel != nil {
 		a.siteScanStopped = true
 		a.siteScanCancel()
+		if a.siteScanJob != nil {
+			a.siteScanJob.Status = "stopping"
+			copyJob := *a.siteScanJob
+			job = &copyJob
+		}
 		requested = true
 	}
 	a.siteScanMu.Unlock()
+	if job != nil {
+		a.emit("sitescan:job", *job)
+	}
 	if requested {
 		a.logScan("site", 0, "Stop requested")
 	}

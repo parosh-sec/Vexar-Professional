@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,7 +12,46 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+// wsLiveWriter keeps injected frames from interleaving with relayed frames.
+type wsLiveWriter struct {
+	mu        sync.Mutex
+	writer    io.Writer
+	host, url string
+}
+
+func (w *wsLiveWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writer.Write(data)
+}
+
+// SendWebSocketFrame writes one masked client frame to an open proxied
+// connection. Only text and binary payloads are accepted.
+func (p *Proxy) SendWebSocketFrame(id int64, opcode WSOpcode, payload []byte) error {
+	if opcode != WSOpText && opcode != WSOpBinary {
+		return errors.New("only text and binary frames can be replayed")
+	}
+	if len(payload) > 64<<10 {
+		return errors.New("WebSocket replay payload exceeds 64 KiB")
+	}
+	if opcode == WSOpText && !utf8.Valid(payload) {
+		return errors.New("text frame payload must be valid UTF-8")
+	}
+	p.wsMu.RLock()
+	writer := p.wsWriters[id]
+	p.wsMu.RUnlock()
+	if writer == nil {
+		return errors.New("WebSocket session is no longer open")
+	}
+	if err := writeWSFrame(writer, opcode, true, payload); err != nil {
+		return err
+	}
+	p.emitWSFrame(id, writer.host, writer.url, WSFrame{Direction: "client->server", Opcode: opcode, Final: true, Masked: true, Payload: append([]byte(nil), payload...)})
+	return nil
+}
 
 // isWebSocketUpgrade reports whether h carries the headers of a WebSocket
 // handshake request (RFC 6455 §4.1): Connection: Upgrade and
@@ -194,6 +234,14 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	url := scheme + "://" + authority + req.URL.RequestURI()
 	id := nextFlowID()
 	host := authority
+	writer := &wsLiveWriter{writer: upstream, host: host, url: url}
+	p.wsMu.Lock()
+	if p.wsWriters == nil {
+		p.wsWriters = make(map[int64]*wsLiveWriter)
+	}
+	p.wsWriters[id] = writer
+	p.wsMu.Unlock()
+	defer func() { p.wsMu.Lock(); delete(p.wsWriters, id); p.wsMu.Unlock() }()
 	p.emitWSOpen(id, host, url)
 	onFrame := func(f WSFrame) { p.emitWSFrame(id, host, url, f) }
 
@@ -209,7 +257,7 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		pipeAndCapture("client->server", clientReader, upstream, onFrame)
+		pipeAndCapture("client->server", clientReader, writer, onFrame)
 		closeBoth() // client is gone (or errored): unblock the server->client reader too
 	}()
 	go func() {

@@ -61,8 +61,9 @@ func (a *App) recordScanTraffic(source string, flowID int64, check string, raw [
 	a.scanTrafficSeq++
 	entry.ID = a.scanTrafficSeq
 	a.scanTraffic = append(a.scanTraffic, entry)
-	if len(a.scanTraffic) > scanTrafficLimit {
-		a.scanTraffic = append([]ScanTraffic(nil), a.scanTraffic[len(a.scanTraffic)-scanTrafficLimit:]...)
+	retention := normalizeScanRetention(a.scanRetention)
+	if len(a.scanTraffic) > retention {
+		a.scanTraffic = append([]ScanTraffic(nil), a.scanTraffic[len(a.scanTraffic)-retention:]...)
 	}
 	a.activeScanMu.Unlock()
 	a.emit("scan:traffic", entry.ScanTrafficSummary)

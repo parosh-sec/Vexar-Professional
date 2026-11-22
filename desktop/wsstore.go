@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -12,17 +13,20 @@ import (
 // retains in memory; older frames are dropped once the cap is hit so a
 // long-lived, chatty WebSocket connection cannot grow without limit.
 const maxWSFramesPerSession = 2000
+const maxWSFrameCaptureBytes = 64 << 10
 
 // WSFrameView is the JSON-friendly projection of a captured WebSocket frame.
 type WSFrameView struct {
-	Direction string    `json:"direction"`
-	Opcode    string    `json:"opcode"`
-	Final     bool      `json:"final"`
-	Masked    bool      `json:"masked"`
-	Length    int       `json:"length"`
-	Text      string    `json:"text"`
-	IsText    bool      `json:"isText"`
-	At        time.Time `json:"at"`
+	Direction  string    `json:"direction"`
+	Opcode     string    `json:"opcode"`
+	Final      bool      `json:"final"`
+	Masked     bool      `json:"masked"`
+	Length     int       `json:"length"`
+	Text       string    `json:"text"`
+	IsText     bool      `json:"isText"`
+	DataBase64 string    `json:"dataBase64,omitempty"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // WSSession tracks one bridged WebSocket connection and its captured frames.
@@ -72,8 +76,14 @@ func (s *wsStore) onFrame(id int64, host, url string, f proxy.WSFrame) {
 	}
 	if f.Opcode == proxy.WSOpText && utf8.Valid(f.Payload) {
 		view.IsText = true
-		view.Text = string(f.Payload)
+		view.Text = string(f.Payload[:min(len(f.Payload), maxWSFrameCaptureBytes)])
 	}
+	capture := f.Payload
+	if len(capture) > maxWSFrameCaptureBytes {
+		capture = capture[:maxWSFrameCaptureBytes]
+		view.Truncated = true
+	}
+	view.DataBase64 = base64.StdEncoding.EncodeToString(capture)
 
 	s.mu.Lock()
 	sess, ok := s.sessions[id]
@@ -124,6 +134,15 @@ func (s *wsStore) List() []WSSession {
 		}
 	}
 	return out
+}
+
+func (s *wsStore) Info(id int64) (host string, open bool, found bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if session := s.sessions[id]; session != nil {
+		return session.Host, session.Open, true
+	}
+	return "", false, false
 }
 
 // Clear discards all sessions and frames.

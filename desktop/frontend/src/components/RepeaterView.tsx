@@ -96,6 +96,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const [respFormat, setRespFormat] = useState<"raw" | "headers" | "hex" | "preview">("raw");
   const [showPreviousResponse, setShowPreviousResponse] = useState(false);
   const [sendSummaries, setSendSummaries] = useState<RepeaterSendSummary[]>([]);
+  const [sendPageOffset, setSendPageOffset] = useState(-1);
+  const [sendTotal, setSendTotal] = useState(0);
+  const [sendShownOffset, setSendShownOffset] = useState(0);
   const [selectedSendIndex, setSelectedSendIndex] = useState<number | null>(null);
   const [selectedSend, setSelectedSend] = useState<FlowView | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -468,13 +471,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     sendSelectionTab.current = null;
     setSelectedSendIndex(null);
     setSelectedSend(null);
+    setSendPageOffset(-1);
   }, [active]);
   useEffect(() => {
-    if (active === null) { setSendSummaries([]); return; }
+    if (active === null) { setSendSummaries([]); setSendTotal(0); return; }
     let live = true;
-    api.getRepeaterSendSummaries(active).then((summaries) => { if (live) setSendSummaries(summaries); }).catch(() => { if (live) setSendSummaries([]); });
+    api.getRepeaterSendPage(active, sendPageOffset, 50).then((page) => { if (live) { setSendSummaries(page.summaries); setSendTotal(page.total); setSendShownOffset(page.offset); } }).catch(() => { if (live) { setSendSummaries([]); setSendTotal(0); } });
     return () => { live = false; };
-  }, [active, cur?.response?.id, historyVersion]);
+  }, [active, cur?.response?.id, historyVersion, sendPageOffset]);
   const viewingHistory = selectedSendIndex !== null && sendSelectionTab.current === cur?.id;
   const displayedResponse = (viewingHistory ? selectedSend : null) ?? (cur && showPreviousResponse && cur.prevResponse ? cur.prevResponse : cur?.response);
   const chooseSend = async (tabId: number, index: number | null) => {
@@ -903,16 +907,18 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               </span>
             )}
 
-            {sendSummaries.length > 0 && <label className="repeater-history-select">
+            {sendTotal > 0 && <label className="repeater-history-select">
               <span>Send History</span>
               <select aria-label="Inspect Repeater send" value={viewingHistory ? selectedSendIndex! : "latest"}
                 onChange={(e) => void chooseSend(cur.id, e.target.value === "latest" ? null : Number(e.target.value))}>
                 <option value="latest">Current Editor</option>
+                {viewingHistory && !sendSummaries.some((send) => send.index === selectedSendIndex) && <option value={selectedSendIndex!}>#{selectedSendIndex! + 1} · selected send</option>}
                 {sendSummaries.map((send) => <option key={send.index} value={send.index}>
                   #{send.index + 1} · {send.error ? "Error" : send.statusCode} · {send.length} B · {send.durationMs} ms
                 </option>)}
               </select>
             </label>}
+            {sendTotal > 50 && <div className="row" style={{ gap: 3 }}><button title="Earlier sends" disabled={sendShownOffset <= 0} onClick={() => setSendPageOffset(Math.max(0, sendShownOffset - 50))}>‹</button><span className="dim mono">{sendShownOffset + 1}–{Math.min(sendShownOffset + 50, sendTotal)} / {sendTotal}</span><button title="Later sends" disabled={sendShownOffset + 50 >= sendTotal} onClick={() => setSendPageOffset(sendShownOffset + 50)}>›</button></div>}
 
             <button className="repeater-compare-btn"
               onClick={() => runDiff(cur)}

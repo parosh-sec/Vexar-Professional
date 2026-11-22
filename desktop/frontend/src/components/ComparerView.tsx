@@ -3,6 +3,7 @@ import { api, DiffResult } from "../lib/api";
 import DiffLines from "./DiffLines";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
+import { ComparisonMode, prepareComparison } from "../lib/comparison";
 
 /** Load a side of the comparison from a history flow's raw response. */
 async function loadFlowResponse(id: string): Promise<string> {
@@ -22,6 +23,7 @@ export default function ComparerView() {
   const [diff, setDiff] = useState<DiffResult | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<ComparisonMode>("text");
 
   const loadA = async () => {
     try {
@@ -44,7 +46,7 @@ export default function ComparerView() {
   const runDiff = async () => {
     setBusy(true);
     try {
-      setDiff(await api.diffText(a, b));
+      setDiff(await api.diffText(prepareComparison(a, mode), prepareComparison(b, mode)));
       setErr("");
     } catch (e: any) {
       setErr(e?.message ?? String(e));
@@ -59,6 +61,9 @@ export default function ComparerView() {
         <b>Comparer</b>
         <span className="dim">compare any two texts: responses, requests, payloads</span>
         <span className="grow" />
+        <select aria-label="Comparison mode" value={mode} onChange={(e) => { setMode(e.target.value as ComparisonMode); setDiff(null); }}>
+          <option value="text">Text</option><option value="headers">HTTP headers</option><option value="json">JSON structure</option>
+        </select>
         <button onClick={runDiff} disabled={busy || (!a && !b)} className="primary">
           {busy ? "Diffing…" : "Compare A ↔ B"}
         </button>
@@ -154,7 +159,7 @@ export default function ComparerView() {
         second={
           diff ? (
             <div className="split-v" style={{ height: "100%" }}>
-              <DiffLines diff={diff} caption="A → B Difference" onClose={() => setDiff(null)} />
+              <DiffLines diff={diff} caption={`${mode === "text" ? "Text" : mode === "headers" ? "HTTP Headers" : "JSON Structure"}: A → B`} onClose={() => setDiff(null)} />
             </div>
           ) : (
             <EmptyState icon="compare" title="Differences will appear here">

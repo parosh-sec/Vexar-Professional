@@ -38,6 +38,8 @@ export interface Entry {
   length: number;
   mime: string;
   durationMs: number;
+  listener?: string;
+  edited?: boolean;
   comment?: string;
   highlight?: string;
   error?: string;
@@ -58,6 +60,11 @@ export interface HistoryQuery {
   maxDuration: number;
   maxDurationSet: boolean;
   mime: string;
+  extension: string;
+  hasParameters: boolean;
+  annotated: boolean;
+  edited: boolean;
+  listener: string;
   offset: number;
   limit: number;
 }
@@ -73,6 +80,8 @@ export interface FlowView {
   url: string;
   statusCode: number;
   durationMs: number;
+  listener?: string;
+  edited?: boolean;
   error?: string;
   reqHeaders: Record<string, string>;
   respHeaders: Record<string, string>;
@@ -117,6 +126,7 @@ export interface RepeaterSendSummary {
   path: string;
   error?: string;
 }
+export interface RepeaterSendPage { summaries: RepeaterSendSummary[]; total: number; offset: number; }
 
 export interface NetworkSettings {
   listenerAddr: string;
@@ -161,6 +171,7 @@ export interface IntruderConfig {
   specs?: PayloadSpec[];
   grepMatch: string;
   extractGrep: string;
+  extractGreps?: string[];
   threads: number;
   delayMs: number;
 }
@@ -202,7 +213,10 @@ export interface SiteScanProgress {
   total: number;
   current: string;
   found: number;
+  paused: boolean;
 }
+
+export interface SiteScanJob { host: string; status: string; startedAt: number; finishedAt?: number; done: number; total: number; found: number; requests: number; errors: number; current: string; }
 
 export interface SingleScanOptions {
   aggressive: boolean;
@@ -213,14 +227,18 @@ export interface SingleScanOptions {
   maxParams: number;
   maxRequests: number;
   timeDelayMs: number;
+  rateLimitMs: number;
+  enabledChecks?: string[];
 }
+
+export interface ScanProfile { name: string; options: SingleScanOptions; }
 
 export interface ActiveScanJob {
   flowId: number;
   url: string;
   aggressive: boolean;
   plus: boolean;
-  status: "running" | "stopping" | "completed" | "stopped" | "error" | "limited";
+  status: "running" | "paused" | "stopping" | "completed" | "stopped" | "error" | "limited";
   startedAt: number;
   finishedAt?: number;
   step: number;
@@ -266,6 +284,7 @@ export interface SiteScanDone {
   scanned: number;
   found: number;
   stopped: boolean;
+  limited: boolean;
   errors: number;
   errorSample?: string;
 }
@@ -279,6 +298,9 @@ export interface SiteScanOptions {
   skipQuery: boolean;
   skipBody: boolean;
   skipJson: boolean;
+  rateLimitMs: number;
+  enabledChecks?: string[];
+  maxRequests: number;
 }
 
 export type RulePhase = "request" | "response";
@@ -294,6 +316,7 @@ export interface Rule {
   replace: string;
   host?: string;
 }
+export interface RulePreview { output: string; steps: { name: string; enabled: boolean; changed: boolean }[]; }
 
 export type Severity = "info" | "low" | "medium" | "high";
 
@@ -310,6 +333,8 @@ export interface Finding {
   url: string;
   flowId: number;
   scanTrafficId?: number;
+  evidenceIds?: number[];
+  confidenceReason?: string;
   kind?: "observation" | "lead" | "issue";
   occurrences?: number;
   /** "ai" when an AI assistant reported it over MCP. */
@@ -357,8 +382,12 @@ export interface IntruderResult {
   durationMs: number;
   matched: boolean;
   extracted?: string;
+  extractedValues?: string[];
   error?: string;
 }
+
+export interface IntruderSession { config: IntruderConfig; status: string; total: number; }
+export interface IntruderResultsPage { results: IntruderResult[]; total: number; }
 
 export interface WSFrameView {
   direction: "client->server" | "server->client";
@@ -368,6 +397,8 @@ export interface WSFrameView {
   length: number;
   text: string;
   isText: boolean;
+  dataBase64?: string;
+  truncated?: boolean;
   at: string;
 }
 
@@ -428,7 +459,9 @@ interface WailsBackend {
   PlanSiteScan(host: string, opts: SiteScanOptions): Promise<SiteScanPlan>;
   ScanSite(host: string, opts: SiteScanOptions): Promise<void>;
   StopSiteScan(): Promise<void>;
+  PauseSiteScan(paused: boolean): Promise<void>;
   SiteScanStatus(): Promise<SiteScanProgress | null>;
+  GetSiteScanJob(): Promise<SiteScanJob | null>;
   ListHistory(
     text: string,
     methods: string[],
@@ -443,6 +476,7 @@ interface WailsBackend {
   GetFlow(id: number): Promise<FlowView>;
   GetRules(): Promise<Rule[]>;
   SetRules(rules: Rule[]): Promise<void>;
+  PreviewRules(phase: RulePhase, host: string, raw: string, rules: Rule[]): Promise<RulePreview>;
   GetFindings(): Promise<Finding[]>;
   SetFindingStatus(id: number, status: FindingStatus): Promise<void>;
   ClearFindings(): Promise<void>;
@@ -453,11 +487,20 @@ interface WailsBackend {
   GetScanTraffic(): Promise<ScanTrafficSummary[]>;
   GetScanTrafficEntry(id: number): Promise<ScanTraffic>;
   StopActiveScan(flowId: number): Promise<void>;
+  PauseActiveScan(flowId: number, paused: boolean): Promise<void>;
+  GetScanDefaults(): Promise<SingleScanOptions>;
+  SetScanDefaults(options: SingleScanOptions): Promise<SingleScanOptions>;
+  GetScanProfiles(): Promise<ScanProfile[]>;
+  SaveScanProfile(profile: ScanProfile): Promise<ScanProfile[]>;
+  DeleteScanProfile(name: string): Promise<ScanProfile[]>;
+  GetScanRetention(): Promise<number>;
+  SetScanRetention(value: number): Promise<number>;
   ExportHAR(): Promise<void>;
   SaveProject(): Promise<void>;
   SaveProjectWithWorkspace(workspace: RepeaterTab[]): Promise<void>;
   LoadProject(): Promise<boolean>;
   GetWSSessions(): Promise<WSSession[]>;
+  SendWSFrame(sessionId: number, opcode: string, dataBase64: string): Promise<void>;
   ClearWSSessions(): Promise<void>;
   ImportHAR(): Promise<void>;
   GetSiteMap(): Promise<SiteMapNode[]>;
@@ -485,12 +528,15 @@ interface WailsBackend {
   RepeaterClose(id: number): Promise<void>;
   GetRepeaterWorkspace(): Promise<RepeaterWorkspaceTab[]>;
   GetRepeaterSendSummaries(id: number): Promise<RepeaterSendSummary[]>;
+  GetRepeaterSendPage(id: number, offset: number, limit: number): Promise<RepeaterSendPage>;
   GetRepeaterSend(id: number, index: number): Promise<FlowView>;
   PreviewIntruder(cfg: IntruderConfig): Promise<IntruderPreview>;
   StartIntruder(cfg: IntruderConfig): Promise<void>;
   PauseIntruder(paused: boolean): Promise<void>;
   StopIntruder(): Promise<void>;
   GetIntruderFlow(index: number): Promise<FlowView>;
+  GetIntruderSession(): Promise<IntruderSession>;
+  GetIntruderResultsPage(offset: number, limit: number): Promise<IntruderResultsPage>;
   DecodeJWT(token: string): Promise<JwtToken>;
   SignJWT(
     header: string,
@@ -565,7 +611,9 @@ export const api = {
   scanSite: (host: string, opts: SiteScanOptions) =>
     backend().ScanSite(host, opts),
   stopSiteScan: () => backend().StopSiteScan(),
+  pauseSiteScan: (paused: boolean) => backend().PauseSiteScan(paused),
   siteScanStatus: () => backend().SiteScanStatus(),
+  getSiteScanJob: () => backend().GetSiteScanJob(),
   listHistory: (text: string, methods: string[], searchBodies: boolean, hideStatus: number[]) =>
     backend().ListHistory(text, methods, searchBodies, hideStatus).then(asList),
   listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query).then(asHistoryPage),
@@ -577,6 +625,7 @@ export const api = {
   getFlow: (id: number) => backend().GetFlow(id),
   getRules: () => backend().GetRules().then(asList),
   setRules: (rules: Rule[]) => backend().SetRules(rules),
+  previewRules: (phase: RulePhase, host: string, raw: string, rules: Rule[]) => backend().PreviewRules(phase, host, raw, rules),
   getFindings: () => backend().GetFindings().then(asList),
   setFindingStatus: (id: number, status: FindingStatus) =>
     backend().SetFindingStatus(id, status),
@@ -589,11 +638,20 @@ export const api = {
   getScanTraffic: () => backend().GetScanTraffic().then(asList),
   getScanTrafficEntry: (id: number) => backend().GetScanTrafficEntry(id),
   stopActiveScan: (flowId: number) => backend().StopActiveScan(flowId),
+  pauseActiveScan: (flowId: number, paused: boolean) => backend().PauseActiveScan(flowId, paused),
+  getScanDefaults: () => backend().GetScanDefaults(),
+  setScanDefaults: (options: SingleScanOptions) => backend().SetScanDefaults(options),
+  getScanProfiles: () => backend().GetScanProfiles().then(asList),
+  saveScanProfile: (profile: ScanProfile) => backend().SaveScanProfile(profile),
+  deleteScanProfile: (name: string) => backend().DeleteScanProfile(name),
+  getScanRetention: () => backend().GetScanRetention(),
+  setScanRetention: (value: number) => backend().SetScanRetention(value),
   exportHAR: () => backend().ExportHAR(),
   saveProject: () => backend().SaveProject(),
   saveProjectWithWorkspace: (workspace: RepeaterTab[]) => backend().SaveProjectWithWorkspace(workspace),
   loadProject: () => backend().LoadProject(),
   getWSSessions: () => backend().GetWSSessions().then(asList),
+  sendWSFrame: (sessionId: number, opcode: string, dataBase64: string) => backend().SendWSFrame(sessionId, opcode, dataBase64),
   clearWSSessions: () => backend().ClearWSSessions(),
   importHAR: () => backend().ImportHAR(),
   getSiteMap: () => backend().GetSiteMap().then(asList),
@@ -625,12 +683,15 @@ export const api = {
   repeaterClose: (id: number) => backend().RepeaterClose(id),
   getRepeaterWorkspace: () => backend().GetRepeaterWorkspace().then(asList),
   getRepeaterSendSummaries: (id: number) => backend().GetRepeaterSendSummaries(id).then(asList),
+  getRepeaterSendPage: (id: number, offset: number, limit: number) => backend().GetRepeaterSendPage(id, offset, limit),
   getRepeaterSend: (id: number, index: number) => backend().GetRepeaterSend(id, index),
   previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
   startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),
   pauseIntruder: (paused: boolean) => backend().PauseIntruder(paused),
   stopIntruder: () => backend().StopIntruder(),
   getIntruderFlow: (index: number) => backend().GetIntruderFlow(index),
+  getIntruderSession: () => backend().GetIntruderSession(),
+  getIntruderResultsPage: (offset: number, limit: number) => backend().GetIntruderResultsPage(offset, limit),
   decodeJWT: (token: string) => backend().DecodeJWT(token),
   signJWT: (header: string, payload: string, alg: string, secret: string) =>
     backend().SignJWT(header, payload, alg, secret),

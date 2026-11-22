@@ -37,6 +37,8 @@ export default function JwtView() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
   const [copied, setCopied] = useState(false);
+  const [originalToken, setOriginalToken] = useState("");
+  const [sourceFlowId, setSourceFlowId] = useState("");
 
   const decode = async (raw?: string) => {
     const input = (raw ?? token).trim();
@@ -46,6 +48,7 @@ export default function JwtView() {
     setBusy("decode");
     try {
       const t = await api.decodeJWT(input);
+      setOriginalToken(input);
       setDecoded(t);
       setPayloadText(t.payloadJson);
       setAlg(t.alg);
@@ -101,6 +104,20 @@ export default function JwtView() {
     } else {
       setErr("Copy failed — select the token manually.");
     }
+  };
+
+  const queueTestPair = async () => {
+    setErr("");
+    const id = Number(sourceFlowId);
+    if (!Number.isInteger(id) || id <= 0) { setErr("Enter a captured History flow ID."); return; }
+    if (!originalToken || !output || originalToken === output) { setErr("Decode an original token and generate a changed token first."); return; }
+    try {
+      const flow = await api.getFlow(id);
+      if (!flow.requestRaw.includes(originalToken)) { setErr(`Flow #${id} does not contain the decoded original token.`); return; }
+      await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
+      await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(output));
+      notify("Created baseline and modified JWT requests in Repeater. Send both and compare authorization behavior.", "ok");
+    } catch (e: any) { setErr(String(e?.message ?? e)); }
   };
 
   const claims = decoded ? parseClaimsInfo(decoded.payloadJson) : null;
@@ -212,6 +229,11 @@ export default function JwtView() {
                   <span>{verdict}</span>
                 </div>
               )}
+              <div className="row wrap" style={{ gap: 6 }}>
+                <input type="number" min="1" aria-label="Captured flow ID for JWT test" placeholder="History flow #" value={sourceFlowId} onChange={(e) => setSourceFlowId(e.target.value)} />
+                <button disabled={!output || !originalToken} onClick={queueTestPair}>Create Test Pair in Repeater</button>
+                <span className="dim" style={{ fontSize: 11 }}>Compare the original and modified token against the same endpoint.</span>
+              </div>
             </div>
           </div>
         }

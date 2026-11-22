@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, CAInfo, copyText, NetworkSettings, on, ScopeConfig, TrustStatus } from "../lib/api";
+import { api, CAInfo, copyText, NetworkSettings, on, ScopeConfig, SingleScanOptions, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
 import { ThemePicker } from "./ThemeToggle";
 import { applyFontSize, FONT_SIZES, FontSize, getFontSize } from "../lib/theme";
@@ -14,7 +14,7 @@ function platformName(p?: string): string {
   return "this computer";
 }
 
-type SettingsCategory = "cert" | "proxy" | "scope" | "appearance" | "shortcuts" | "browser";
+type SettingsCategory = "cert" | "proxy" | "scope" | "scan" | "appearance" | "shortcuts" | "browser";
 
 interface CategoryDef {
   key: SettingsCategory;
@@ -27,6 +27,7 @@ const CATEGORIES: CategoryDef[] = [
   { key: "cert", label: "Certificates", icon: "shield", desc: "Export and trust the proxy certificate" },
   { key: "proxy", label: "Proxy", icon: "globe", desc: "Listener address and upstream TLS" },
   { key: "scope", label: "Scope", icon: "shield", desc: "Target hosts and capture filter" },
+  { key: "scan", label: "Scanning", icon: "search", desc: "Project scan defaults" },
   { key: "appearance", label: "Appearance", icon: "sun", desc: "Theme and editor text" },
   { key: "shortcuts", label: "Shortcuts", icon: "zap", desc: "Keyboard shortcuts" },
   { key: "browser", label: "Browser", icon: "terminal", desc: "Browser and extension setup" },
@@ -43,6 +44,8 @@ export default function SettingsView() {
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
   const [editor, setEditor] = useState<EditorSettings>(getEditorSettings());
+  const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
+  const [scanRetention, setScanRetention] = useState(500);
 
   // Scope configuration state
   const [scope, setScopeState] = useState<ScopeConfig>({ enabled: false, hosts: [] });
@@ -66,15 +69,19 @@ export default function SettingsView() {
     api.getCAInfo().then(setInfo).catch(() => setInfo(null));
     api.getScope().then(setScopeState).catch(() => {});
     api.getNetworkSettings().then(setNetwork).catch(() => {});
+    api.getScanDefaults().then(setScanDefaults).catch(() => {});
+    api.getScanRetention().then(setScanRetention).catch(() => {});
     api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => {});
 
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
     const offScope = on("scope:changed", (s: ScopeConfig) => setScopeState(s));
     const offProxy = on("proxy:status", (s: { running: boolean }) => setProxyRunning(s.running));
+    const offProject = on("project:loaded", () => { api.getScanDefaults().then(setScanDefaults).catch(() => {}); api.getScanRetention().then(setScanRetention).catch(() => {}); });
     return () => {
       offTrust();
       offScope();
       offProxy();
+      offProject();
     };
   }, []);
 
@@ -527,6 +534,23 @@ export default function SettingsView() {
               </div>
             </div>
           </>
+        )}
+
+        {category === "scan" && (
+          <div className="settings-card">
+            <h3>Project Scan Defaults</h3>
+            <p className="dim">These settings fill new request scans and are saved with the project.</p>
+            {scanDefaults ? <div className="scan-options row wrap">
+              <label>Request budget <input type="number" min="1" max="1000" value={scanDefaults.maxRequests} onChange={(e) => setScanDefaults({ ...scanDefaults, maxRequests: Number(e.target.value) })} /></label>
+              <label>Max parameters <input type="number" min="1" max="100" value={scanDefaults.maxParams} onChange={(e) => setScanDefaults({ ...scanDefaults, maxParams: Number(e.target.value) })} /></label>
+              <label>Delay between requests (ms) <input type="number" min="0" max="5000" value={scanDefaults.rateLimitMs} onChange={(e) => setScanDefaults({ ...scanDefaults, rateLimitMs: Number(e.target.value) })} /></label>
+              <label>Timing probe delay (ms) <input type="number" min="500" max="10000" value={scanDefaults.timeDelayMs} onChange={(e) => setScanDefaults({ ...scanDefaults, timeDelayMs: Number(e.target.value) })} /></label>
+              <label>Retained scan exchanges <input type="number" min="50" max="500" value={scanRetention} onChange={(e) => setScanRetention(Number(e.target.value))} /></label>
+              <label><input type="checkbox" checked={scanDefaults.aggressive} onChange={(e) => setScanDefaults({ ...scanDefaults, aggressive: e.target.checked })} /> Aggressive checks</label>
+              <label><input type="checkbox" checked={scanDefaults.plus} onChange={(e) => setScanDefaults({ ...scanDefaults, plus: e.target.checked })} /> Extended checks</label>
+              <button className="primary" onClick={() => Promise.all([api.setScanDefaults(scanDefaults), api.setScanRetention(scanRetention)]).then(([next, retention]) => { setScanDefaults(next); setScanRetention(retention); notify("Scan settings saved with this project.", "ok"); }).catch((e) => notify(String(e?.message ?? e), "error"))}>Save Defaults</button>
+            </div> : <span className="dim">Loading scan settings…</span>}
+          </div>
         )}
 
         {/* Category: Appearance & Themes */}

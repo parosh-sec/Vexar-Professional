@@ -42,6 +42,12 @@ func (a *App) GetActiveScanJobs() []ActiveScanJob {
 	return out
 }
 
+func (a *App) isScanGeneration(generation int64) bool {
+	a.activeScanMu.Lock()
+	defer a.activeScanMu.Unlock()
+	return a.scanGeneration == generation
+}
+
 func (a *App) GetScanActivity() []ScanActivity {
 	a.activeScanMu.Lock()
 	defer a.activeScanMu.Unlock()

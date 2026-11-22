@@ -63,6 +63,9 @@ type Config struct {
 	SkipQuery bool
 	SkipBody  bool
 	SkipJSON  bool
+	// EnabledChecks selects rule groups. Nil runs every group allowed by
+	// Aggressive/Plus; an empty non-nil list runs none and is rejected.
+	EnabledChecks []string
 	// BeforeSend, if set, is called before every request the scan sends, the
 	// baseline included; returning false skips that request. It lets callers
 	// count requests against a budget.
@@ -71,6 +74,32 @@ type Config struct {
 	OnProgress func(done, total int, label string)
 	// OnExchange reports each baseline and probe exchange, including failed sends.
 	OnExchange func(check string, requestRaw []byte, flow *proxy.Flow) int64
+}
+
+var checkModes = map[string]string{
+	"reflection": "standard", "sql_error": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard",
+	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive",
+	"plus_host": "plus", "plus_request": "plus", "plus_param": "plus",
+}
+
+func ValidateCheckSelection(selected []string, aggressive, plus bool) error {
+	if selected == nil {
+		return nil
+	}
+	active := false
+	for _, key := range selected {
+		mode, ok := checkModes[key]
+		if !ok {
+			return fmt.Errorf("activescan: unknown check %q", key)
+		}
+		if mode == "standard" || mode == "aggressive" && aggressive || mode == "plus" && plus {
+			active = true
+		}
+	}
+	if !active {
+		return errors.New("activescan: select at least one check available in this mode")
+	}
+	return nil
 }
 
 // filterPoints drops insertion points the caller opted out of. The result is
@@ -145,6 +174,20 @@ var lfiSignatures = []string{
 // Run executes the probes and returns findings. It stops early on ctx
 // cancellation.
 func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
+	if err := ValidateCheckSelection(cfg.EnabledChecks, cfg.Aggressive, cfg.Plus); err != nil {
+		return nil, err
+	}
+	enabled := func(key string) bool {
+		if cfg.EnabledChecks == nil {
+			return true
+		}
+		for _, selected := range cfg.EnabledChecks {
+			if selected == key {
+				return true
+			}
+		}
+		return false
+	}
 	if cfg.MaxParams <= 0 {
 		cfg.MaxParams = 20
 	}
@@ -160,16 +203,30 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.Plus {
 		points = append(points, basicAuthPoints(baseReq, baseBody)...)
 	}
-	perPoint := 6
-	if cfg.Aggressive {
-		perPoint += 3
+	perPoint := 0
+	for _, key := range []string{"reflection", "sql_error", "traversal", "redirect", "ssti", "crlf"} {
+		if enabled(key) {
+			perPoint++
+		}
 	}
-	if cfg.Plus {
+	if cfg.Aggressive {
+		for _, key := range []string{"boolean_sql", "timing", "ssrf"} {
+			if enabled(key) {
+				perPoint++
+			}
+		}
+	}
+	if cfg.Plus && enabled("plus_param") {
 		perPoint++
 	}
 	total := 1 + len(points)*perPoint
 	if cfg.Plus {
-		total += 2
+		if enabled("plus_host") {
+			total++
+		}
+		if enabled("plus_request") {
+			total++
+		}
 	}
 	step := 0
 	currentCheck := "Baseline request"
@@ -208,13 +265,16 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		baseURL:    cfg.Scheme + "://" + cfg.Host + baseReq.URL.RequestURI(),
 		baseBody:   baseFlow.Response.DecodedBodyString(),
 		baseDur:    baseFlow.Duration,
+		baselineID: currentTrafficID,
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
 	progress("Baseline response received")
 
-	if cfg.Plus {
+	if cfg.Plus && enabled("plus_host") {
 		progress("Checking host-level ActiveScan++ rules")
 		r.plusHost()
+	}
+	if cfg.Plus && enabled("plus_request") {
 		progress("Checking request-level ActiveScan++ rules")
 		r.plusRequest()
 	}
@@ -222,27 +282,45 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		progress("Checking reflection: " + ip.where + " " + ip.label)
-		r.checkReflection(ip)
-		progress("Checking SQL errors: " + ip.where + " " + ip.label)
-		r.checkSQLError(ip)
-		progress("Checking path traversal: " + ip.where + " " + ip.label)
-		r.checkTraversal(ip)
-		progress("Checking redirects: " + ip.where + " " + ip.label)
-		r.checkOpenRedirect(ip)
-		progress("Checking template injection: " + ip.where + " " + ip.label)
-		r.checkSSTI(ip)
-		progress("Checking header injection: " + ip.where + " " + ip.label)
-		r.checkCRLF(ip)
-		if cfg.Aggressive {
-			progress("Checking boolean SQL behavior: " + ip.where + " " + ip.label)
-			r.checkBooleanSQL(ip)
-			progress("Checking timing behavior: " + ip.where + " " + ip.label)
-			r.checkTimeBased(ip)
-			progress("Checking SSRF behavior: " + ip.where + " " + ip.label)
-			r.checkSSRF(ip)
+		if enabled("reflection") {
+			progress("Checking reflection: " + ip.where + " " + ip.label)
+			r.checkReflection(ip)
 		}
-		if cfg.Plus {
+		if enabled("sql_error") {
+			progress("Checking SQL errors: " + ip.where + " " + ip.label)
+			r.checkSQLError(ip)
+		}
+		if enabled("traversal") {
+			progress("Checking path traversal: " + ip.where + " " + ip.label)
+			r.checkTraversal(ip)
+		}
+		if enabled("redirect") {
+			progress("Checking redirects: " + ip.where + " " + ip.label)
+			r.checkOpenRedirect(ip)
+		}
+		if enabled("ssti") {
+			progress("Checking template injection: " + ip.where + " " + ip.label)
+			r.checkSSTI(ip)
+		}
+		if enabled("crlf") {
+			progress("Checking header injection: " + ip.where + " " + ip.label)
+			r.checkCRLF(ip)
+		}
+		if cfg.Aggressive {
+			if enabled("boolean_sql") {
+				progress("Checking boolean SQL behavior: " + ip.where + " " + ip.label)
+				r.checkBooleanSQL(ip)
+			}
+			if enabled("timing") {
+				progress("Checking timing behavior: " + ip.where + " " + ip.label)
+				r.checkTimeBased(ip)
+			}
+			if enabled("ssrf") {
+				progress("Checking SSRF behavior: " + ip.where + " " + ip.label)
+				r.checkSSRF(ip)
+			}
+		}
+		if cfg.Plus && enabled("plus_param") {
 			progress("Checking ActiveScan++ parameter rules: " + ip.where + " " + ip.label)
 			r.plusParam(ip)
 		}
@@ -264,6 +342,7 @@ type runner struct {
 	baseBody   string
 	baseLower  string
 	baseDur    int64 // baseline round-trip in milliseconds
+	baselineID int64
 
 	seq      int64
 	findings []scanner.Finding
@@ -279,8 +358,25 @@ func (r *runner) addAt(sev scanner.Severity, title, detail, url string) {
 	r.seq++
 	r.findings = append(r.findings, scanner.Finding{
 		ID: r.seq, Severity: sev, Title: title, Detail: detail,
-		Host: r.cfg.Host, URL: url, Confidence: "tentative", ScanTrafficID: *r.evidenceID,
+		Host: r.cfg.Host, URL: url, Confidence: "tentative", Kind: "lead", ScanTrafficID: *r.evidenceID,
 	})
+}
+
+func (r *runner) confirm(reason string, ids ...int64) {
+	if len(r.findings) == 0 {
+		return
+	}
+	finding := &r.findings[len(r.findings)-1]
+	finding.Confidence = "firm"
+	finding.Kind = "issue"
+	finding.ConfidenceReason = reason
+	seen := map[int64]bool{}
+	for _, id := range append([]int64{r.baselineID}, ids...) {
+		if id > 0 && !seen[id] {
+			finding.EvidenceIDs = append(finding.EvidenceIDs, id)
+			seen[id] = true
+		}
+	}
 }
 
 // send issues one probe against an insertion point and returns the flow, or nil
@@ -335,6 +431,7 @@ func (r *runner) checkReflection(ip insertionPoint) {
 	}
 	r.add(scanner.Info, "Reflected input in "+ip.label,
 		"The value of "+ip.where+" parameter '"+ip.label+"' appears in the response. Reflection alone is not a vulnerability; review its output context.")
+	r.findings[len(r.findings)-1].Kind = "observation"
 	contentType := strings.ToLower(f.Response.Headers.Get("Content-Type"))
 	if strings.Contains(contentType, "text/html") && strings.Contains(body, special) {
 		r.add(scanner.Low, "Possible reflected XSS in "+ip.label,
@@ -350,18 +447,21 @@ func (r *runner) checkSQLError(ip insertionPoint) {
 	lower := strings.ToLower(f.Response.DecodedBodyString())
 	for _, sig := range sqlErrorSignatures {
 		if strings.Contains(lower, sig) && !strings.Contains(r.baseLower, sig) {
+			probeID := *r.evidenceID
 			// A generic error page can contain database text unrelated to the
 			// quote. Require a benign control and a repeat of the positive probe.
 			control := r.send(ip, ip.orig+"x")
 			if control == nil || strings.Contains(strings.ToLower(control.Response.DecodedBodyString()), sig) {
 				return
 			}
+			controlID := *r.evidenceID
 			repeat := r.send(ip, ip.orig+"'")
 			if repeat == nil || !strings.Contains(strings.ToLower(repeat.Response.DecodedBodyString()), sig) {
 				return
 			}
 			r.add(scanner.High, "Possible SQL injection in "+ip.label,
 				"A single-quote in "+ip.where+" parameter '"+ip.label+"' repeatedly triggered a database error signature ("+sig+") absent from the baseline and benign control; verify manually.")
+			r.confirm("Database error appeared on the quote probe twice and was absent from baseline and benign control.", probeID, controlID, *r.evidenceID)
 			return
 		}
 	}
@@ -379,8 +479,19 @@ func (r *runner) checkTraversal(ip insertionPoint) {
 		lower := strings.ToLower(f.Response.DecodedBodyString())
 		for _, sig := range lfiSignatures {
 			if strings.Contains(lower, sig) && !strings.Contains(r.baseLower, sig) {
+				probeID := *r.evidenceID
+				control := r.send(ip, ip.orig+"x")
+				if control == nil || strings.Contains(strings.ToLower(control.Response.DecodedBodyString()), sig) {
+					continue
+				}
+				controlID := *r.evidenceID
+				repeat := r.send(ip, probe)
+				if repeat == nil || !strings.Contains(strings.ToLower(repeat.Response.DecodedBodyString()), sig) {
+					continue
+				}
 				r.add(scanner.High, "Possible path traversal in "+ip.label,
-					"A traversal sequence in "+ip.where+" parameter '"+ip.label+"' returned a system-file signature ("+sig+") absent from the baseline; verify manually.")
+					"A traversal sequence in "+ip.where+" parameter '"+ip.label+"' repeatedly returned a system-file signature ("+sig+") absent from the baseline and benign control; verify manually.")
+				r.confirm("System-file signature appeared twice on the traversal probe and not on baseline or benign control.", probeID, controlID, *r.evidenceID)
 				return
 			}
 		}
@@ -395,8 +506,19 @@ func (r *runner) checkOpenRedirect(ip insertionPoint) {
 		}
 		if f.StatusCode >= 300 && f.StatusCode < 400 {
 			if loc := f.Response.Headers.Get("Location"); redirectHost(loc) == oobHost {
+				probeID := *r.evidenceID
+				control := r.send(ip, ip.orig+"x")
+				if control == nil || redirectHost(control.Response.Headers.Get("Location")) == oobHost {
+					continue
+				}
+				controlID := *r.evidenceID
+				repeat := r.send(ip, probe)
+				if repeat == nil || repeat.StatusCode < 300 || repeat.StatusCode >= 400 || redirectHost(repeat.Response.Headers.Get("Location")) != oobHost {
+					continue
+				}
 				r.add(scanner.High, "Possible open redirect in "+ip.label,
-					"Setting "+ip.where+" parameter '"+ip.label+"' to an external URL produced a redirect to it (Location: "+loc+"); verify manually.")
+					"Setting "+ip.where+" parameter '"+ip.label+"' to an external URL repeatedly produced a redirect to it (Location: "+loc+"); verify manually.")
+				r.confirm("External Location appeared on two probe responses, but not on a benign control.", probeID, controlID, *r.evidenceID)
 				return
 			}
 		}
@@ -424,8 +546,19 @@ func (r *runner) checkSSTI(ip insertionPoint) {
 		// The product must appear while the literal expression does not: that
 		// distinguishes evaluation from mere reflection.
 		if strings.Contains(body, sstiResult) && !strings.Contains(r.baseLower, sstiResult) && !strings.Contains(body, probe) {
+			probeID := *r.evidenceID
+			control := r.send(ip, ip.orig+"x")
+			if control == nil || strings.Contains(control.Response.DecodedBodyString(), sstiResult) {
+				continue
+			}
+			controlID := *r.evidenceID
+			repeat := r.send(ip, probe)
+			if repeat == nil || !strings.Contains(repeat.Response.DecodedBodyString(), sstiResult) || strings.Contains(repeat.Response.DecodedBodyString(), probe) {
+				continue
+			}
 			r.add(scanner.High, "Possible template injection in "+ip.label,
-				"An arithmetic expression ("+probe+") injected via "+ip.where+" parameter '"+ip.label+"' was evaluated server-side; verify for SSTI.")
+				"An arithmetic expression ("+probe+") injected via "+ip.where+" parameter '"+ip.label+"' repeatedly evaluated server-side; verify for SSTI.")
+			r.confirm("Computed result appeared twice on expression probes and not on baseline or benign control.", probeID, controlID, *r.evidenceID)
 			return
 		}
 	}
@@ -441,8 +574,19 @@ func (r *runner) checkCRLF(ip insertionPoint) {
 		return
 	}
 	if f.Response.Headers.Get(crlfHeader) != "" {
+		probeID := *r.evidenceID
+		control := r.send(ip, ip.orig+"x")
+		if control == nil || control.Response.Headers.Get(crlfHeader) != "" {
+			return
+		}
+		controlID := *r.evidenceID
+		repeat := r.sendRaw(ip, encoded)
+		if repeat == nil || repeat.Response.Headers.Get(crlfHeader) == "" {
+			return
+		}
 		r.add(scanner.High, "Possible CRLF/header injection in "+ip.label,
-			"An encoded CRLF in "+ip.where+" parameter '"+ip.label+"' was reflected into a response header ("+crlfHeader+"); verify for response splitting.")
+			"An encoded CRLF in "+ip.where+" parameter '"+ip.label+"' repeatedly appeared as a response header ("+crlfHeader+"); verify for response splitting.")
+		r.confirm("Injected response header appeared on two CRLF probes, but not on baseline or benign control.", probeID, controlID, *r.evidenceID)
 	}
 }
 

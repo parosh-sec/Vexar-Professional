@@ -209,3 +209,22 @@ func TestSetStatusWorkflow(t *testing.T) {
 		t.Fatal("SetStatus accepted an unknown ID")
 	}
 }
+
+func TestActiveLeadPromotesWithConfirmedEvidence(t *testing.T) {
+	s := New()
+	lead := Finding{Severity: High, Title: "Possible SQL injection in id", Host: "example.test", URL: "https://example.test/?id=1", Confidence: "tentative", Kind: "lead", ScanTrafficID: 2}
+	if !s.Add(lead) {
+		t.Fatal("lead not added")
+	}
+	confirmed := lead
+	confirmed.Confidence, confirmed.Kind, confirmed.ScanTrafficID = "firm", "issue", 5
+	confirmed.EvidenceIDs = []int64{1, 2, 3, 5}
+	confirmed.ConfidenceReason = "Reproduced with a benign control"
+	if s.Add(confirmed) {
+		t.Fatal("duplicate confirmation created a new finding")
+	}
+	found := s.Findings()
+	if len(found) != 1 || found[0].Kind != "issue" || found[0].ScanTrafficID != 5 || len(found[0].EvidenceIDs) != 4 {
+		t.Fatalf("lead not promoted: %+v", found)
+	}
+}

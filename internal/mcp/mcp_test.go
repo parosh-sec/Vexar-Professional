@@ -130,14 +130,62 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 18 {
-		t.Fatalf("tools = %d, want 18", len(tools))
+	if len(tools) != 26 {
+		t.Fatalf("tools = %d, want 26", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
 	}
 	if _, isRequest := fx.srv.HandleMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); isRequest {
 		t.Fatal("a notification must not get a reply")
+	}
+}
+
+func TestScanWorkflowToolsExposeEvidenceAndControls(t *testing.T) {
+	fx := newFixture(t)
+	f := fx.capture(t, "GET /api/items.json?q=one HTTP/1.1\r\nHost: "+fx.host+"\r\n\r\n")
+	f.Listener, f.Edited, f.Comment = "127.0.0.1:8080", true, "reviewed"
+	result := rpc(t, fx.srv, "tools/call", map[string]any{"name": "search_history", "arguments": map[string]any{"extension": "json", "has_parameters": true, "annotated": true, "edited": true, "listener": "8080"}})["result"].(map[string]any)
+	structured := result["structuredContent"].(map[string]any)
+	if structured["total"].(float64) != 1 {
+		t.Fatalf("structured history: %v", structured)
+	}
+	job := ScanJob{FlowID: f.ID, URL: f.URL, Status: "running"}
+	fx.srv.deps.ScanJobs = func() []ScanJob { return []ScanJob{job} }
+	fx.srv.deps.PauseScan = func(_ int64, paused bool) {
+		if paused {
+			job.Status = "paused"
+		} else {
+			job.Status = "running"
+		}
+	}
+	fx.srv.deps.CancelScan = func(_ int64) { job.Status = "stopped" }
+	fx.srv.deps.ScanActivity = func() []ScanActivity {
+		return []ScanActivity{{ID: 1, Source: "request", FlowID: f.ID, Message: "probe sent"}}
+	}
+	fx.srv.deps.ScanExchanges = func() []ScanExchange {
+		return []ScanExchange{{ID: 7, FlowID: f.ID, Check: "SQL errors", StatusCode: 200}}
+	}
+	fx.srv.deps.ScanExchange = func(id int64) (*ScanExchange, error) {
+		return &ScanExchange{ID: id, FlowID: f.ID, Check: "SQL errors", RequestRaw: "GET / HTTP/1.1\r\n\r\n", ResponseRaw: "HTTP/1.1 200 OK\r\n\r\n"}, nil
+	}
+	if _, bad := fx.call(t, "pause_scan_job", map[string]any{"flow_id": f.ID, "paused": true}); bad || job.Status != "paused" {
+		t.Fatalf("pause failed: %q", job.Status)
+	}
+	if _, bad := fx.call(t, "cancel_scan_job", map[string]any{"flow_id": f.ID}); bad || job.Status != "stopped" {
+		t.Fatalf("cancel failed: %q", job.Status)
+	}
+	fx.opts.Mask = false
+	result = rpc(t, fx.srv, "tools/call", map[string]any{"name": "get_scan_exchange", "arguments": map[string]any{"id": 7}})["result"].(map[string]any)
+	structured = result["structuredContent"].(map[string]any)
+	data, err := base64.StdEncoding.DecodeString(structured["request_base64"].(string))
+	if err != nil || string(data) != "GET / HTTP/1.1\r\n\r\n" {
+		t.Fatalf("raw evidence changed: %q, %v", data, err)
+	}
+	fx.opts.Mask = true
+	result = rpc(t, fx.srv, "tools/call", map[string]any{"name": "get_scan_exchange", "arguments": map[string]any{"id": 7}})["result"].(map[string]any)
+	if _, ok := result["structuredContent"].(map[string]any)["request_base64"]; ok {
+		t.Fatal("raw evidence leaked while masking enabled")
 	}
 }
 

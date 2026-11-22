@@ -8,6 +8,7 @@ import {
   SiteScanPlan,
   SiteScanProgress,
 } from "../lib/api";
+import { SCAN_RULES, toggleScanRule } from "../lib/scanRules";
 
 function errText(e: unknown): string {
   return String((e as any)?.message ?? e);
@@ -39,6 +40,22 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
   const [skipQuery, setSkipQuery] = useState(false);
   const [skipBody, setSkipBody] = useState(false);
   const [skipJson, setSkipJson] = useState(false);
+  const [rateLimitMs, setRateLimitMs] = useState(0);
+  const [maxRequests, setMaxRequests] = useState(200);
+  const [enabledChecks, setEnabledChecks] = useState<string[] | undefined>(undefined);
+
+  useEffect(() => {
+    api.getScanDefaults().then((defaults) => {
+      setAggressive(defaults.aggressive);
+      setPlus(defaults.plus);
+      setSkipQuery(defaults.skipQuery);
+      setSkipBody(defaults.skipBody);
+      setSkipJson(defaults.skipJson);
+      setRateLimitMs(defaults.rateLimitMs);
+      setMaxRequests(defaults.maxRequests);
+      setEnabledChecks(defaults.enabledChecks);
+    }).catch(() => {});
+  }, []);
 
   const opts = {
     includeUnsafe,
@@ -48,6 +65,9 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
     skipQuery,
     skipBody,
     skipJson,
+    rateLimitMs,
+    maxRequests,
+    enabledChecks,
   };
 
   const load = async () => {
@@ -212,6 +232,12 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
               </span>
             </span>
           </label>
+          <label className="row dim">
+            <span>Delay between requests (ms)</span>
+            <input type="number" min="0" max="5000" step="50" value={rateLimitMs} onChange={(e) => setRateLimitMs(Number(e.target.value))} />
+          </label>
+          <label className="row dim"><span>Request budget</span><input type="number" min="1" max="20000" value={maxRequests} onChange={(e) => setMaxRequests(Number(e.target.value))} /></label>
+          <details className="scan-rule-options"><summary>Checks {enabledChecks ? `(${enabledChecks.length} selected)` : "(all enabled)"}</summary><div className="row wrap scan-options">{SCAN_RULES.filter((rule) => rule.mode === "standard" || (rule.mode === "aggressive" && aggressive) || (rule.mode === "plus" && plus)).map((rule) => <label key={rule.key}><input type="checkbox" checked={enabledChecks === undefined || enabledChecks.includes(rule.key)} onChange={() => setEnabledChecks(toggleScanRule(enabledChecks, rule.key))} /> {rule.label}</label>)}</div></details>
           <div className="row">
             <button className="primary" disabled={toScan === 0} onClick={start}>
               Scan {plural(toScan, "request")}
@@ -258,7 +284,7 @@ export function ScanStatusBar({ onOpenFindings }: StatusProps) {
     return (
       <div className="scan-status">
         <span>
-          Scanning <b>{scanLabel(progress.host)}</b>: {progress.done} of {progress.total}
+          {progress.paused ? "Paused" : "Scanning"} <b>{scanLabel(progress.host)}</b>: {progress.done} of {progress.total}
           {progress.found > 0 && <> · {progress.found} found</>}
         </span>
         <span className="scan-bar">
@@ -267,6 +293,7 @@ export function ScanStatusBar({ onOpenFindings }: StatusProps) {
         <span className="dim mono grow scan-current" title={progress.current}>
           {progress.current}
         </span>
+        <button onClick={() => api.pauseSiteScan(!progress.paused)}>{progress.paused ? "Resume" : "Pause"}</button>
         <button onClick={() => api.stopSiteScan()}>Stop</button>
       </div>
     );
@@ -275,7 +302,7 @@ export function ScanStatusBar({ onOpenFindings }: StatusProps) {
   return (
     <div className="scan-status">
       <span className="grow">
-        {done.stopped ? "Stopped" : "Finished"} scanning <b>{scanLabel(done.host)}</b>:{" "}
+        {done.stopped ? "Stopped" : done.limited ? "Reached request budget while" : "Finished"} scanning <b>{scanLabel(done.host)}</b>:{" "}
         {plural(done.scanned, "request")} probed,{" "}
         {done.found === 0 ? "nothing new found." : <b>{plural(done.found, "new finding")}.</b>}
         {done.errors > 0 && (
