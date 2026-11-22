@@ -100,9 +100,9 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 
 ---
 
-## Keyboard Shortcuts (Burp Suite Style)
+## Keyboard Shortcuts
 
-VEXAR Professional incorporates standard Burp Suite shortcuts across all testing views:
+VEXAR Professional provides built-in keyboard shortcuts across all testing views:
 
 | Shortcut | Action | Where it Works |
 | :--- | :--- | :--- |

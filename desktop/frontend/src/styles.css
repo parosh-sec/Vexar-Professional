@@ -230,7 +230,7 @@ body::before {
   border-color: var(--border-strong);
 }
 
-/* ---- Tabs (Burp Suite Pro Professional Flat Rectangular Tabs) ---- */
+/* ---- Tabs (Professional Flat Rectangular Tabs) ---- */
 .tabs {
   display: flex;
   overflow-x: auto;
@@ -1055,7 +1055,7 @@ textarea.payloads {
   color: var(--err);
 }
 
-/* ---- Repeater & Tab Groups (Burp Suite Pro Standard) ---- */
+/* ---- Repeater & Tab Groups ---- */
 .rep-header {
   display: flex;
   flex-direction: column;

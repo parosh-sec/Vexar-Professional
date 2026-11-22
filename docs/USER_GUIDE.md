@@ -17,7 +17,7 @@
 10. [Match & Replace Rules](#10-match--replace-rules)
 11. [WebSocket Frame Inspector & Injection](#11-websocket-frame-inspector--injection)
 12. [Project Persistence & HAR Export](#12-project-persistence--har-export)
-13. [Burp Suite Keyboard Shortcuts](#13-burp-suite-keyboard-shortcuts)
+13. [Keyboard Shortcuts](#13-keyboard-shortcuts)
 
 ---
 
@@ -203,9 +203,9 @@ Intercept, inspect, and tamper with RFC 6455 WebSocket traffic:
 
 ---
 
-## 13. Burp Suite Keyboard Shortcuts
+## 13. Keyboard Shortcuts
 
-VEXAR provides industry-standard Burp Suite keyboard shortcuts for rapid, high-throughput security testing:
+VEXAR provides efficient keyboard shortcuts for rapid, high-throughput security testing:
 
 | Shortcut | Action | Scope / Context |
 | :--- | :--- | :--- |

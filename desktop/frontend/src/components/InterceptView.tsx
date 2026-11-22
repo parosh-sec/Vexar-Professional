@@ -137,7 +137,7 @@ export default function InterceptView({
     notify(`Intercepted request to ${current.host} sent to Intruder.`, "ok");
   };
 
-  // Burp Suite style shortcuts in Intercept
+  // Global keyboard shortcuts in Intercept
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;

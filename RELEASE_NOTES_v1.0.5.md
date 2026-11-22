@@ -1,19 +1,19 @@
-# VEXAR Professional v1.0.5 — Burp Suite Shortcuts, Navigation Overhaul, Response Interception & Scan Profiles
+# VEXAR Professional v1.0.5 — Navigation Overhaul, Response Interception & Scan Profiles
 
-**VEXAR Professional v1.0.5** brings full Burp Suite–style keyboard shortcuts across all views, a redesigned tool navigation order that prioritizes live traffic (moving WebSocket earlier), selective response interception, targeted armed requests, live active scan traffic inspection, scan profiles, and WebSocket frame injection.
+**VEXAR Professional v1.0.5** brings comprehensive built-in keyboard shortcuts across all views, a redesigned tool navigation order prioritizing live traffic (moving WebSocket early), selective response interception, targeted armed requests, live active scan probe inspection, reusable scan profiles, and WebSocket frame injection.
 
 ---
 
 ### Key Highlights & What's New
 
-#### 1. Full Burp Suite Keyboard Shortcuts
+#### 1. Productivity Keyboard Shortcuts
 * **Cross-Tool Dispatch**:
   * <kbd>Ctrl+R</kbd> (**Send to Repeater**): Instantly sends selected or focused requests from Proxy History, Intercept, or Site Map directly to Repeater.
   * <kbd>Ctrl+I</kbd> (**Send to Intruder**): Seeds Intruder with requests from Proxy History, Intercept, active Repeater tabs, or Site Map.
 * **Repeater Controls**:
   * <kbd>Ctrl+Space</kbd> or <kbd>Ctrl+Enter</kbd>: Fires the active request.
   * <kbd>Ctrl+D</kbd>: Clones the active tab.
-  * <kbd>Ctrl+Shift+D</kbd>: Batch duplicates the active tab with a prompt (e.g. 10, 20, 30 for race condition tests).
+  * <kbd>Ctrl+Shift+D</kbd>: Batch duplicates the active tab with a quantity prompt (e.g., 10, 20, 30 for race condition tests).
   * <kbd>Ctrl+W</kbd>: Closes the active tab.
 * **Intercept Controls**:
   * <kbd>Ctrl+Space</kbd>: Immediately forwards the held transaction.
@@ -71,6 +71,19 @@ Tools are now ordered according to natural penetration testing workflows:
 | **`vexar-cli-v1.0.5-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI tool bundle |
 | **`vexar-extension-v1.0.5.zip`** | Zip Archive | All Platforms (Chromium) | Companion browser extension (Manifest v3) |
 | **`checksums.txt`** | Text File | — | Official SHA256 integrity checksums |
+
+---
+
+### SHA256 Checksums
+
+```text
+a325a73bf02f171171f3e5ffc13996bf37fda4b54d32e655cd30d150c1709b17  vexar-linux-amd64
+f0d33300aeff8f00d3a90d80a40c52826226b4315e32174429c549a369fdb42e  vexar-cli-linux-amd64
+d28f499159ed925399b45e6bcb28dc415c0e27813248786cfda9d864589f1a1e  vexar_1.0.5_amd64.deb
+75600bef29035423e3e7ac60dc5c40aa96827e23dc23aac378c28d313ec0a808  vexar-cli-v1.0.5-linux-amd64.tar.gz
+13d5b4b7fca2d54850f5b68903d3a44c91deb61cff0e8081b9284e3dbed763cf  vexar-v1.0.5-linux-amd64.tar.gz
+f596a675c0b6b233943145560ef0533111ab33bf923cf9f943fee277a003db1d  vexar-extension-v1.0.5.zip
+```
 
 ---
 
