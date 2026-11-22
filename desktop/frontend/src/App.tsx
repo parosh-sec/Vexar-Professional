@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
 import { applyFontSize, FontSize, getFontSize } from "./lib/theme";
 import { isTypingTarget } from "./lib/shortcuts";
@@ -20,6 +20,7 @@ import Icon, { IconName } from "./components/Icon";
 import { ThemeToggle } from "./components/ThemeToggle";
 import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
+import StartSession from "./components/StartSession";
 
 type TabKey =
   | "history"
@@ -72,6 +73,26 @@ export default function App() {
   const [trustErr, setTrustErr] = useState("");
   const [trustLater, setTrustLater] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [showStart, setShowStart] = useState(true);
+  const [startBusy, setStartBusy] = useState(false);
+  const projectMenuRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    const closeProjectMenu = (event: MouseEvent) => {
+      if (!projectMenuRef.current?.contains(event.target as Node)) {
+        projectMenuRef.current?.removeAttribute("open");
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") projectMenuRef.current?.removeAttribute("open");
+    };
+    document.addEventListener("mousedown", closeProjectMenu);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeProjectMenu);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, []);
 
   // Cross-tab hand-offs from History / Findings.
   const [repeaterQueue, setRepeaterQueue] = useState<number[]>([]);
@@ -124,6 +145,28 @@ export default function App() {
     }
   };
 
+  const enterSession = async (listenerAddr: string, startProxy: boolean, openProject: boolean) => {
+    setStartBusy(true);
+    try {
+      if (openProject && !(await api.loadProject())) return;
+      const nextAddr = listenerAddr.trim() || "127.0.0.1:8080";
+      setAddr(nextAddr);
+      if (startProxy && !status.running) {
+        setStatus(await api.startProxy(nextAddr));
+      }
+      setShowStart(false);
+    } catch (e: any) {
+      notify(`Session setup failed: ${e?.message ?? e}`, "error");
+    } finally {
+      setStartBusy(false);
+    }
+  };
+
+  const projectAction = async (label: string, fn: () => Promise<unknown>) => {
+    projectMenuRef.current?.removeAttribute("open");
+    await run(label, fn);
+  };
+
   const sendToRepeater = useCallback((flowId: number) => {
     setRepeaterQueue((q) => [...q, flowId]);
     setTab("repeater");
@@ -137,7 +180,7 @@ export default function App() {
     setTab("history");
   }, []);
 
-  const run = async (label: string, fn: () => Promise<void>) => {
+  const run = async (label: string, fn: () => Promise<unknown>) => {
     setBusy(label);
     try {
       await fn();
@@ -218,118 +261,12 @@ export default function App() {
 
   return (
     <div className="app">
-      <div className="topbar">
-        <div className="brand" title="VEXAR Professional — security testing proxy">
-          <svg
-            className="brand-mark"
-            viewBox="0 0 24 24"
-            width="22"
-            height="22"
-            aria-hidden="true"
-          >
-            <path
-              d="M3.5 5.5 L8.5 5.5 L12 17.5 L9 17.5 Z"
-              fill="currentColor"
-              opacity="0.9"
-            />
-            <path
-              d="M20.5 5.5 L15.5 5.5 L12 17.5 L15 17.5 Z"
-              fill="var(--accent)"
-            />
-            <polygon points="12,14 13.5,17.5 12,20 10.5,17.5" fill="var(--accent-2)" />
-            <circle cx="12" cy="17.5" r="0.7" fill="#ffffff" />
-          </svg>
-          VEXAR <span className="brand-badge">PRO</span>
-        </div>
-        <span className={"status-dot" + (status.running ? " on" : "")} />
-        <span className="dim status-text">
-          {status.running ? (
-            <>
-              listening<span className="wide-only"> on {status.addr}</span>
-            </>
-          ) : (
-            "stopped"
-          )}
-        </span>
-        <input
-          className="addr-input"
-          value={addr}
-          disabled={status.running}
-          onChange={(e) => setAddr(e.target.value)}
-        />
-        <button
-          className={status.running ? "danger" : "primary"}
-          onClick={toggleProxy}
-          title={status.running ? "Stop the proxy listener" : "Start the proxy listener"}
-        >
-          <Icon name={status.running ? "stop" : "play"} size={13} />
-          {status.running ? "Stop proxy" : "Start proxy"}
-        </button>
-        <button
-          disabled={!!busy}
-          title="Open Chrome, Edge or Brave in a separate profile that is already routed through VEXAR. HTTPS works without installing the certificate."
-          onClick={() => run("Open browser", async () => void (await api.openBrowser()))}
-        >
-          <Icon name="globe" size={13} />
-          Open browser
-        </button>
-        <span className="grow" />
-        {ai?.running && (
-          <button
-            className="ai-on"
-            title={`AI assistants can use VEXAR (${ai.level === "read" ? "read only" : "read and test"}${ai.mask ? ", secrets masked" : ""})`}
-            onClick={() => setTab("ai")}
-          >
-            <span className="status-dot on" />
-            MCP on
-          </button>
-        )}
-        <button
-          className="icon-btn"
-          disabled={!!busy}
-          title="Open project"
-          onClick={() => run("Open project", api.loadProject)}
-        >
-          <Icon name="folder-open" size={14} />
-          <span className="wide-only">Open</span>
-        </button>
-        <button
-          className="icon-btn"
-          disabled={!!busy}
-          title="Save project"
-          onClick={() => run("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}
-        >
-          <Icon name="save" size={14} />
-          <span className="wide-only">Save</span>
-        </button>
-        <button
-          className="icon-btn"
-          disabled={!!busy}
-          title="Import a HAR file"
-          onClick={() => run("Import HAR", api.importHAR)}
-        >
-          <Icon name="upload" size={14} />
-          <span className="wide-only">Import HAR</span>
-        </button>
-        <button
-          className="icon-btn"
-          disabled={!!busy}
-          title="Export captured traffic as HAR"
-          onClick={() => run("Export HAR", api.exportHAR)}
-        >
-          <Icon name="download" size={14} />
-          <span className="wide-only">Export HAR</span>
-        </button>
-        <ThemeToggle />
-        <button
-          className="icon-btn"
-          title="Keyboard shortcuts (?)"
-          onClick={() => setHelpOpen(true)}
-        >
-          <kbd>?</kbd>
-        </button>
-      </div>
-
+      {showStart ? (
+        <StartSession defaultAddr={addr} busy={startBusy}
+          onTemporary={(listener, startProxy) => void enterSession(listener, startProxy, false)}
+          onOpen={(listener, startProxy) => void enterSession(listener, startProxy, true)} />
+      ) : (
+        <>
       {trust?.supported && !trust.trusted && !trustLater && (
         <div className="trust-banner">
           <Icon name="shield" size={16} />
@@ -348,6 +285,8 @@ export default function App() {
         </div>
       )}
 
+      <div className="workspace-nav">
+      <div className="workspace-brand" title="VEXAR workspace">V<span>EXAR</span></div>
       <div className="tabs" role="tablist" aria-label="Modules">
         {tabs.map((t, i) => (
           <div
@@ -357,6 +296,7 @@ export default function App() {
             tabIndex={0}
             title={`${t.label}${i < 9 ? ` (Ctrl+${i + 1})` : ""}`}
             className={"tab" + (tab === t.key ? " active" : "")}
+            aria-label={t.label}
             onClick={() => setTab(t.key)}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -366,10 +306,44 @@ export default function App() {
             }}
           >
             <Icon name={t.icon} size={13} />
-            <span>{t.label}</span>
+            <span className="tab-label">{t.label}</span>
             {t.badge ? <span className="badge">{t.badge}</span> : null}
           </div>
         ))}
+      </div>
+      <div className="workspace-actions">
+        {ai?.running && <button title="MCP is on · open MCP settings" onClick={() => setTab("ai")}>MCP</button>}
+        <button className="workspace-proxy-btn" title={`${status.running ? "Stop" : "Start"} proxy · ${status.addr}`}
+          onClick={() => void run("Proxy", toggleProxy)}>
+          <span className={"status-dot" + (status.running ? " on" : "")} />
+          <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
+        </button>
+        <button className="workspace-browser-btn" disabled={!!busy} title="Open browser through VEXAR"
+          onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}>
+          <Icon name="globe" size={14} /><span className="workspace-browser-label">Browser</span>
+        </button>
+        <details className="project-menu" ref={projectMenuRef}>
+          <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={17} /></summary>
+          <div className="project-menu-popover">
+            <strong>Project</strong>
+            <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
+            <button onClick={() => void projectAction("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}><Icon name="save" size={14} />Save project</button>
+            <button onClick={() => void projectAction("Import HAR", api.importHAR)}><Icon name="upload" size={14} />Import HAR</button>
+            <button onClick={() => void projectAction("Export HAR", api.exportHAR)}><Icon name="download" size={14} />Export HAR</button>
+            <div className="project-menu-divider" />
+            <label htmlFor="workspace-listener">Proxy listener</label>
+            <input id="workspace-listener" className="mono" value={addr} disabled={status.running}
+              onChange={(e) => setAddr(e.target.value)} />
+            <button onClick={() => void projectAction("Proxy", toggleProxy)}>
+              <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
+            </button>
+            <div className="project-menu-divider" />
+            <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
+            <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
+            <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
+          </div>
+        </details>
+      </div>
       </div>
 
       <div className="content">
@@ -409,6 +383,8 @@ export default function App() {
         {tab === "ai" && <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />}
         {tab === "settings" && <SettingsView />}
       </div>
+        </>
+      )}
 
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       <Toaster />

@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -129,14 +130,50 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 17 {
-		t.Fatalf("tools = %d, want 17", len(tools))
+	if len(tools) != 18 {
+		t.Fatalf("tools = %d, want 18", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
 	}
 	if _, isRequest := fx.srv.HandleMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); isRequest {
 		t.Fatal("a notification must not get a reply")
+	}
+}
+
+func TestListFindingsDefaultsToIssuesAndPaginates(t *testing.T) {
+	fx := newFixture(t)
+	fx.scanner.Add(scanner.Finding{Severity: scanner.Low, Kind: "observation", Title: "Missing HSTS", Host: "example.com"})
+	fx.scanner.Add(scanner.Finding{Severity: scanner.High, Title: "Issue one", Host: "example.com"})
+	fx.scanner.Add(scanner.Finding{Severity: scanner.Medium, Title: "Issue two", Host: "example.com"})
+	out, bad := fx.call(t, "list_findings", map[string]any{"limit": 1})
+	if bad || !strings.Contains(out, "Issue one") || strings.Contains(out, "Missing HSTS") || strings.Contains(out, "Issue two") {
+		t.Fatalf("default issue page: %q, error=%v", out, bad)
+	}
+	out, bad = fx.call(t, "list_findings", map[string]any{"kind": "observation"})
+	if bad || !strings.Contains(out, "Missing HSTS") || strings.Contains(out, "Issue one") {
+		t.Fatalf("observation page: %q, error=%v", out, bad)
+	}
+	result := rpc(t, fx.srv, "tools/call", map[string]any{"name": "list_findings", "arguments": map[string]any{"kind": "all"}})["result"].(map[string]any)
+	structured := result["structuredContent"].(map[string]any)
+	if structured["total"].(float64) != 3 || len(structured["findings"].([]any)) != 3 {
+		t.Fatalf("structured findings: %v", structured)
+	}
+}
+
+func TestGetFlowBytesPaginatesExactRequestAndRespectsMask(t *testing.T) {
+	fx := newFixture(t)
+	f := fx.capture(t, "GET /?q=raw HTTP/1.1\r\nHost: "+fx.host+"\r\nCookie: session=secret\r\n\r\n")
+	if out, bad := fx.call(t, "get_flow_bytes", map[string]any{"id": f.ID, "part": "request"}); !bad || !strings.Contains(out, "masking") {
+		t.Fatalf("masked raw bytes should be refused: %q, error=%v", out, bad)
+	}
+	fx.opts.Mask = false
+	result := rpc(t, fx.srv, "tools/call", map[string]any{"name": "get_flow_bytes", "arguments": map[string]any{
+		"id": f.ID, "part": "request", "offset": 0, "limit": 12,
+	}})["result"].(map[string]any)["structuredContent"].(map[string]any)
+	chunk, err := base64.StdEncoding.DecodeString(result["data_base64"].(string))
+	if err != nil || string(chunk) != string(f.Request.Raw[:12]) {
+		t.Fatalf("byte chunk = %q, error=%v", chunk, err)
 	}
 }
 

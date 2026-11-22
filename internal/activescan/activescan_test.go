@@ -56,6 +56,25 @@ func TestActiveScanFindsReflectionAndSQL(t *testing.T) {
 	}
 }
 
+func TestJSONReflectionIsNotReportedAsXSS(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"echo":%q}`, r.URL.Query().Get("q"))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	findings, err := Run(context.Background(), Config{Scheme: "http", Host: u.Host,
+		Raw: []byte("GET /?q=hello HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range findings {
+		if strings.Contains(finding.Title, "reflected XSS") {
+			t.Fatalf("JSON echo reported as XSS: %+v", finding)
+		}
+	}
+}
+
 func TestActiveScanCleanTargetNoFindings(t *testing.T) {
 	// A server that HTML-escapes input and never errors should yield nothing.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

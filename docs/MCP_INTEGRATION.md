@@ -47,11 +47,13 @@ ChatGPT cannot connect directly to a local loopback MCP server. A supported Chat
 
 | Read and inspect | Edit or test |
 | --- | --- |
-| `list_flows`, `get_flow`, `get_sitemap` | `send_request`, `active_scan` |
+| `list_flows`, `get_flow`, `get_flow_bytes`, `get_sitemap` | `send_request`, `active_scan` |
 | `list_findings`, `get_scope` | `add_finding`, `set_finding_status`, `annotate_flow` |
 | `list_repeater_tabs`, `get_repeater_tab` | `create_repeater_tab`, `update_repeater_request`, `send_repeater_tab` |
 | `list_websocket_sessions`, `get_websocket_frames` | — |
 
 All edit and network tools require **Read and test**. `send_repeater_tab` writes the exchange to the tab's history and Proxy History. The UI refreshes when MCP changes history annotations, finding status, or Repeater tabs.
+
+`get_flow` provides readable display text and can truncate or decode bodies. `get_flow_bytes` returns bounded base64 chunks of the exact captured request or response for binary data and longer messages. It is disabled when credential masking is on, so masking cannot be bypassed. `list_findings` returns tested issues by default; request `kind: "all"`, `"observation"`, or `"lead"` to include passive results. It supports `limit` and `offset`, and provides structured output alongside readable text.
 
 The server supports MCP stdio and stateless Streamable HTTP with JSON responses. It negotiates protocol versions through `2025-11-25`; it does not offer server-initiated SSE, OAuth, or the `2026-07-28` stateless lifecycle.

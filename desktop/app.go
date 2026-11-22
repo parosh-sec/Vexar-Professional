@@ -34,7 +34,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.2"
+const appVersion = "1.0.3"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -620,15 +620,18 @@ func (a *App) saveProjectTo(path string) error {
 // LoadProject prompts for a project file, replaces the current session with
 // its contents, and tells the frontend to refresh. A cancelled dialog is a
 // no-op.
-func (a *App) LoadProject() error {
+func (a *App) LoadProject() (bool, error) {
 	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
 		Title:   "Open VEXAR project",
 		Filters: []wruntime.FileFilter{{DisplayName: "VEXAR project (*.json)", Pattern: "*.json"}},
 	})
 	if err != nil || path == "" {
-		return err
+		return false, err
 	}
-	return a.loadProjectFrom(path)
+	if err := a.loadProjectFrom(path); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (a *App) loadProjectFrom(path string) error {

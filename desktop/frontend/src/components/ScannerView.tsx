@@ -39,6 +39,7 @@ export default function ScannerView({ onOpenFlow }: Props) {
   const [planOpen, setPlanOpen] = useState(false);
   const [onlyTargets, setOnlyTargets] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>("open");
+  const [showObservations, setShowObservations] = useState(false);
   const [statusErr, setStatusErr] = useState("");
   const { progress } = useSiteScan();
   const targets = scope?.hosts ?? [];
@@ -81,12 +82,18 @@ export default function ScannerView({ onOpenFlow }: Props) {
     onlyTargets && targets.length > 0
       ? findings.filter((f) => matchesTarget(hostOf(f.host), targets))
       : findings;
+  const isObservation = (f: Finding) => f.kind === "observation" || f.kind === "lead" ||
+    (!f.kind && f.source !== "ai" && (f.title.startsWith("Missing ") ||
+      f.title.startsWith("Cookie without ") || f.title.startsWith("Potential DOM-based XSS") ||
+      f.title.startsWith("Permissive CORS") || f.title.startsWith("Version disclosure")));
+  const observationCount = shown.filter(isObservation).length;
+  const displaySet = showObservations ? shown : shown.filter((f) => !isObservation(f));
   const visible =
     statusFilter === "all"
-      ? shown
+      ? displaySet
       : statusFilter === "open"
-        ? shown.filter((f) => statusOf(f) === "new" || statusOf(f) === "confirmed")
-        : shown.filter((f) => statusOf(f) === statusFilter);
+        ? displaySet.filter((f) => statusOf(f) === "new" || statusOf(f) === "confirmed")
+        : displaySet.filter((f) => statusOf(f) === statusFilter);
   const counts = visible.reduce<Record<string, number>>((acc, f) => {
     acc[f.severity] = (acc[f.severity] ?? 0) + 1;
     return acc;
@@ -104,9 +111,9 @@ export default function ScannerView({ onOpenFlow }: Props) {
 
   const exportFindings = () => {
     const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const columns = ["id", "severity", "status", "title", "host", "url", "detail", "flowId", "source"];
-    const lines = findings.map((f) => [f.id, f.severity, statusOf(f), f.title, f.host,
-      f.url, f.detail, f.flowId, f.source ?? ""].map(quote).join(","));
+    const columns = ["id", "severity", "status", "kind", "occurrences", "title", "host", "url", "detail", "flowId", "source"];
+    const lines = findings.map((f) => [f.id, f.severity, statusOf(f), f.kind ?? "issue",
+      f.occurrences ?? 1, f.title, f.host, f.url, f.detail, f.flowId, f.source ?? ""].map(quote).join(","));
     downloadFile(`vexar-findings-${Date.now()}.csv`, [columns.join(","), ...lines].join("\n"), "text/csv");
   };
 
@@ -177,11 +184,13 @@ export default function ScannerView({ onOpenFlow }: Props) {
             </span>
           ) : null
         )}
-        <span className="dim">
-          passive checks run on everything you browse; scans add active results
-        </span>
+        <span className="dim">Passive checks are grouped as observations.</span>
         <span className="grow" />
         {statusErr && <span className="err-text">{statusErr}</span>}
+        <button onClick={() => setShowObservations((value) => !value)}
+          aria-pressed={showObservations} title="Show passive observations and unverified leads">
+          {showObservations ? "Hide" : "Show"} observations ({observationCount})
+        </button>
         <select
           title="Filter by triage status"
           value={statusFilter}
@@ -205,7 +214,11 @@ export default function ScannerView({ onOpenFlow }: Props) {
           </label>
         )}
         <button onClick={exportFindings} disabled={findings.length === 0}>Export CSV</button>
-        <button onClick={() => api.clearFindings().then(refresh)}>Clear</button>
+        <button onClick={() => {
+          if (confirm("Clear all findings and observations from this session?")) {
+            api.clearFindings().then(refresh).catch((e) => setStatusErr(String(e?.message ?? e)));
+          }
+        }}>Clear</button>
       </div>
       <div className="pane">
         <table className="results-table">
@@ -231,7 +244,9 @@ export default function ScannerView({ onOpenFlow }: Props) {
                       MCP
                     </span>
                   )}
+                  {isObservation(f) && <span className="ai-tag" title="Passive, unverified observation">{f.kind === "lead" ? "Lead" : "Observation"}</span>}
                   {f.title}
+                  {(f.occurrences ?? 1) > 1 && <span className="dim"> ×{f.occurrences}</span>}
                 </td>
                 <td className="mono">{f.host}</td>
                 <td className="dim">{f.detail}</td>

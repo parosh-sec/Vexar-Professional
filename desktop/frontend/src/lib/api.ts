@@ -217,6 +217,8 @@ export interface Finding {
   host: string;
   url: string;
   flowId: number;
+  kind?: "observation" | "lead" | "issue";
+  occurrences?: number;
   /** "ai" when an AI assistant reported it over MCP. */
   source?: string;
   /** triage state; absent means "new". */
@@ -351,7 +353,7 @@ interface WailsBackend {
   ExportHAR(): Promise<void>;
   SaveProject(): Promise<void>;
   SaveProjectWithWorkspace(workspace: RepeaterTab[]): Promise<void>;
-  LoadProject(): Promise<void>;
+  LoadProject(): Promise<boolean>;
   GetWSSessions(): Promise<WSSession[]>;
   ClearWSSessions(): Promise<void>;
   ImportHAR(): Promise<void>;
@@ -679,7 +681,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "1.0.0" },
+        creator: { name: "VEXAR Professional", version: "1.0.3" },
         entries,
       },
     },

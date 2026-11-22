@@ -16,6 +16,7 @@
   <a href="docs/INSTALLATION.md"><b>Installation Guide</b></a> •
   <a href="docs/USER_GUIDE.md"><b>User Guide</b></a> •
   <a href="docs/MCP_INTEGRATION.md"><b>AI / MCP Setup</b></a> •
+  <a href="docs/IMPROVEMENT_PLAN.md"><b>Improvement Plan</b></a> •
   <a href="docs/CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
 
@@ -23,7 +24,7 @@
 
 # VEXAR Professional
 
-**VEXAR Professional** is an independently engineered, high-performance web application security testing desktop application and HTTP/HTTPS intercepting proxy. Built from the ground up for penetration testers, security researchers, and application security engineers, VEXAR delivers low-latency traffic interception, deep protocol analysis, automated fuzzing, vulnerability scanning, and AI integration through the Model Context Protocol (MCP).
+**VEXAR Professional** is a desktop HTTP/HTTPS intercepting proxy and web security testing workbench. It includes traffic history, an editable Repeater, Intruder, passive observations, active scan checks, and a local MCP server.
 
 > ⚠️ **Authorised Testing Only**: VEXAR Professional decrypts, inspects, and tampers with network traffic. Use it strictly against targets you own or have explicit, documented authorization to assess. You are responsible for complying with all applicable legal and regulatory requirements.
 
@@ -32,21 +33,21 @@
 ## Screenshots
 
 ### 1. Proxy History & Real-Time Traffic Inspection
-Filter, inspect, and analyze live HTTP/1.1 and HTTP/2 flows with detailed request/response views, timing metrics, and syntax highlighting.
+Filter and inspect captured HTTP/1.1 requests and responses with timing information, search, and syntax highlighting.
 
 ![VEXAR Proxy History](docs/screenshots/01-proxy-history.png)
 
 ---
 
 ### 2. Repeater & Parallel Race Condition Testing
-Craft, replay, and tamper with HTTP requests across tabbed workspaces. Group requests and execute synchronized parallel bursts to uncover race conditions.
+Edit and replay HTTP requests in tabbed workspaces. Send groups sequentially or concurrently over separate connections.
 
 ![VEXAR Repeater](docs/screenshots/03-repeater.png)
 
 ---
 
 ### 3. Vulnerability Scanner & ActiveScan++
-Passive analysis combined with active verification across Reflected XSS, SQL Injection, SSRF, SSTI, CRLF, and the ActiveScan++ suite.
+Passive observations and bounded active probes for common vulnerability classes. Scan results are leads to review and verify.
 
 ![VEXAR Scanner](docs/screenshots/05-scanner.png)
 
@@ -84,10 +85,10 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 
 | Module | Description |
 |---|---|
-| **Live Proxy & Intercept** | Non-blocking HTTP/1.1 and HTTP/2 proxy with dynamic per-host leaf certificate generation and live request/response tampering. |
-| **Repeater** | Multi-tab request editor with side-by-side diffing, raw/hex formats, and parallel burst dispatching for race condition testing. |
+| **Live Proxy & Intercept** | HTTP/1.1 interception with per-host certificates and editable requests and responses. |
+| **Repeater** | Multi-tab request editor with response comparison, raw/hex views, and sequential or concurrent group sends. |
 | **Intruder** | Parameter attack engine with Sniper, Battering Ram, Pitchfork, and Cluster Bomb modes, regex extraction, and payload transformations. |
-| **Scanner & ActiveScan++** | Passive audit engine (CSP, HSTS, CORS, DOM-XSS) and active vulnerability checks (reflected XSS, SQLi, SSTI, CRLF, SSRF). |
+| **Scanner & ActiveScan++** | Consolidated passive observations and active checks for reflected input, SQLi, SSTI, CRLF, SSRF, and related leads. Confirm findings manually. |
 | **Site Map** | Hierarchical discovery tree categorized by origin, path segments, and asset types with one-click recursive scanning. |
 | **JWT Workbench** | Decode, modify, sign, and verify JSON Web Tokens (HS256/384/512 and `none` unsigned attack simulation). |
 | **Decoder** | Multi-layer encoder/decoder for URL, Base64, Base64URL, Hex, HTML Entities, Unicode, and MD5/SHA-1/SHA-256/SHA-512 hashes. |
@@ -102,7 +103,7 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 ## Installation & Downloads
 
 Pre-built binaries and native packages for Linux x86_64 are available on the [GitHub Releases Page](https://github.com/cypher-21/Vexar-Professional/releases/latest).
-The checkout builds version 1.0.2 locally; the download links below refer to the previously published 1.0.0 release until a new release is uploaded.
+The checkout builds version 1.0.3 locally; the download links below refer to the previously published 1.0.0 release until a new release is uploaded.
 
 ### Option 1: Debian / Ubuntu / Kali (.deb package)
 Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
@@ -179,9 +180,9 @@ Run the headless proxy:
 ./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 ```
 
-Package and verify the local 1.0.2 build from the repository root:
+Package and verify the local 1.0.3 build from the repository root:
 ```bash
-./scripts/package-release.sh v1.0.2
+./scripts/package-release.sh v1.0.3
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```

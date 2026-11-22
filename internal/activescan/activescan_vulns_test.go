@@ -123,6 +123,21 @@ func TestDetectsOpenRedirect(t *testing.T) {
 	}
 }
 
+func TestRedirectHostIgnoresMarkerInPathOrQuery(t *testing.T) {
+	for _, location := range []string{
+		"/next?url=https://" + oobHost + "/",
+		"https://trusted.example/path/" + oobHost,
+		"https://trusted.example/?next=" + oobHost,
+	} {
+		if got := redirectHost(location); got == oobHost {
+			t.Fatalf("treated marker in relative URL or path as external redirect: %q", location)
+		}
+	}
+	if got := redirectHost("https://" + oobHost + "/"); got != oobHost {
+		t.Fatalf("redirect host = %q", got)
+	}
+}
+
 func TestDetectsPathTraversal(t *testing.T) {
 	srv := multiVuln()
 	defer srv.Close()

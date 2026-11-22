@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import Icon from "./Icon";
 import { copyText, downloadFile } from "../lib/api";
 import { notify } from "../lib/toast";
@@ -12,6 +13,8 @@ interface RawMessageProps {
   onChange?: (v: string) => void;
   placeholder?: string;
   defaultMode?: "highlight" | "raw";
+  toolbarPrefix?: ReactNode;
+  toolbarSuffix?: ReactNode;
 }
 
 function getMethodClass(method: string): string {
@@ -238,6 +241,8 @@ export default function RawMessage({
   onChange,
   placeholder,
   defaultMode = "highlight",
+  toolbarPrefix,
+  toolbarSuffix,
 }: RawMessageProps) {
   const [mode, setMode] = useState<"highlight" | "raw">(defaultMode);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -259,14 +264,38 @@ export default function RawMessage({
   const contentRef = useRef<HTMLPreElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const findResult = useMemo(
-    () => findMessageMatches(value, searchQuery, caseSensitive, regex),
-    [value, searchQuery, caseSensitive, regex]
-  );
+  // HTML textareas expose line endings as LF. Keep the painted layer on that
+  // same text model, then convert edits back to HTTP CRLF for storage/sending.
+  const editorValue = editable ? value.replace(/\r\n?|\n/g, "\n") : value;
   const finding = searchOpen && searchQuery.length > 0;
+
+  useLayoutEffect(() => {
+    const backdrop = backdropRef.current;
+    const textarea = textareaRef.current;
+    if (!backdrop || !textarea) return;
+    const align = () => {
+      // Textareas reserve space for their own scrollbar even when the painted
+      // layer does not. Match the usable line width before either layer wraps.
+      const rightPadding = parseFloat(getComputedStyle(textarea).paddingRight) || 12;
+      const scrollbarWidth = Math.max(0, backdrop.clientWidth - textarea.clientWidth);
+      backdrop.style.paddingRight = `${rightPadding + scrollbarWidth}px`;
+      backdrop.scrollTop = textarea.scrollTop;
+      backdrop.scrollLeft = textarea.scrollLeft;
+    };
+    align();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(align);
+    observer.observe(textarea);
+    return () => observer.disconnect();
+  }, [editable, editorValue, editorSettings, finding, mode]);
+
+  const findResult = useMemo(
+    () => findMessageMatches(editorValue, searchQuery, caseSensitive, regex),
+    [editorValue, searchQuery, caseSensitive, regex]
+  );
   const selectedMatch = Math.min(activeMatch, findResult.matches.length - 1);
 
-  useEffect(() => setActiveMatch(0), [value, searchQuery, caseSensitive, regex]);
+  useEffect(() => setActiveMatch(0), [editorValue, searchQuery, caseSensitive, regex]);
 
   useLayoutEffect(() => {
     if (!finding || selectedMatch < 0) return;
@@ -306,21 +335,21 @@ export default function RawMessage({
 
   const renderFindContent = () => {
     if (mode === "highlight" && editorSettings.syntaxColors) {
-      return editableTokens(value, findResult.matches, selectedMatch);
+      return editableTokens(editorValue, findResult.matches, selectedMatch);
     }
     const parts: (string | JSX.Element)[] = [];
     let cursor = 0;
     findResult.matches.forEach((match, index) => {
-      if (match.start > cursor) parts.push(value.slice(cursor, match.start));
+      if (match.start > cursor) parts.push(editorValue.slice(cursor, match.start));
       parts.push(
         <mark key={match.start} data-message-match={index}
           className={`http-match${index === selectedMatch ? " active" : ""}`}>
-          {value.slice(match.start, match.end)}
+          {editorValue.slice(match.start, match.end)}
         </mark>
       );
       cursor = match.end;
     });
-    if (cursor < value.length) parts.push(value.slice(cursor));
+    if (cursor < editorValue.length) parts.push(editorValue.slice(cursor));
     return parts;
   };
 
@@ -514,8 +543,9 @@ export default function RawMessage({
       }}
       style={{ height: "100%", display: "flex", flexDirection: "column" }}>
       {/* Header bar with title and interactive formatting controls */}
-      <div className="msg-head row" style={{ alignItems: "center" }}>
+      <div className={`msg-head row${toolbarPrefix ? " repeater-response-head" : ""}`} style={{ alignItems: "center" }}>
         <span style={{ fontWeight: 600 }}>{title}</span>
+        {toolbarPrefix}
         <span className="grow" />
 
         <div className="row" style={{ gap: 4, alignItems: "center" }}>
@@ -600,6 +630,7 @@ export default function RawMessage({
           >
             <Icon name="download" size={12} />
           </button>
+          {toolbarSuffix}
         </div>
       </div>
 
@@ -653,10 +684,11 @@ export default function RawMessage({
 
       {/* Main Content Area */}
       {editable ? (
-        <div className="code-editor-layer" style={{ flex: 1 }}>
+        <div className={`code-editor-layer${editorSettings.wrap ? " wrapped" : " nowrap"}`} style={{ flex: 1 }}>
           {(finding || (mode === "highlight" && editorSettings.syntaxColors)) && (
             <pre className="code-editor-backdrop http-highlight-view" ref={backdropRef} aria-hidden="true">
-              {finding ? renderFindContent() : editableTokens(value)}
+              {finding ? renderFindContent() : editableTokens(editorValue)}
+              {editorValue.endsWith("\n") && <span>{"\u200b"}</span>}
             </pre>
           )}
           <textarea
@@ -665,9 +697,9 @@ export default function RawMessage({
             wrap={editorSettings.wrap ? "soft" : "off"}
             aria-label={title || "HTTP message"}
             spellCheck={false}
-            value={value}
+            value={editorValue}
             placeholder={placeholder}
-            onChange={(e) => onChange?.(e.target.value)}
+            onChange={(e) => onChange?.(e.target.value.replace(/\r\n?|\n/g, "\r\n"))}
             onScroll={(e) => {
               if (backdropRef.current) {
                 backdropRef.current.scrollTop = e.currentTarget.scrollTop;

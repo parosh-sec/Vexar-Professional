@@ -78,7 +78,7 @@ Repeater lets you modify HTTP requests and analyze server responses iteratively.
 ### Parallel Race Condition Testing
 - Group related requests into a tab group (e.g., `Race Test`).
 - Open the send dropdown and select **Send Group (In Parallel)**.
-- VEXAR dispatches all requests simultaneously over synchronized HTTP/1.1 or HTTP/2 connections to expose concurrency vulnerabilities, race-based double-spending, and coupon reuse flaws.
+- VEXAR starts group requests concurrently over separate HTTP/1.1 connections. Scheduling and network delays vary, so this is not a single-packet race test.
 
 ---
 

@@ -6,6 +6,7 @@
 package scanner
 
 import (
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ type Finding struct {
 	Host     string   `json:"host"`
 	URL      string   `json:"url"`
 	FlowID   int64    `json:"flowId"`
+	// Kind separates passive observations and unverified leads from tested issues.
+	Kind        string `json:"kind,omitempty"`
+	Occurrences int    `json:"occurrences,omitempty"`
 	// Source is "ai" for findings an AI assistant recorded through the MCP
 	// endpoint; empty for VEXAR's own scanners.
 	Source string `json:"source,omitempty"`
@@ -53,14 +57,14 @@ const (
 type Scanner struct {
 	mu       sync.Mutex
 	seq      int64
-	seen     map[string]bool
+	seen     map[string]*Finding
 	findings []*Finding
 	onFind   func(Finding)
 }
 
 // New returns an empty scanner.
 func New() *Scanner {
-	return &Scanner{seen: make(map[string]bool)}
+	return &Scanner{seen: make(map[string]*Finding)}
 }
 
 // OnFinding registers a callback fired once per newly recorded finding.
@@ -78,8 +82,8 @@ type candidate struct {
 }
 
 // Inspect runs the passive checks against a completed flow and records any new
-// findings (deduplicated per severity + title + host + URL, so the same issue
-// on two paths records two findings).
+// findings. Passive observations are consolidated per host; their first flow
+// stays as the example and Occurrences counts how often the rule was seen.
 func (s *Scanner) Inspect(f *proxy.Flow) {
 	if f == nil || f.Error != "" || f.StatusCode == 0 {
 		return
@@ -93,16 +97,17 @@ func (s *Scanner) Inspect(f *proxy.Flow) {
 	s.mu.Lock()
 	var fresh []Finding
 	for _, c := range cands {
-		key := dedupKey(c.sev, c.title, host, f.URL)
-		if s.seen[key] {
+		key := passiveKey(c.title, host, c.detail, f.URL)
+		if previous := s.seen[key]; previous != nil {
+			previous.Occurrences++
 			continue
 		}
-		s.seen[key] = true
 		s.seq++
 		fnd := &Finding{
 			ID: s.seq, Severity: c.sev, Title: c.title, Detail: c.detail,
-			Host: f.Host, URL: f.URL, FlowID: f.ID,
+			Host: f.Host, URL: f.URL, FlowID: f.ID, Kind: passiveKind(c.title), Occurrences: 1,
 		}
+		s.seen[key] = fnd
 		s.findings = append(s.findings, fnd)
 		fresh = append(fresh, *fnd)
 	}
@@ -125,14 +130,17 @@ func (s *Scanner) Add(f Finding) bool {
 	key := dedupKey(f.Severity, f.Title, host, f.URL)
 
 	s.mu.Lock()
-	if s.seen[key] {
+	if s.seen[key] != nil {
 		s.mu.Unlock()
 		return false
 	}
-	s.seen[key] = true
 	s.seq++
 	f.ID = s.seq
+	if f.Occurrences == 0 {
+		f.Occurrences = 1
+	}
 	stored := f
+	s.seen[key] = &stored
 	s.findings = append(s.findings, &stored)
 	cb := s.onFind
 	s.mu.Unlock()
@@ -177,14 +185,41 @@ func (s *Scanner) SetStatus(id int64, st Status) bool {
 // same missing header on two different paths records two findings instead of
 // collapsing into one.
 func dedupKey(sev Severity, title, host, url string) string {
-	return string(sev) + "|" + title + "|" + host + "|" + url
+	return "issue|" + string(sev) + "|" + title + "|" + host + "|" + url
+}
+
+func passiveKind(title string) string {
+	if strings.HasPrefix(title, "Potential DOM-based XSS") {
+		return "lead"
+	}
+	return "observation"
+}
+
+func isPassiveTitle(title string) bool {
+	for _, prefix := range []string{"Missing ", "Cookie without ", "Permissive CORS", "Version disclosure", "Potential DOM-based XSS"} {
+		if strings.HasPrefix(title, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func passiveKey(title, host, detail, url string) string {
+	key := "passive|" + title + "|" + host
+	if strings.HasPrefix(title, "Cookie without") || strings.HasPrefix(title, "Version disclosure") {
+		return key + "|" + detail
+	}
+	if strings.HasPrefix(title, "Potential DOM-based XSS") {
+		return key + "|" + url
+	}
+	return key
 }
 
 // Clear discards all findings and dedup state.
 func (s *Scanner) Clear() {
 	s.mu.Lock()
 	s.findings = nil
-	s.seen = make(map[string]bool)
+	s.seen = make(map[string]*Finding)
 	s.seq = 0
 	s.mu.Unlock()
 }
@@ -194,22 +229,32 @@ func (s *Scanner) Restore(saved []Finding) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.findings = nil
-	s.seen = make(map[string]bool, len(saved))
+	s.seen = make(map[string]*Finding, len(saved))
 	s.seq = 0
 	for _, f := range saved {
 		if f.ID <= 0 {
 			continue
 		}
-		key := dedupKey(f.Severity, f.Title, hostOnly(f.Host), f.URL)
-		if s.seen[key] {
-			continue
-		}
-		s.seen[key] = true
-		copyFinding := f
-		s.findings = append(s.findings, &copyFinding)
 		if f.ID > s.seq {
 			s.seq = f.ID
 		}
+		if f.Kind == "" && f.Source != "ai" && isPassiveTitle(f.Title) {
+			f.Kind = passiveKind(f.Title)
+		}
+		key := dedupKey(f.Severity, f.Title, hostOnly(f.Host), f.URL)
+		if f.Kind == "observation" || f.Kind == "lead" {
+			key = passiveKey(f.Title, hostOnly(f.Host), f.Detail, f.URL)
+		}
+		if previous := s.seen[key]; previous != nil {
+			previous.Occurrences += max(1, f.Occurrences)
+			continue
+		}
+		copyFinding := f
+		if copyFinding.Occurrences == 0 {
+			copyFinding.Occurrences = 1
+		}
+		s.seen[key] = &copyFinding
+		s.findings = append(s.findings, &copyFinding)
 	}
 }
 
@@ -239,15 +284,14 @@ func runChecks(f *proxy.Flow) []candidate {
 		out = append(out, candidate{Medium, "Missing HSTS",
 			"HTTPS response has no Strict-Transport-Security header."})
 	}
-	for _, c := range h.Values("Set-Cookie") {
-		lc := strings.ToLower(c)
-		if !strings.Contains(lc, "httponly") {
+	for _, c := range (&http.Response{Header: h}).Cookies() {
+		if !c.HttpOnly {
 			out = append(out, candidate{Low, "Cookie without HttpOnly",
-				"A Set-Cookie is missing the HttpOnly flag: " + cookieName(c)})
+				"A Set-Cookie is missing the HttpOnly flag: " + c.Name})
 		}
-		if isHTTPS && !strings.Contains(lc, "secure") {
+		if isHTTPS && !c.Secure {
 			out = append(out, candidate{Low, "Cookie without Secure",
-				"A Set-Cookie over HTTPS is missing the Secure flag: " + cookieName(c)})
+				"A Set-Cookie over HTTPS is missing the Secure flag: " + c.Name})
 		}
 	}
 	if acao := h.Get("Access-Control-Allow-Origin"); acao == "*" {
@@ -262,13 +306,6 @@ func runChecks(f *proxy.Flow) []candidate {
 	}
 	out = append(out, domXSS(f)...)
 	return out
-}
-
-func cookieName(setCookie string) string {
-	if i := strings.IndexByte(setCookie, '='); i > 0 {
-		return strings.TrimSpace(setCookie[:i])
-	}
-	return "(unnamed)"
 }
 
 func hostOnly(authority string) string {

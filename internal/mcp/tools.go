@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -31,11 +32,12 @@ const (
 )
 
 type tool struct {
-	Name        string         `json:"name"`
-	Title       string         `json:"title"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	Annotations map[string]any `json:"annotations"`
+	Name         string         `json:"name"`
+	Title        string         `json:"title"`
+	Description  string         `json:"description"`
+	InputSchema  map[string]any `json:"inputSchema"`
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+	Annotations  map[string]any `json:"annotations"`
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -69,11 +71,30 @@ var toolDefs = []tool{
 	},
 	{
 		Name: "get_flow", Title: "Read a captured request and response",
-		Description: "Return the full raw request and response of one flow. Compressed response bodies are decoded; binary bodies are summarised.",
+		Description: "Read a flow as display text. Bodies may be decoded, summarized or truncated; use get_flow_bytes for exact captured bytes.",
 		InputSchema: obj(map[string]any{
 			"id":             map[string]any{"type": "integer", "description": "Flow ID from list_flows."},
 			"max_body_bytes": maxBodyProp,
 		}, "id"),
+		Annotations: readOnly,
+	},
+	{
+		Name: "get_flow_bytes", Title: "Read exact captured HTTP bytes",
+		Description: "Read a bounded byte chunk from the original captured request or response, returned as base64. Supports binary content and paging past get_flow's text limit. Raw bytes are unavailable while credential masking is enabled.",
+		InputSchema: obj(map[string]any{
+			"id":     map[string]any{"type": "integer", "description": "Flow ID from list_flows."},
+			"part":   map[string]any{"type": "string", "enum": []string{"request", "response"}},
+			"offset": map[string]any{"type": "integer", "minimum": 0},
+			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 65536, "description": "Default 4096 bytes."},
+		}, "id", "part"),
+		OutputSchema: obj(map[string]any{
+			"id":                map[string]any{"type": "integer"},
+			"part":              map[string]any{"type": "string"},
+			"offset":            map[string]any{"type": "integer"},
+			"total":             map[string]any{"type": "integer"},
+			"data_base64":       map[string]any{"type": "string"},
+			"capture_truncated": map[string]any{"type": "boolean"},
+		}, "id", "part", "offset", "total", "data_base64", "capture_truncated"),
 		Annotations: readOnly,
 	},
 	{
@@ -86,8 +107,19 @@ var toolDefs = []tool{
 	},
 	{
 		Name: "list_findings", Title: "List findings",
-		Description: "Issues found so far by VEXAR's passive and active scanners and by AI assistants, with severity, host and the related flow.",
-		InputSchema: obj(map[string]any{}),
+		Description: "List tested issues by default. Set kind to all, observation or lead to include passive hardening notes and unverified leads. Results are paginated and include severity, status, occurrence count and flow ID.",
+		InputSchema: obj(map[string]any{
+			"kind":     map[string]any{"type": "string", "enum": []string{"issue", "observation", "lead", "all"}, "description": "Default issue."},
+			"severity": map[string]any{"type": "string", "enum": []string{"info", "low", "medium", "high"}},
+			"status":   map[string]any{"type": "string", "enum": []string{"new", "confirmed", "resolved", "false-positive"}},
+			"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50."},
+			"offset":   map[string]any{"type": "integer", "minimum": 0},
+		}),
+		OutputSchema: obj(map[string]any{
+			"total":    map[string]any{"type": "integer"},
+			"offset":   map[string]any{"type": "integer"},
+			"findings": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "total", "offset", "findings"),
 		Annotations: readOnly,
 	},
 	{
@@ -197,8 +229,9 @@ var toolDefs = []tool{
 }
 
 type toolResult struct {
-	Content []map[string]string `json:"content"`
-	IsError bool                `json:"isError,omitempty"`
+	Content           []map[string]string `json:"content"`
+	StructuredContent map[string]any      `json:"structuredContent,omitempty"`
+	IsError           bool                `json:"isError,omitempty"`
 }
 
 func textResult(format string, a ...any) toolResult {
@@ -233,10 +266,12 @@ func (s *Server) runTool(name string, args json.RawMessage) (toolResult, bool) {
 		return s.listFlows(args), true
 	case "get_flow":
 		return s.getFlow(args), true
+	case "get_flow_bytes":
+		return s.getFlowBytes(args), true
 	case "get_sitemap":
 		return s.getSitemap(args), true
 	case "list_findings":
-		return s.listFindings(), true
+		return s.listFindings(args), true
 	case "get_scope":
 		return s.getScope(), true
 	case "send_request":
@@ -293,6 +328,8 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Listed flows"
 	case "get_flow":
 		return fmt.Sprintf("Read flow #%d", a.ID)
+	case "get_flow_bytes":
+		return fmt.Sprintf("Read bytes of flow #%d", a.ID)
 	case "get_sitemap":
 		if a.Host != "" {
 			return "Read the site map of " + a.Host
@@ -434,6 +471,54 @@ func (s *Server) getFlow(args json.RawMessage) toolResult {
 	return textResult("%s", s.describeFlow(f, maxBody(a.MaxBody)))
 }
 
+func (s *Server) getFlowBytes(args json.RawMessage) toolResult {
+	var a struct {
+		ID     int64  `json:"id"`
+		Part   string `json:"part"`
+		Offset int    `json:"offset"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	if s.opts().Mask {
+		return errorResult("Exact bytes are unavailable while credential masking is enabled. The operator can change this in MCP settings.")
+	}
+	if a.Part != "request" && a.Part != "response" {
+		return errorResult("part must be request or response")
+	}
+	if a.Offset < 0 {
+		return errorResult("offset must be nonnegative")
+	}
+	if a.Limit == 0 {
+		a.Limit = 4096
+	}
+	if a.Limit < 1 || a.Limit > 65536 {
+		return errorResult("limit must be between 1 and 65536")
+	}
+	f, ok := s.deps.Store.Get(a.ID)
+	if !ok {
+		return errorResult("flow #%d not found", a.ID)
+	}
+	m := f.Request
+	if a.Part == "response" {
+		m = f.Response
+	}
+	total := len(m.Raw)
+	if a.Offset > total {
+		a.Offset = total
+	}
+	end := a.Offset + a.Limit
+	if end > total {
+		end = total
+	}
+	encoded := base64.StdEncoding.EncodeToString(m.Raw[a.Offset:end])
+	result := textResult("Flow #%d %s bytes %d-%d of %d (base64): %s", a.ID, a.Part, a.Offset, end, total, encoded)
+	result.StructuredContent = map[string]any{"id": a.ID, "part": a.Part, "offset": a.Offset,
+		"total": total, "data_base64": encoded, "capture_truncated": m.Truncated}
+	return result
+}
+
 func maxBody(p *int) int {
 	if p == nil || *p < 0 {
 		return defaultMaxBody
@@ -534,13 +619,61 @@ func plural(n int) string {
 	return "s"
 }
 
-func (s *Server) listFindings() toolResult {
-	fs := s.deps.Scanner.Findings()
-	if len(fs) == 0 {
-		return textResult("No findings yet.")
+func (s *Server) listFindings(args json.RawMessage) toolResult {
+	var a struct {
+		Kind     string `json:"kind"`
+		Severity string `json:"severity"`
+		Status   string `json:"status"`
+		Limit    int    `json:"limit"`
+		Offset   int    `json:"offset"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("Invalid arguments: %v", err)
+	}
+	if a.Kind == "" {
+		a.Kind = "issue"
+	}
+	if a.Kind != "issue" && a.Kind != "observation" && a.Kind != "lead" && a.Kind != "all" {
+		return errorResult("Invalid kind: %s", a.Kind)
+	}
+	if a.Limit == 0 {
+		a.Limit = 50
+	}
+	if a.Limit < 0 || a.Limit > 500 || a.Offset < 0 {
+		return errorResult("Invalid limit or offset")
+	}
+	fs := make([]scanner.Finding, 0)
+	for _, f := range s.deps.Scanner.Findings() {
+		kind := f.Kind
+		if kind == "" {
+			kind = "issue"
+		}
+		if a.Kind != "all" && kind != a.Kind {
+			continue
+		}
+		if a.Severity != "" && string(f.Severity) != a.Severity {
+			continue
+		}
+		status := f.Status
+		if status == "" {
+			status = scanner.StatusNew
+		}
+		if a.Status != "" && string(status) != a.Status {
+			continue
+		}
+		fs = append(fs, f)
+	}
+	total := len(fs)
+	if a.Offset >= len(fs) {
+		fs = []scanner.Finding{}
+	} else {
+		fs = fs[a.Offset:]
+		if len(fs) > a.Limit {
+			fs = fs[:a.Limit]
+		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d finding%s:\n", len(fs), plural(len(fs)))
+	fmt.Fprintf(&b, "%d finding%s (showing %d from offset %d):\n", total, plural(total), len(fs), a.Offset)
 	for _, f := range fs {
 		src := ""
 		if f.Source == "ai" {
@@ -554,9 +687,15 @@ func (s *Server) listFindings() toolResult {
 		if status == "" {
 			status = scanner.StatusNew
 		}
-		fmt.Fprintf(&b, "#%d [%s, %s] %s on %s%s%s: %s\n", f.ID, strings.ToUpper(string(f.Severity)), status, f.Title, f.Host, flow, src, f.Detail)
+		kind := f.Kind
+		if kind == "" {
+			kind = "issue"
+		}
+		fmt.Fprintf(&b, "#%d [%s, %s, %s, seen %d] %s on %s%s%s: %s\n", f.ID, strings.ToUpper(string(f.Severity)), status, kind, max(1, f.Occurrences), f.Title, f.Host, flow, src, f.Detail)
 	}
-	return textResult("%s", b.String())
+	result := textResult("%s", b.String())
+	result.StructuredContent = map[string]any{"total": total, "offset": a.Offset, "findings": fs}
+	return result
 }
 
 func (s *Server) getScope() toolResult {

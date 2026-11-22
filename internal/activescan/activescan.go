@@ -279,11 +279,12 @@ func (r *runner) checkReflection(ip insertionPoint) {
 	if !strings.Contains(body, reflectionToken) {
 		return
 	}
-	r.add(scanner.Medium, "Reflected input in "+ip.label,
-		"The value of "+ip.where+" parameter '"+ip.label+"' is reflected unmodified in the response; verify the output context for XSS.")
-	if strings.Contains(body, special) {
-		r.add(scanner.High, "Possible reflected XSS in "+ip.label,
-			"Characters < > \" ' injected via "+ip.where+" parameter '"+ip.label+"' are reflected unescaped; verify for XSS in the output context.")
+	r.add(scanner.Info, "Reflected input in "+ip.label,
+		"The value of "+ip.where+" parameter '"+ip.label+"' appears in the response. Reflection alone is not a vulnerability; review its output context.")
+	contentType := strings.ToLower(f.Response.Headers.Get("Content-Type"))
+	if strings.Contains(contentType, "text/html") && strings.Contains(body, special) {
+		r.add(scanner.Low, "Possible reflected XSS in "+ip.label,
+			"Characters < > \" ' injected via "+ip.where+" parameter '"+ip.label+"' appear unescaped in HTML. This is an unverified lead; inspect the output context and test execution.")
 	}
 }
 
@@ -329,13 +330,24 @@ func (r *runner) checkOpenRedirect(ip insertionPoint) {
 			continue
 		}
 		if f.StatusCode >= 300 && f.StatusCode < 400 {
-			if loc := f.Response.Headers.Get("Location"); strings.Contains(loc, oobHost) {
+			if loc := f.Response.Headers.Get("Location"); redirectHost(loc) == oobHost {
 				r.add(scanner.High, "Possible open redirect in "+ip.label,
 					"Setting "+ip.where+" parameter '"+ip.label+"' to an external URL produced a redirect to it (Location: "+loc+"); verify manually.")
 				return
 			}
 		}
 	}
+}
+
+func redirectHost(location string) string {
+	parsed, err := url.Parse(location)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	if parsed.Scheme != "" && parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return ""
+	}
+	return strings.ToLower(parsed.Hostname())
 }
 
 func (r *runner) checkSSTI(ip insertionPoint) {

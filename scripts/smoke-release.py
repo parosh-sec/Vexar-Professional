@@ -94,7 +94,7 @@ def main():
             assert rpc('ping', auth=False)[0] == 401
             assert rpc('initialize', {'protocolVersion': '2025-06-18'})[1]['result']['protocolVersion'] == '2025-06-18'
             tools = rpc('tools/list')[1]['result']['tools']
-            assert len(tools) == 17, len(tools)
+            assert len(tools) == 18, len(tools)
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
                                           for index, method in enumerate(('initialize', 'tools/list'), 1)) + '\n'
@@ -103,7 +103,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 17, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 18, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={
@@ -124,6 +124,9 @@ def main():
             assert '#1 GET' in flows, flows
             details = call('get_flow', {'id': 1})
             assert 'real-request-secret' in details and 'real-response-secret' in details, details
+            byte_result = rpc('tools/call', {'name': 'get_flow_bytes', 'arguments': {'id': 1, 'part': 'request', 'limit': 4096}})[1]['result']
+            raw_request = base64.b64decode(byte_result['structuredContent']['data_base64'])
+            assert b'real-request-secret' in raw_request, raw_request
             assert '127.0.0.1' in call('get_scope')
             site_map = call('get_sitemap')
             assert 'before' in site_map, site_map
@@ -152,7 +155,7 @@ def main():
             assert 'flow #1' in call('annotate_flow', {'id': 1, 'comment': 'smoke', 'highlight': 'blue'}).lower()
             assert 'target received /mcp' in call('send_request', {'scheme': 'http', 'raw': f'GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{target.server_port}\r\n\r\n'})
             assert 'requests;' in call('active_scan', {'flow_id': 1})
-            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, all 17 tools, raw credentials, WebSocket frames, and active scan')
+            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, all 18 tools, raw credentials, WebSocket frames, and active scan')
         finally:
             proc.send_signal(signal.SIGTERM)
             try:

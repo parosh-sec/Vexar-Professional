@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, DiffResult, FlowView, on, RepeaterTab } from "../lib/api";
+import { api, copyText, DiffResult, downloadFile, FlowView, on, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import DiffLines from "./DiffLines";
 import ResizableSplit from "./ResizableSplit";
@@ -71,6 +71,13 @@ function toHexDump(str: string, maxLen = 4096): string {
     lines.push(`... [truncated at ${maxLen} bytes, total ${str.length} bytes]`);
   }
   return lines.join("\n");
+}
+
+const RESPONSE_FORMATS = ["raw", "headers", "hex", "preview"] as const;
+
+function requestHost(raw: string): string | null {
+  const match = raw.match(/^Host:\s*([^\r\n]+)/im);
+  return match?.[1].trim() || null;
 }
 
 export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange }: Props) {
@@ -146,7 +153,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     onWorkspaceChange(tabs.map(({ id, name, scheme, host, raw, group }) => ({ id, name, scheme, host, raw, group })));
   }, [tabs, onWorkspaceChange]);
 
-  useEffect(() => on("project:loaded", () => {
+  useEffect(() => {
+    const loadWorkspace = () => {
     api.getRepeaterWorkspace().then((loaded) => {
       const restored: LocalTab[] = loaded.map((t) => ({
         id: t.id, name: t.name, scheme: t.scheme, host: t.host, raw: t.raw,
@@ -162,7 +170,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         return next;
       });
     }).catch((e) => notify(`Could not restore Repeater tabs: ${e?.message ?? e}`, "error"));
-  }), []);
+    };
+    loadWorkspace();
+    return on("project:loaded", loadWorkspace);
+  }, []);
 
   useEffect(() => on("repeater:mcp-changed", (id: number) => {
     api.getRepeaterWorkspace().then((loaded) => {
@@ -443,6 +454,43 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   const cur = tabs.find((t) => t.id === active) ?? null;
   const displayedResponse = cur && showPreviousResponse && cur.prevResponse ? cur.prevResponse : cur?.response;
+  const responseModes = (
+    <div className="repeater-response-modes" role="tablist" aria-label="Response view">
+      {RESPONSE_FORMATS.map((fmt) => (
+        <button key={fmt} role="tab" aria-selected={respFormat === fmt}
+          className={respFormat === fmt ? "active" : ""} onClick={() => setRespFormat(fmt)}>
+          {fmt.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+  const responseMeta = (
+    <>
+      {cur?.prevResponse && (
+        <button className="icon-btn" onClick={() => setShowPreviousResponse((v) => !v)}
+          title="Switch between the last two responses">
+          {showPreviousResponse ? "Latest" : "Previous"}
+        </button>
+      )}
+      {displayedResponse && (
+        <span className="repeater-response-meta mono">
+          {displayedResponse.statusCode} · {displayedResponse.respLength} B · {displayedResponse.durationMs} ms
+        </span>
+      )}
+    </>
+  );
+  const displayedResponseText = displayedResponse?.error || displayedResponse?.responseRaw || "";
+  const copyResponseView = async () => {
+    if (await copyText(respFormat === "hex" ? toHexDump(displayedResponseText) : displayedResponseText)) {
+      notify("Response copied.", "ok");
+    } else {
+      notify("Copy failed.", "error");
+    }
+  };
+  const saveResponseView = () => {
+    downloadFile(`vexar-response-${Date.now()}.${respFormat === "hex" ? "txt" : "http"}`,
+      respFormat === "hex" ? toHexDump(displayedResponseText) : displayedResponseText, "text/plain");
+  };
   useEffect(() => setShowPreviousResponse(false), [active]);
 
   // Global Ctrl+D shortcut to duplicate active tab, Ctrl+Shift+D for batch duplicate with prompt
@@ -628,7 +676,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       {cur ? (
         <div className="split-v">
           {/* Main Action Toolbar */}
-          <div className="toolbar">
+          <div className="toolbar repeater-commandbar">
             {/* Anchored Send Split Dropdown */}
             <div className="send-control-group" style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
               <div className="row" style={{ gap: 1 }}>
@@ -784,37 +832,25 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 document.body
               )}
 
-            <label className="field">
-              Scheme
-              <select
-                value={cur.scheme}
-                onChange={(e) => patch(cur.id, { scheme: e.target.value })}
-              >
-                <option value="https">https</option>
-                <option value="http">http</option>
-              </select>
-            </label>
-
-            <label className="field grow">
-              Host
-              <input
-                value={cur.host}
-                onChange={(e) => patch(cur.id, { host: e.target.value })}
-                placeholder="example.com or host:port"
-              />
-            </label>
-
-            <label className="field">
-              Group
-              <select
-                value={cur.group}
-                onChange={(e) => patch(cur.id, { group: e.target.value })}
-              >
-                {groups.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
+            <div className="repeater-target" aria-label="Request destination">
+              <div className="repeater-scheme-switch" aria-label="Connection protocol">
+                {(["http", "https"] as const).map((scheme) => (
+                  <button key={scheme} className={cur.scheme === scheme ? "active" : ""}
+                    aria-pressed={cur.scheme === scheme}
+                    onClick={() => patch(cur.id, { scheme })}>{scheme.toUpperCase()}</button>
                 ))}
+              </div>
+              <input className="repeater-target-host mono" aria-label="Network target host"
+                title="Network destination. Edit the Host header in the request for host-header tests."
+                value={cur.host} onChange={(e) => patch(cur.id, { host: e.target.value })}
+                placeholder="Target host or host:port" />
+            </div>
+
+            <label className="repeater-group-select" title="Tab group">
+              <span>Group</span>
+              <select aria-label="Tab group" value={cur.group}
+                onChange={(e) => patch(cur.id, { group: e.target.value })}>
+                {groups.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
             </label>
 
@@ -826,12 +862,12 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               </span>
             )}
 
-            <button
+            <button className="repeater-compare-btn"
               onClick={() => runDiff(cur)}
               disabled={!cur.prevResponse || !cur.response}
               title="Compare this response with the previous send"
             >
-              Diff vs previous
+              <Icon name="compare" size={13} /> Compare
             </button>
           </div>
 
@@ -932,60 +968,37 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   title="Request"
                   value={cur.raw}
                   editable
-                  onChange={(v) => patch(cur.id, { raw: v })}
+                  onChange={(v) => {
+                    const oldHost = requestHost(cur.raw);
+                    const nextHost = requestHost(v);
+                    patch(cur.id, { raw: v,
+                      host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host });
+                  }}
                 />
               }
               second={
                 <div className="split-v">
-                  {/* Format Toolbar for Response */}
-                  <div
-                    className="row"
-                    style={{
-                      padding: "4px 8px",
-                      background: "var(--bg-elev-2)",
-                      borderBottom: "1px solid var(--border)",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                    }}
-                  >
-                    <div className="row" style={{ gap: 4 }}>
-                      <span className="dim" style={{ fontSize: 11, marginRight: 4 }}>Response:</span>
-                      {(["raw", "headers", "hex", "preview"] as const).map((fmt) => (
-                        <button
-                          key={fmt}
-                          style={{
-                            padding: "2px 8px",
-                            fontSize: 11,
-                            background: respFormat === fmt ? "var(--bg)" : "transparent",
-                            borderColor: respFormat === fmt ? "var(--border)" : "transparent",
-                            fontWeight: respFormat === fmt ? 600 : 400,
-                          }}
-                          onClick={() => setRespFormat(fmt)}
-                        >
-                          {fmt.toUpperCase()}
-                        </button>
-                      ))}
-                    </div>
-                    {cur.prevResponse && (
-                      <button onClick={() => setShowPreviousResponse((v) => !v)}
-                        title="Switch between the last two responses">
-                        {showPreviousResponse ? "Show latest" : "Show previous"}
-                      </button>
-                    )}
-                    {displayedResponse && (
-                      <span className="dim mono" style={{ fontSize: 11 }}>
-                        {showPreviousResponse ? "Previous · " : ""}{displayedResponse.statusCode} · {displayedResponse.respLength}B · {displayedResponse.durationMs}ms
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Formatted Response Body */}
                   {respFormat === "raw" && (
                     <RawMessage
-                      title=""
-                      value={displayedResponse ? displayedResponse.error || displayedResponse.responseRaw : ""}
+                      title="Response"
+                      toolbarPrefix={responseModes}
+                      toolbarSuffix={responseMeta}
+                      value={displayedResponseText}
                       placeholder="Send the request to see the response."
                     />
+                  )}
+
+                  {respFormat !== "raw" && (
+                    <div className="msg-head row repeater-response-head">
+                      <strong>Response</strong>
+                      {responseModes}
+                      <span className="grow" />
+                      {responseMeta}
+                      <button className="icon-btn" onClick={copyResponseView} disabled={!displayedResponseText}
+                        title="Copy response"><Icon name="copy" size={12} /></button>
+                      <button className="icon-btn" onClick={saveResponseView} disabled={!displayedResponseText}
+                        title="Save response"><Icon name="download" size={12} /></button>
+                    </div>
                   )}
 
                   {respFormat === "headers" && (

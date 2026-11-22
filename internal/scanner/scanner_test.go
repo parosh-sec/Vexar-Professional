@@ -101,7 +101,7 @@ func TestVersionDisclosureAndCallback(t *testing.T) {
 	}
 }
 
-func TestSameIssueDifferentPathsNotDeduped(t *testing.T) {
+func TestSameIssueDifferentPathsConsolidated(t *testing.T) {
 	s := New()
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
@@ -119,8 +119,42 @@ func TestSameIssueDifferentPathsNotDeduped(t *testing.T) {
 			count++
 		}
 	}
-	if count != 2 {
-		t.Fatalf("expected 2 HttpOnly findings across paths, got %d (%+v)", count, s.Findings())
+	if count != 1 {
+		t.Fatalf("expected one host-level HttpOnly observation, got %d (%+v)", count, s.Findings())
+	}
+	for _, finding := range s.Findings() {
+		if finding.Title == "Cookie without HttpOnly" && finding.Occurrences != 2 {
+			t.Fatalf("occurrences = %d, want 2", finding.Occurrences)
+		}
+	}
+}
+
+func TestCookieAttributesParsedRatherThanSubstringMatched(t *testing.T) {
+	s := New()
+	h := http.Header{}
+	h.Add("Set-Cookie", "sid=abc; Path=/secure; Domain=httponly.example.com")
+	s.Inspect(flow(1, "https", "httponly.example.com", h))
+	got := titles(s.Findings())
+	if !got["Cookie without Secure"] || !got["Cookie without HttpOnly"] {
+		t.Fatalf("cookie attributes hidden by path/domain text: %v", got)
+	}
+}
+
+func TestRestoreConsolidatesLegacyPassiveFindingsWithoutReusingIDs(t *testing.T) {
+	s := New()
+	s.Restore([]Finding{
+		{ID: 1, Severity: Medium, Title: "Missing HSTS", Host: "example.com", URL: "https://example.com/a"},
+		{ID: 8, Severity: Medium, Title: "Missing HSTS", Host: "example.com", URL: "https://example.com/b"},
+	})
+	got := s.Findings()
+	if len(got) != 1 || got[0].Kind != "observation" || got[0].Occurrences != 2 {
+		t.Fatalf("legacy passive findings not consolidated: %+v", got)
+	}
+	if !s.Add(Finding{Severity: High, Title: "Verified issue", Host: "example.com", URL: "https://example.com/c"}) {
+		t.Fatal("new issue was rejected")
+	}
+	if last := s.Findings()[1]; last.ID != 9 {
+		t.Fatalf("new finding ID = %d, want 9", last.ID)
 	}
 }
 
