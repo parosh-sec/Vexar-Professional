@@ -7,13 +7,19 @@ export interface Shortcut {
 // Central list of the app-wide shortcuts. The tab shortcuts are generated from
 // the tab order in App.tsx so they stay in sync.
 export const SHORTCUTS: Shortcut[] = [
-  { keys: ["Ctrl", "Enter"], label: "Send request in Repeater", hint: "⌘Enter on macOS" },
-  { keys: ["Ctrl", "K"], label: "Focus the history filter", hint: "⌘K on macOS" },
-  { keys: ["Ctrl", "F"], label: "Find in the focused request or response", hint: "⌘F on macOS" },
-  { keys: ["Ctrl", "1–9"], label: "Switch to tab 1–9" },
+  { keys: ["Ctrl", "R"], label: "Send selected request to Repeater", hint: "⌘R on macOS" },
+  { keys: ["Ctrl", "I"], label: "Send selected request to Intruder", hint: "⌘I on macOS" },
+  { keys: ["Ctrl", "Space"], label: "Send in Repeater / Forward in Intercept", hint: "Ctrl+Enter also sends in Repeater" },
+  { keys: ["Ctrl", "T"], label: "Toggle Intercept on / off" },
+  { keys: ["Ctrl", "Shift", "D"], label: "Drop in Intercept / Batch duplicate in Repeater", hint: "Alt+D also drops" },
+  { keys: ["Ctrl", "D"], label: "Duplicate active tab in Repeater" },
+  { keys: ["Ctrl", "W"], label: "Close active tab in Repeater" },
+  { keys: ["Ctrl", "1–9"], label: "Switch to tool tab 1–9" },
+  { keys: ["Ctrl", "K"], label: "Focus search / filter", hint: "⌘K on macOS" },
+  { keys: ["Ctrl", "F"], label: "Find in focused message", hint: "⌘F on macOS" },
   { keys: ["Ctrl", "+ / -"], label: "Zoom / Scale font size", hint: "Ctrl+0 to reset" },
-  { keys: ["Ctrl", "Shift", "L"], label: "Cycle the theme" },
-  { keys: ["?"], label: "Show this shortcut sheet" },
+  { keys: ["Ctrl", "Shift", "L"], label: "Cycle theme" },
+  { keys: ["?"], label: "Show shortcut cheat sheet" },
   { keys: ["Esc"], label: "Close menus and dialogs" },
 ];
 

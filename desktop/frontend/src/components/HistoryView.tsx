@@ -445,12 +445,9 @@ export default function HistoryView({
           notify(`Flow #${visibleRows[0].id} queued into Repeater.`, "ok");
         }
       } else if (key === "i") {
-        if (view) {
-          e.preventDefault();
-          e.stopPropagation();
-          onSendToIntruder(view);
-          notify(`Flow #${view.id} sent to Intruder.`, "ok");
-        }
+        e.preventDefault();
+        e.stopPropagation();
+        handleCustomSendToIntruder();
       }
     };
 
@@ -466,11 +463,30 @@ export default function HistoryView({
       }
     };
 
+    const handleCustomSendToIntruder = () => {
+      if (view) {
+        onSendToIntruder(view);
+        notify(`Flow #${view.id} sent to Intruder.`, "ok");
+      } else if (selId != null) {
+        api.getFlow(selId).then((f) => {
+          onSendToIntruder(f);
+          notify(`Flow #${f.id} sent to Intruder.`, "ok");
+        }).catch(() => {});
+      } else if (visibleRows.length > 0) {
+        api.getFlow(visibleRows[0].id).then((f) => {
+          onSendToIntruder(f);
+          notify(`Flow #${f.id} sent to Intruder.`, "ok");
+        }).catch(() => {});
+      }
+    };
+
     window.addEventListener("keydown", handleKey, true);
     window.addEventListener("vexar:send-to-repeater", handleCustomSend);
+    window.addEventListener("vexar:send-to-intruder", handleCustomSendToIntruder);
     return () => {
       window.removeEventListener("keydown", handleKey, true);
       window.removeEventListener("vexar:send-to-repeater", handleCustomSend);
+      window.removeEventListener("vexar:send-to-intruder", handleCustomSendToIntruder);
     };
   }, [selId, selectedIds, view, visibleRows, onSendToRepeater, onSendToIntruder]);
 

@@ -158,10 +158,11 @@ function TreeNode({
 interface Props {
   onOpenFindings: () => void;
   onSendToRepeater: (flowId: number) => void;
+  onSendToIntruder?: (flow: FlowView) => void;
   onOpenIntercept: () => void;
 }
 
-export default function SiteMapView({ onOpenFindings, onSendToRepeater, onOpenIntercept }: Props) {
+export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept }: Props) {
   const [roots, setRoots] = useState<SiteMapNode[]>([]);
   const [selected, setSelected] = useState<SiteMapNode | null>(null);
   const [scanHost, setScanHost] = useState<string | null>(null);
@@ -211,6 +212,40 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onOpenIn
       offProj();
     };
   }, []);
+
+  const sendFlowToIntruder = async (flowId: number) => {
+    if (!onSendToIntruder || !flowId) return;
+    try {
+      const flow = await api.getFlow(flowId);
+      onSendToIntruder(flow);
+      notify(`Exchange #${flowId} sent to Intruder.`, "ok");
+    } catch (e: any) {
+      notify(`Could not send to Intruder: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      const targetFlowId = selectedFlow?.id || selected?.flowId || (entries.entries[0]?.id);
+      if (key === "r" && !e.shiftKey) {
+        if (targetFlowId) {
+          e.preventDefault();
+          onSendToRepeater(targetFlowId);
+          notify(`Exchange #${targetFlowId} queued into Repeater.`, "ok");
+        }
+      } else if (key === "i" && !e.shiftKey) {
+        if (targetFlowId) {
+          e.preventDefault();
+          void sendFlowToIntruder(targetFlowId);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [selectedFlow, selected, entries, onSendToRepeater, onSendToIntruder]);
 
   const copyNodeUrl = async (url: string) => {
     if (await copyText(url)) {
@@ -365,7 +400,8 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onOpenIn
         />
       )}
       {context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[
-        { label: "Send to Repeater", icon: "repeat", disabled: !context.flowId, onClick: () => onSendToRepeater(context.flowId) },
+        { label: "Send to Repeater", icon: "repeat", hint: "Ctrl+R", disabled: !context.flowId, onClick: () => onSendToRepeater(context.flowId) },
+        { label: "Send to Intruder", icon: "zap", hint: "Ctrl+I", disabled: !context.flowId, onClick: () => void sendFlowToIntruder(context.flowId) },
         { label: "Intercept next matching request", icon: "pause", disabled: !context.flowId, onClick: () => armIntercept(context.flowId) },
         { separator: true },
         { label: "Copy URL", icon: "copy", disabled: !context.url, onClick: () => void copyNodeUrl(context.url) },

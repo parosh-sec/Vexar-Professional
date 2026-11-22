@@ -37,6 +37,7 @@ interface Props {
   clearPending: () => void;
   isVisible: boolean;
   onWorkspaceChange: (tabs: RepeaterTab[]) => void;
+  onSendToIntruder?: (flow: FlowView) => void;
 }
 
 const GROUP_COLORS: Record<string, string> = {
@@ -80,7 +81,7 @@ function requestHost(raw: string): string | null {
   return match?.[1].trim() || null;
 }
 
-export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange }: Props) {
+export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange, onSendToIntruder }: Props) {
   const [tabs, setTabs] = useState<LocalTab[]>([]);
   const [active, setActive] = useState<number | null>(null);
   const [activeGroup, setActiveGroup] = useState<string>("All");
@@ -536,11 +537,54 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   };
   useEffect(() => setShowPreviousResponse(false), [active]);
 
-  // Global Ctrl+D shortcut to duplicate active tab, Ctrl+Shift+D for batch duplicate with prompt
+  const sendCurrentToIntruder = () => {
+    if (!cur || !onSendToIntruder) return;
+    const lines = (cur.raw || "").split("\r\n");
+    const firstLine = lines[0] || "";
+    const [method, path] = firstLine.split(" ");
+    const flow: FlowView = {
+      id: -Date.now(),
+      scheme: cur.scheme || "https",
+      method: method || "GET",
+      host: cur.host || "",
+      path: path || "/",
+      url: `${cur.scheme || "https"}://${cur.host || ""}${path || "/"}`,
+      statusCode: cur.response?.statusCode || 0,
+      durationMs: 0,
+      reqHeaders: {},
+      respHeaders: {},
+      requestRaw: cur.raw,
+      responseRaw: cur.response?.responseRaw || "",
+      respLength: cur.response?.respLength || 0,
+      mime: cur.response?.mime || "",
+    };
+    onSendToIntruder(flow);
+    notify(`Repeater tab "${cur.name}" sent to Intruder.`, "ok");
+  };
+
+  // Keyboard shortcuts in Repeater:
+  // - Ctrl+Space / Ctrl+Enter: Send active request
+  // - Ctrl+I: Send active request to Intruder
+  // - Ctrl+D: Duplicate tab (Ctrl+Shift+D for batch duplicate with prompt)
+  // - Ctrl+W: Close active tab
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (!isVisible) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+
+      // Send request: Ctrl+Space or Ctrl+Enter
+      if (e.key === "Enter" || e.code === "Space" || e.key === " ") {
+        if (cur && !cur.sending) {
+          e.preventDefault();
+          send(cur);
+          return;
+        }
+      }
+
+      // Duplicate tab: Ctrl+D / Ctrl+Shift+D
+      if (key === "d") {
         if (cur) {
           e.preventDefault();
           if (e.shiftKey) {
@@ -548,12 +592,42 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
           } else {
             duplicateTab(cur);
           }
+          return;
+        }
+      }
+
+      // Close tab: Ctrl+W
+      if (key === "w" && !e.shiftKey) {
+        if (cur) {
+          e.preventDefault();
+          close(cur.id);
+          return;
+        }
+      }
+
+      // Send to Intruder: Ctrl+I
+      if (key === "i" && !e.shiftKey) {
+        if (cur && onSendToIntruder) {
+          e.preventDefault();
+          sendCurrentToIntruder();
+          return;
         }
       }
     };
+
+    const handleCustomSendToIntruder = () => {
+      if (isVisible && cur && onSendToIntruder) {
+        sendCurrentToIntruder();
+      }
+    };
+
     window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [cur, isVisible]);
+    window.addEventListener("vexar:send-to-intruder", handleCustomSendToIntruder);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("vexar:send-to-intruder", handleCustomSendToIntruder);
+    };
+  }, [cur, isVisible, onSendToIntruder, activeGroup, tabs]);
 
   const visibleTabs = useMemo(() => {
     if (activeGroup === "All") return tabs;
@@ -572,21 +646,6 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     setDiff(d);
     setShowDiff(true);
   };
-
-  // Keyboard shortcut Ctrl+Enter to send active tab
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!isVisible) return;
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        if (cur && !cur.sending) {
-          e.preventDefault();
-          send(cur);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [cur, isVisible]);
 
   return (
     <div className="split-v">
@@ -729,7 +788,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   className="primary send-btn"
                   onClick={() => send(cur)}
                   disabled={cur.sending || raceBusy}
-                  title="Send current request (Ctrl+Enter)"
+                  title="Send current request (Ctrl+Space / Ctrl+Enter)"
                 >
                   <Icon name={cur.sending ? "zap" : "play"} size={13} />
                   {cur.sending ? "Sending…" : raceBusy ? "Testing Race…" : "Send"}
@@ -1157,8 +1216,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             {
               label: "Send Request",
               icon: "play",
-              hint: "Ctrl+Enter",
+              hint: "Ctrl+Space",
               onClick: () => send(tabCtx.tab),
+            },
+            {
+              label: "Send to Intruder",
+              icon: "zap",
+              hint: "Ctrl+I",
+              onClick: sendCurrentToIntruder,
             },
             { separator: true },
             ...groups.map((g) => ({
@@ -1173,6 +1238,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             {
               label: "Close Tab",
               danger: true,
+              hint: "Ctrl+W",
               onClick: () => close(tabCtx.tab.id),
             },
             {

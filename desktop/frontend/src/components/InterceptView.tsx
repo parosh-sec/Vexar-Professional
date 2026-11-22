@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, on, HeldView, ArmedIntercept, ProxyStatus } from "../lib/api";
+import { api, on, HeldView, ArmedIntercept, ProxyStatus, FlowView } from "../lib/api";
 import RawMessage from "./RawMessage";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
@@ -10,12 +10,16 @@ interface Props {
   intercepting: boolean;
   setIntercepting: (v: boolean) => void;
   onQueueChange: (n: number) => void;
+  onSendToRepeater?: (flowId: number) => void;
+  onSendToIntruder?: (flow: FlowView) => void;
 }
 
 export default function InterceptView({
   intercepting,
   setIntercepting,
   onQueueChange,
+  onSendToRepeater,
+  onSendToIntruder,
 }: Props) {
   const [queue, setQueue] = useState<HeldView[]>([]);
   const [interceptResponses, setInterceptResponses] = useState(false);
@@ -95,6 +99,107 @@ export default function InterceptView({
     api.setIntercept(v);
   };
 
+  const sendHeldToRepeater = async () => {
+    if (!current) return;
+    try {
+      const scheme = current.url.startsWith("http://") ? "http" : "https";
+      await api.repeaterNewTab(scheme, current.host, draft || current.raw);
+      if (onSendToRepeater) {
+        onSendToRepeater(-1);
+      }
+      notify(`Intercepted request to ${current.host} sent to Repeater.`, "ok");
+    } catch (e: any) {
+      notify(`Could not send to Repeater: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const sendHeldToIntruder = () => {
+    if (!current || !onSendToIntruder) return;
+    const scheme = current.url.startsWith("http://") ? "http" : "https";
+    const path = current.url.replace(/^https?:\/\/[^/]+/, "") || "/";
+    const flow: FlowView = {
+      id: -Date.now(),
+      scheme,
+      method: current.method,
+      host: current.host,
+      path,
+      url: current.url,
+      statusCode: 0,
+      durationMs: 0,
+      reqHeaders: {},
+      respHeaders: {},
+      requestRaw: draft || current.raw,
+      responseRaw: "",
+      respLength: 0,
+      mime: "",
+    };
+    onSendToIntruder(flow);
+    notify(`Intercepted request to ${current.host} sent to Intruder.`, "ok");
+  };
+
+  // Burp Suite style shortcuts in Intercept
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+
+      // Ctrl+Space: Forward held request
+      if (e.code === "Space" || e.key === " ") {
+        if (current) {
+          e.preventDefault();
+          void forward();
+          return;
+        }
+      }
+
+      // Ctrl+Shift+D or Alt+D: Drop held request
+      if ((key === "d" && e.shiftKey) || (e.altKey && key === "d")) {
+        if (current) {
+          e.preventDefault();
+          drop();
+          return;
+        }
+      }
+
+      // Ctrl+R: Send to Repeater
+      if (key === "r" && !e.shiftKey) {
+        if (current) {
+          e.preventDefault();
+          void sendHeldToRepeater();
+          return;
+        }
+      }
+
+      // Ctrl+I: Send to Intruder
+      if (key === "i" && !e.shiftKey) {
+        if (current) {
+          e.preventDefault();
+          sendHeldToIntruder();
+          return;
+        }
+      }
+
+      // Ctrl+T: Toggle intercept
+      if (key === "t" && !e.shiftKey) {
+        e.preventDefault();
+        toggle(!intercepting);
+        return;
+      }
+    };
+
+    const handleInterceptForward = () => {
+      if (current) void forward();
+    };
+
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("vexar:intercept-forward", handleInterceptForward);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("vexar:intercept-forward", handleInterceptForward);
+    };
+  }, [current, draft, holdThisResponse, intercepting, onSendToRepeater, onSendToIntruder]);
+
   return (
     <div className="split-v">
       <div className="toolbar" style={{ gap: 8, padding: "8px 12px" }}>
@@ -108,29 +213,30 @@ export default function InterceptView({
             borderColor: intercepting ? "var(--ok)" : undefined,
           }}
           onClick={() => toggle(!intercepting)}
+          title="Toggle intercepting on/off (Ctrl+T)"
         >
           <Icon name={intercepting ? "play" : "pause"} size={13} />
-          {intercepting ? "Requests: intercepting" : "Requests: passing through"}
+          {intercepting ? "Requests: intercepting (Ctrl+T)" : "Requests: passing through (Ctrl+T)"}
         </button>
 
         <button
           className="primary"
           onClick={forward}
           disabled={!current}
-          title="Forward this request to the server"
+          title="Forward this request to the server (Ctrl+Space)"
         >
           <Icon name="check" size={13} />
-          Forward
+          Forward (Ctrl+Space)
         </button>
 
         <button
           className="danger"
           onClick={drop}
           disabled={!current}
-          title="Drop this request without sending"
+          title="Drop this request without sending (Ctrl+Shift+D)"
         >
           <Icon name="trash" size={13} />
-          Drop
+          Drop (Ctrl+Shift+D)
         </button>
 
         <button onClick={forwardAll} disabled={queue.length === 0} title="Forward all held requests">
@@ -186,6 +292,12 @@ export default function InterceptView({
             <RawMessage title="Raw Message (Editable)" value={draft} editable onChange={setDraft} />
           </div>
           {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
+            { label: "Send to Repeater", icon: "repeat", hint: "Ctrl+R", onClick: sendHeldToRepeater },
+            { label: "Send to Intruder", icon: "zap", hint: "Ctrl+I", onClick: sendHeldToIntruder },
+            { separator: true },
+            { label: "Forward Request", icon: "play", hint: "Ctrl+Space", onClick: forward },
+            { label: "Drop Request", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
+            { separator: true },
             { label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request", icon: "pause", onClick: () => setHoldThisResponse(true) },
           ]} />}
         </div>

@@ -24,16 +24,16 @@ import StartSession from "./components/StartSession";
 
 type TabKey =
   | "history"
-  | "sitemap"
-  | "intercept"
-  | "repeater"
-  | "comparer"
-  | "jwt"
-  | "decoder"
-  | "intruder"
-  | "rules"
-  | "findings"
   | "websocket"
+  | "intercept"
+  | "sitemap"
+  | "repeater"
+  | "intruder"
+  | "findings"
+  | "decoder"
+  | "jwt"
+  | "comparer"
+  | "rules"
   | "ai"
   | "settings";
 
@@ -46,16 +46,16 @@ interface TabDef {
 
 const TABS: TabDef[] = [
   { key: "history", label: "Proxy History", icon: "history" },
-  { key: "sitemap", label: "Site Map", icon: "sitemap" },
-  { key: "intercept", label: "Intercept", icon: "pause" },
-  { key: "repeater", label: "Repeater", icon: "repeat" },
-  { key: "comparer", label: "Comparer", icon: "compare" },
-  { key: "jwt", label: "JWT", icon: "key" },
-  { key: "decoder", label: "Decoder", icon: "code" },
-  { key: "intruder", label: "Intruder", icon: "zap" },
-  { key: "rules", label: "Match/Replace", icon: "replace" },
-  { key: "findings", label: "Scanner", icon: "search" },
   { key: "websocket", label: "WebSocket", icon: "radio" },
+  { key: "intercept", label: "Intercept", icon: "pause" },
+  { key: "sitemap", label: "Site Map", icon: "sitemap" },
+  { key: "repeater", label: "Repeater", icon: "repeat" },
+  { key: "intruder", label: "Intruder", icon: "zap" },
+  { key: "findings", label: "Scanner", icon: "search" },
+  { key: "decoder", label: "Decoder", icon: "code" },
+  { key: "jwt", label: "JWT", icon: "key" },
+  { key: "comparer", label: "Comparer", icon: "compare" },
+  { key: "rules", label: "Match/Replace", icon: "replace" },
   { key: "ai", label: "MCP", icon: "bot" },
   { key: "settings", label: "Settings", icon: "settings" },
 ];
@@ -208,6 +208,13 @@ export default function App() {
     [queueCount]
   );
 
+  const toggleIntercept = useCallback(async () => {
+    const next = !intercepting;
+    setIntercepting(next);
+    await api.setIntercept(next);
+    notify(`Intercept ${next ? "enabled" : "disabled"}.`, next ? "info" : "ok");
+  }, [intercepting]);
+
   // Global keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -224,11 +231,28 @@ export default function App() {
         window.dispatchEvent(new CustomEvent("vexar:focus-filter"));
         return;
       }
-      if (key === "r") {
+      if (key === "r" && !e.shiftKey) {
         // Prevent browser page reload on Ctrl+R, route to Repeater action
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("vexar:send-to-repeater"));
         return;
+      }
+      if (key === "i" && !e.shiftKey) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("vexar:send-to-intruder"));
+        return;
+      }
+      if (key === "t" && !e.shiftKey) {
+        e.preventDefault();
+        void toggleIntercept();
+        return;
+      }
+      if (e.code === "Space" || e.key === " ") {
+        if (tab === "intercept") {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("vexar:intercept-forward"));
+          return;
+        }
       }
       if (key === "l" && e.shiftKey) {
         e.preventDefault();
@@ -369,6 +393,8 @@ export default function App() {
             intercepting={intercepting}
             setIntercepting={setIntercepting}
             onQueueChange={setQueueCount}
+            onSendToRepeater={sendToRepeater}
+            onSendToIntruder={sendToIntruder}
           />
         )}
         <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0 }}>
@@ -377,6 +403,7 @@ export default function App() {
             clearPending={() => setRepeaterQueue([])}
             isVisible={tab === "repeater"}
             onWorkspaceChange={setRepeaterWorkspace}
+            onSendToIntruder={sendToIntruder}
           />
         </div>
         <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0 }}>
@@ -388,7 +415,7 @@ export default function App() {
         {tab === "rules" && <RulesView />}
         {tab === "findings" && <ScannerView onOpenFlow={openFlow} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />}
         {tab === "websocket" && <WebSocketView />}
-        {tab === "sitemap" && <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onOpenIntercept={() => setTab("intercept")} />}
+        {tab === "sitemap" && <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} />}
         {tab === "ai" && <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />}
         {tab === "settings" && <SettingsView />}
       </div>
