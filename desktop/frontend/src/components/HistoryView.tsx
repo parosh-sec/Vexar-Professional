@@ -157,6 +157,7 @@ export default function HistoryView({
   const [exportBusy, setExportBusy] = useState(false);
 
   const filterInput = useRef<HTMLInputElement>(null);
+  const filterPopover = useRef<HTMLDivElement>(null);
   const filterRef = useRef(filter);
   filterRef.current = filter;
   const bodiesRef = useRef(searchBodies);
@@ -320,14 +321,29 @@ export default function HistoryView({
   }, []);
 
   useEffect(() => {
-    refresh();
+    const timer = window.setTimeout(refresh, 180);
+    return () => window.clearTimeout(timer);
   }, [filter, searchBodies, method, hideStatus]);
 
-  // Ctrl/Cmd+K from anywhere focuses the filter field.
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!filterPopover.current?.contains(event.target as Node)) setFiltersOpen(false);
+    };
+    const closeEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFiltersOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeEscape);
+    };
+  }, [filtersOpen]);
+
+  // Ctrl/Cmd+K from anywhere focuses the quick search field.
   useEffect(() => {
     const focus = () => {
-      setFiltersOpen(true);
-      requestAnimationFrame(() => {
       const el = filterInput.current;
       if (!el) return;
       el.focus();
@@ -336,7 +352,6 @@ export default function HistoryView({
       // Restart the animation on repeated presses.
       void el.offsetWidth;
       el.classList.add("focus-pulse");
-      });
     };
     window.addEventListener("vexar:focus-filter", focus);
     return () => window.removeEventListener("vexar:focus-filter", focus);
@@ -739,31 +754,140 @@ export default function HistoryView({
     ]
     : [];
 
+  const activeFilterCount = [filter, method, hideStatus, searchBodies, inScopeOnly].filter(Boolean).length;
+
   return (
     <div className="split-v">
-      <div className="toolbar">
-        <button
-          className={filtersOpen ? "primary" : ""}
-          aria-expanded={filtersOpen}
-          aria-controls="history-filters"
-          onClick={() => setFiltersOpen((open) => !open)}
-        >
-          <Icon name="search" size={13} /> Filters{[filter, method, hideStatus, searchBodies, inScopeOnly].filter(Boolean).length > 0
-            ? ` (${[filter, method, hideStatus, searchBodies, inScopeOnly].filter(Boolean).length})`
-            : ""} {filtersOpen ? "▴" : "▾"}
-        </button>
-        <span className="pill">
-          {inScopeOnly && targetHosts.length > 0
-            ? `${visibleRows.length} / ${rows.length} flows`
-            : `${visibleRows.length} flows`}
-        </span>
+      <div className="toolbar history-toolbar">
+        <div className="history-quick-search">
+          <Icon name="search" size={14} />
+          <input
+            ref={filterInput}
+            aria-label="Search Proxy History"
+            placeholder="Search host, path, or method…"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          {filter && <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setFilter("")}>×</button>}
+        </div>
+        <div className="history-filter-anchor" ref={filterPopover}>
+          <button
+            className={`history-action ${filtersOpen || activeFilterCount > 0 ? "active" : ""}`}
+            aria-expanded={filtersOpen}
+            aria-controls="history-filters"
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <Icon name="filter" size={14} /> Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""} ▾
+          </button>
+          {filtersOpen && (
+            <div id="history-filters" className="history-filter-popover" role="dialog" aria-label="Proxy History filters">
+              <div className="history-filter-heading">
+                <div><strong>Filter History</strong><span>Results update as you change options.</span></div>
+                <button type="button" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>×</button>
+              </div>
+              <div className="history-filter-content">
+                <section className="history-filter-section">
+                  <h4>Search</h4>
+                  <label className="history-filter-field">Host, Path, Method, or Body Text
+                    <input placeholder="Enter a host, path, method, or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+                  </label>
+                  <label className="history-filter-option">
+                    <input type="checkbox" checked={searchBodies} onChange={(e) => setSearchBodies(e.target.checked)} />
+                    Include Request and Response Bodies
+                  </label>
+                </section>
+                <section className="history-filter-section">
+                  <h4>Request Method</h4>
+                  <div className="history-method-options" role="group" aria-label="Request method">
+                    {["", ...METHODS].map((m) => (
+                      <button key={m || "all"} type="button" className={method === m ? "active" : ""} aria-pressed={method === m} onClick={() => setMethod(m)}>
+                        {m || "All Methods"}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+                <section className="history-filter-section">
+                  <h4>Response Status</h4>
+                  <label className="history-filter-field">Hide Status Codes
+                    <input placeholder="Example: 304, 404" value={hideStatus} onChange={(e) => setHideStatus(e.target.value)} />
+                  </label>
+                  <span className="history-filter-hint">Separate codes with commas.</span>
+                </section>
+                <section className="history-filter-section">
+                  <h4>Scope</h4>
+                  <label className="history-filter-option">
+                    <input type="checkbox" checked={inScopeOnly} disabled={targetHosts.length === 0} onChange={(e) => {
+                      setInScopeOnly(e.target.checked);
+                      try { localStorage.setItem("vexar.history.inScope", e.target.checked ? "1" : "0"); } catch {}
+                    }} />
+                    In Scope Only {targetHosts.length > 0 ? `(${targetHosts.length} hosts)` : ""}
+                  </label>
+                  {targetHosts.length === 0 && <span className="history-filter-hint">Add hosts in Scope settings to enable this filter.</span>}
+                </section>
+                <section className="history-filter-section">
+                  <h4>Saved Filters</h4>
+                  <div className="history-filter-presets">
+                    <select aria-label="Apply saved filter" value="" onChange={(e) => {
+                      const preset = presets.find((p) => p.name === e.target.value);
+                      if (preset) applyPreset(preset);
+                    }}>
+                      <option value="">Select a saved filter…</option>
+                      {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+                    </select>
+                    <button type="button" onClick={savePreset}>Save Current</button>
+                  </div>
+                  {presets.length > 0 && <div className="history-saved-filter-list">
+                    {presets.map((p) => <span key={p.name} className="pill">{p.name}<button type="button" title={`Delete ${p.name}`} aria-label={`Delete ${p.name}`} onClick={() => deletePreset(p.name)}>×</button></span>)}
+                  </div>}
+                </section>
+              </div>
+              <div className="history-filter-footer">
+                <button type="button" onClick={() => {
+                  setFilter(""); setMethod(""); setHideStatus(""); setSearchBodies(false); setInScopeOnly(false);
+                  try { localStorage.setItem("vexar.history.inScope", "0"); } catch {}
+                }}>Reset Filters</button>
+                <button type="button" className="primary" onClick={() => setFiltersOpen(false)}>Done</button>
+              </div>
+            </div>
+          )}
+        </div>
+        <span className="history-result-count">{inScopeOnly && targetHosts.length > 0 ? `${visibleRows.length} / ${rows.length}` : visibleRows.length} Flows</span>
         {visibleRows.length > PAGE_SIZE && (
-          <div className="row" style={{ gap: 4 }}>
+          <div className="row history-page-controls" style={{ gap: 4 }}>
             <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
             <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
             <button title="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>›</button>
           </div>
         )}
+        <span className="history-toolbar-divider" aria-hidden="true" />
+        <button
+          className="history-action"
+          title={layout === "vertical" ? "Switch to Side-by-Side view" : "Switch to Top/Bottom view"}
+          onClick={() => {
+            const next = layout === "vertical" ? "horizontal" : "vertical";
+            setLayout(next);
+            try { localStorage.setItem("vexar.history.layout", next); } catch {}
+          }}
+        >
+          <Icon name={layout === "vertical" ? "layout" : "columns"} size={14} />
+          {layout === "vertical" ? "Top/Bottom" : "Side-by-Side"}
+        </button>
+        <button
+          className="history-action"
+          title="Remove all Proxy History entries"
+          onClick={() => {
+            if (confirm("Clear all Proxy History? This cannot be undone.")) {
+              void api.clearHistory().then(() => {
+                setSelectedIds(new Set());
+                setSelected(null);
+                setSelId(null);
+                refresh();
+              });
+            }
+          }}
+        >
+          <Icon name="trash" size={14} /> Clear History
+        </button>
         <div className="export-dropdown">
           <button
             className="icon-btn"
@@ -772,7 +896,7 @@ export default function HistoryView({
             disabled={exportBusy || visibleRows.length === 0}
           >
             <Icon name="download" size={13} />
-            <span className="wide-only">Export ▾</span>
+            <span>Export ▾</span>
           </button>
           {exportMenuOpen && (
             <div className="export-menu" onMouseLeave={() => setExportMenuOpen(false)}>
@@ -814,120 +938,7 @@ export default function HistoryView({
             </div>
           )}
         </div>
-        <button onClick={() => api.clearHistory().then(refresh)}>Clear</button>
-        <button
-          className="icon-btn"
-          title={layout === "vertical" ? "Switch to Side-by-Side split" : "Switch to Top-Bottom split"}
-          onClick={() => {
-            const next = layout === "vertical" ? "horizontal" : "vertical";
-            setLayout(next);
-            try {
-              localStorage.setItem("vexar.history.layout", next);
-            } catch { }
-          }}
-        >
-          <Icon name={layout === "vertical" ? "layout" : "columns"} size={13} />
-          <span className="wide-only">{layout === "vertical" ? "Top/Bottom" : "Side-by-Side"}</span>
-        </button>
       </div>
-      {filtersOpen && <div id="history-filters" className="history-filter-panel">
-        <label className="history-filter-field">Search
-        <input
-          ref={filterInput}
-          className="grow"
-          placeholder={
-            searchBodies
-              ? "Filter method/host/path and bodies…"
-              : "Filter by method, host or path…"
-          }
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-        </label>
-        <label className="history-filter-field">Method
-        <select
-          title="Method"
-          value={method}
-          onChange={(e) => setMethod(e.target.value)}
-        >
-          <option value="">Any</option>
-          {METHODS.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
-        </label>
-        <label className="history-filter-field">Hide status codes
-        <input
-          title="Hide status codes, comma separated (e.g. 404,304)"
-          placeholder="hide status…"
-          value={hideStatus}
-          onChange={(e) => setHideStatus(e.target.value)}
-        />
-        </label>
-        <label className="row" title="Also search request/response bodies">
-          <input
-            type="checkbox"
-            checked={searchBodies}
-            onChange={(e) => setSearchBodies(e.target.checked)}
-          />
-          <span className="dim">bodies</span>
-        </label>
-        <label
-          className={`scope-toggle-label ${inScopeOnly ? "active" : ""}`}
-          title={
-            targetHosts.length > 0
-              ? `Filter traffic matching ${targetHosts.length} target ${targetHosts.length === 1 ? "host" : "hosts"}`
-              : "No target hosts configured in Scope settings yet"
-          }
-        >
-          <input
-            type="checkbox"
-            className="hist-checkbox"
-            checked={inScopeOnly}
-            onChange={(e) => {
-              setInScopeOnly(e.target.checked);
-              try {
-                localStorage.setItem("vexar.history.inScope", e.target.checked ? "1" : "0");
-              } catch { }
-            }}
-          />
-          <span>In-scope only</span>
-          {targetHosts.length > 0 && (
-            <span className="dim" style={{ fontSize: 10.5 }}>({targetHosts.length})</span>
-          )}
-        </label>
-        {presets.length > 0 && (
-          <select
-            title="Saved filter presets"
-            value=""
-            onChange={(e) => {
-              const p = presets.find((x) => x.name === e.target.value);
-              if (p) applyPreset(p);
-            }}
-          >
-            <option value="">presets…</option>
-            {presets.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
-        <button title="Save the current filter as a preset" onClick={savePreset}>
-          Save filter
-        </button>
-        <button onClick={() => { setFilter(""); setMethod(""); setHideStatus(""); setSearchBodies(false); setInScopeOnly(false); try { localStorage.setItem("vexar.history.inScope", "0"); } catch {} }}>
-          Clear filters
-        </button>
-        {presets.map((p) => (
-          <span key={p.name} className="pill">
-            {p.name}
-            <button title={`Delete preset ${p.name}`} onClick={() => deletePreset(p.name)}>×</button>
-          </span>
-        ))}
-      </div>}
 
       {selectedIds.size > 0 && (
         <div className="batch-bar">

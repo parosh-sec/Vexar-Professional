@@ -12,7 +12,7 @@ This plan records what the current implementation does, what this iteration chan
 - Reduced two active scan false positives: a JSON reflection no longer becomes an XSS lead, and a redirect target must match the parsed `Location` host.
 - Added paginated MCP findings with structured output and byte-exact, paginated flow reads when masking is off.
 - Fixed Repeater request editing and selection alignment, including the unwanted horizontal scroll in wrapped mode.
-- Moved History search, method, status, body, scope, and presets into an expandable Filters panel. Increased Repeater group control sizes.
+- Added a compact Proxy History toolbar with quick search and an anchored Filters pop-up on the left, and layout, Clear History, and Export on the right. The pop-up covers method, status, body search, scope, and presets. Increased Repeater group control sizes.
 - Connected Appearance font size choices to fixed-size UI text, so the selected scale applies across the interface. Editor font settings remain separate.
 
 ## Next: scanner reliability
