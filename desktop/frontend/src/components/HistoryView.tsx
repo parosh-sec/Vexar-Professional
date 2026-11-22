@@ -48,19 +48,28 @@ interface FilterPreset {
   searchBodies: boolean;
   hideStatus: string;
   inScopeOnly?: boolean;
+  statusMin?: string;
+  statusMax?: string;
+  lengthMin?: string;
+  lengthMax?: string;
+  durationMin?: string;
+  durationMax?: string;
+  mime?: string;
 }
 
 const PRESETS_KEY = "vexar.filterPresets";
 const PRESETS_VERSION = 1;
 
 function isPreset(p: any): p is FilterPreset {
+  const optionalStrings = ["statusMin", "statusMax", "lengthMin", "lengthMax", "durationMin", "durationMax", "mime"];
   return (
     p != null &&
     typeof p.name === "string" &&
     typeof p.filter === "string" &&
     typeof p.method === "string" &&
     typeof p.searchBodies === "boolean" &&
-    typeof p.hideStatus === "string"
+    typeof p.hideStatus === "string" &&
+    optionalStrings.every((key) => p[key] === undefined || typeof p[key] === "string")
   );
 }
 
@@ -114,6 +123,13 @@ export default function HistoryView({
   const [searchBodies, setSearchBodies] = useState(false);
   const [method, setMethod] = useState("");
   const [hideStatus, setHideStatus] = useState("");
+  const [statusMin, setStatusMin] = useState("");
+  const [statusMax, setStatusMax] = useState("");
+  const [lengthMin, setLengthMin] = useState("");
+  const [lengthMax, setLengthMax] = useState("");
+  const [durationMin, setDurationMin] = useState("");
+  const [durationMax, setDurationMax] = useState("");
+  const [mime, setMime] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [presets, setPresets] = useState<FilterPreset[]>(loadPresets);
   const [scanning, setScanning] = useState<Set<number>>(new Set());
@@ -192,15 +208,22 @@ export default function HistoryView({
   const targetHosts = useMemo(() => scope?.hosts || [], [scope]);
 
   const visibleRows = useMemo(() => {
-    if (!inScopeOnly || targetHosts.length === 0) return rows;
-    return rows.filter((r) => matchesTarget(r.host, targetHosts));
-  }, [rows, inScopeOnly, targetHosts]);
+    const lowerBound = (value: string, actual: number) => value === "" || !Number.isFinite(Number(value)) || actual >= Number(value);
+    const upperBound = (value: string, actual: number) => value === "" || !Number.isFinite(Number(value)) || actual <= Number(value);
+    return rows.filter((r) =>
+      (!inScopeOnly || targetHosts.length === 0 || matchesTarget(r.host, targetHosts)) &&
+      lowerBound(statusMin, r.statusCode) && upperBound(statusMax, r.statusCode) &&
+      lowerBound(lengthMin, r.length) && upperBound(lengthMax, r.length) &&
+      lowerBound(durationMin, r.durationMs) && upperBound(durationMax, r.durationMs) &&
+      (mime === "" || r.mime.toLowerCase().includes(mime.trim().toLowerCase()))
+    );
+  }, [rows, inScopeOnly, targetHosts, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
   const pageCount = Math.max(1, Math.ceil(visibleRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = useMemo(() => visibleRows.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE),
     [visibleRows, currentPage]);
 
-  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly]);
+  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
   useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
 
   const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
@@ -480,7 +503,7 @@ export default function HistoryView({
     if (!name?.trim()) return;
     const next = [
       ...presets.filter((p) => p.name !== name.trim()),
-      { name: name.trim(), filter, method, searchBodies, hideStatus, inScopeOnly },
+      { name: name.trim(), filter, method, searchBodies, hideStatus, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime },
     ];
     setPresets(next);
     storePresets(next);
@@ -491,6 +514,13 @@ export default function HistoryView({
     setMethod(p.method);
     setSearchBodies(p.searchBodies);
     setHideStatus(p.hideStatus);
+    setStatusMin(p.statusMin || "");
+    setStatusMax(p.statusMax || "");
+    setLengthMin(p.lengthMin || "");
+    setLengthMax(p.lengthMax || "");
+    setDurationMin(p.durationMin || "");
+    setDurationMax(p.durationMax || "");
+    setMime(p.mime || "");
     if (typeof p.inScopeOnly === "boolean") {
       setInScopeOnly(p.inScopeOnly);
       try { localStorage.setItem("vexar.history.inScope", p.inScopeOnly ? "1" : "0"); } catch {}
@@ -754,7 +784,7 @@ export default function HistoryView({
     ]
     : [];
 
-  const activeFilterCount = [filter, method, hideStatus, searchBodies, inScopeOnly].filter(Boolean).length;
+  const activeFilterCount = [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime].filter(Boolean).length;
 
   return (
     <div className="split-v">
@@ -808,10 +838,38 @@ export default function HistoryView({
                 </section>
                 <section className="history-filter-section">
                   <h4>Response Status</h4>
+                  <div className="history-filter-range">
+                    <label className="history-filter-field">Minimum Status
+                      <input type="number" min="100" max="599" placeholder="100" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
+                    </label>
+                    <label className="history-filter-field">Maximum Status
+                      <input type="number" min="100" max="599" placeholder="599" value={statusMax} onChange={(e) => setStatusMax(e.target.value)} />
+                    </label>
+                  </div>
                   <label className="history-filter-field">Hide Status Codes
                     <input placeholder="Example: 304, 404" value={hideStatus} onChange={(e) => setHideStatus(e.target.value)} />
                   </label>
                   <span className="history-filter-hint">Separate codes with commas.</span>
+                </section>
+                <section className="history-filter-section">
+                  <h4>Response Size and Time</h4>
+                  <div className="history-filter-range">
+                    <label className="history-filter-field">Minimum Wire Body (bytes)
+                      <input type="number" min="0" placeholder="Any" value={lengthMin} onChange={(e) => setLengthMin(e.target.value)} />
+                    </label>
+                    <label className="history-filter-field">Maximum Wire Body (bytes)
+                      <input type="number" min="0" placeholder="Any" value={lengthMax} onChange={(e) => setLengthMax(e.target.value)} />
+                    </label>
+                    <label className="history-filter-field">Minimum Time (ms)
+                      <input type="number" min="0" placeholder="Any" value={durationMin} onChange={(e) => setDurationMin(e.target.value)} />
+                    </label>
+                    <label className="history-filter-field">Maximum Time (ms)
+                      <input type="number" min="0" placeholder="Any" value={durationMax} onChange={(e) => setDurationMax(e.target.value)} />
+                    </label>
+                  </div>
+                  <label className="history-filter-field">MIME Type
+                    <input placeholder="Example: application/json" value={mime} onChange={(e) => setMime(e.target.value)} />
+                  </label>
                 </section>
                 <section className="history-filter-section">
                   <h4>Scope</h4>
@@ -844,6 +902,7 @@ export default function HistoryView({
               <div className="history-filter-footer">
                 <button type="button" onClick={() => {
                   setFilter(""); setMethod(""); setHideStatus(""); setSearchBodies(false); setInScopeOnly(false);
+                  setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setDurationMin(""); setDurationMax(""); setMime("");
                   try { localStorage.setItem("vexar.history.inScope", "0"); } catch {}
                 }}>Reset Filters</button>
                 <button type="button" className="primary" onClick={() => setFiltersOpen(false)}>Done</button>
@@ -1308,6 +1367,14 @@ export default function HistoryView({
                   />
                 </div>
               )}
+
+              <div className="history-response-summary" aria-label="Selected response metrics">
+                <span><b>Status</b> {view.error ? "Error" : view.statusCode || "No response"}</span>
+                <span><b>Response Time</b> {view.durationMs.toLocaleString()} ms</span>
+                <span><b>Wire Body</b> {view.respLength.toLocaleString()} bytes</span>
+                <span><b>MIME Type</b> {view.mime || "Unknown"}</span>
+                {view.respEncoding && <span><b>Encoding</b> {view.respEncoding}</span>}
+              </div>
 
               <ResizableSplit
                 direction="horizontal"

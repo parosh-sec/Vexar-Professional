@@ -22,6 +22,16 @@ This plan records what the current implementation does, what this iteration chan
 3. Replace string and length heuristics with context-aware checks and confirmation requests. Add per-rule enablement, per-host rate limits, scan pause/resume, and persistent suppressions.
 4. Separate hardening advice from exploitable issues in exports and MCP, and keep the original occurrence URLs available after host-level consolidation.
 
+## Current execution sequence
+
+1. **Response metrics and result triage — implemented.** History's selected exchange shows status, elapsed milliseconds, response body bytes, MIME type, and encoding. The History filter pop-up supports status, body length, duration, and MIME ranges in addition to existing controls. Intruder supports payload, status, length, and time filters, plus ordering by time or size. Its visible result table is paged at 200 rows. Verify with recorded responses of known sizes and delays; ensure CSV export reflects the filtered result set.
+2. **Large History performance — next.** Add a server-side page query returning total matches and at most 200 entries. Apply numeric, MIME, method, status, text, and scope filters before paging. Preserve exact newest-first order, selection across pages, and filtered export. Benchmark 10k and 100k retained flows; measure search latency and UI memory before and after. Body search should stay opt-in and cancellable.
+3. **Scanner precision.** Give every rule a stable identifier, evidence flow IDs, confidence, and a verification state. Build positive and negative fixtures per rule. Keep missing hardening headers as grouped observations. Require confirmation requests for behavior-based vulnerability claims, and report false-positive/false-negative counts for every rule change.
+4. **Repeater workflow.** Preserve each send's request/response pair with time and length metrics. Add a selectable timeline and diff against a chosen previous send. Verify that changing tabs and reopening projects preserves the pairs.
+5. **Intruder analysis.** Persist attack results and filter settings, add response clustering and multiple extraction rules, and move result paging to the backend for very large attacks. Keep export and selected exchange inspection consistent with the active filters.
+
+MCP remains unchanged during these increments at the operator's request.
+
 ## Next: daily testing workflow
 
 1. History: indexed, server-side paging and additional filters for status range, MIME, extension, headers, notes, source, and regex; keep request and response search navigation reliable on large messages.

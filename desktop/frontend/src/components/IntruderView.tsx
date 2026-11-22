@@ -91,6 +91,16 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [results, setResults] = useState<IntruderResult[]>([]);
   const [error, setError] = useState("");
   const [resultFilter, setResultFilter] = useState<"all" | "matched" | "errors" | "changed">("all");
+  const [resultFiltersOpen, setResultFiltersOpen] = useState(false);
+  const [payloadQuery, setPayloadQuery] = useState("");
+  const [statusMin, setStatusMin] = useState("");
+  const [statusMax, setStatusMax] = useState("");
+  const [lengthMin, setLengthMin] = useState("");
+  const [lengthMax, setLengthMax] = useState("");
+  const [timeMin, setTimeMin] = useState("");
+  const [timeMax, setTimeMax] = useState("");
+  const [resultSort, setResultSort] = useState<"index" | "slowest" | "fastest" | "largest" | "smallest">("index");
+  const [resultPage, setResultPage] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [selectedFlow, setSelectedFlow] = useState<FlowView | null>(null);
   const [selectedError, setSelectedError] = useState("");
@@ -245,12 +255,32 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   };
 
   const multiSet = type === "pitchfork" || type === "cluster_bomb";
-  const shownResults = useMemo(() => results.filter((r) => {
-    if (resultFilter === "matched") return r.matched;
-    if (resultFilter === "errors") return !!r.error || r.statusCode >= 400;
-    if (resultFilter === "changed") return r.statusCode !== results[0]?.statusCode || r.length !== results[0]?.length;
-    return true;
-  }), [results, resultFilter]);
+  const shownResults = useMemo(() => {
+    const within = (value: number, min: string, max: string) =>
+      (min === "" || !Number.isFinite(Number(min)) || value >= Number(min)) &&
+      (max === "" || !Number.isFinite(Number(max)) || value <= Number(max));
+    const filtered = results.filter((r) => {
+      if (resultFilter === "matched" && !r.matched) return false;
+      if (resultFilter === "errors" && !r.error && r.statusCode < 400) return false;
+      if (resultFilter === "changed" && r.statusCode === results[0]?.statusCode && r.length === results[0]?.length) return false;
+      return r.payloads.join(" ").toLowerCase().includes(payloadQuery.trim().toLowerCase()) &&
+        within(r.statusCode, statusMin, statusMax) &&
+        within(r.length, lengthMin, lengthMax) &&
+        within(r.durationMs, timeMin, timeMax);
+    });
+    const compare = {
+      index: (a: IntruderResult, b: IntruderResult) => a.index - b.index,
+      slowest: (a: IntruderResult, b: IntruderResult) => b.durationMs - a.durationMs || a.index - b.index,
+      fastest: (a: IntruderResult, b: IntruderResult) => a.durationMs - b.durationMs || a.index - b.index,
+      largest: (a: IntruderResult, b: IntruderResult) => b.length - a.length || a.index - b.index,
+      smallest: (a: IntruderResult, b: IntruderResult) => a.length - b.length || a.index - b.index,
+    }[resultSort];
+    return filtered.sort(compare);
+  }, [results, resultFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
+  const resultPageCount = Math.max(1, Math.ceil(shownResults.length / 200));
+  const currentResultPage = Math.min(resultPage, resultPageCount - 1);
+  const pageResults = useMemo(() => shownResults.slice(currentResultPage * 200, (currentResultPage + 1) * 200), [shownResults, currentResultPage]);
+  useEffect(() => setResultPage(0), [resultFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
 
   const inspectResult = async (index: number) => {
     setSelectedIndex(index);
@@ -537,20 +567,61 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         <div className="split-v" style={{ width: "100%", height: "100%" }}>
           <div className="toolbar">
             <b>Results</b>
-            <span className="pill">{results.length}</span>
+            <span className="pill">{shownResults.length} / {results.length}</span>
             {running && <span className="dim">{paused ? "paused" : "running…"}</span>}
+            {resultPageCount > 1 && <div className="row" style={{ gap: 4 }}>
+              <button aria-label="Previous result page" disabled={currentResultPage === 0} onClick={() => setResultPage(currentResultPage - 1)}>‹</button>
+              <span className="dim mono">{currentResultPage + 1} / {resultPageCount}</span>
+              <button aria-label="Next result page" disabled={currentResultPage >= resultPageCount - 1} onClick={() => setResultPage(currentResultPage + 1)}>›</button>
+            </div>}
             <span className="grow" />
-            <select value={resultFilter} onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)} title="Filter attack results">
-              <option value="all">All results</option>
-              <option value="matched">Grep matches</option>
-              <option value="errors">Errors and 4xx/5xx</option>
-              <option value="changed">Different from first result</option>
+            <button aria-expanded={resultFiltersOpen} onClick={() => setResultFiltersOpen((open) => !open)}>
+              Filters {resultFiltersOpen ? "▴" : "▾"}
+            </button>
+            <select aria-label="Sort attack results" value={resultSort} onChange={(e) => setResultSort(e.target.value as typeof resultSort)}>
+              <option value="index">Request Order</option>
+              <option value="slowest">Slowest First</option>
+              <option value="fastest">Fastest First</option>
+              <option value="largest">Largest First</option>
+              <option value="smallest">Smallest First</option>
             </select>
             <button onClick={exportResults} disabled={shownResults.length === 0}>Export CSV</button>
             <button onClick={() => setResults([])} disabled={running}>
               Clear
             </button>
           </div>
+          {resultFiltersOpen && <div className="intruder-result-filter-panel">
+            <label>Show
+              <select value={resultFilter} onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)}>
+                <option value="all">All Results</option>
+                <option value="matched">Grep Matches</option>
+                <option value="errors">Errors and 4xx/5xx</option>
+                <option value="changed">Different from First Result</option>
+              </select>
+            </label>
+            <label>Payload Contains
+              <input placeholder="Search payloads…" value={payloadQuery} onChange={(e) => setPayloadQuery(e.target.value)} />
+            </label>
+            <label>Minimum Status
+              <input type="number" min="100" max="599" placeholder="Any" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
+            </label>
+            <label>Maximum Status
+              <input type="number" min="100" max="599" placeholder="Any" value={statusMax} onChange={(e) => setStatusMax(e.target.value)} />
+            </label>
+            <label>Minimum Wire Body (bytes)
+              <input type="number" min="0" placeholder="Any" value={lengthMin} onChange={(e) => setLengthMin(e.target.value)} />
+            </label>
+            <label>Maximum Wire Body (bytes)
+              <input type="number" min="0" placeholder="Any" value={lengthMax} onChange={(e) => setLengthMax(e.target.value)} />
+            </label>
+            <label>Minimum Time (ms)
+              <input type="number" min="0" placeholder="Any" value={timeMin} onChange={(e) => setTimeMin(e.target.value)} />
+            </label>
+            <label>Maximum Time (ms)
+              <input type="number" min="0" placeholder="Any" value={timeMax} onChange={(e) => setTimeMax(e.target.value)} />
+            </label>
+            <button onClick={() => { setResultFilter("all"); setPayloadQuery(""); setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setTimeMin(""); setTimeMax(""); }}>Reset Filters</button>
+          </div>}
           <div className="table-scroll-container">
             <table className="results-table">
               <thead>
@@ -565,7 +636,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {shownResults.map((r) => (
+                {pageResults.map((r) => (
                   <tr key={r.index} className={selectedIndex === r.index ? "sel" : ""}
                     onClick={() => inspectResult(r.index)} tabIndex={0}
                     onKeyDown={(e) => { if (e.key === "Enter") inspectResult(r.index); }}
@@ -588,7 +659,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 {shownResults.length === 0 && (
                   <tr>
                     <td colSpan={extract ? 7 : 6} className="empty">
-                      Configure an attack and press Start.
+                      {results.length === 0 ? "Configure an attack and press Start." : "No results match the current filters."}
                     </td>
                   </tr>
                 )}
@@ -599,6 +670,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             <div className="split-v" style={{ height: "45%", minHeight: 200, borderTop: "1px solid var(--border)" }}>
               <div className="toolbar">
                 <b>Result #{selectedIndex}</b>
+                {(() => {
+                  const result = results.find((r) => r.index === selectedIndex);
+                  return result ? <span className="dim">Status {result.error ? "Error" : result.statusCode} · {result.length.toLocaleString()} bytes · {result.durationMs.toLocaleString()} ms</span> : null;
+                })()}
                 <span className="dim">Last 100 exchanges retained; messages capped at 64 KiB.</span>
                 <span className="grow" />
                 <button onClick={() => { setSelectedIndex(null); setSelectedFlow(null); }}>Close</button>
