@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, copyText, DiffResult, downloadFile, FlowView, on, RepeaterTab } from "../lib/api";
+import { api, copyText, DiffResult, downloadFile, FlowView, on, RepeaterSendSummary, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import DiffLines from "./DiffLines";
 import ResizableSplit from "./ResizableSplit";
@@ -95,6 +95,12 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   // Response viewing format: "raw" | "headers" | "hex" | "preview"
   const [respFormat, setRespFormat] = useState<"raw" | "headers" | "hex" | "preview">("raw");
   const [showPreviousResponse, setShowPreviousResponse] = useState(false);
+  const [sendSummaries, setSendSummaries] = useState<RepeaterSendSummary[]>([]);
+  const [selectedSendIndex, setSelectedSendIndex] = useState<number | null>(null);
+  const [selectedSend, setSelectedSend] = useState<FlowView | null>(null);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const sendSelectionSeq = useRef(0);
+  const sendSelectionTab = useRef<number | null>(null);
 
   // Race condition testing state
   const [raceResults, setRaceResults] = useState<RaceResultItem[] | null>(null);
@@ -162,6 +168,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         prevResponse: t.prevResponse ?? null, sending: false,
       }));
       setTabs(restored);
+      setSelectedSendIndex(null);
+      setSelectedSend(null);
+      setHistoryVersion((v) => v + 1);
       setActive(restored.length ? restored[restored.length - 1].id : null);
       setRaceResults(null);
       setGroups((prev) => {
@@ -255,6 +264,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   const send = async (t: LocalTab) => {
     setShowPreviousResponse(false);
+    if (active === t.id) { sendSelectionSeq.current++; setSelectedSendIndex(null); setSelectedSend(null); }
     patch(t.id, { sending: true });
     try {
       await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
@@ -453,7 +463,36 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   };
 
   const cur = tabs.find((t) => t.id === active) ?? null;
-  const displayedResponse = cur && showPreviousResponse && cur.prevResponse ? cur.prevResponse : cur?.response;
+  useEffect(() => {
+    sendSelectionSeq.current++;
+    sendSelectionTab.current = null;
+    setSelectedSendIndex(null);
+    setSelectedSend(null);
+  }, [active]);
+  useEffect(() => {
+    if (active === null) { setSendSummaries([]); return; }
+    let live = true;
+    api.getRepeaterSendSummaries(active).then((summaries) => { if (live) setSendSummaries(summaries); }).catch(() => { if (live) setSendSummaries([]); });
+    return () => { live = false; };
+  }, [active, cur?.response?.id, historyVersion]);
+  const viewingHistory = selectedSendIndex !== null && sendSelectionTab.current === cur?.id;
+  const displayedResponse = (viewingHistory ? selectedSend : null) ?? (cur && showPreviousResponse && cur.prevResponse ? cur.prevResponse : cur?.response);
+  const chooseSend = async (tabId: number, index: number | null) => {
+    const seq = ++sendSelectionSeq.current;
+    sendSelectionTab.current = index === null ? null : tabId;
+    setSelectedSendIndex(index);
+    setSelectedSend(null);
+    if (index === null) return;
+    try {
+      const flow = await api.getRepeaterSend(tabId, index);
+      if (seq === sendSelectionSeq.current) setSelectedSend(flow);
+    } catch (e: any) {
+      if (seq === sendSelectionSeq.current) {
+        setSelectedSendIndex(null);
+        notify(`Could not load send: ${e?.message ?? e}`, "error");
+      }
+    }
+  };
   const responseModes = (
     <div className="repeater-response-modes" role="tablist" aria-label="Response view">
       {RESPONSE_FORMATS.map((fmt) => (
@@ -466,7 +505,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   );
   const responseMeta = (
     <>
-      {cur?.prevResponse && (
+      {!viewingHistory && cur?.prevResponse && (
         <button className="icon-btn" onClick={() => setShowPreviousResponse((v) => !v)}
           title="Switch between the last two responses">
           {showPreviousResponse ? "Latest" : "Previous"}
@@ -518,11 +557,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   }, [tabs, activeGroup]);
 
   const runDiff = async (t: LocalTab) => {
-    if (!t.prevResponse || !t.response) return;
-    const d = await api.diffText(
-      t.prevResponse.responseRaw,
-      t.response.responseRaw
-    );
+    let before = t.prevResponse?.responseRaw;
+    let after = t.response?.responseRaw;
+    if (viewingHistory && selectedSendIndex !== null && selectedSendIndex > 0 && selectedSend) {
+      before = (await api.getRepeaterSend(t.id, selectedSendIndex - 1)).responseRaw;
+      after = selectedSend.responseRaw;
+    }
+    if (!before || !after) return;
+    const d = await api.diffText(before, after);
     setDiff(d);
     setShowDiff(true);
   };
@@ -861,9 +903,20 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               </span>
             )}
 
+            {sendSummaries.length > 0 && <label className="repeater-history-select">
+              <span>Send History</span>
+              <select aria-label="Inspect Repeater send" value={viewingHistory ? selectedSendIndex! : "latest"}
+                onChange={(e) => void chooseSend(cur.id, e.target.value === "latest" ? null : Number(e.target.value))}>
+                <option value="latest">Current Editor</option>
+                {sendSummaries.map((send) => <option key={send.index} value={send.index}>
+                  #{send.index + 1} · {send.error ? "Error" : send.statusCode} · {send.length} B · {send.durationMs} ms
+                </option>)}
+              </select>
+            </label>}
+
             <button className="repeater-compare-btn"
               onClick={() => runDiff(cur)}
-              disabled={!cur.prevResponse || !cur.response}
+              disabled={viewingHistory ? selectedSendIndex === 0 || !selectedSend : !cur.prevResponse || !cur.response}
               title="Compare this response with the previous send"
             >
               <Icon name="compare" size={13} /> Compare
@@ -965,14 +1018,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               first={
                 <RawMessage
                   title="Request"
-                  value={cur.raw}
-                  editable
-                  onChange={(v) => {
+                  value={viewingHistory && selectedSend ? selectedSend.requestRaw : cur.raw}
+                  editable={!viewingHistory}
+                  onChange={!viewingHistory ? (v) => {
                     const oldHost = requestHost(cur.raw);
                     const nextHost = requestHost(v);
                     patch(cur.id, { raw: v,
                       host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host });
-                  }}
+                  } : undefined}
                 />
               }
               second={

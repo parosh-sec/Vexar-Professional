@@ -67,6 +67,8 @@ type Config struct {
 	// baseline included; returning false skips that request. It lets callers
 	// count requests against a budget.
 	BeforeSend func() bool
+	// OnProgress reports the current check to a UI or job logger.
+	OnProgress func(done, total int, label string)
 }
 
 // filterPoints drops insertion points the caller opted out of. The result is
@@ -152,6 +154,31 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		return nil, fmt.Errorf("activescan: parse base request: %w", err)
 	}
 	baseBody := readBody(baseReq)
+	points := filterPoints(collectPoints(baseReq, baseBody, cfg.MaxParams), cfg.SkipQuery, cfg.SkipBody, cfg.SkipJSON)
+	if cfg.Plus {
+		points = append(points, basicAuthPoints(baseReq, baseBody)...)
+	}
+	perPoint := 6
+	if cfg.Aggressive {
+		perPoint += 3
+	}
+	if cfg.Plus {
+		perPoint++
+	}
+	total := 1 + len(points)*perPoint
+	if cfg.Plus {
+		total += 2
+	}
+	step := 0
+	progress := func(label string) {
+		step++
+		if cfg.OnProgress != nil {
+			cfg.OnProgress(step, total, label)
+		}
+	}
+	if cfg.OnProgress != nil {
+		cfg.OnProgress(0, total, "Sending baseline request")
+	}
 	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: cfg.InsecureUpstream})
 
 	// Baseline response, used to avoid reporting signals that are always present
@@ -172,29 +199,40 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		baseDur:  baseFlow.Duration,
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
+	progress("Baseline response received")
 
-	points := filterPoints(collectPoints(baseReq, baseBody, cfg.MaxParams), cfg.SkipQuery, cfg.SkipBody, cfg.SkipJSON)
 	if cfg.Plus {
-		points = append(points, basicAuthPoints(baseReq, baseBody)...)
+		progress("Checking host-level ActiveScan++ rules")
 		r.plusHost()
+		progress("Checking request-level ActiveScan++ rules")
 		r.plusRequest()
 	}
 	for _, ip := range points {
 		if ctx.Err() != nil {
 			break
 		}
+		progress("Checking reflection: " + ip.where + " " + ip.label)
 		r.checkReflection(ip)
+		progress("Checking SQL errors: " + ip.where + " " + ip.label)
 		r.checkSQLError(ip)
+		progress("Checking path traversal: " + ip.where + " " + ip.label)
 		r.checkTraversal(ip)
+		progress("Checking redirects: " + ip.where + " " + ip.label)
 		r.checkOpenRedirect(ip)
+		progress("Checking template injection: " + ip.where + " " + ip.label)
 		r.checkSSTI(ip)
+		progress("Checking header injection: " + ip.where + " " + ip.label)
 		r.checkCRLF(ip)
 		if cfg.Aggressive {
+			progress("Checking boolean SQL behavior: " + ip.where + " " + ip.label)
 			r.checkBooleanSQL(ip)
+			progress("Checking timing behavior: " + ip.where + " " + ip.label)
 			r.checkTimeBased(ip)
+			progress("Checking SSRF behavior: " + ip.where + " " + ip.label)
 			r.checkSSRF(ip)
 		}
 		if cfg.Plus {
+			progress("Checking ActiveScan++ parameter rules: " + ip.where + " " + ip.label)
 			r.plusParam(ip)
 		}
 	}
@@ -228,7 +266,7 @@ func (r *runner) addAt(sev scanner.Severity, title, detail, url string) {
 	r.seq++
 	r.findings = append(r.findings, scanner.Finding{
 		ID: r.seq, Severity: sev, Title: title, Detail: detail,
-		Host: r.cfg.Host, URL: url,
+		Host: r.cfg.Host, URL: url, Confidence: "tentative",
 	})
 }
 
@@ -296,8 +334,18 @@ func (r *runner) checkSQLError(ip insertionPoint) {
 	lower := strings.ToLower(f.Response.DecodedBodyString())
 	for _, sig := range sqlErrorSignatures {
 		if strings.Contains(lower, sig) && !strings.Contains(r.baseLower, sig) {
+			// A generic error page can contain database text unrelated to the
+			// quote. Require a benign control and a repeat of the positive probe.
+			control := r.send(ip, ip.orig+"x")
+			if control == nil || strings.Contains(strings.ToLower(control.Response.DecodedBodyString()), sig) {
+				return
+			}
+			repeat := r.send(ip, ip.orig+"'")
+			if repeat == nil || !strings.Contains(strings.ToLower(repeat.Response.DecodedBodyString()), sig) {
+				return
+			}
 			r.add(scanner.High, "Possible SQL injection in "+ip.label,
-				"A single-quote in "+ip.where+" parameter '"+ip.label+"' triggered a database error signature ("+sig+") absent from the baseline; verify manually.")
+				"A single-quote in "+ip.where+" parameter '"+ip.label+"' repeatedly triggered a database error signature ("+sig+") absent from the baseline and benign control; verify manually.")
 			return
 		}
 	}

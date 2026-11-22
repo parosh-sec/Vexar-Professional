@@ -113,6 +113,26 @@ func (r *Repeater) Tabs() []*Tab {
 	return out
 }
 
+// History returns a snapshot of one tab's completed sends, oldest first.
+func (r *Repeater) History(id int64) []*proxy.Flow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if tab := r.tabs[id]; tab != nil {
+		return append([]*proxy.Flow(nil), tab.History...)
+	}
+	return nil
+}
+
+// HistoryAt retrieves one recorded exchange without copying all response data.
+func (r *Repeater) HistoryAt(id int64, index int) (*proxy.Flow, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if tab := r.tabs[id]; tab != nil && index >= 0 && index < len(tab.History) {
+		return tab.History[index], true
+	}
+	return nil, false
+}
+
 // Restore replaces the open workspace, including send history. The caller
 // must provide valid, unique IDs; invalid entries are skipped.
 func (r *Repeater) Restore(tabs []*Tab) {

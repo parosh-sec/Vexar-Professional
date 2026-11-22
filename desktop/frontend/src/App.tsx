@@ -62,6 +62,7 @@ const TABS: TabDef[] = [
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>("history");
+  const [scanSeed, setScanSeed] = useState<number | null>(null);
   const [status, setStatus] = useState<ProxyStatus>({ running: false, addr: "127.0.0.1:8080" });
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
@@ -351,6 +352,8 @@ export default function App() {
           <HistoryView
             onSendToRepeater={sendToRepeater}
             onSendToIntruder={sendToIntruder}
+            onOpenScanner={() => setTab("findings")}
+            onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
             focusFlow={focusFlow}
             clearFocus={() => setFocusFlow(null)}
           />
@@ -377,7 +380,7 @@ export default function App() {
         {tab === "jwt" && <JwtView />}
         {tab === "decoder" && <DecoderView />}
         {tab === "rules" && <RulesView />}
-        {tab === "findings" && <ScannerView onOpenFlow={openFlow} />}
+        {tab === "findings" && <ScannerView onOpenFlow={openFlow} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />}
         {tab === "websocket" && <WebSocketView />}
         {tab === "sitemap" && <SiteMapView onOpenFindings={() => setTab("findings")} />}
         {tab === "ai" && <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />}

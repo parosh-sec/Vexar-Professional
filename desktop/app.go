@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
@@ -74,6 +75,8 @@ type App struct {
 	// activeScanMu guards one cancellable single-flow scan per flow ID.
 	activeScanMu     sync.Mutex
 	activeScanCancel map[int64]*activeScanHandle
+	activeScanJobs   map[int64]*ActiveScanJob
+	scanActivity     []ScanActivity
 
 	rules   *rules.Set
 	scanner *scanner.Scanner
@@ -119,6 +122,7 @@ func NewApp() (*App, error) {
 		ws:               newWSStore(),
 		scopeHosts:       []string{},
 		activeScanCancel: map[int64]*activeScanHandle{},
+		activeScanJobs:   map[int64]*ActiveScanJob{},
 		repCancels:       map[int64]context.CancelFunc{},
 	}, nil
 }
@@ -455,6 +459,17 @@ type ActiveScanDone struct {
 	Message string `json:"message"`
 }
 
+type SingleScanOptions struct {
+	Aggressive  bool `json:"aggressive"`
+	Plus        bool `json:"plus"`
+	SkipQuery   bool `json:"skipQuery"`
+	SkipBody    bool `json:"skipBody"`
+	SkipJSON    bool `json:"skipJson"`
+	MaxParams   int  `json:"maxParams"`
+	MaxRequests int  `json:"maxRequests"`
+	TimeDelayMs int  `json:"timeDelayMs"`
+}
+
 // ActiveScan runs a bounded set of probes against a single captured request and
 // merges any findings into the Findings list. Only targets may be scanned.
 // When aggressive is true it additionally runs
@@ -463,6 +478,11 @@ type ActiveScanDone struct {
 // Probing runs in the background; results arrive as scanner:finding events, then
 // activescan:done.
 func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
+	return a.ActiveScanWithOptions(flowID, SingleScanOptions{Aggressive: aggressive, Plus: plus})
+}
+
+// ActiveScanWithOptions starts a visible, cancellable single-request audit.
+func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error {
 	f, ok := a.store.Get(flowID)
 	if !ok {
 		return fmt.Errorf("flow %d not found", flowID)
@@ -470,22 +490,75 @@ func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
 	if err := a.checkTarget(f.Host); err != nil {
 		return err
 	}
+	if opts.MaxParams <= 0 {
+		opts.MaxParams = 20
+	}
+	if opts.MaxParams > 100 {
+		opts.MaxParams = 100
+	}
+	if opts.MaxRequests <= 0 {
+		opts.MaxRequests = 200
+	}
+	if opts.MaxRequests > 1000 {
+		opts.MaxRequests = 1000
+	}
+	if opts.TimeDelayMs <= 0 {
+		opts.TimeDelayMs = 3000
+	}
+	if opts.TimeDelayMs < 500 {
+		opts.TimeDelayMs = 500
+	}
+	if opts.TimeDelayMs > 10000 {
+		opts.TimeDelayMs = 10000
+	}
+	job := &ActiveScanJob{FlowID: flowID, URL: f.URL, Aggressive: opts.Aggressive,
+		Plus: opts.Plus, Status: "running", StartedAt: time.Now().UnixMilli(), Current: "Preparing baseline"}
+	var requests atomic.Int64
+	var limitReached atomic.Bool
 	cfg := activescan.Config{
 		Scheme:           f.Scheme,
 		Host:             f.Host,
 		Raw:              f.Request.Raw,
 		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
-		Aggressive:       aggressive,
-		Plus:             plus,
+		Aggressive:       opts.Aggressive,
+		Plus:             opts.Plus,
+		MaxParams:        opts.MaxParams,
+		TimeDelay:        time.Duration(opts.TimeDelayMs) * time.Millisecond,
+		SkipQuery:        opts.SkipQuery,
+		SkipBody:         opts.SkipBody,
+		SkipJSON:         opts.SkipJSON,
+		BeforeSend: func() bool {
+			n := requests.Add(1)
+			if n > int64(opts.MaxRequests) {
+				limitReached.Store(true)
+				return false
+			}
+			a.updateScanJob(job, func(j *ActiveScanJob) { j.Requests = int(n) })
+			return true
+		},
+		OnProgress: func(step, total int, label string) {
+			a.updateScanJob(job, func(j *ActiveScanJob) { j.Step, j.TotalSteps, j.Current = step, total, label })
+			a.logScan("request", flowID, label)
+		},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &activeScanHandle{cancel: cancel}
 	a.activeScanMu.Lock()
+	if a.activeScanCancel == nil {
+		a.activeScanCancel = make(map[int64]*activeScanHandle)
+	}
+	if a.activeScanJobs == nil {
+		a.activeScanJobs = make(map[int64]*ActiveScanJob)
+	}
 	if prev := a.activeScanCancel[flowID]; prev != nil {
 		prev.cancel()
 	}
 	a.activeScanCancel[flowID] = h
+	a.activeScanJobs[flowID] = job
+	jobSnapshot := *job
 	a.activeScanMu.Unlock()
+	a.emit("activescan:job", jobSnapshot)
+	a.logScan("request", flowID, "Started "+map[bool]string{true: "aggressive", false: "standard"}[opts.Aggressive]+" scan of "+f.URL)
 	go func() {
 		defer func() {
 			a.activeScanMu.Lock()
@@ -498,14 +571,32 @@ func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
 		findings, err := activescan.Run(ctx, cfg)
 		for _, fnd := range findings {
 			fnd.FlowID = flowID
-			a.scanner.Add(fnd)
+			if a.scanner.Add(fnd) {
+				a.logScan("request", flowID, "Finding: "+fnd.Title)
+			}
 		}
+		a.updateScanJob(job, func(j *ActiveScanJob) {
+			j.Found = len(findings)
+			j.FinishedAt = time.Now().UnixMilli()
+			if ctx.Err() != nil {
+				j.Status, j.Current = "stopped", "Stopped by operator"
+			} else if err != nil {
+				j.Status, j.Current, j.Error = "error", "Scan failed", err.Error()
+			} else if limitReached.Load() {
+				j.Status, j.Current = "limited", "Request budget reached"
+			} else {
+				j.Status, j.Current = "completed", "Scan completed"
+			}
+		})
+		a.logScan("request", flowID, fmt.Sprintf("Finished: %d findings, %d requests", len(findings), requests.Load()))
 		if a.ctx != nil {
 			msg := ""
 			if err != nil {
 				msg = err.Error()
 			} else if ctx.Err() != nil {
 				msg = "stopped"
+			} else if limitReached.Load() {
+				msg = "request budget reached"
 			}
 			wruntime.EventsEmit(a.ctx, "activescan:done", ActiveScanDone{FlowID: flowID, Message: msg})
 		}
@@ -516,10 +607,21 @@ func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
 // StopActiveScan cancels a running single-flow scan.
 func (a *App) StopActiveScan(flowID int64) {
 	a.activeScanMu.Lock()
-	defer a.activeScanMu.Unlock()
+	job := a.activeScanJobs[flowID]
+	hadHandle := false
 	if h := a.activeScanCancel[flowID]; h != nil {
+		hadHandle = true
 		h.cancel()
 		delete(a.activeScanCancel, flowID)
+	}
+	a.activeScanMu.Unlock()
+	if job != nil && hadHandle {
+		a.updateScanJob(job, func(j *ActiveScanJob) {
+			if j.Status == "running" {
+				j.Status, j.Current = "stopping", "Stopping…"
+			}
+		})
+		a.logScan("request", flowID, "Stop requested")
 	}
 }
 
@@ -738,6 +840,52 @@ func (a *App) ListHistory(text string, methods []string, searchBodies bool, hide
 	return a.store.List(history.Filter{Text: text, Methods: methods, SearchBodies: searchBodies, HideStatus: hide})
 }
 
+// HistoryQuery is the desktop's bounded History list contract.
+type HistoryQuery struct {
+	Text           string   `json:"text"`
+	Methods        []string `json:"methods"`
+	SearchBodies   bool     `json:"searchBodies"`
+	HideStatus     []int    `json:"hideStatus"`
+	ScopeHosts     []string `json:"scopeHosts"`
+	MinStatus      int      `json:"minStatus"`
+	MaxStatus      int      `json:"maxStatus"`
+	MinLength      int      `json:"minLength"`
+	MaxLength      int      `json:"maxLength"`
+	MaxLengthSet   bool     `json:"maxLengthSet"`
+	MinDuration    int64    `json:"minDuration"`
+	MaxDuration    int64    `json:"maxDuration"`
+	MaxDurationSet bool     `json:"maxDurationSet"`
+	MIME           string   `json:"mime"`
+	Offset         int      `json:"offset"`
+	Limit          int      `json:"limit"`
+}
+
+func (a *App) ListHistoryPage(q HistoryQuery) history.Page {
+	return a.store.ListPage(historyFilter(q), q.Offset, q.Limit)
+}
+
+// ListHistorySnapshot returns one consistent filtered set for an explicit export.
+// Normal browsing uses ListHistoryPage so this bulk transfer is opt-in.
+func (a *App) ListHistorySnapshot(q HistoryQuery) []history.Entry {
+	return a.store.List(historyFilter(q))
+}
+
+func historyFilter(q HistoryQuery) history.Filter {
+	hide := make(map[int]bool, len(q.HideStatus))
+	for _, status := range q.HideStatus {
+		hide[status] = true
+	}
+	return history.Filter{
+		Text: q.Text, Methods: q.Methods, SearchBodies: q.SearchBodies,
+		HideStatus: hide, Scope: scope.Matcher(q.ScopeHosts),
+		MinStatus: q.MinStatus, MaxStatus: q.MaxStatus,
+		MinLength: q.MinLength, MaxLength: q.MaxLength, MaxLengthSet: q.MaxLengthSet,
+		MinDuration: q.MinDuration, MaxDuration: q.MaxDuration, MaxDurationSet: q.MaxDurationSet, MIME: q.MIME,
+	}
+}
+
+func (a *App) HistoryEntriesByID(ids []int64) []history.Entry { return a.store.EntriesByID(ids) }
+
 // ClearHistory discards all captured flows.
 func (a *App) ClearHistory() { a.store.Clear() }
 
@@ -831,6 +979,35 @@ func (a *App) GetRepeaterWorkspace() []RepeaterWorkspaceTabView {
 		out = append(out, v)
 	}
 	return out
+}
+
+type RepeaterSendSummary struct {
+	Index      int    `json:"index"`
+	StatusCode int    `json:"statusCode"`
+	Length     int    `json:"length"`
+	DurationMs int64  `json:"durationMs"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	Error      string `json:"error,omitempty"`
+}
+
+func (a *App) GetRepeaterSendSummaries(id int64) []RepeaterSendSummary {
+	flows := a.rep.History(id)
+	out := make([]RepeaterSendSummary, 0, len(flows))
+	for i, f := range flows {
+		out = append(out, RepeaterSendSummary{Index: i, StatusCode: f.StatusCode,
+			Length: len(f.Response.Body), DurationMs: f.Duration, Method: f.Method,
+			Path: f.Path, Error: f.Error})
+	}
+	return out
+}
+
+func (a *App) GetRepeaterSend(id int64, index int) (*FlowView, error) {
+	f, ok := a.rep.HistoryAt(id, index)
+	if !ok {
+		return nil, fmt.Errorf("repeater send %d for tab %d not found", index, id)
+	}
+	return toFlowView(f), nil
 }
 
 // RepeaterFromFlow opens a new repeater tab seeded from a captured flow.

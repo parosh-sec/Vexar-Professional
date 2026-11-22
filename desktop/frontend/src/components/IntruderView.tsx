@@ -100,6 +100,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [timeMin, setTimeMin] = useState("");
   const [timeMax, setTimeMax] = useState("");
   const [resultSort, setResultSort] = useState<"index" | "slowest" | "fastest" | "largest" | "smallest">("index");
+  const [clusterFilter, setClusterFilter] = useState("all");
   const [resultPage, setResultPage] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [selectedFlow, setSelectedFlow] = useState<FlowView | null>(null);
@@ -255,6 +256,22 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   };
 
   const multiSet = type === "pitchfork" || type === "cluster_bomb";
+  const responseGroups = useMemo(() => {
+    const groups = new Map<string, number>();
+    for (const result of results) {
+      const key = `${result.error ? "ERR" : result.statusCode}:${result.length}`;
+      groups.set(key, (groups.get(key) || 0) + 1);
+    }
+    return groups;
+  }, [results]);
+  const commonGroups = useMemo(() => [...responseGroups.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12), [responseGroups]);
+  const displayedGroups = useMemo(() => {
+    const selectedKey = clusterFilter.startsWith("group:") ? clusterFilter.slice(6) : "";
+    return selectedKey && responseGroups.has(selectedKey) && !commonGroups.some(([key]) => key === selectedKey)
+      ? [...commonGroups, [selectedKey, responseGroups.get(selectedKey)!] as [string, number]]
+      : commonGroups;
+  }, [commonGroups, responseGroups, clusterFilter]);
+  const rareResults = useMemo(() => results.filter((r) => (responseGroups.get(`${r.error ? "ERR" : r.statusCode}:${r.length}`) || 0) <= 2).length, [results, responseGroups]);
   const shownResults = useMemo(() => {
     const within = (value: number, min: string, max: string) =>
       (min === "" || !Number.isFinite(Number(min)) || value >= Number(min)) &&
@@ -263,6 +280,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       if (resultFilter === "matched" && !r.matched) return false;
       if (resultFilter === "errors" && !r.error && r.statusCode < 400) return false;
       if (resultFilter === "changed" && r.statusCode === results[0]?.statusCode && r.length === results[0]?.length) return false;
+      const group = `${r.error ? "ERR" : r.statusCode}:${r.length}`;
+      if (clusterFilter === "rare" && (responseGroups.get(group) || 0) > 2) return false;
+      if (clusterFilter.startsWith("group:") && group !== clusterFilter.slice(6)) return false;
       return r.payloads.join(" ").toLowerCase().includes(payloadQuery.trim().toLowerCase()) &&
         within(r.statusCode, statusMin, statusMax) &&
         within(r.length, lengthMin, lengthMax) &&
@@ -276,11 +296,11 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       smallest: (a: IntruderResult, b: IntruderResult) => a.length - b.length || a.index - b.index,
     }[resultSort];
     return filtered.sort(compare);
-  }, [results, resultFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
+  }, [results, resultFilter, clusterFilter, responseGroups, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
   const resultPageCount = Math.max(1, Math.ceil(shownResults.length / 200));
   const currentResultPage = Math.min(resultPage, resultPageCount - 1);
   const pageResults = useMemo(() => shownResults.slice(currentResultPage * 200, (currentResultPage + 1) * 200), [shownResults, currentResultPage]);
-  useEffect(() => setResultPage(0), [resultFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
+  useEffect(() => setResultPage(0), [resultFilter, clusterFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
 
   const inspectResult = async (index: number) => {
     setSelectedIndex(index);
@@ -568,6 +588,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           <div className="toolbar">
             <b>Results</b>
             <span className="pill">{shownResults.length} / {results.length}</span>
+            {results.length > 0 && <span className="dim" title="Groups use exact response status and wire body length">{responseGroups.size} response groups</span>}
             {running && <span className="dim">{paused ? "paused" : "running…"}</span>}
             {resultPageCount > 1 && <div className="row" style={{ gap: 4 }}>
               <button aria-label="Previous result page" disabled={currentResultPage === 0} onClick={() => setResultPage(currentResultPage - 1)}>‹</button>
@@ -602,6 +623,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             <label>Payload Contains
               <input placeholder="Search payloads…" value={payloadQuery} onChange={(e) => setPayloadQuery(e.target.value)} />
             </label>
+            <label>Response Group
+              <select value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
+                <option value="all">All Groups</option>
+                <option value="rare">Rare Results ({rareResults})</option>
+                {displayedGroups.map(([key, count]) => <option key={key} value={`group:${key}`}>{key.replace(":", " · ")} bytes ({count})</option>)}
+              </select>
+            </label>
             <label>Minimum Status
               <input type="number" min="100" max="599" placeholder="Any" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
             </label>
@@ -620,7 +648,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             <label>Maximum Time (ms)
               <input type="number" min="0" placeholder="Any" value={timeMax} onChange={(e) => setTimeMax(e.target.value)} />
             </label>
-            <button onClick={() => { setResultFilter("all"); setPayloadQuery(""); setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setTimeMin(""); setTimeMax(""); }}>Reset Filters</button>
+            <button onClick={() => { setResultFilter("all"); setClusterFilter("all"); setPayloadQuery(""); setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setTimeMin(""); setTimeMax(""); }}>Reset Filters</button>
           </div>}
           <div className="table-scroll-container">
             <table className="results-table">

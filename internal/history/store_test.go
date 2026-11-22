@@ -3,6 +3,7 @@ package history
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -74,6 +75,59 @@ func TestListNewestFirstAndFilter(t *testing.T) {
 	hide := s.List(Filter{HideStatus: map[int]bool{401: true}})
 	if len(hide) != 2 {
 		t.Fatalf("hide-status filter = %d", len(hide))
+	}
+}
+
+func TestListPageFiltersBeforePaging(t *testing.T) {
+	s := New(0)
+	for i := int64(1); i <= 5; i++ {
+		f := mkFlow(i, "GET", "api.example.com", "/", 200)
+		f.Duration = i * 10
+		f.Response.Body = bytes.Repeat([]byte("x"), int(i))
+		s.Add(f)
+	}
+	page := s.ListPage(Filter{MinLength: 2, MaxLength: 4, MaxLengthSet: true, MinDuration: 20, MIME: "text/html"}, 1, 1)
+	if page.Total != 3 || len(page.Entries) != 1 || page.Entries[0].ID != 3 {
+		t.Fatalf("page = %+v, want ID 3 of 3 matches", page)
+	}
+	if got := s.ListPage(Filter{MinStatus: 400}, 0, 200); got.Total != 0 || len(got.Entries) != 0 {
+		t.Fatalf("unexpected status matches: %+v", got)
+	}
+	if got := s.ListPage(Filter{MaxLength: 0, MaxLengthSet: true}, 0, 200); got.Total != 0 {
+		t.Fatalf("zero-byte filter leaked nonempty bodies: %+v", got)
+	}
+	if got := s.EntriesByID([]int64{4, 99, 2}); len(got) != 2 || got[0].ID != 4 || got[1].ID != 2 {
+		t.Fatalf("selected entries = %+v", got)
+	}
+}
+
+func TestListPageOutOfOrderImport(t *testing.T) {
+	s := New(0)
+	for _, id := range []int64{8, 2, 5} {
+		s.Add(mkFlow(id, "GET", "example.com", "/", 200))
+	}
+	page := s.ListPage(Filter{}, 1, 1)
+	if page.Total != 3 || len(page.Entries) != 1 || page.Entries[0].ID != 5 {
+		t.Fatalf("out-of-order page = %+v", page)
+	}
+}
+
+func BenchmarkListPageLargeHistory(b *testing.B) {
+	for _, count := range []int{10_000, 100_000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			s := New(count)
+			for i := 1; i <= count; i++ {
+				s.Add(mkFlow(int64(i), "GET", "example.com", "/api", 200))
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				page := s.ListPage(Filter{}, 0, 200)
+				if page.Total != count || len(page.Entries) != 200 {
+					b.Fatal("wrong page")
+				}
+			}
+		})
 	}
 }
 

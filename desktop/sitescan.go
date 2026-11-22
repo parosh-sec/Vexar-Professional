@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/vexar/vexar/internal/activescan"
@@ -125,6 +126,11 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 	}
 	a.siteScanCancel, a.siteScanStopped = cancel, false
 	a.siteScanMu.Unlock()
+	scanTarget := host
+	if scanTarget == "" {
+		scanTarget = "all targets"
+	}
+	a.logScan("site", 0, "Started audit of "+scanTarget+" with "+fmt.Sprint(len(flows))+" captured requests")
 
 	go func() {
 		defer func() {
@@ -142,6 +148,7 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 			a.setSiteScanProgress(&SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found,
 			})
+			a.logScan("site", f.ID, "Probing "+f.Method+" "+f.URL)
 			res, runErr := activescan.Run(ctx, activescan.Config{
 				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
 				InsecureUpstream: a.GetNetworkSettings().InsecureUpstream, Aggressive: opts.Aggressive,
@@ -160,6 +167,11 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 					found++
 				}
 			}
+			if runErr != nil {
+				a.logScan("site", f.ID, "Request failed: "+runErr.Error())
+			} else {
+				a.logScan("site", f.ID, fmt.Sprintf("Finished request: %d leads", len(res)))
+			}
 			scanned++
 			a.setSiteScanProgress(&SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found,
@@ -169,6 +181,7 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 		stopped := a.siteScanStopped || ctx.Err() != nil
 		a.siteScanMu.Unlock()
 		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Errors: scanErrs, ErrorSample: errSample})
+		a.logScan("site", 0, fmt.Sprintf("Audit %s: %d requests, %d findings, %d errors", map[bool]string{true: "stopped", false: "finished"}[stopped], scanned, found, scanErrs))
 	}()
 	return nil
 }
@@ -195,10 +208,15 @@ func (a *App) setSiteScanProgress(p *SiteScanProgress) {
 // StopSiteScan stops a running site scan after the current request.
 func (a *App) StopSiteScan() {
 	a.siteScanMu.Lock()
-	defer a.siteScanMu.Unlock()
+	requested := false
 	if a.siteScanCancel != nil {
 		a.siteScanStopped = true
 		a.siteScanCancel()
+		requested = true
+	}
+	a.siteScanMu.Unlock()
+	if requested {
+		a.logScan("site", 0, "Stop requested")
 	}
 }
 

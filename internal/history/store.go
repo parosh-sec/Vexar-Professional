@@ -33,6 +33,8 @@ type Store struct {
 	max   int
 	order []int64
 	byID  map[int64]*proxy.Flow
+	// monotonicIDs lets paged reads avoid sorting normal capture traffic.
+	monotonicIDs bool
 
 	// listeners are notified (id) whenever a flow is added.
 	listeners []func(int64)
@@ -45,8 +47,7 @@ func New(max int) *Store {
 		max = 100_000
 	}
 	return &Store{
-		max:  max,
-		byID: make(map[int64]*proxy.Flow, 1024),
+		max: max, byID: make(map[int64]*proxy.Flow, 1024), monotonicIDs: true,
 	}
 }
 
@@ -61,6 +62,9 @@ func (s *Store) Subscribe(fn func(int64)) {
 func (s *Store) Add(f *proxy.Flow) {
 	s.mu.Lock()
 	if _, exists := s.byID[f.ID]; !exists {
+		if len(s.order) > 0 && f.ID < s.order[len(s.order)-1] {
+			s.monotonicIDs = false
+		}
 		s.order = append(s.order, f.ID)
 	}
 	s.byID[f.ID] = f
@@ -113,6 +117,7 @@ func (s *Store) Clear() {
 	s.mu.Lock()
 	s.order = nil
 	s.byID = make(map[int64]*proxy.Flow, 1024)
+	s.monotonicIDs = true
 	s.mu.Unlock()
 }
 
@@ -152,7 +157,13 @@ type Filter struct {
 	HideStatus map[int]bool
 	// SearchBodies, when true, also matches Text against the request and
 	// response bodies (slower over a large history, so it is opt-in).
-	SearchBodies bool
+	SearchBodies             bool
+	MinStatus, MaxStatus     int
+	MinLength, MaxLength     int
+	MaxLengthSet             bool
+	MinDuration, MaxDuration int64
+	MaxDurationSet           bool
+	MIME                     string
 }
 
 func (f Filter) matches(e *proxy.Flow) bool {
@@ -169,6 +180,15 @@ func (f Filter) matches(e *proxy.Flow) bool {
 		}
 	}
 	if f.HideStatus != nil && f.HideStatus[e.StatusCode] {
+		return false
+	}
+	length := len(e.Response.Body)
+	if (f.MinStatus > 0 && e.StatusCode < f.MinStatus) || (f.MaxStatus > 0 && e.StatusCode > f.MaxStatus) ||
+		(f.MinLength > 0 && length < f.MinLength) || (f.MaxLengthSet && length > f.MaxLength) ||
+		(f.MinDuration > 0 && e.Duration < f.MinDuration) || (f.MaxDurationSet && e.Duration > f.MaxDuration) {
+		return false
+	}
+	if f.MIME != "" && !strings.Contains(strings.ToLower(mimeOf(e)), strings.ToLower(strings.TrimSpace(f.MIME))) {
 		return false
 	}
 	if f.Scope != nil && !f.Scope(hostOnly(e.Host)) {
@@ -212,6 +232,71 @@ func (s *Store) List(filter Filter) []Entry {
 	out := make([]Entry, 0, len(flows))
 	for _, f := range flows {
 		out = append(out, toEntry(f))
+	}
+	return out
+}
+
+// Page is a bounded projection of matching history plus the total match count.
+type Page struct {
+	Entries []Entry `json:"entries"`
+	Total   int     `json:"total"`
+}
+
+// ListPage applies filters before paging and never projects more than 500 entries.
+// The matching pointer slice is transient; raw request/response bodies never cross
+// the UI bridge through this method.
+func (s *Store) ListPage(filter Filter, offset, limit int) Page {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	s.mu.RLock()
+	if s.monotonicIDs {
+		page := Page{Entries: make([]Entry, 0, limit)}
+		for i := len(s.order) - 1; i >= 0; i-- {
+			if f := s.byID[s.order[i]]; f != nil && filter.matches(f) {
+				if page.Total >= offset && len(page.Entries) < limit {
+					page.Entries = append(page.Entries, toEntry(f))
+				}
+				page.Total++
+			}
+		}
+		s.mu.RUnlock()
+		return page
+	}
+	flows := make([]*proxy.Flow, 0, len(s.order))
+	for _, id := range s.order {
+		if f := s.byID[id]; f != nil && filter.matches(f) {
+			flows = append(flows, f)
+		}
+	}
+	s.mu.RUnlock()
+	sort.Slice(flows, func(i, j int) bool { return flows[i].ID > flows[j].ID })
+	page := Page{Entries: make([]Entry, 0, limit), Total: len(flows)}
+	if offset >= len(flows) {
+		return page
+	}
+	end := offset + limit
+	if end > len(flows) {
+		end = len(flows)
+	}
+	for _, f := range flows[offset:end] {
+		page.Entries = append(page.Entries, toEntry(f))
+	}
+	return page
+}
+
+// EntriesByID returns lightweight entries for an explicit selection.
+func (s *Store) EntriesByID(ids []int64) []Entry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Entry, 0, len(ids))
+	for _, id := range ids {
+		if f := s.byID[id]; f != nil {
+			out = append(out, toEntry(f))
+		}
 	}
 	return out
 }

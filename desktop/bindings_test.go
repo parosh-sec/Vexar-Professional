@@ -115,6 +115,21 @@ func TestListHistoryHideStatusBinding(t *testing.T) {
 	}
 }
 
+func TestListHistoryPageBinding(t *testing.T) {
+	a := testApp()
+	for i := int64(1); i <= 5; i++ {
+		a.store.Add(&proxy.Flow{ID: i, Method: "GET", Host: "api.example.com", Path: "/x", StatusCode: 200, Duration: i * 10, Response: proxy.Message{Body: make([]byte, i)}})
+	}
+	page := a.ListHistoryPage(HistoryQuery{ScopeHosts: []string{"example.com"}, MinLength: 2, MaxLength: 4, MaxLengthSet: true, MinDuration: 20, Offset: 1, Limit: 1})
+	if page.Total != 3 || len(page.Entries) != 1 || page.Entries[0].ID != 3 {
+		t.Fatalf("page = %+v", page)
+	}
+	selected := a.HistoryEntriesByID([]int64{5, 1})
+	if len(selected) != 2 || selected[0].ID != 5 || selected[1].ID != 1 {
+		t.Fatalf("selected entries = %+v", selected)
+	}
+}
+
 func TestPauseStopIdleNoPanic(t *testing.T) {
 	a := testApp()
 	a.PauseIntruder(true) // no attack running: must be a no-op, not a panic

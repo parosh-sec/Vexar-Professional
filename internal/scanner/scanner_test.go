@@ -42,6 +42,34 @@ func TestFindsMissingHeaders(t *testing.T) {
 	}
 }
 
+func TestPassiveFindingHasRuleAndConfidence(t *testing.T) {
+	s := New()
+	h := http.Header{}
+	h.Set("Content-Type", "text/html")
+	s.Inspect(flow(7, "https", "example.com", h))
+	findings := s.Findings()
+	if len(findings) == 0 {
+		t.Fatal("expected passive findings")
+	}
+	for _, finding := range findings {
+		if finding.RuleID == "" || finding.Confidence == "" || finding.FlowID == 0 {
+			t.Fatalf("missing triage metadata: %+v", finding)
+		}
+	}
+}
+
+func TestNoHardeningNoiseForNoContentOrNotModified(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
+		s := New()
+		f := flow(1, "https", "example.com", http.Header{"Content-Type": []string{"text/html"}})
+		f.StatusCode = status
+		s.Inspect(f)
+		if got := s.Findings(); len(got) != 0 {
+			t.Fatalf("status %d yielded %+v", status, got)
+		}
+	}
+}
+
 func TestNoFalsePositivesWhenHardened(t *testing.T) {
 	s := New()
 	h := http.Header{}

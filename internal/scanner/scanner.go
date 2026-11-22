@@ -26,13 +26,15 @@ const (
 
 // Finding is one detected issue.
 type Finding struct {
-	ID       int64    `json:"id"`
-	Severity Severity `json:"severity"`
-	Title    string   `json:"title"`
-	Detail   string   `json:"detail"`
-	Host     string   `json:"host"`
-	URL      string   `json:"url"`
-	FlowID   int64    `json:"flowId"`
+	ID         int64    `json:"id"`
+	RuleID     string   `json:"ruleId,omitempty"`
+	Confidence string   `json:"confidence,omitempty"`
+	Severity   Severity `json:"severity"`
+	Title      string   `json:"title"`
+	Detail     string   `json:"detail"`
+	Host       string   `json:"host"`
+	URL        string   `json:"url"`
+	FlowID     int64    `json:"flowId"`
 	// Kind separates passive observations and unverified leads from tested issues.
 	Kind        string `json:"kind,omitempty"`
 	Occurrences int    `json:"occurrences,omitempty"`
@@ -85,7 +87,9 @@ type candidate struct {
 // findings. Passive observations are consolidated per host; their first flow
 // stays as the example and Occurrences counts how often the rule was seen.
 func (s *Scanner) Inspect(f *proxy.Flow) {
-	if f == nil || f.Error != "" || f.StatusCode == 0 {
+	// Empty cache-validation and no-content responses are not standalone pages;
+	// treating each missing header as a new observation creates noise.
+	if f == nil || f.Error != "" || f.StatusCode == 0 || f.StatusCode == http.StatusNoContent || f.StatusCode == http.StatusNotModified {
 		return
 	}
 	cands := runChecks(f)
@@ -106,6 +110,7 @@ func (s *Scanner) Inspect(f *proxy.Flow) {
 		fnd := &Finding{
 			ID: s.seq, Severity: c.sev, Title: c.title, Detail: c.detail,
 			Host: f.Host, URL: f.URL, FlowID: f.ID, Kind: passiveKind(c.title), Occurrences: 1,
+			RuleID: stableRuleID("passive", c.title), Confidence: passiveConfidence(c.title),
 		}
 		s.seen[key] = fnd
 		s.findings = append(s.findings, fnd)
@@ -138,6 +143,9 @@ func (s *Scanner) Add(f Finding) bool {
 	f.ID = s.seq
 	if f.Occurrences == 0 {
 		f.Occurrences = 1
+	}
+	if f.RuleID == "" && f.Source != "ai" {
+		f.RuleID = stableRuleID("active", f.Title)
 	}
 	stored := f
 	s.seen[key] = &stored
@@ -195,6 +203,32 @@ func passiveKind(title string) string {
 	return "observation"
 }
 
+func passiveConfidence(title string) string {
+	if strings.HasPrefix(title, "Potential DOM-based XSS") {
+		return "tentative"
+	}
+	return "observed"
+}
+
+func stableRuleID(prefix, title string) string {
+	var b strings.Builder
+	b.WriteString(prefix)
+	b.WriteByte('.')
+	separator := false
+	for _, r := range strings.ToLower(title) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			if separator && b.Len() > len(prefix)+1 {
+				b.WriteByte('-')
+			}
+			separator = false
+			b.WriteRune(r)
+		} else {
+			separator = true
+		}
+	}
+	return b.String()
+}
+
 func isPassiveTitle(title string) bool {
 	for _, prefix := range []string{"Missing ", "Cookie without ", "Permissive CORS", "Version disclosure", "Potential DOM-based XSS"} {
 		if strings.HasPrefix(title, prefix) {
@@ -240,6 +274,16 @@ func (s *Scanner) Restore(saved []Finding) {
 		}
 		if f.Kind == "" && f.Source != "ai" && isPassiveTitle(f.Title) {
 			f.Kind = passiveKind(f.Title)
+		}
+		if f.RuleID == "" && f.Source != "ai" {
+			prefix := "active"
+			if f.Kind == "observation" || f.Kind == "lead" {
+				prefix = "passive"
+			}
+			f.RuleID = stableRuleID(prefix, f.Title)
+		}
+		if f.Confidence == "" && (f.Kind == "observation" || f.Kind == "lead") {
+			f.Confidence = passiveConfidence(f.Title)
 		}
 		key := dedupKey(f.Severity, f.Title, hostOnly(f.Host), f.URL)
 		if f.Kind == "observation" || f.Kind == "lead" {

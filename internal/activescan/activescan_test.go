@@ -56,6 +56,28 @@ func TestActiveScanFindsReflectionAndSQL(t *testing.T) {
 	}
 }
 
+func TestSQLErrorRequiresQuoteSpecificReproduction(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") != "1" {
+			fmt.Fprint(w, "You have an error in your SQL syntax")
+			return
+		}
+		fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	findings, err := Run(context.Background(), Config{Scheme: "http", Host: u.Host,
+		Raw: []byte("GET /?id=1 HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range findings {
+		if strings.Contains(finding.Title, "SQL injection") {
+			t.Fatalf("generic error page reported as SQLi: %+v", finding)
+		}
+	}
+}
+
 func TestJSONReflectionIsNotReportedAsXSS(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

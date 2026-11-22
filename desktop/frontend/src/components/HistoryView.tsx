@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   copyText,
@@ -10,10 +11,10 @@ import {
   exportFlowsToRawHTTP,
   hostOf,
   isNotTarget,
-  matchesTarget,
   on,
   Entry,
   FlowView,
+  HistoryQuery,
   ScopeConfig,
 } from "../lib/api";
 import RawMessage from "./RawMessage";
@@ -108,6 +109,8 @@ function loadPlus(): boolean {
 interface Props {
   onSendToRepeater: (flowId: number) => void;
   onSendToIntruder: (flow: FlowView) => void;
+  onOpenScanner: () => void;
+  onConfigureScan: (flowId: number) => void;
   focusFlow?: number | null;
   clearFocus?: () => void;
 }
@@ -115,10 +118,13 @@ interface Props {
 export default function HistoryView({
   onSendToRepeater,
   onSendToIntruder,
+  onOpenScanner,
+  onConfigureScan,
   focusFlow,
   clearFocus,
 }: Props) {
   const [rows, setRows] = useState<Entry[]>([]);
+  const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState("");
   const [searchBodies, setSearchBodies] = useState(false);
   const [method, setMethod] = useState("");
@@ -151,6 +157,37 @@ export default function HistoryView({
     return "vertical";
   });
   const [scanMenuOpen, setScanMenuOpen] = useState(false);
+  const scanMenuButton = useRef<HTMLButtonElement>(null);
+  const scanMenuPanel = useRef<HTMLDivElement>(null);
+  const [scanMenuPosition, setScanMenuPosition] = useState({ top: 0, left: 0 });
+
+  useLayoutEffect(() => {
+    if (!scanMenuOpen) return;
+    const position = () => {
+      const rect = scanMenuButton.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = 260;
+      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      const top = rect.bottom + 8 + 210 > window.innerHeight ? Math.max(8, rect.top - 218) : rect.bottom + 8;
+      setScanMenuPosition({ top, left });
+    };
+    const closeOutside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!scanMenuButton.current?.contains(target) && !scanMenuPanel.current?.contains(target)) setScanMenuOpen(false);
+    };
+    const closeEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setScanMenuOpen(false); };
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeEscape);
+    return () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeEscape);
+    };
+  }, [scanMenuOpen]);
 
   // Scope filter state
   const [scope, setScope] = useState<ScopeConfig>({ enabled: false, hosts: [] });
@@ -174,14 +211,7 @@ export default function HistoryView({
 
   const filterInput = useRef<HTMLInputElement>(null);
   const filterPopover = useRef<HTMLDivElement>(null);
-  const filterRef = useRef(filter);
-  filterRef.current = filter;
-  const bodiesRef = useRef(searchBodies);
-  bodiesRef.current = searchBodies;
-  const methodRef = useRef(method);
-  methodRef.current = method;
-  const hideRef = useRef(hideStatus);
-  hideRef.current = hideStatus;
+  const queryRef = useRef<HistoryQuery>({} as HistoryQuery);
 
   const parseHideStatus = (s: string): number[] =>
     s
@@ -190,14 +220,12 @@ export default function HistoryView({
       .filter((n) => Number.isFinite(n) && n > 0);
 
   const refresh = useCoalescedRefresh(async () => {
-    setRows(
-      await api.listHistory(
-        filterRef.current,
-        methodRef.current ? [methodRef.current] : [],
-        bodiesRef.current,
-        parseHideStatus(hideRef.current)
-      )
-    );
+    const result = await api.listHistoryPage(queryRef.current);
+    setRows(result.entries || []);
+    setTotal(result.total);
+    if (result.entries.length === 0 && result.total > 0 && queryRef.current.offset > 0) {
+      setPage(Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1));
+    }
   });
 
   useEffect(() => {
@@ -206,22 +234,22 @@ export default function HistoryView({
   }, []);
 
   const targetHosts = useMemo(() => scope?.hosts || [], [scope]);
-
-  const visibleRows = useMemo(() => {
-    const lowerBound = (value: string, actual: number) => value === "" || !Number.isFinite(Number(value)) || actual >= Number(value);
-    const upperBound = (value: string, actual: number) => value === "" || !Number.isFinite(Number(value)) || actual <= Number(value);
-    return rows.filter((r) =>
-      (!inScopeOnly || targetHosts.length === 0 || matchesTarget(r.host, targetHosts)) &&
-      lowerBound(statusMin, r.statusCode) && upperBound(statusMax, r.statusCode) &&
-      lowerBound(lengthMin, r.length) && upperBound(lengthMax, r.length) &&
-      lowerBound(durationMin, r.durationMs) && upperBound(durationMax, r.durationMs) &&
-      (mime === "" || r.mime.toLowerCase().includes(mime.trim().toLowerCase()))
-    );
-  }, [rows, inScopeOnly, targetHosts, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
-  const pageCount = Math.max(1, Math.ceil(visibleRows.length / PAGE_SIZE));
+  const numeric = (value: string) => value !== "" && Number.isFinite(Number(value)) && Number(value) > 0 ? Math.floor(Number(value)) : 0;
+  const hasNonnegativeBound = (value: string) => value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
+  queryRef.current = {
+    text: filter, methods: method ? [method] : [], searchBodies,
+    hideStatus: parseHideStatus(hideStatus), scopeHosts: inScopeOnly ? targetHosts : [],
+    minStatus: numeric(statusMin), maxStatus: numeric(statusMax),
+    minLength: numeric(lengthMin), maxLength: numeric(lengthMax),
+    maxLengthSet: hasNonnegativeBound(lengthMax),
+    minDuration: numeric(durationMin), maxDuration: numeric(durationMax),
+    maxDurationSet: hasNonnegativeBound(durationMax),
+    mime, offset: page * PAGE_SIZE, limit: PAGE_SIZE,
+  };
+  const visibleRows = rows;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
-  const pageRows = useMemo(() => visibleRows.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE),
-    [visibleRows, currentPage]);
+  const pageRows = rows;
 
   useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
   useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
@@ -272,23 +300,31 @@ export default function HistoryView({
     for (const id of ids) {
       try {
         const f = await api.getFlow(id);
-        await activeScan(f, aggressive);
+        await activeScan(f, aggressive, false);
       } catch { }
     }
+    onOpenScanner();
   };
 
-  const runExport = async (ids: number[], format: "har" | "curl" | "csv" | "raw" | "json") => {
+  const runExport = async (ids: number[] | null, format: "har" | "curl" | "csv" | "raw" | "json") => {
     setExportMenuOpen(false);
     setBatchExportOpen(false);
-    if (ids.length === 0) {
+    if (ids !== null && ids.length === 0) {
       notify("No flows to export.", "warn");
       return;
     }
     setExportBusy(true);
     try {
       const ts = new Date().toISOString().slice(0, 19).replace(/[:.]/g, "-");
+      let entries: Entry[];
+      if (ids === null) {
+        entries = await api.listHistorySnapshot(queryRef.current);
+        ids = entries.map((entry) => entry.id);
+      } else {
+        entries = await api.historyEntriesByID(ids);
+      }
+      if (ids.length === 0) { notify("No flows to export.", "warn"); return; }
       if (format === "csv") {
-        const entries = rows.filter((r) => ids.includes(r.id));
         downloadFile(`vexar-history-${ts}.csv`, exportFlowsToCSV(entries), "text/csv");
         notify(`Exported ${entries.length} flows to CSV.`, "ok");
         return;
@@ -346,7 +382,7 @@ export default function HistoryView({
   useEffect(() => {
     const timer = window.setTimeout(refresh, 180);
     return () => window.clearTimeout(timer);
-  }, [filter, searchBodies, method, hideStatus]);
+  }, [page, filter, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime]);
 
   useEffect(() => {
     if (!filtersOpen) return;
@@ -434,7 +470,7 @@ export default function HistoryView({
     try {
       const f = await api.getFlow(id);
       setSelected(f);
-      const row = rows.find((r) => r.id === id);
+      const row = rows.find((r) => r.id === id) || (await api.historyEntriesByID([id]))[0];
       setComment(row?.comment ?? "");
       setHighlight(row?.highlight && row.highlight !== "ai" ? row.highlight : "");
     } catch {
@@ -452,7 +488,7 @@ export default function HistoryView({
   }, [focusFlow]);
 
   // Only targets may be scanned; offer to add this request's host.
-  const activeScan = async (flow: FlowView, aggressive: boolean) => {
+  const activeScan = async (flow: FlowView, aggressive: boolean, openScanner = true) => {
     setScanErr("");
     setScanning((prev) => new Set(prev).add(flow.id));
     const drop = () =>
@@ -463,6 +499,7 @@ export default function HistoryView({
       });
     try {
       await api.activeScan(flow.id, aggressive, plus);
+      if (openScanner) onOpenScanner();
     } catch (e) {
       drop();
       if (!isNotTarget(e)) {
@@ -482,6 +519,7 @@ export default function HistoryView({
       setScanning((prev) => new Set(prev).add(flow.id));
       try {
         await api.activeScan(flow.id, aggressive, plus);
+        if (openScanner) onOpenScanner();
       } catch (err: any) {
         drop();
         setScanErr("Active scan failed: " + (err?.message ?? err));
@@ -910,8 +948,8 @@ export default function HistoryView({
             </div>
           )}
         </div>
-        <span className="history-result-count">{inScopeOnly && targetHosts.length > 0 ? `${visibleRows.length} / ${rows.length}` : visibleRows.length} Flows</span>
-        {visibleRows.length > PAGE_SIZE && (
+        <span className="history-result-count">{total.toLocaleString()} Flows</span>
+        {total > PAGE_SIZE && (
           <div className="row history-page-controls" style={{ gap: 4 }}>
             <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
             <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
@@ -952,7 +990,7 @@ export default function HistoryView({
             className="icon-btn"
             title="Export filtered traffic in multiple formats"
             onClick={() => setExportMenuOpen((v) => !v)}
-            disabled={exportBusy || visibleRows.length === 0}
+            disabled={exportBusy || total === 0}
           >
             <Icon name="download" size={13} />
             <span>Export ▾</span>
@@ -961,35 +999,35 @@ export default function HistoryView({
             <div className="export-menu" onMouseLeave={() => setExportMenuOpen(false)}>
               <button
                 className="export-menu-item"
-                onClick={() => runExport(visibleRows.map((r) => r.id), "har")}
+                onClick={() => runExport(null, "har")}
               >
                 <span>HAR 1.2 Archive</span>
                 <span className="ext">.har</span>
               </button>
               <button
                 className="export-menu-item"
-                onClick={() => runExport(visibleRows.map((r) => r.id), "curl")}
+                onClick={() => runExport(null, "curl")}
               >
                 <span>cURL Commands Script</span>
                 <span className="ext">.sh</span>
               </button>
               <button
                 className="export-menu-item"
-                onClick={() => runExport(visibleRows.map((r) => r.id), "csv")}
+                onClick={() => runExport(null, "csv")}
               >
                 <span>CSV Spreadsheet</span>
                 <span className="ext">.csv</span>
               </button>
               <button
                 className="export-menu-item"
-                onClick={() => runExport(visibleRows.map((r) => r.id), "raw")}
+                onClick={() => runExport(null, "raw")}
               >
                 <span>Raw HTTP Traffic</span>
                 <span className="ext">.txt</span>
               </button>
               <button
                 className="export-menu-item"
-                onClick={() => runExport(visibleRows.map((r) => r.id), "json")}
+                onClick={() => runExport(null, "json")}
               >
                 <span>JSON Flows Dump</span>
                 <span className="ext">.json</span>
@@ -1176,7 +1214,7 @@ export default function HistoryView({
                     <td className="dim">{r.durationMs}ms</td>
                   </tr>
                 ))}
-                {visibleRows.length === 0 && (
+                {total === 0 && (
                   <tr>
                     <td colSpan={8}>
                       <EmptyState icon="globe" title="No traffic matches filter">
@@ -1237,6 +1275,7 @@ export default function HistoryView({
                     </button>
                   ) : (
                     <button
+                      ref={scanMenuButton}
                       onClick={() => setScanMenuOpen((o) => !o)}
                       title="Active scanning options"
                       className="primary"
@@ -1245,25 +1284,11 @@ export default function HistoryView({
                       Active Scan ▾
                     </button>
                   )}
-                  {scanMenuOpen && !scanning.has(view.id) && (
+                  {scanMenuOpen && !scanning.has(view.id) && createPortal(
                     <div
-                      className="dropdown-menu"
-                      style={{
-                        position: "absolute",
-                        right: 0,
-                        top: "100%",
-                        marginTop: 4,
-                        background: "var(--bg-elev-2)",
-                        border: "1px solid var(--border-strong)",
-                        borderRadius: 8,
-                        boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
-                        zIndex: 100,
-                        minWidth: 200,
-                        padding: 6,
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
-                      }}
+                      ref={scanMenuPanel}
+                      className="history-scan-menu"
+                      style={{ top: scanMenuPosition.top, left: scanMenuPosition.left }}
                     >
                       <button
                         style={{ justifyContent: "flex-start" }}
@@ -1292,6 +1317,10 @@ export default function HistoryView({
                         <Icon name="alert" size={13} />
                         Active Scan+ (Aggressive)
                       </button>
+                      <button onClick={() => { setScanMenuOpen(false); onConfigureScan(view.id); }}>
+                        <Icon name="settings" size={13} />
+                        Configure Scan…
+                      </button>
                       <label
                         className="row"
                         style={{ padding: "4px 8px", cursor: "pointer", fontSize: 11.5 }}
@@ -1304,7 +1333,7 @@ export default function HistoryView({
                         />
                         <span>Enable ActiveScan++</span>
                       </label>
-                    </div>
+                    </div>, document.body
                   )}
                 </div>
 

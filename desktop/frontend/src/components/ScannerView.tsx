@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, downloadFile, hostOf, matchesTarget, on, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
+import { api, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, SingleScanOptions, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import EmptyState from "./EmptyState";
 
@@ -30,9 +30,13 @@ function statusOf(f: Finding): FindingStatus {
 
 interface Props {
   onOpenFlow: (flowId: number) => void;
+  scanSeed: number | null;
+  clearScanSeed: () => void;
 }
 
-export default function ScannerView({ onOpenFlow }: Props) {
+const defaultScanOptions: SingleScanOptions = { aggressive: false, plus: false, skipQuery: false, skipBody: false, skipJson: false, maxParams: 20, maxRequests: 200, timeDelayMs: 3000 };
+
+export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Props) {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [scope, setScope] = useState<ScopeConfig>({ enabled: false, hosts: [] });
   const [newTarget, setNewTarget] = useState("");
@@ -41,6 +45,11 @@ export default function ScannerView({ onOpenFlow }: Props) {
   const [statusFilter, setStatusFilter] = useState<string>("open");
   const [showObservations, setShowObservations] = useState(false);
   const [statusErr, setStatusErr] = useState("");
+  const [jobs, setJobs] = useState<ActiveScanJob[]>([]);
+  const [activity, setActivity] = useState<ScanActivity[]>([]);
+  const [scanFlow, setScanFlow] = useState<FlowView | null>(null);
+  const [scanOptions, setScanOptions] = useState<SingleScanOptions>(defaultScanOptions);
+  const [scanError, setScanError] = useState("");
   const { progress } = useSiteScan();
   const targets = scope?.hosts ?? [];
 
@@ -56,15 +65,34 @@ export default function ScannerView({ onOpenFlow }: Props) {
   useEffect(() => {
     refresh();
     api.getScope().then(setScope).catch(() => {});
+    api.getActiveScanJobs().then(setJobs).catch(() => {});
+    api.getScanActivity().then(setActivity).catch(() => {});
     const offs = [
       on("scanner:finding", () => refresh()),
       on("scanner:changed", () => refresh()),
       on("project:loaded", () => refresh()),
       // Targets added from the site map or history show up here too.
       on("scope:changed", (s: ScopeConfig) => setScope(s)),
+      on("activescan:job", (job: ActiveScanJob) => setJobs((current) => [job, ...current.filter((item) => item.flowId !== job.flowId)].sort((a, b) => b.startedAt - a.startedAt))),
+      on("scan:activity", (entry: ScanActivity) => setActivity((current) => [...current, entry].slice(-400))),
     ];
     return () => offs.forEach((off) => off());
   }, []);
+
+  useEffect(() => {
+    if (scanSeed === null) { setScanFlow(null); return; }
+    api.getFlow(scanSeed).then(setScanFlow).catch((e) => setScanError(String(e?.message ?? e)));
+  }, [scanSeed]);
+
+  const startConfiguredScan = async () => {
+    if (scanSeed === null) return;
+    setScanError("");
+    try {
+      await api.activeScanWithOptions(scanSeed, scanOptions);
+      clearScanSeed();
+      setJobs(await api.getActiveScanJobs());
+    } catch (e: any) { setScanError(String(e?.message ?? e)); }
+  };
 
   const addTarget = async () => {
     const t = newTarget.trim();
@@ -111,10 +139,10 @@ export default function ScannerView({ onOpenFlow }: Props) {
 
   const exportFindings = () => {
     const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const columns = ["id", "severity", "status", "kind", "occurrences", "title", "host", "url", "detail", "flowId", "source"];
-    const lines = findings.map((f) => [f.id, f.severity, statusOf(f), f.kind ?? "issue",
+    const columns = ["id", "ruleId", "severity", "confidence", "status", "kind", "occurrences", "title", "host", "url", "detail", "flowId", "source"];
+    const csvLines = findings.map((f) => [f.id, f.ruleId ?? "", f.severity, f.confidence ?? "", statusOf(f), f.kind ?? "issue",
       f.occurrences ?? 1, f.title, f.host, f.url, f.detail, f.flowId, f.source ?? ""].map(quote).join(","));
-    downloadFile(`vexar-findings-${Date.now()}.csv`, [columns.join(","), ...lines].join("\n"), "text/csv");
+    downloadFile(`vexar-findings-${Date.now()}.csv`, [columns.join(","), ...csvLines].join("\n"), "text/csv");
   };
 
   return (
@@ -175,6 +203,36 @@ export default function ScannerView({ onOpenFlow }: Props) {
       <ScanStatusBar />
       {planOpen && <ScanPlanPanel host="" onClose={() => setPlanOpen(false)} />}
 
+      {scanSeed !== null && <section className="scan-work-panel">
+        <div className="row wrap"><b>Configure request scan</b><span className="dim mono">{scanFlow?.url ?? `Request #${scanSeed}`}</span></div>
+        <div className="row wrap scan-options">
+          <label>Mode <select value={scanOptions.aggressive ? "aggressive" : "standard"} onChange={(e) => setScanOptions({ ...scanOptions, aggressive: e.target.value === "aggressive" })}><option value="standard">Standard</option><option value="aggressive">Aggressive</option></select></label>
+          <label><input type="checkbox" checked={scanOptions.plus} onChange={(e) => setScanOptions({ ...scanOptions, plus: e.target.checked })} /> Extended checks</label>
+          <label><input type="checkbox" checked={!scanOptions.skipQuery} onChange={(e) => setScanOptions({ ...scanOptions, skipQuery: !e.target.checked })} /> Query</label>
+          <label><input type="checkbox" checked={!scanOptions.skipBody} onChange={(e) => setScanOptions({ ...scanOptions, skipBody: !e.target.checked })} /> Form body</label>
+          <label><input type="checkbox" checked={!scanOptions.skipJson} onChange={(e) => setScanOptions({ ...scanOptions, skipJson: !e.target.checked })} /> JSON body</label>
+          <label>Max parameters <input type="number" min="1" max="100" value={scanOptions.maxParams} onChange={(e) => setScanOptions({ ...scanOptions, maxParams: Number(e.target.value) })} /></label>
+          <label>Request budget <input type="number" min="1" max="1000" value={scanOptions.maxRequests} onChange={(e) => setScanOptions({ ...scanOptions, maxRequests: Number(e.target.value) })} /></label>
+          {scanOptions.aggressive && <label>Delay probe (ms) <input type="number" min="500" max="10000" value={scanOptions.timeDelayMs} onChange={(e) => setScanOptions({ ...scanOptions, timeDelayMs: Number(e.target.value) })} /></label>}
+        </div>
+        <div className="row"><button className="primary" onClick={startConfiguredScan}>Start scan</button><button onClick={clearScanSeed}>Cancel</button>{scanError && <span className="err-text">{scanError}</span>}</div>
+      </section>}
+
+      <section className="scan-work-panel">
+        <div className="row"><b>Request scans</b><span className="dim">Progress and controls for scans started from History</span></div>
+        {jobs.length === 0 ? <p className="dim">No request scans started in this session.</p> : <div className="scan-job-list">{jobs.map((job) => <div className="scan-job" key={`${job.flowId}-${job.startedAt}`}>
+          <div className="row wrap"><strong className="mono scan-job-url" title={job.url}>{job.url}</strong><span className={`scan-job-status ${job.status}`}>{job.status}</span><span className="dim">{job.aggressive ? "Aggressive" : "Standard"}{job.plus ? " + extended" : ""}</span><span className="grow" /><button onClick={() => onOpenFlow(job.flowId)}>Request</button>{(job.status === "running" || job.status === "stopping") && <button disabled={job.status === "stopping"} onClick={() => api.stopActiveScan(job.flowId)}>Stop</button>}</div>
+          <div className="row wrap dim"><span>{job.current}</span><span className="grow" /><span>{job.totalSteps ? `${job.step}/${job.totalSteps} checks` : "Preparing"}</span><span>{job.requests} requests</span><span>{job.found} findings</span></div>
+          {job.totalSteps > 0 && <progress value={job.step} max={job.totalSteps} />}
+          {job.error && <div className="err-text">{job.error}</div>}
+        </div>)}</div>}
+      </section>
+
+      <section className="scan-work-panel">
+        <div className="row"><b>Scan activity</b><span className="dim">Recent request and site audit events</span></div>
+        <div className="scan-activity-log" role="log" aria-live="polite">{activity.length === 0 ? <span className="dim">No scan activity yet.</span> : activity.slice().reverse().map((entry, index) => <div key={`${entry.time}-${index}`}><time>{new Date(entry.time).toLocaleTimeString()}</time><span className="scan-source">{entry.source}{entry.flowId ? ` #${entry.flowId}` : ""}</span><span>{entry.message}</span></div>)}</div>
+      </section>
+
       <div className="toolbar">
         <b>Findings</b>
         {(["high", "medium", "low", "info"] as Severity[]).map((s) =>
@@ -226,6 +284,7 @@ export default function ScannerView({ onOpenFlow }: Props) {
             <tr>
               <th style={{ width: 90 }}>Severity</th>
               <th style={{ width: 240 }}>Issue</th>
+              <th style={{ width: 90 }}>Confidence</th>
               <th style={{ width: 200 }}>Host</th>
               <th>Detail</th>
               <th style={{ width: 130 }}>Status</th>
@@ -246,8 +305,10 @@ export default function ScannerView({ onOpenFlow }: Props) {
                   )}
                   {isObservation(f) && <span className="ai-tag" title="Passive, unverified observation">{f.kind === "lead" ? "Lead" : "Observation"}</span>}
                   {f.title}
+                  {f.ruleId && <div className="dim mono" style={{ fontSize: 10.5 }}>{f.ruleId}</div>}
                   {(f.occurrences ?? 1) > 1 && <span className="dim"> ×{f.occurrences}</span>}
                 </td>
+                <td className="dim">{f.confidence || "Unrated"}</td>
                 <td className="mono">{f.host}</td>
                 <td className="dim">{f.detail}</td>
                 <td>
@@ -272,7 +333,7 @@ export default function ScannerView({ onOpenFlow }: Props) {
             ))}
             {visible.length === 0 && (
               <tr>
-                <td colSpan={6} className="empty">
+                <td colSpan={7} className="empty">
                   <EmptyState icon="shield" title="No Findings Yet">
                     {targets.length === 0
                       ? "Add target hosts above and browse through VEXAR to run passive audits and trigger active scans."

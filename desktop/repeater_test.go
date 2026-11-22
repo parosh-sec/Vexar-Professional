@@ -37,3 +37,22 @@ func TestRepeaterTabsSerialiseRawAsText(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeaterSendHistoryViews(t *testing.T) {
+	a := &App{rep: repeater.New(false)}
+	a.rep.Restore([]*repeater.Tab{{ID: 9, Name: "Tab 9", History: []*proxy.Flow{
+		{ID: 1, Method: "GET", Path: "/first", StatusCode: 200, Duration: 12, Response: proxy.Message{Body: []byte("one")}},
+		{ID: 2, Method: "POST", Path: "/second", StatusCode: 404, Duration: 45, Response: proxy.Message{Body: []byte("two")}},
+	}}})
+	summaries := a.GetRepeaterSendSummaries(9)
+	if len(summaries) != 2 || summaries[1].StatusCode != 404 || summaries[1].DurationMs != 45 {
+		t.Fatalf("summaries = %+v", summaries)
+	}
+	f, err := a.GetRepeaterSend(9, 0)
+	if err != nil || f.Path != "/first" {
+		t.Fatalf("send = %+v, %v", f, err)
+	}
+	if _, err := a.GetRepeaterSend(9, 2); err == nil {
+		t.Fatal("out-of-range send should fail")
+	}
+}

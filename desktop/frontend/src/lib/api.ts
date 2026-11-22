@@ -43,6 +43,27 @@ export interface Entry {
   error?: string;
 }
 
+export interface HistoryQuery {
+  text: string;
+  methods: string[];
+  searchBodies: boolean;
+  hideStatus: number[];
+  scopeHosts: string[];
+  minStatus: number;
+  maxStatus: number;
+  minLength: number;
+  maxLength: number;
+  maxLengthSet: boolean;
+  minDuration: number;
+  maxDuration: number;
+  maxDurationSet: boolean;
+  mime: string;
+  offset: number;
+  limit: number;
+}
+
+export interface HistoryPage { entries: Entry[]; total: number; }
+
 export interface FlowView {
   id: number;
   scheme: string;
@@ -83,6 +104,16 @@ export interface RepeaterTab {
 export interface RepeaterWorkspaceTab extends RepeaterTab {
   response?: FlowView | null;
   prevResponse?: FlowView | null;
+}
+
+export interface RepeaterSendSummary {
+  index: number;
+  statusCode: number;
+  length: number;
+  durationMs: number;
+  method: string;
+  path: string;
+  error?: string;
 }
 
 export interface NetworkSettings {
@@ -171,6 +202,40 @@ export interface SiteScanProgress {
   found: number;
 }
 
+export interface SingleScanOptions {
+  aggressive: boolean;
+  plus: boolean;
+  skipQuery: boolean;
+  skipBody: boolean;
+  skipJson: boolean;
+  maxParams: number;
+  maxRequests: number;
+  timeDelayMs: number;
+}
+
+export interface ActiveScanJob {
+  flowId: number;
+  url: string;
+  aggressive: boolean;
+  plus: boolean;
+  status: "running" | "stopping" | "completed" | "stopped" | "error" | "limited";
+  startedAt: number;
+  finishedAt?: number;
+  step: number;
+  totalSteps: number;
+  current: string;
+  requests: number;
+  found: number;
+  error?: string;
+}
+
+export interface ScanActivity {
+  time: number;
+  source: "request" | "site";
+  flowId?: number;
+  message: string;
+}
+
 export interface SiteScanDone {
   host: string;
   scanned: number;
@@ -211,6 +276,8 @@ export type FindingStatus = "new" | "confirmed" | "resolved" | "false-positive";
 
 export interface Finding {
   id: number;
+  ruleId?: string;
+  confidence?: "observed" | "tentative" | "firm" | "certain";
   severity: Severity;
   title: string;
   detail: string;
@@ -340,6 +407,9 @@ interface WailsBackend {
     searchBodies: boolean,
     hideStatus: number[]
   ): Promise<Entry[]>;
+  ListHistoryPage(query: HistoryQuery): Promise<HistoryPage>;
+  ListHistorySnapshot(query: HistoryQuery): Promise<Entry[]>;
+  HistoryEntriesByID(ids: number[]): Promise<Entry[]>;
   ClearHistory(): Promise<void>;
   AnnotateFlow(id: number, comment: string, highlight: string): Promise<void>;
   GetFlow(id: number): Promise<FlowView>;
@@ -349,6 +419,9 @@ interface WailsBackend {
   SetFindingStatus(id: number, status: FindingStatus): Promise<void>;
   ClearFindings(): Promise<void>;
   ActiveScan(flowId: number, aggressive: boolean, plus: boolean): Promise<void>;
+  ActiveScanWithOptions(flowId: number, opts: SingleScanOptions): Promise<void>;
+  GetActiveScanJobs(): Promise<ActiveScanJob[]>;
+  GetScanActivity(): Promise<ScanActivity[]>;
   StopActiveScan(flowId: number): Promise<void>;
   ExportHAR(): Promise<void>;
   SaveProject(): Promise<void>;
@@ -374,6 +447,8 @@ interface WailsBackend {
   RepeaterAbortAll(): Promise<void>;
   RepeaterClose(id: number): Promise<void>;
   GetRepeaterWorkspace(): Promise<RepeaterWorkspaceTab[]>;
+  GetRepeaterSendSummaries(id: number): Promise<RepeaterSendSummary[]>;
+  GetRepeaterSend(id: number, index: number): Promise<FlowView>;
   PreviewIntruder(cfg: IntruderConfig): Promise<IntruderPreview>;
   StartIntruder(cfg: IntruderConfig): Promise<void>;
   PauseIntruder(paused: boolean): Promise<void>;
@@ -447,6 +522,9 @@ export const api = {
   siteScanStatus: () => backend().SiteScanStatus(),
   listHistory: (text: string, methods: string[], searchBodies: boolean, hideStatus: number[]) =>
     backend().ListHistory(text, methods, searchBodies, hideStatus),
+  listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query),
+  listHistorySnapshot: (query: HistoryQuery) => backend().ListHistorySnapshot(query),
+  historyEntriesByID: (ids: number[]) => backend().HistoryEntriesByID(ids),
   clearHistory: () => backend().ClearHistory(),
   annotateFlow: (id: number, comment: string, highlight: string) =>
     backend().AnnotateFlow(id, comment, highlight),
@@ -459,6 +537,9 @@ export const api = {
   clearFindings: () => backend().ClearFindings(),
   activeScan: (flowId: number, aggressive: boolean, plus: boolean) =>
     backend().ActiveScan(flowId, aggressive, plus),
+  activeScanWithOptions: (flowId: number, opts: SingleScanOptions) => backend().ActiveScanWithOptions(flowId, opts),
+  getActiveScanJobs: () => backend().GetActiveScanJobs(),
+  getScanActivity: () => backend().GetScanActivity(),
   stopActiveScan: (flowId: number) => backend().StopActiveScan(flowId),
   exportHAR: () => backend().ExportHAR(),
   saveProject: () => backend().SaveProject(),
@@ -488,6 +569,8 @@ export const api = {
   repeaterAbortAll: () => backend().RepeaterAbortAll(),
   repeaterClose: (id: number) => backend().RepeaterClose(id),
   getRepeaterWorkspace: () => backend().GetRepeaterWorkspace(),
+  getRepeaterSendSummaries: (id: number) => backend().GetRepeaterSendSummaries(id),
+  getRepeaterSend: (id: number, index: number) => backend().GetRepeaterSend(id, index),
   previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
   startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),
   pauseIntruder: (paused: boolean) => backend().PauseIntruder(paused),
