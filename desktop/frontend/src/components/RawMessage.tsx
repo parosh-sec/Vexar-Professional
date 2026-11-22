@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon";
 import { copyText, downloadFile } from "../lib/api";
 import { notify } from "../lib/toast";
 import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
+import { findMessageMatches, MessageMatch } from "../lib/messageFind.js";
 
 interface RawMessageProps {
   title: string;
@@ -137,16 +138,43 @@ function JsonHighlighted({ jsonStr, query }: { jsonStr: string; query?: string }
 // Each emitted segment contains exactly the same characters as the textarea.
 // Keeping a one-to-one text model makes caret, selection and scroll positions
 // line up with the colored layer while an operator edits raw HTTP.
-function editableTokens(value: string): JSX.Element[] {
+function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch = -1): JSX.Element[] {
   const boundary = value.indexOf("\r\n\r\n") >= 0
     ? value.indexOf("\r\n\r\n")
     : value.indexOf("\n\n");
   const pieces = value.split(/(\r\n|\n|\r)/);
   const out: JSX.Element[] = [];
   let offset = 0;
+  let emitted = 0;
   let firstLine = true;
   const push = (key: string, text: string, className?: string) => {
-    out.push(<span key={key} className={className}>{text}</span>);
+    const start = emitted;
+    emitted += text.length;
+    const decorated: (string | JSX.Element)[] = [];
+    let cursor = 0;
+    let low = 0;
+    let high = matches.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (matches[middle].end <= start) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low; index < matches.length; index++) {
+      const match = matches[index];
+      if (match.start >= emitted) break;
+      const localStart = Math.max(0, match.start - start);
+      const localEnd = Math.min(text.length, match.end - start);
+      if (localStart > cursor) decorated.push(text.slice(cursor, localStart));
+      decorated.push(
+        <mark key={`${key}-${index}`} data-message-match={index}
+          className={`http-match${index === activeMatch ? " active" : ""}`}>
+          {text.slice(localStart, localEnd)}
+        </mark>
+      );
+      cursor = localEnd;
+    }
+    if (cursor < text.length) decorated.push(text.slice(cursor));
+    out.push(<span key={key} className={className}>{matches.length ? decorated : text}</span>);
   };
   for (let i = 0; i < pieces.length; i++) {
     const part = pieces[i];
@@ -164,6 +192,15 @@ function editableTokens(value: string): JSX.Element[] {
         push(`space-${i}`, request[2]);
         push(`path-${i}`, request[3], "tok-path");
         push(`version-${i}`, request[4], "tok-version");
+        continue;
+      }
+      const response = part.match(/^(HTTP\/\S+)(\s+)(\d{3})(\s+)(.*)$/i);
+      if (response) {
+        push(`response-version-${i}`, response[1], "tok-version");
+        push(`response-space-${i}`, response[2]);
+        push(`response-status-${i}`, response[3], getStatusClass(Number(response[3])));
+        push(`response-gap-${i}`, response[4]);
+        push(`response-reason-${i}`, response[5], "tok-path");
         continue;
       }
     }
@@ -205,6 +242,9 @@ export default function RawMessage({
   const [mode, setMode] = useState<"highlight" | "raw">(defaultMode);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [regex, setRegex] = useState(false);
+  const [activeMatch, setActiveMatch] = useState(0);
   const [prettyJson, setPrettyJson] = useState(true);
   const [editorSettings, setEditorSettings] = useState<EditorSettings>(getEditorSettings);
 
@@ -216,16 +256,82 @@ export default function RawMessage({
 
   const backdropRef = useRef<HTMLPreElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const contentRef = useRef<HTMLPreElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const findResult = useMemo(
+    () => findMessageMatches(value, searchQuery, caseSensitive, regex),
+    [value, searchQuery, caseSensitive, regex]
+  );
+  const finding = searchOpen && searchQuery.length > 0;
+  const selectedMatch = Math.min(activeMatch, findResult.matches.length - 1);
+
+  useEffect(() => setActiveMatch(0), [value, searchQuery, caseSensitive, regex]);
+
+  useLayoutEffect(() => {
+    if (!finding || selectedMatch < 0) return;
+    const viewport = editable ? backdropRef.current : contentRef.current;
+    const mark = viewport?.querySelector<HTMLElement>(`[data-message-match="${selectedMatch}"]`);
+    if (!viewport || !mark) return;
+    const target = editable ? textareaRef.current : viewport;
+    if (!target) return;
+    const markRect = mark.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    target.scrollTop += markRect.top - targetRect.top - target.clientHeight / 2;
+    target.scrollLeft += markRect.left - targetRect.left - target.clientWidth / 2;
+    if (editable) {
+      viewport.scrollTop = target.scrollTop;
+      viewport.scrollLeft = target.scrollLeft;
+    }
+  }, [finding, selectedMatch, findResult, editable]);
+
+  const openFind = () => {
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  };
+
+  const closeFind = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setActiveMatch(0);
+  };
+
+  const stepMatch = (direction: number) => {
+    const count = findResult.matches.length;
+    if (count > 0) setActiveMatch((index) => (index + direction + count) % count);
+  };
+
+  const renderFindContent = () => {
+    if (mode === "highlight" && editorSettings.syntaxColors) {
+      return editableTokens(value, findResult.matches, selectedMatch);
+    }
+    const parts: (string | JSX.Element)[] = [];
+    let cursor = 0;
+    findResult.matches.forEach((match, index) => {
+      if (match.start > cursor) parts.push(value.slice(cursor, match.start));
+      parts.push(
+        <mark key={match.start} data-message-match={index}
+          className={`http-match${index === selectedMatch ? " active" : ""}`}>
+          {value.slice(match.start, match.end)}
+        </mark>
+      );
+      cursor = match.end;
+    });
+    if (cursor < value.length) parts.push(value.slice(cursor));
+    return parts;
+  };
 
   // Split headers and body
-  const { headerLines, bodyText, isJson, parsedJsonStr, matchCount } = useMemo(() => {
+  const { headerLines, bodyText, isJson, parsedJsonStr } = useMemo(() => {
     if (!value) {
       return {
         headerLines: [],
         bodyText: "",
         isJson: false,
         parsedJsonStr: "",
-        matchCount: 0,
       };
     }
 
@@ -257,24 +363,13 @@ export default function RawMessage({
       } catch {}
     }
 
-    let count = 0;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      let pos = value.toLowerCase().indexOf(q);
-      while (pos !== -1) {
-        count++;
-        pos = value.toLowerCase().indexOf(q, pos + q.length);
-      }
-    }
-
     return {
       headerLines: lines,
       bodyText: body,
       isJson: isJ,
       parsedJsonStr: prettyStr,
-      matchCount: count,
     };
-  }, [value, searchQuery]);
+  }, [value]);
 
   const handleCopy = async () => {
     if (!value) return;
@@ -405,7 +500,19 @@ export default function RawMessage({
   );
 
   return (
-    <div className="msg" style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+    <div className="msg" ref={rootRef} tabIndex={0}
+      onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          event.stopPropagation();
+          openFind();
+        } else if (event.key === "Escape" && searchOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeFind();
+        }
+      }}
+      style={{ height: "100%", display: "flex", flexDirection: "column" }}>
       {/* Header bar with title and interactive formatting controls */}
       <div className="msg-head row" style={{ alignItems: "center" }}>
         <span style={{ fontWeight: 600 }}>{title}</span>
@@ -468,7 +575,7 @@ export default function RawMessage({
               fontSize: 11,
               color: searchOpen ? "var(--accent)" : "inherit",
             }}
-            onClick={() => setSearchOpen((v) => !v)}
+            onClick={() => searchOpen ? closeFind() : openFind()}
             title="Find in message (Ctrl+F)"
           >
             <Icon name="search" size={12} />
@@ -498,28 +605,46 @@ export default function RawMessage({
 
       {/* Inline Search / Find Bar */}
       {searchOpen && (
-        <div className="http-search-bar">
+        <div className="http-search-bar" role="search" aria-label={`Find in ${title || "response"}`}>
           <Icon name="search" size={12} />
           <input
+            ref={searchInputRef}
             className="http-search-input mono"
-            placeholder="Find in message…"
-            autoFocus
+            placeholder="Find in message"
+            aria-label="Find text"
+            aria-invalid={!!findResult.error}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                stepMatch(event.shiftKey ? -1 : 1);
+              }
+            }}
           />
-          {searchQuery && (
-            <span className="dim" style={{ fontSize: 10.5 }}>
-              {matchCount} {matchCount === 1 ? "match" : "matches"}
-            </span>
-          )}
+          <button className={`http-search-option${caseSensitive ? " active" : ""}`}
+            title="Case sensitive" aria-label="Case sensitive" aria-pressed={caseSensitive}
+            onClick={() => setCaseSensitive((current) => !current)}>Aa</button>
+          <button className={`http-search-option${regex ? " active" : ""}`}
+            title="Regular expression" aria-label="Regular expression" aria-pressed={regex}
+            onClick={() => setRegex((current) => !current)}>.*</button>
+          <span className={`http-search-count${findResult.error ? " err-text" : ""}`}
+            title={findResult.error || undefined} aria-live="polite">
+            {findResult.error ? "Invalid regex" : !searchQuery ? "" : findResult.matches.length
+              ? `${selectedMatch + 1} / ${findResult.matches.length}${findResult.truncated ? "+" : ""}` : "0 matches"}
+          </span>
           <span className="grow" />
+          <button className="icon-btn http-search-nav" title="Previous match (Shift+Enter)"
+            aria-label="Previous match" disabled={!findResult.matches.length}
+            onClick={() => stepMatch(-1)}>↑</button>
+          <button className="icon-btn http-search-nav" title="Next match (Enter)"
+            aria-label="Next match" disabled={!findResult.matches.length}
+            onClick={() => stepMatch(1)}>↓</button>
           <button
             className="icon-btn"
             style={{ padding: "1px 5px", fontSize: 10 }}
-            onClick={() => {
-              setSearchOpen(false);
-              setSearchQuery("");
-            }}
+            title="Close find (Esc)" aria-label="Close find"
+            onClick={closeFind}
           >
             ✕
           </button>
@@ -529,14 +654,14 @@ export default function RawMessage({
       {/* Main Content Area */}
       {editable ? (
         <div className="code-editor-layer" style={{ flex: 1 }}>
-          {mode === "highlight" && editorSettings.syntaxColors && (
+          {(finding || (mode === "highlight" && editorSettings.syntaxColors)) && (
             <pre className="code-editor-backdrop http-highlight-view" ref={backdropRef} aria-hidden="true">
-              {editableTokens(value)}
+              {finding ? renderFindContent() : editableTokens(value)}
             </pre>
           )}
           <textarea
             ref={textareaRef}
-            className={`code-editor-textarea ${mode === "raw" || !editorSettings.syntaxColors ? "plain-mode" : ""}`}
+            className={`code-editor-textarea ${!finding && (mode === "raw" || !editorSettings.syntaxColors) ? "plain-mode" : ""}`}
             wrap={editorSettings.wrap ? "soft" : "off"}
             aria-label={title || "HTTP message"}
             spellCheck={false}
@@ -551,6 +676,10 @@ export default function RawMessage({
             }}
           />
         </div>
+      ) : finding ? (
+        <pre className="http-highlight-view" ref={contentRef} style={{ flex: 1, margin: 0, padding: 12 }}>
+          {renderFindContent()}
+        </pre>
       ) : mode === "raw" ? (
         <pre className="http-highlight-view" style={{ flex: 1, margin: 0, padding: 12 }}>
           {value ? <SearchableText text={value} query={searchQuery} /> : <span className="dim">{placeholder ?? ""}</span>}

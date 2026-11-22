@@ -168,7 +168,7 @@ func startMCP(dir string, store *history.Store, findings *scanner.Scanner, rep *
 	fmt.Printf("  Codex CLI:      codex mcp add vexar -- %q mcp-stdio\n", exe)
 	fmt.Printf("  Claude Desktop: add {\"command\": %q, \"args\": [\"mcp-stdio\"]} under mcpServers.vexar\n", exe)
 	fmt.Printf("  Opencode (remote): add to opencode.json under mcp.vexar: {\"type\":\"remote\",\"url\":%q,\"headers\":{\"Authorization\":\"Bearer {env:VEXAR_MCP_TOKEN}\"},\"oauth\":false}\n", cfg.URL())
-	fmt.Println(`    then: export VEXAR_MCP_TOKEN="$(jq -r .token ~/.vexar/mcp.json)"  # no secret in the file`)
+	fmt.Printf("    then: export VEXAR_MCP_TOKEN=\"$(jq -r .token %s)\"\n", shellQuote(filepath.Join(dir, "mcp.json")))
 	fmt.Printf("  Opencode (local):  add to opencode.json under mcp.vexar: {\"type\":\"local\",\"command\":[%q, \"mcp-stdio\"]}\n", exe)
 	fmt.Println(`  Verify: opencode mcp list  # vexar should appear as connected; opencode mcp debug vexar on 401/OAuth issues`)
 }
@@ -205,6 +205,10 @@ func defaultCADir() string {
 		return ".vexar"
 	}
 	return filepath.Join(home, ".vexar")
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 func fatal(format string, args ...any) {

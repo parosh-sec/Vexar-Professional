@@ -34,7 +34,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.1"
+const appVersion = "1.0.2"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.

@@ -102,7 +102,7 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 ## Installation & Downloads
 
 Pre-built binaries and native packages for Linux x86_64 are available on the [GitHub Releases Page](https://github.com/cypher-21/Vexar-Professional/releases/latest).
-The checkout builds version 1.0.1 locally; the download links below refer to the previously published 1.0.0 release until a new release is uploaded.
+The checkout builds version 1.0.2 locally; the download links below refer to the previously published 1.0.0 release until a new release is uploaded.
 
 ### Option 1: Debian / Ubuntu / Kali (.deb package)
 Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
@@ -179,9 +179,9 @@ Run the headless proxy:
 ./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 ```
 
-Package and verify the local 1.0.1 build from the repository root:
+Package and verify the local 1.0.2 build from the repository root:
 ```bash
-./scripts/package-release.sh v1.0.1
+./scripts/package-release.sh v1.0.2
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```

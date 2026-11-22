@@ -129,7 +129,7 @@ export default function HistoryView({
     try {
       const saved = localStorage.getItem("vexar.history.layout");
       if (saved === "horizontal" || saved === "vertical") return saved;
-    } catch {}
+    } catch { }
     return "vertical";
   });
   const [scanMenuOpen, setScanMenuOpen] = useState(false);
@@ -182,7 +182,7 @@ export default function HistoryView({
   });
 
   useEffect(() => {
-    api.getScope().then(setScope).catch(() => {});
+    api.getScope().then(setScope).catch(() => { });
     return on("scope:changed", (s: ScopeConfig) => setScope(s));
   }, []);
 
@@ -247,7 +247,7 @@ export default function HistoryView({
       try {
         const f = await api.getFlow(id);
         await activeScan(f, aggressive);
-      } catch {}
+      } catch { }
     }
   };
 
@@ -272,7 +272,7 @@ export default function HistoryView({
       for (const id of ids) {
         try {
           flows.push(await api.getFlow(id));
-        } catch {}
+        } catch { }
       }
       if (format === "har") {
         downloadFile(`vexar-export-${ts}.har`, exportFlowsToHAR(flows), "application/json");
@@ -597,7 +597,7 @@ export default function HistoryView({
       const row = rows.find((r) => r.id === tid);
       try {
         await api.annotateFlow(tid, row?.comment ?? "", color);
-      } catch {}
+      } catch { }
     }
     refresh();
     notify(`Highlight updated for ${targetIds.length} ${targetIds.length === 1 ? "flow" : "flows"}.`, "ok");
@@ -638,96 +638,96 @@ export default function HistoryView({
 
   const ctxItems: ContextMenuItem[] = ctx
     ? [
-        {
-          label: isMulti ? `Send ${selectedIds.size} to Repeater` : "Send to Repeater",
-          icon: "repeat",
-          hint: "Ctrl+R",
-          onClick: () => {
-            if (isMulti) batchSendToRepeater();
-            else onSendToRepeater(ctx.id);
-          },
+      {
+        label: isMulti ? `Send ${selectedIds.size} to Repeater` : "Send to Repeater",
+        icon: "repeat",
+        hint: "Ctrl+R",
+        onClick: () => {
+          if (isMulti) batchSendToRepeater();
+          else onSendToRepeater(ctx.id);
         },
-        {
-          label: "Send to Intruder",
-          icon: "zap",
-          hint: "Ctrl+I",
-          onClick: () => void sendFlowToIntruder(ctx.id),
+      },
+      {
+        label: "Send to Intruder",
+        icon: "zap",
+        hint: "Ctrl+I",
+        onClick: () => void sendFlowToIntruder(ctx.id),
+      },
+      { separator: true },
+      {
+        label: "Do Intercept: Intercept responses to this request",
+        icon: "pause",
+        onClick: async () => {
+          try {
+            await api.setInterceptResponses(true);
+            notify("Response interception enabled in Intercept tab.", "ok");
+          } catch { }
         },
-        { separator: true },
-        {
-          label: "Do Intercept: Intercept responses to this request",
-          icon: "pause",
-          onClick: async () => {
-            try {
-              await api.setInterceptResponses(true);
-              notify("Response interception enabled in Intercept tab.", "ok");
-            } catch {}
-          },
-        },
-        { separator: true },
-        { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
-        { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
-        { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },
-        { label: "Copy HTTP Response", icon: "copy", onClick: () => void copyRaw(ctx.id, "response") },
-        { label: "Copy Response Body", icon: "code", onClick: () => void copyRaw(ctx.id, "body") },
-        { separator: true },
-        { label: "Save Request to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "request") },
-        { label: "Save Response to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "response") },
-        {
-          label: isMulti ? `Export ${selectedIds.size} as HAR` : "Export Flow as HAR",
-          icon: "download",
-          onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "har"),
-        },
-        {
-          label: isMulti ? `Export ${selectedIds.size} as JSON` : "Export Flow as JSON",
-          icon: "download",
-          onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "json"),
-        },
-        { separator: true },
-        { label: "Highlight: Green", icon: "check", onClick: () => void setHighlightColor(ctx.id, "green") },
-        { label: "Highlight: Orange", icon: "check", onClick: () => void setHighlightColor(ctx.id, "orange") },
-        { label: "Highlight: Red", icon: "alert", onClick: () => void setHighlightColor(ctx.id, "red") },
-        { label: "Highlight: Blue", icon: "check", onClick: () => void setHighlightColor(ctx.id, "blue") },
-        { label: "Clear Highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
-        { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
-        { separator: true },
-        {
-          label: "Active scan (safe)",
-          icon: "search",
-          onClick: () => void scanFromMenu(ctx.id, false),
-        },
-        {
-          label: "Active scan+ (aggressive)",
-          icon: "alert",
-          danger: true,
-          onClick: () => {
-            if (
-              !confirm(
-                "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?"
-              )
+      },
+      { separator: true },
+      { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
+      { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
+      { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },
+      { label: "Copy HTTP Response", icon: "copy", onClick: () => void copyRaw(ctx.id, "response") },
+      { label: "Copy Response Body", icon: "code", onClick: () => void copyRaw(ctx.id, "body") },
+      { separator: true },
+      { label: "Save Request to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "request") },
+      { label: "Save Response to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "response") },
+      {
+        label: isMulti ? `Export ${selectedIds.size} as HAR` : "Export Flow as HAR",
+        icon: "download",
+        onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "har"),
+      },
+      {
+        label: isMulti ? `Export ${selectedIds.size} as JSON` : "Export Flow as JSON",
+        icon: "download",
+        onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "json"),
+      },
+      { separator: true },
+      { label: "Highlight: Green", icon: "check", onClick: () => void setHighlightColor(ctx.id, "green") },
+      { label: "Highlight: Orange", icon: "check", onClick: () => void setHighlightColor(ctx.id, "orange") },
+      { label: "Highlight: Red", icon: "alert", onClick: () => void setHighlightColor(ctx.id, "red") },
+      { label: "Highlight: Blue", icon: "check", onClick: () => void setHighlightColor(ctx.id, "blue") },
+      { label: "Clear Highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
+      { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
+      { separator: true },
+      {
+        label: "Active scan (safe)",
+        icon: "search",
+        onClick: () => void scanFromMenu(ctx.id, false),
+      },
+      {
+        label: "Active scan+ (aggressive)",
+        icon: "alert",
+        danger: true,
+        onClick: () => {
+          if (
+            !confirm(
+              "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?"
             )
-              return;
-            void scanFromMenu(ctx.id, true);
-          },
+          )
+            return;
+          void scanFromMenu(ctx.id, true);
         },
-        ...(ctxHost
-          ? [
-              { separator: true } as ContextMenuItem,
-              {
-                label: `Add ${hostOf(ctxHost)} as target`,
-                icon: "shield" as const,
-                onClick: async () => {
-                  try {
-                    await api.addTarget(hostOf(ctxHost));
-                    notify(`${hostOf(ctxHost)} added to targets.`, "ok");
-                  } catch (e: any) {
-                    notify(`Add target failed: ${e?.message ?? e}`, "error");
-                  }
-                },
-              },
-            ]
-          : []),
-      ]
+      },
+      ...(ctxHost
+        ? [
+          { separator: true } as ContextMenuItem,
+          {
+            label: `Add ${hostOf(ctxHost)} as target`,
+            icon: "shield" as const,
+            onClick: async () => {
+              try {
+                await api.addTarget(hostOf(ctxHost));
+                notify(`${hostOf(ctxHost)} added to targets.`, "ok");
+              } catch (e: any) {
+                notify(`Add target failed: ${e?.message ?? e}`, "error");
+              }
+            },
+          },
+        ]
+        : []),
+    ]
     : [];
 
   return (
@@ -749,7 +749,7 @@ export default function HistoryView({
           value={method}
           onChange={(e) => setMethod(e.target.value)}
         >
-          <option value="">any method</option>
+          <option value="">Any</option>
           {METHODS.map((m) => (
             <option key={m} value={m}>
               {m}
@@ -787,7 +787,7 @@ export default function HistoryView({
               setInScopeOnly(e.target.checked);
               try {
                 localStorage.setItem("vexar.history.inScope", e.target.checked ? "1" : "0");
-              } catch {}
+              } catch { }
             }}
           />
           <span>In-scope only</span>
@@ -886,7 +886,7 @@ export default function HistoryView({
             setLayout(next);
             try {
               localStorage.setItem("vexar.history.layout", next);
-            } catch {}
+            } catch { }
           }}
         >
           <Icon name={layout === "vertical" ? "layout" : "columns"} size={13} />
@@ -1043,7 +1043,7 @@ export default function HistoryView({
                         type="checkbox"
                         className="hist-checkbox"
                         checked={selectedIds.has(r.id)}
-                        onChange={() => {}}
+                        onChange={() => { }}
                       />
                     </td>
                     <td className="dim">{r.id}</td>
@@ -1287,7 +1287,7 @@ export default function HistoryView({
                       view.error
                         ? "Response — error"
                         : `Response — ${view.statusCode}` +
-                          (view.respEncoding ? ` · decoded ${view.respEncoding}` : "")
+                        (view.respEncoding ? ` · decoded ${view.respEncoding}` : "")
                     }
                     value={view.error ? view.error : view.responseRaw}
                   />
