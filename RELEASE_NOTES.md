@@ -1,10 +1,14 @@
-# VEXAR Professional v1.0.6 — Enterprise OAST, Tamper Scripting & Intruder Suite
+# VEXAR Professional — Release Notes
+
+Current version: **1.0.6**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 1.0.6
 
 VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, a JavaScript Tamper scripting engine with an integrated code editor and dry-run execution console, an expanded Intruder payload generator suite, and a streamlined navigation architecture.
 
 ---
 
-## Release Artifacts
+### Release Artifacts
 
 | Artifact | Type | Target Platform | Description |
 |---|---|---|---|
@@ -17,9 +21,9 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
 
 ---
 
-## What's New in v1.0.6
+### What's New in v1.0.6
 
-### 1. Out-of-Band (OAST) Interaction Engine
+#### 1. Out-of-Band (OAST) Interaction Engine
 - **Correlated Callback Domains**: Generates unique, non-colliding subdomains powered by the Interactsh protocol to detect blind SSRF, out-of-band XXE, blind SQL injection, and DNS exfiltration.
 - **Payload State Persistence**: Correlated domains and polling states persist across tab navigation and application reloads via backend synchronization and local caching.
 - **Structured Interaction Inspector**:
@@ -31,7 +35,7 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
 - **Interactive Payload Presets**: One-click quick cheat presets for SSRF (`http://<domain>/`), XXE (`<!ENTITY % oast SYSTEM ...>`), cURL, and DNS nslookup.
 - **Protocol Filtering**: Segmented filter tabs for `All`, `HTTP`, `DNS`, and `SMTP` with live callback counters and search filter.
 
-### 2. JavaScript Tamper Scripting Engine
+#### 2. JavaScript Tamper Scripting Engine
 - **High-Performance ECMAScript Runtime**: Integrated synchronous Goja ECMAScript engine allowing real-time request and response transformations directly in the proxy data path.
 - **Line-Numbered Code Editor**: Synchronized line-numbering gutter with active line tracking, caret position counter (`Ln X, Col Y`), script statistics, and tab indentation handling.
 - **Multi-Layout Workspace Modes**:
@@ -47,17 +51,17 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
   - *Data Manipulation*: Rewriting JSON response bodies and header canary probe injection.
 - **Execution Console**: DevTools-styled terminal output with log level chips (`ALL`, `INFO`, `WARN`, `ERROR`), search filtering, auto-scroll toggle, and copy utilities.
 
-### 3. Intruder Fuzzing & Payload Generators
-- **Burp Suite-Grade Payload Generators**:
+#### 3. Intruder Fuzzing & Payload Generators
+- **Payload Sources and Generators**:
   - *Simple Text List & Curated Presets*: Custom wordlist entry and built-in security wordlists (SQL injection, XSS, Path Traversal, SSRF, Command Injection).
   - *Number Ranges*: Sequential and stepped numeric iteration with format strings.
-  - *Null Payloads*: Repeat requests $N$ times or indefinitely for race conditions and timing attacks.
+  - *Null Payloads*: Repeat requests with an empty payload, with a configurable count capped at 10,000.
   - *Character Blocks*: Generates repeated character sequences for buffer overflow and memory corruption fuzzing.
   - *Brute Forcer*: Permutation generator over custom character sets with configurable min/max lengths.
   - *Dates Sequence*: Date iteration between start/end ranges with custom date formats (`YYYY-MM-DD`, `DD/MM/YYYY`).
 - **Expanded Encoders & Decoders**: URL encode/decode, Base64 encode/decode, Hex encode/decode, and string reversal.
 
-### 4. Navigation Architecture & UI Polish
+#### 4. Navigation Architecture & UI Polish
 - **Collapsible Left Sidebar**: Categorized 5-group vertical sidebar (*Traffic & Proxy*, *Attacks & Testing*, *Tamper & Rules*, *Utilities*, *System & Config*) with keyboard shortcuts and persistent state stored in `localStorage`.
 - **Top Header Quick Access Tabs**: Streamlined access to primary daily tools (`History`, `Intercept`, `WebSocket`, `Site Map`, `Repeater`, `Intruder`, `Scanner`, `OAST`, `Tamper`, and `MCP`) with dynamic active pill display for secondary utilities.
 - **Full Viewport Stretching**: Corrected flexbox constraints across all view containers, ensuring all tools occupy 100% of the viewport height down to the window boundary.
@@ -65,15 +69,15 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
 
 ---
 
-## Installation & Verification
+### Installation & Verification
 
-### Debian / Ubuntu / Kali Installation
+#### Debian / Ubuntu / Kali Installation
 ```bash
 sudo apt install ./vexar_1.0.6_amd64.deb
 vexar
 ```
 
-### Checksums Verification
+#### Checksums Verification
 ```bash
 sha256sum -c checksums.txt
 ```

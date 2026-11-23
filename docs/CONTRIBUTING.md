@@ -97,3 +97,5 @@ npm run build
 Include source changes, documentation, lockfiles, tests, and synthetic fixtures. Keep regenerated Wails bindings, frontend output, local executables, and `dist-release/` out of source changes. The Wails build regenerates its bindings and frontend output.
 
 Keep private traffic captures, project exports, live MCP configuration, certificates, and secrets outside the checkout. Review even sanitized captures before sharing them. If publishing binaries separately, rebuild them from the intended source and verify the generated checksum manifest.
+
+For README images, build `desktop/frontend` and run `python3 scripts/refresh-readme-screenshots.py` from the repository root. The script uses Firefox and a local sample backend, so published screenshots contain no captured traffic or real certificate data. Review all generated images before publishing. Update the version section in `RELEASE_NOTES.md` for each release; keep the filename stable.

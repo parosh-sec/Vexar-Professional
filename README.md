@@ -15,6 +15,7 @@
   <a href="docs/INSTALLATION.md"><b>Installation Guide</b></a> •
   <a href="docs/USER_GUIDE.md"><b>User Guide</b></a> •
   <a href="docs/MCP_INTEGRATION.md"><b>AI / MCP Setup</b></a> •
+  <a href="RELEASE_NOTES.md"><b>Release Notes</b></a> •
   <a href="docs/IMPROVEMENT_PLAN.md"><b>Improvement Plan</b></a> •
   <a href="docs/CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
@@ -31,12 +32,26 @@
 
 ## Screenshots
 
-These images show an earlier build. The [User Guide](docs/USER_GUIDE.md) describes the current Intruder and Site Map layouts.
+These images show the current interface with local sample data. The [User Guide](docs/USER_GUIDE.md) covers the workflows in detail.
+
+### OAST
+Review correlated callback interactions and inspect the captured wire data.
+
+![VEXAR OAST workbench with local sample callbacks](docs/screenshots/01-oast.png)
+
+---
 
 ### Scanner
 Passive observations and bounded active probes for common vulnerability classes. Scan results are leads to review and verify.
 
 ![VEXAR Scanner](docs/screenshots/05-scanner.png)
+
+---
+
+### Tamper Script
+Edit request and response transformations and review the local execution console.
+
+![VEXAR Tamper Script with local sample code](docs/screenshots/03-tamper.png)
 
 ---
 
@@ -265,8 +280,7 @@ Usage of vexar:
 - [Module-by-Module User Guide](docs/USER_GUIDE.md)
 - [Model Context Protocol (AI) Setup](docs/MCP_INTEGRATION.md)
 - [Developer & Contributing Guide](docs/CONTRIBUTING.md)
-- [1.0.6 Release Notes](RELEASE_NOTES_v1.0.6.md)
-- [1.0.5 Release Notes](RELEASE_NOTES_v1.0.5.md)
+- [Release Notes](RELEASE_NOTES.md)
 
 ---
 

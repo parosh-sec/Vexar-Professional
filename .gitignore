@@ -23,6 +23,8 @@ yarn-error.log*
 desktop/frontend/wailsjs/
 desktop/frontend/package.json.md5
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
 
 # Operating System files
 .DS_Store

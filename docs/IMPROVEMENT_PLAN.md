@@ -1,6 +1,6 @@
 # VEXAR improvement plan
 
-Use the [User Guide](USER_GUIDE.md) for current workflows and the [release notes](../RELEASE_NOTES_v1.0.5.md) for the 1.0.5 changes. This page tracks remaining work and the checks needed to verify it.
+Use the [User Guide](USER_GUIDE.md) for current workflows and the [release notes](../RELEASE_NOTES.md) for the latest version. This page tracks remaining work and the checks needed to verify it.
 
 ## Current implementation
 
