@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 	"strings"
 
 	"github.com/vexar/vexar/internal/mcp"
+	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -101,6 +105,52 @@ func (a *App) newMCPServer() *mcp.Server {
 				return nil, err
 			}
 			return &mcp.ScanExchange{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Check: e.Check, Method: e.Method, URL: e.URL, StatusCode: e.StatusCode, DurationMs: e.DurationMs, RequestBytes: e.RequestBytes, ResponseBytes: e.ResponseBytes, Error: e.Error, RequestRaw: e.RequestRaw, ResponseRaw: e.ResponseRaw, RequestTruncated: e.RequestTruncated, ResponseTruncated: e.ResponseTruncated}, nil
+		},
+		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
+			if a.oastClient == nil {
+				return "", errors.New("oast client not initialized")
+			}
+			return a.oastClient.GeneratePayload(flowID, ruleID), nil
+		},
+		OASTGetInteractions: func(correlationID string) []oast.Interaction {
+			if a.oastClient == nil {
+				return []oast.Interaction{}
+			}
+			all := a.oastClient.Store().List()
+			if correlationID == "" {
+				return all
+			}
+			out := make([]oast.Interaction, 0, len(all))
+			for _, inter := range all {
+				if inter.CorrelationID == correlationID || inter.RuleID == correlationID {
+					out = append(out, inter)
+				}
+			}
+			return out
+		},
+		OASTClear: func() {
+			if a.oastClient != nil {
+				a.oastClient.Store().Clear()
+			}
+		},
+		SendRaceGroup: func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error) {
+			if a.raceEngine == nil {
+				return nil, errors.New("race engine not initialized")
+			}
+			return a.raceEngine.SendRace(ctx, targets, mode)
+		},
+		TamperGetScript: func() string {
+			if a.tamperEngine == nil {
+				return ""
+			}
+			src, _ := a.tamperEngine.GetScript()
+			return src
+		},
+		TamperSetScript: func(code string) error {
+			if a.tamperEngine == nil {
+				return errors.New("tamper engine not initialized")
+			}
+			return a.tamperEngine.SetScript(code)
 		},
 		ScopeHosts:        func() []string { return a.GetScope().Hosts },
 		InsecureUpstream:  func() bool { return a.GetNetworkSettings().InsecureUpstream },

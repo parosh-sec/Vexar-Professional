@@ -15,7 +15,9 @@ import (
 	"testing"
 
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
@@ -130,8 +132,8 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 26 {
-		t.Fatalf("tools = %d, want 26", len(tools))
+	if len(tools) != 32 {
+		t.Fatalf("tools = %d, want 32", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
@@ -734,5 +736,141 @@ func TestStdioBridgeForwardsToEndpoint(t *testing.T) {
 	_ = RunStdioBridge(dir, strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n"), &out)
 	if !strings.Contains(out.String(), "isn't reachable") || !strings.Contains(out.String(), `"id":3`) {
 		t.Fatalf("with VEXAR down the bridge should answer the request with an explanation, got %s", out.String())
+	}
+}
+
+func TestMCPOASTPayloadAndInteractions(t *testing.T) {
+	fx := newFixture(t)
+	var generated []string
+	interactions := []oast.Interaction{
+		{
+			ID:            "int-1",
+			CorrelationID: "test-ssrf",
+			Protocol:      oast.ProtocolHTTP,
+			ClientIP:      "10.0.0.1",
+			RawRequest:    "GET /probe HTTP/1.1\r\nHost: test.oast.live\r\n\r\n",
+		},
+	}
+	fx.srv.deps.OASTGeneratePayload = func(flowID int64, ruleID string) (string, error) {
+		p := fmt.Sprintf("%s-%d.oast.live", ruleID, flowID)
+		generated = append(generated, p)
+		return p, nil
+	}
+	fx.srv.deps.OASTGetInteractions = func(correlationID string) []oast.Interaction {
+		if correlationID == "" {
+			return interactions
+		}
+		var out []oast.Interaction
+		for _, i := range interactions {
+			if i.CorrelationID == correlationID {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	cleared := false
+	fx.srv.deps.OASTClear = func() {
+		cleared = true
+		interactions = nil
+	}
+
+	// 1. Generate payload
+	out, isErr := fx.call(t, "oast_generate_payload", map[string]any{
+		"flow_id": 42,
+		"rule_id": "blind-ssrf",
+	})
+	if isErr || !strings.Contains(out, "blind-ssrf-42.oast.live") {
+		t.Fatalf("oast_generate_payload failed: %s", out)
+	}
+
+	// 2. Query interactions
+	out, isErr = fx.call(t, "oast_get_interactions", map[string]any{
+		"correlation_id": "test-ssrf",
+	})
+	if isErr || !strings.Contains(out, "test-ssrf") || !strings.Contains(out, "10.0.0.1") {
+		t.Fatalf("oast_get_interactions failed: %s", out)
+	}
+
+	// 3. Clear interactions
+	out, isErr = fx.call(t, "oast_clear_interactions", map[string]any{})
+	if isErr || !cleared || !strings.Contains(out, "Cleared") {
+		t.Fatalf("oast_clear_interactions failed: %s", out)
+	}
+}
+
+func TestMCPSendRaceGroup(t *testing.T) {
+	fx := newFixture(t)
+	raceCalled := false
+	fx.srv.deps.SendRaceGroup = func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error) {
+		raceCalled = true
+		flows := make([]*proxy.Flow, len(targets))
+		for i, trg := range targets {
+			flows[i] = &proxy.Flow{
+				ID:         int64(100 + i),
+				Host:       trg.Host,
+				Scheme:     trg.Scheme,
+				Method:     "POST",
+				URL:        fmt.Sprintf("%s://%s/transfer", trg.Scheme, trg.Host),
+				StatusCode: 200,
+				Duration:   12,
+				Response:   proxy.Message{Body: []byte(`{"status":"ok"}`)},
+			}
+		}
+		return flows, nil
+	}
+
+	out, isErr := fx.call(t, "send_race_group", map[string]any{
+		"targets": []map[string]any{
+			{"raw": "POST /transfer HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\namount=10", "host": "127.0.0.1", "scheme": "http"},
+			{"raw": "POST /transfer HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\namount=10", "host": "127.0.0.1", "scheme": "http"},
+		},
+		"mode": "single_packet",
+	})
+	if isErr || !raceCalled || !strings.Contains(out, "Dispatched race attack with 2 requests") {
+		t.Fatalf("send_race_group failed: %s", out)
+	}
+}
+
+func TestMCPTamperScript(t *testing.T) {
+	fx := newFixture(t)
+	currentScript := ""
+	fx.srv.deps.TamperGetScript = func() string {
+		return currentScript
+	}
+	fx.srv.deps.TamperSetScript = func(code string) error {
+		if strings.Contains(code, "syntax error") {
+			return fmt.Errorf("invalid js")
+		}
+		currentScript = code
+		return nil
+	}
+
+	// 1. Get empty script
+	out, isErr := fx.call(t, "get_tamper_script", map[string]any{})
+	if isErr || !strings.Contains(out, "No active tamper script") {
+		t.Fatalf("get_tamper_script empty check failed: %s", out)
+	}
+
+	// 2. Set script error
+	out, isErr = fx.call(t, "set_tamper_script", map[string]any{
+		"script": "syntax error here",
+	})
+	if !isErr || !strings.Contains(out, "invalid js") {
+		t.Fatalf("set_tamper_script syntax error should fail, got: %s", out)
+	}
+
+	// 3. Set valid script
+	validCode := "function onRequest(req) { req.setHeader('X-Custom', 'true'); }"
+	out, isErr = fx.call(t, "set_tamper_script", map[string]any{
+		"script": validCode,
+	})
+	if isErr || !strings.Contains(out, "successfully validated") {
+		t.Fatalf("set_tamper_script valid failed: %s", out)
+	}
+
+	// 4. Get updated script
+	out, isErr = fx.call(t, "get_tamper_script", map[string]any{})
+	if isErr || !strings.Contains(out, "X-Custom") {
+		t.Fatalf("get_tamper_script read back failed: %s", out)
 	}
 }

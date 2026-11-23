@@ -25,19 +25,22 @@ import (
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/mcp"
+	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/sitemap"
+	"github.com/vexar/vexar/internal/tamper"
 	"github.com/vexar/vexar/internal/trust"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.5"
+const appVersion = "1.0.6"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -106,6 +109,13 @@ type App struct {
 	mcpCfg mcp.Config
 	mcpSvc *mcp.Service
 	mcpErr string
+
+	// Enterprise subsystems
+	oastClient            *oast.Client
+	oastActivePayload     string
+	oastActiveCorrelation string
+	raceEngine            *race.Engine
+	tamperEngine          *tamper.Engine
 }
 
 // activeScanHandle identifies one single-flow scan so a stale completion
@@ -127,6 +137,8 @@ func NewApp() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	oastStore := oast.NewStore(1000)
+	oastClient, _ := oast.NewClient(oast.DefaultConfig(), oastStore)
 	return &App{
 		ca:               ca,
 		store:            history.New(0),
@@ -140,6 +152,9 @@ func NewApp() (*App, error) {
 		activeScanCancel: map[int64]*activeScanHandle{},
 		activeScanJobs:   map[int64]*ActiveScanJob{},
 		repCancels:       map[int64]context.CancelFunc{},
+		oastClient:       oastClient,
+		raceEngine:       race.NewEngine(network.InsecureUpstream),
+		tamperEngine:     tamper.NewEngine(),
 	}, nil
 }
 
@@ -157,6 +172,17 @@ func (a *App) startup(ctx context.Context) {
 	})
 	a.ws.onEvent = func(kind string, session *WSSession, frame *WSFrameView) {
 		wruntime.EventsEmit(a.ctx, "ws:"+kind, session)
+	}
+	if a.oastClient != nil {
+		a.oastClient.Store().Subscribe(func(interaction oast.Interaction) {
+			wruntime.EventsEmit(a.ctx, "oast:interaction", interaction)
+		})
+		_ = a.oastClient.Start()
+	}
+	if a.tamperEngine != nil {
+		a.tamperEngine.SetOnLog(func(entry tamper.LogEntry) {
+			wruntime.EventsEmit(a.ctx, "tamper:log", entry)
+		})
 	}
 	a.initMCP()
 }
@@ -199,6 +225,9 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	})
 	p.SetScope(a.recordMatcher())
 	p.SetRewriter(a.rulesRewriter())
+	if a.tamperEngine != nil {
+		p.SetTamperHooks(a.tamperEngine.AsHooks())
+	}
 	p.OnWSOpen(a.ws.onOpen)
 	p.OnWSFrame(a.ws.onFrame)
 	p.OnWSClose(a.ws.onClose)
@@ -546,6 +575,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	gate := &scanGate{}
 	var generation int64
 	cfg := activescan.Config{
+		FlowID:           flowID,
 		Scheme:           f.Scheme,
 		Host:             f.Host,
 		Raw:              f.Request.Raw,
@@ -558,6 +588,12 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		SkipBody:         opts.SkipBody,
 		SkipJSON:         opts.SkipJSON,
 		EnabledChecks:    opts.EnabledChecks,
+		OASTGenerator: func(id int64, ruleID string) string {
+			if a.oastClient != nil {
+				return a.oastClient.GeneratePayload(id, ruleID)
+			}
+			return ""
+		},
 		BeforeSend: func() bool {
 			if !a.isScanGeneration(generation) {
 				return false
@@ -1310,6 +1346,33 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 				results[i] = f
 			}
 		}
+	case "single_packet", "single_packet_h2":
+		targets := make([]race.Target, len(ids))
+		tabs := a.rep.Tabs()
+		tabMap := make(map[int64]*repeater.Tab, len(tabs))
+		for _, t := range tabs {
+			tabMap[t.ID] = t
+		}
+		for i, id := range ids {
+			if t, ok := tabMap[id]; ok {
+				targets[i] = race.Target{
+					ID:     id,
+					Scheme: t.Scheme,
+					Host:   t.Host,
+					Raw:    append([]byte(nil), t.Raw...),
+				}
+			}
+		}
+		flows, err := a.raceEngine.SendRace(a.ctx, targets, "single_packet")
+		if err != nil {
+			return nil, err
+		}
+		for i, f := range flows {
+			if f != nil {
+				a.rep.AddHistory(targets[i].ID, f)
+				results[i] = toFlowView(f)
+			}
+		}
 	case "parallel":
 		var wg sync.WaitGroup
 		barrier := make(chan struct{})
@@ -1363,9 +1426,11 @@ type IntruderConfig struct {
 	Specs     []intruder.PayloadSpec `json:"specs,omitempty"`
 	GrepMatch string                 `json:"grepMatch"`
 	// ExtractGrep harvests the first match (or capture group) per response.
-	ExtractGrep  string   `json:"extractGrep"`
-	ExtractGreps []string `json:"extractGreps"`
-	Threads      int      `json:"threads"`
+	ExtractGrep  string                 `json:"extractGrep"`
+	ExtractGreps []string               `json:"extractGreps"`
+	ExtractRules []intruder.ExtractRule `json:"extractRules,omitempty"`
+	Chaining     *intruder.RecursiveChain `json:"chaining,omitempty"`
+	Threads      int                    `json:"threads"`
 	// DelayMs waits this long between dispatches (WAF/rate-limit courtesy).
 	DelayMs int `json:"delayMs"`
 }
@@ -1551,6 +1616,8 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		GrepMatch:        cfg.GrepMatch,
 		ExtractGrep:      cfg.ExtractGrep,
 		ExtractGreps:     cfg.ExtractGreps,
+		ExtractRules:     cfg.ExtractRules,
+		Chaining:         cfg.Chaining,
 		DelayMs:          cfg.DelayMs,
 		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
 	})
@@ -1580,4 +1647,181 @@ func configDir() string {
 		return ".vexar"
 	}
 	return filepath.Join(home, ".vexar")
+}
+
+// LoadIntruderWordlistFile opens a file selection dialog and loads wordlist payloads.
+func (a *App) LoadIntruderWordlistFile() ([]string, error) {
+	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
+		Title: "Open Wordlist File",
+		Filters: []wruntime.FileFilter{
+			{DisplayName: "Wordlists (*.txt;*.lst;*.dic;*.csv)", Pattern: "*.txt;*.lst;*.dic;*.csv"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil || path == "" {
+		return nil, err
+	}
+	return intruder.LoadPayloadFile(path, 50000)
+}
+
+// GetIntruderWordlistPresets returns the map of curated security wordlists.
+func (a *App) GetIntruderWordlistPresets() map[string][]string {
+	return intruder.GetPresetWordlists()
+}
+
+// ---- Enterprise OAST and Tampering -----------------------------------------
+
+// OASTPayloadView describes a generated OAST correlation payload.
+type OASTPayloadView struct {
+	Domain      string `json:"domain"`
+	Correlation string `json:"correlation"`
+}
+
+// OASTStatusView reports the current OAST operational state and active payload.
+type OASTStatusView struct {
+	Running       bool   `json:"running"`
+	ServerURL     string `json:"serverUrl"`
+	StatusMessage string `json:"statusMessage"`
+	ActivePayload string `json:"activePayload"`
+	Count         int    `json:"count"`
+}
+
+// OASTGetStatus returns the operational status and active payload of the OAST subsystem.
+func (a *App) OASTGetStatus() OASTStatusView {
+	status := OASTStatusView{
+		ActivePayload: a.oastActivePayload,
+	}
+	if a.oastClient != nil {
+		msg, running, host := a.oastClient.Status()
+		status.Running = running
+		status.ServerURL = host
+		status.StatusMessage = msg
+		status.Count = a.oastClient.Store().Count()
+	}
+	return status
+}
+
+// OASTPoll triggers an immediate poll against the OAST server and returns the count of interactions.
+func (a *App) OASTPoll() (int, error) {
+	if a.oastClient == nil {
+		return 0, errors.New("oast client not initialized")
+	}
+	if !a.oastClient.Running() {
+		_ = a.oastClient.Start()
+	}
+	err := a.oastClient.PollOnce()
+	count := a.oastClient.Store().Count()
+	if err != nil {
+		return count, err
+	}
+	return count, nil
+}
+
+// OASTConfigure updates the server URL, token, and auto-poll settings.
+func (a *App) OASTConfigure(serverURL, token string, autoPoll bool) error {
+	if serverURL == "" {
+		serverURL = "oast.live"
+	}
+	if a.oastClient != nil {
+		a.oastClient.Stop()
+	}
+	store := oast.NewStore(1000)
+	if a.oastClient != nil {
+		store = a.oastClient.Store()
+	}
+	client, err := oast.NewClient(oast.Config{
+		ServerURL:  serverURL,
+		Token:      token,
+		PollPeriod: 5 * time.Second,
+		AutoPoll:   autoPoll,
+	}, store)
+	if err != nil {
+		return err
+	}
+	a.oastClient = client
+	if a.ctx != nil {
+		a.oastClient.Store().Subscribe(func(interaction oast.Interaction) {
+			wruntime.EventsEmit(a.ctx, "oast:interaction", interaction)
+		})
+	}
+	_ = a.oastClient.Start()
+	return nil
+}
+
+// OASTGetInteractions returns all recorded out-of-band interactions.
+func (a *App) OASTGetInteractions() []oast.Interaction {
+	if a.oastClient == nil {
+		return []oast.Interaction{}
+	}
+	return a.oastClient.Store().List()
+}
+
+// OASTGeneratePayload creates a unique correlated DNS/HTTP callback domain.
+func (a *App) OASTGeneratePayload(ruleID string) (OASTPayloadView, error) {
+	if a.oastClient == nil {
+		return OASTPayloadView{}, errors.New("oast client not initialized")
+	}
+	if !a.oastClient.Running() {
+		_ = a.oastClient.Start()
+	}
+	domain := a.oastClient.GeneratePayload(0, ruleID)
+	a.oastActivePayload = domain
+	a.oastActiveCorrelation = ruleID
+	return OASTPayloadView{
+		Domain:      domain,
+		Correlation: ruleID,
+	}, nil
+}
+
+// OASTClear removes all recorded interactions.
+func (a *App) OASTClear() {
+	if a.oastClient != nil {
+		a.oastClient.Store().Clear()
+	}
+}
+
+// TamperSetScript compiles and sets the JavaScript tamper script.
+func (a *App) TamperSetScript(code string) error {
+	if a.tamperEngine == nil {
+		return errors.New("tamper engine not available")
+	}
+	return a.tamperEngine.SetScript(code)
+}
+
+// TamperGetScript returns the current script code and enabled status.
+func (a *App) TamperGetScript() (string, bool) {
+	if a.tamperEngine == nil {
+		return "", false
+	}
+	return a.tamperEngine.GetScript()
+}
+
+// TamperSetEnabled toggles the tamper engine on or off.
+func (a *App) TamperSetEnabled(enabled bool) {
+	if a.tamperEngine != nil {
+		a.tamperEngine.SetEnabled(enabled)
+	}
+}
+
+// TamperGetLogs returns buffered execution logs from console.log/warn/error.
+func (a *App) TamperGetLogs() []tamper.LogEntry {
+	if a.tamperEngine == nil {
+		return []tamper.LogEntry{}
+	}
+	return a.tamperEngine.GetLogs()
+}
+
+// TamperClearLogs clears the tamper log buffer.
+func (a *App) TamperClearLogs() {
+	if a.tamperEngine != nil {
+		a.tamperEngine.ClearLogs()
+	}
+}
+
+// TamperTestRun executes a dry run against a sample HTTP request and response.
+func (a *App) TamperTestRun() ([]tamper.LogEntry, error) {
+	if a.tamperEngine == nil {
+		return nil, errors.New("tamper engine not initialized")
+	}
+	return a.tamperEngine.TestRun()
 }

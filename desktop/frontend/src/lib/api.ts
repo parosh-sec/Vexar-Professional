@@ -90,6 +90,8 @@ export interface FlowView {
   respLength: number;
   mime: string;
   respEncoding?: string;
+  proto?: string;
+  altSvcH3?: boolean;
 }
 
 export interface HeldView {
@@ -141,9 +143,14 @@ export type AttackType =
 
 export type Processor =
   | "url"
+  | "urldecode"
   | "base64"
+  | "base64decode"
+  | "hex"
+  | "hexdecode"
   | "lower"
   | "upper"
+  | "reverse"
   | "md5"
   | "sha1"
   | "sha256";
@@ -161,6 +168,21 @@ export interface PayloadSpec {
   processors?: Processor[];
 }
 
+export interface ExtractRule {
+  name: string;
+  type?: "regex" | "delim";
+  regex?: string;
+  startDelim?: string;
+  endDelim?: string;
+}
+
+export interface RecursiveChain {
+  enabled: boolean;
+  extractIndex: number;
+  targetPos: number;
+  initialValue?: string;
+}
+
 export interface IntruderConfig {
   type: AttackType;
   scheme: string;
@@ -172,6 +194,8 @@ export interface IntruderConfig {
   grepMatch: string;
   extractGrep: string;
   extractGreps?: string[];
+  extractRules?: ExtractRule[];
+  chaining?: RecursiveChain;
   threads: number;
   delayMs: number;
 }
@@ -383,6 +407,7 @@ export interface IntruderResult {
   matched: boolean;
   extracted?: string;
   extractedValues?: string[];
+  extractedMap?: Record<string, string>;
   error?: string;
 }
 
@@ -522,7 +547,7 @@ interface WailsBackend {
   RepeaterUpdate(id: number, scheme: string, host: string, raw: string): Promise<boolean>;
   RepeaterSend(id: number): Promise<FlowView>;
   RepeaterSendGroup(ids: number[], inParallel: boolean): Promise<FlowView[]>;
-  RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence"): Promise<FlowView[]>;
+  RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence" | "single_packet"): Promise<FlowView[]>;
   RepeaterAbort(id: number): Promise<void>;
   RepeaterAbortAll(): Promise<void>;
   RepeaterClose(id: number): Promise<void>;
@@ -537,6 +562,8 @@ interface WailsBackend {
   GetIntruderFlow(index: number): Promise<FlowView>;
   GetIntruderSession(): Promise<IntruderSession>;
   GetIntruderResultsPage(offset: number, limit: number): Promise<IntruderResultsPage>;
+  LoadIntruderWordlistFile(): Promise<string[]>;
+  GetIntruderWordlistPresets(): Promise<Record<string, string[]>>;
   DecodeJWT(token: string): Promise<JwtToken>;
   SignJWT(
     header: string,
@@ -555,6 +582,18 @@ interface WailsBackend {
   RegenerateMCPToken(): Promise<MCPStatus>;
   GetMCPActivity(): Promise<MCPActivity[]>;
   AddToClaudeDesktop(): Promise<string>;
+  OASTGetInteractions(): Promise<OASTInteraction[]>;
+  OASTGeneratePayload(ruleId: string): Promise<OASTPayloadView>;
+  OASTClear(): Promise<void>;
+  OASTGetStatus(): Promise<OASTStatusView>;
+  OASTPoll(): Promise<number>;
+  OASTConfigure(serverURL: string, token: string, autoPoll: boolean): Promise<void>;
+  TamperSetScript(code: string): Promise<void>;
+  TamperGetScript(): Promise<[string, boolean]>;
+  TamperSetEnabled(enabled: boolean): Promise<void>;
+  TamperGetLogs(): Promise<TamperLogEntry[]>;
+  TamperClearLogs(): Promise<void>;
+  TamperTestRun(): Promise<TamperLogEntry[]>;
 }
 
 interface WailsRuntime {
@@ -678,7 +717,7 @@ export const api = {
   repeaterSend: (id: number) => backend().RepeaterSend(id),
   repeaterSendGroup: (ids: number[], inParallel: boolean) =>
     backend().RepeaterSendGroup(ids, inParallel),
-  repeaterSendGroupMode: (ids: number[], mode: "parallel" | "sequence") =>
+  repeaterSendGroupMode: (ids: number[], mode: "parallel" | "sequence" | "single_packet") =>
     backend().RepeaterSendGroupMode(ids, mode),
   repeaterAbort: (id: number) => backend().RepeaterAbort(id),
   repeaterAbortAll: () => backend().RepeaterAbortAll(),
@@ -694,6 +733,8 @@ export const api = {
   getIntruderFlow: (index: number) => backend().GetIntruderFlow(index),
   getIntruderSession: () => backend().GetIntruderSession(),
   getIntruderResultsPage: (offset: number, limit: number) => backend().GetIntruderResultsPage(offset, limit),
+  loadIntruderWordlistFile: () => backend().LoadIntruderWordlistFile().then(asList),
+  getIntruderWordlistPresets: () => backend().GetIntruderWordlistPresets(),
   decodeJWT: (token: string) => backend().DecodeJWT(token),
   signJWT: (header: string, payload: string, alg: string, secret: string) =>
     backend().SignJWT(header, payload, alg, secret),
@@ -708,6 +749,18 @@ export const api = {
   regenerateMCPToken: () => backend().RegenerateMCPToken(),
   getMCPActivity: () => backend().GetMCPActivity().then(asList),
   addToClaudeDesktop: () => backend().AddToClaudeDesktop(),
+  oastGetInteractions: () => backend().OASTGetInteractions().then(asList),
+  oastGeneratePayload: (ruleId = "manual") => backend().OASTGeneratePayload(ruleId),
+  oastClear: () => backend().OASTClear(),
+  oastGetStatus: () => backend().OASTGetStatus(),
+  oastPoll: () => backend().OASTPoll(),
+  oastConfigure: (serverURL: string, token: string, autoPoll: boolean) => backend().OASTConfigure(serverURL, token, autoPoll),
+  tamperSetScript: (code: string) => backend().TamperSetScript(code),
+  tamperGetScript: () => backend().TamperGetScript(),
+  tamperSetEnabled: (enabled: boolean) => backend().TamperSetEnabled(enabled),
+  tamperGetLogs: () => backend().TamperGetLogs().then(asList),
+  tamperClearLogs: () => backend().TamperClearLogs(),
+  tamperTestRun: () => backend().TamperTestRun().then(asList),
 };
 
 /** on subscribes to a Wails runtime event and returns an unsubscribe fn. */
@@ -882,7 +935,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "1.0.5" },
+        creator: { name: "VEXAR Professional", version: "1.0.6" },
         entries,
       },
     },
@@ -890,3 +943,43 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     2
   );
 }
+
+// ---- Enterprise OAST and Tampering -----------------------------------------
+
+export interface OASTPayloadView {
+  domain: string;
+  correlation: string;
+}
+
+export interface OASTStatusView {
+  running: boolean;
+  serverUrl: string;
+  statusMessage: string;
+  activePayload: string;
+  count: number;
+}
+
+export interface OASTInteraction {
+  id: string;
+  correlationId?: string;
+  protocol: string;
+  flowId?: number;
+  ruleId?: string;
+  clientIp?: string;
+  remoteAddr?: string;
+  timestamp: string;
+  queryType?: string;
+  qType?: string;
+  rawQuery?: string;
+  qName?: string;
+  rawRequest?: string;
+  rawResponse?: string;
+  smtpFrom?: string;
+}
+
+export interface TamperLogEntry {
+  timestamp: string;
+  level: "INFO" | "WARN" | "ERROR";
+  message: string;
+}
+

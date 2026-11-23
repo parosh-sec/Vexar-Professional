@@ -74,6 +74,13 @@ func (r *runner) checkSSRF(ip insertionPoint) {
 	if !ssrfCandidate(ip) {
 		return
 	}
+	if r.cfg.OASTGenerator != nil {
+		oastDomain := r.cfg.OASTGenerator(r.cfg.FlowID, "ssrf")
+		if oastDomain != "" {
+			probe := "http://" + oastDomain + "/"
+			r.send(ip, probe)
+		}
+	}
 	for _, probe := range ssrfProbes {
 		if r.ctx.Err() != nil {
 			return

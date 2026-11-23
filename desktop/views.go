@@ -33,10 +33,22 @@ type FlowView struct {
 	// RespEncoding names the Content-Encoding that was transparently decoded
 	// for display (e.g. "gzip"); empty when the body was shown verbatim.
 	RespEncoding string `json:"respEncoding,omitempty"`
+	Proto        string `json:"proto,omitempty"`
+	AltSvcH3     bool   `json:"altSvcH3,omitempty"`
 }
 
 func toFlowView(f *proxy.Flow) *FlowView {
 	respRaw, enc := displayResponse(f)
+	proto := f.Proto
+	if proto == "" && f.Response.Proto != "" {
+		proto = f.Response.Proto
+	}
+	if proto == "" {
+		proto = "HTTP/1.1"
+	}
+	altSvc := f.Response.Headers.Get("Alt-Svc")
+	hasH3 := strings.Contains(altSvc, "h3")
+
 	return &FlowView{
 		ID:           f.ID,
 		Scheme:       f.Scheme,
@@ -56,6 +68,8 @@ func toFlowView(f *proxy.Flow) *FlowView {
 		RespLength:   len(f.Response.Body),
 		MIME:         mimeOf(f.Response.Headers),
 		RespEncoding: enc,
+		Proto:        proto,
+		AltSvcH3:     hasH3,
 	}
 }
 

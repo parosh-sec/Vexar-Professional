@@ -29,6 +29,8 @@ interface RaceResultItem {
   statusCode: number;
   durationMs: number;
   length: number;
+  proto?: string;
+  altSvcH3?: boolean;
   flow: FlowView;
 }
 
@@ -108,7 +110,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   // Race condition testing state
   const [raceResults, setRaceResults] = useState<RaceResultItem[] | null>(null);
-  const [groupResultMode, setGroupResultMode] = useState<"parallel" | "sequence">("parallel");
+  const [groupResultMode, setGroupResultMode] = useState<"parallel" | "sequence" | "single_packet">("parallel");
   const [raceBusy, setRaceBusy] = useState(false);
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const sendMenuRef = useRef<HTMLDivElement>(null);
@@ -282,7 +284,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   // Group execution: concurrent or sequential requests.
   const sendGroupMode = async (
-    mode: "parallel" | "sequence",
+    mode: "parallel" | "sequence" | "single_packet",
     targetGroupName?: string,
     forceAll = false
   ) => {
@@ -307,6 +309,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     setRaceBusy(true);
     const modeLabel = forceAll
       ? `Parallel Across All Tabs (${groupTabs.length})`
+      : mode === "single_packet"
+      ? `Single-Packet HTTP/2 Attack [${targetGroup}]`
       : mode === "parallel"
       ? `Parallel Threads [${targetGroup}]`
       : `Sequential Execution [${targetGroup}]`;
@@ -334,6 +338,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             statusCode: f.statusCode,
             durationMs: f.durationMs,
             length: f.respLength,
+            proto: f.proto,
+            altSvcH3: f.altSvcH3,
             flow: f,
           });
         } else {
@@ -865,6 +871,17 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
                   <button
                     className="export-menu-item"
+                    onClick={() => sendGroupMode("single_packet")}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ fontWeight: 600 }}>Send group (Single-Packet Attack)</span>
+                      <span className="dim" style={{ fontSize: 10.5 }}>HTTP/2 multiplexed single packet for microsecond race condition testing</span>
+                    </div>
+                    <span className="ext">HTTP/2 Race</span>
+                  </button>
+
+                  <button
+                    className="export-menu-item"
                     onClick={() => sendGroupMode("parallel")}
                   >
                     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -1021,6 +1038,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                       <th style={{ width: 36 }}>#</th>
                       <th style={{ width: 140 }}>Tab Name</th>
                       <th>Method & Path</th>
+                      <th style={{ width: 85 }}>Proto</th>
                       <th style={{ width: 90 }}>Status</th>
                       <th style={{ width: 90 }}>Latency</th>
                       <th style={{ width: 90 }}>Length</th>
@@ -1042,6 +1060,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                           <td style={{ fontWeight: 600 }}>{r.tabName}</td>
                           <td className="mono" title={`${r.method} ${r.path}`}>
                             {r.method} {r.path}
+                          </td>
+                          <td className="mono dim" style={{ fontSize: 11 }}>
+                            {r.proto || "HTTP/1.1"}
+                            {r.altSvcH3 && <span className="badge" style={{ marginLeft: 4, fontSize: 9, background: "var(--accent-subtle)", color: "var(--accent)" }}>H3</span>}
                           </td>
                           <td>
                             <span className={`status-pill ${statusClass}`}>{r.statusCode}</span>
@@ -1262,6 +1284,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
           x={groupCtx.x}
           y={groupCtx.y}
           items={[
+            {
+              label: `Send group (Single-Packet Attack) [${groupCtx.group}]`,
+              onClick: () => sendGroupMode("single_packet", groupCtx.group),
+            },
             {
               label: `Send group in parallel [${groupCtx.group}]`,
               onClick: () => sendGroupMode("parallel", groupCtx.group),

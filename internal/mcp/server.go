@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 )
@@ -67,6 +69,18 @@ type Deps struct {
 	ScanActivity  func() []ScanActivity
 	ScanExchanges func() []ScanExchange
 	ScanExchange  func(id int64) (*ScanExchange, error)
+
+	// OAST subsystems for out-of-band correlation
+	OASTGeneratePayload func(flowID int64, ruleID string) (string, error)
+	OASTGetInteractions func(correlationID string) []oast.Interaction
+	OASTClear           func()
+
+	// Race condition attack engine
+	SendRaceGroup func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error)
+
+	// JavaScript tamper scripting
+	TamperGetScript func() string
+	TamperSetScript func(code string) error
 }
 
 type ScanActivity struct {

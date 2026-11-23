@@ -33,6 +33,7 @@ type Flow struct {
 	Duration int64     `json:"durationMs"`
 	Listener string    `json:"listener,omitempty"`
 	Edited   bool      `json:"edited,omitempty"`
+	Proto    string    `json:"proto,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`
@@ -74,7 +75,8 @@ type Message struct {
 	// Truncated reports that Body holds only the first maxBodyBytes of the
 	// payload. The full message is still forwarded; only the stored snapshot
 	// is capped.
-	Truncated bool `json:"truncated,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Proto     string `json:"proto,omitempty"`
 }
 
 // BodyString returns the body as text for display. Callers that need to know

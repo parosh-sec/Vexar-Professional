@@ -51,7 +51,7 @@ func NewSender(cfg SenderConfig) *Sender {
 		cfg.Timeout = 30 * time.Second
 	}
 	tr := &http.Transport{
-		ForceAttemptHTTP2:   false,
+		ForceAttemptHTTP2:   true,
 		TLSHandshakeTimeout: 15 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureUpstream, //nolint:gosec // deliberate for testing
@@ -139,9 +139,10 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 		f.Error = "response body: " + respBodyErr.Error()
 	}
 	f.StatusCode = resp.StatusCode
+	f.Proto = resp.Proto
 	f.Response = Message{
 		Raw: responseToRaw(resp, respBody), Headers: resp.Header.Clone(), Body: respBody,
-		ContentLength: resp.ContentLength, Truncated: respTruncated,
+		ContentLength: resp.ContentLength, Truncated: respTruncated, Proto: resp.Proto,
 	}
 	f.Duration = time.Since(start).Milliseconds()
 	return f

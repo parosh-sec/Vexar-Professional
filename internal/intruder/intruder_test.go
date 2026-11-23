@@ -411,3 +411,113 @@ func TestDelaySlowsDispatch(t *testing.T) {
 		t.Fatalf("results = %d, want 4", n)
 	}
 }
+
+func TestExtractRulesRegexAndDelim(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<html><body><input name="csrf" value="secret-csrf-123"/><span id="uid">user-456</span></body></html>`)
+	}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	raw := []byte("GET /?id=§1§ HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	tmpl, _ := Parse(raw, DefaultMarker)
+
+	a, err := NewAttack(tmpl, Config{
+		Type:     Sniper,
+		Scheme:   "http",
+		Host:     u.Host,
+		Payloads: [][]string{{"test"}},
+		ExtractRules: []ExtractRule{
+			{Name: "CSRF", Type: "delim", StartDelim: `name="csrf" value="`, EndDelim: `"/>`},
+			{Name: "UID", Type: "regex", Regex: `id="uid">(user-\d+)</span>`},
+		},
+	})
+	if err != nil {
+		t.Fatalf("new attack: %v", err)
+	}
+
+	var results []Result
+	for res := range a.Run(context.Background()) {
+		results = append(results, res)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %d, want 1", len(results))
+	}
+	res := results[0]
+	if len(res.ExtractedValues) != 2 {
+		t.Fatalf("extracted values len = %d, want 2", len(res.ExtractedValues))
+	}
+	if res.ExtractedValues[0] != "secret-csrf-123" {
+		t.Errorf("extracted delim = %q, want 'secret-csrf-123'", res.ExtractedValues[0])
+	}
+	if res.ExtractedValues[1] != "user-456" {
+		t.Errorf("extracted regex = %q, want 'user-456'", res.ExtractedValues[1])
+	}
+	if res.ExtractedMap["CSRF"] != "secret-csrf-123" || res.ExtractedMap["UID"] != "user-456" {
+		t.Errorf("extracted map mismatch: %v", res.ExtractedMap)
+	}
+}
+
+func TestRecursiveChaining(t *testing.T) {
+	var step atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := r.URL.Query().Get("token")
+		curr := step.Add(1)
+		switch curr {
+		case 1:
+			if token != "seed-tok" {
+				t.Errorf("request 1 expected seed-tok, got %q", token)
+			}
+			fmt.Fprint(w, `{"next": "tok-stage-2"}`)
+		case 2:
+			if token != "tok-stage-2" {
+				t.Errorf("request 2 expected tok-stage-2, got %q", token)
+			}
+			fmt.Fprint(w, `{"next": "tok-stage-3"}`)
+		case 3:
+			if token != "tok-stage-3" {
+				t.Errorf("request 3 expected tok-stage-3, got %q", token)
+			}
+			fmt.Fprint(w, `{"next": "tok-stage-4"}`)
+		}
+	}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	raw := []byte("GET /?token=§initial§ HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	tmpl, _ := Parse(raw, DefaultMarker)
+
+	a, err := NewAttack(tmpl, Config{
+		Type:     Sniper,
+		Scheme:   "http",
+		Host:     u.Host,
+		Payloads: [][]string{{"1", "2", "3"}},
+		ExtractRules: []ExtractRule{
+			{Name: "NextTok", Type: "delim", StartDelim: `{"next": "`, EndDelim: `"}`},
+		},
+		Chaining: &RecursiveChain{
+			Enabled:      true,
+			ExtractIndex: 0,
+			TargetPos:    0,
+			InitialValue: "seed-tok",
+		},
+	})
+	if err != nil {
+		t.Fatalf("new attack: %v", err)
+	}
+
+	var results []Result
+	for res := range a.Run(context.Background()) {
+		results = append(results, res)
+	}
+	if len(results) != 3 {
+		t.Fatalf("results len = %d, want 3", len(results))
+	}
+	if results[0].Payloads[0] != "seed-tok" {
+		t.Errorf("result 0 payload = %q, want seed-tok", results[0].Payloads[0])
+	}
+	if results[1].Payloads[0] != "tok-stage-2" {
+		t.Errorf("result 1 payload = %q, want tok-stage-2", results[1].Payloads[0])
+	}
+	if results[2].Payloads[0] != "tok-stage-3" {
+		t.Errorf("result 2 payload = %q, want tok-stage-3", results[2].Payloads[0])
+	}
+}

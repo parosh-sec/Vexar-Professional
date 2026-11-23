@@ -14,6 +14,7 @@ import (
 	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
@@ -278,6 +279,68 @@ var toolDefs = []tool{
 			"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 65536},
 		}, "session_id", "index"), Annotations: readOnly,
 	},
+	{
+		Name: "oast_generate_payload", Title: "Generate Out-of-Band (OAST) callback payload",
+		Description: "Generate a unique DNS/HTTP/HTTPS callback domain (using OAST) for blind vulnerability detection (e.g. blind SSRF, XXE, blind SQLi, command injection DNS exfiltration). Any interaction received will be correlated by its identifier.",
+		InputSchema: obj(map[string]any{
+			"rule_id": map[string]any{"type": "string", "description": "Optional label or vulnerability check name (e.g., 'blind-ssrf', 'xxe')."},
+			"flow_id": map[string]any{"type": "integer", "description": "Optional source flow ID that this probe is testing."},
+		}),
+		Annotations: recorder,
+	},
+	{
+		Name: "oast_get_interactions", Title: "Get Out-of-Band (OAST) interactions",
+		Description: "Query captured out-of-band DNS queries and HTTP/HTTPS callbacks received by the OAST server. Returns timestamps, client IPs, protocols, and raw query/request details.",
+		InputSchema: obj(map[string]any{
+			"correlation_id": map[string]any{"type": "string", "description": "Filter interactions by correlation ID or rule label."},
+		}),
+		Annotations: readOnly,
+	},
+	{
+		Name: "oast_clear_interactions", Title: "Clear Out-of-Band (OAST) interactions",
+		Description: "Clear all recorded out-of-band interactions. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{}),
+		Annotations: recorder,
+	},
+	{
+		Name: "send_race_group", Title: "Send synchronized race condition attack",
+		Description: "Dispatch multiple HTTP requests simultaneously to exploit race conditions, TOCTOU vulnerabilities, or limit overruns. Supports HTTP/2 single-packet attack (multiplexed streams with synchronized final TCP frames) and HTTP/1.1 barrier synchronization. Each target is scope-checked and counts against the request budget.",
+		InputSchema: obj(map[string]any{
+			"targets": map[string]any{
+				"type": "array",
+				"description": "List of HTTP targets to send in the synchronized race burst.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"raw":    map[string]any{"type": "string", "description": "Full raw HTTP request string."},
+						"scheme": map[string]any{"type": "string", "enum": []string{"http", "https"}},
+						"host":   map[string]any{"type": "string", "description": "Target host:port."},
+					},
+					"required": []string{"raw", "host"},
+				},
+			},
+			"mode": map[string]any{
+				"type": "string",
+				"enum": []string{"single_packet", "single_packet_h2", "parallel"},
+				"description": "Race mode: 'single_packet' uses HTTP/2 single-packet attack if supported or falls back to barrier synchronization. 'parallel' uses concurrent barrier sync.",
+			},
+		}, "targets"),
+		Annotations: prober,
+	},
+	{
+		Name: "get_tamper_script", Title: "Get active JavaScript tamper script",
+		Description: "Retrieve the current JavaScript tamper script applied to proxied and sent HTTP traffic.",
+		InputSchema: obj(map[string]any{}),
+		Annotations: readOnly,
+	},
+	{
+		Name: "set_tamper_script", Title: "Set JavaScript tamper script",
+		Description: "Configure or update the JavaScript tamper script. The script can inspect and modify request/response headers, body, or drop requests. Compiles and validates syntax before saving.",
+		InputSchema: obj(map[string]any{
+			"script": map[string]any{"type": "string", "description": "JavaScript code implementing onRequest and/or onResponse hooks."},
+		}, "script"),
+		Annotations: recorder,
+	},
 }
 
 type toolResult struct {
@@ -366,6 +429,18 @@ func (s *Server) runTool(name string, args json.RawMessage) (toolResult, bool) {
 		return s.getWebSocketFrames(args), true
 	case "get_websocket_frame_bytes":
 		return s.getWebSocketFrameBytes(args), true
+	case "oast_generate_payload":
+		return s.oastGeneratePayload(args), true
+	case "oast_get_interactions":
+		return s.oastGetInteractions(args), true
+	case "oast_clear_interactions":
+		return s.oastClearInteractions(), true
+	case "send_race_group":
+		return s.sendRaceGroup(args), true
+	case "get_tamper_script":
+		return s.getTamperScript(), true
+	case "set_tamper_script":
+		return s.setTamperScript(args), true
 	}
 	return toolResult{}, false
 }
@@ -449,6 +524,18 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Listed WebSocket sessions"
 	case "get_websocket_frames":
 		return "Read WebSocket frames"
+	case "oast_generate_payload":
+		return "Generated OAST callback payload"
+	case "oast_get_interactions":
+		return "Checked OAST interactions"
+	case "oast_clear_interactions":
+		return "Cleared OAST interactions"
+	case "send_race_group":
+		return "Dispatched race condition attack"
+	case "get_tamper_script":
+		return "Read tamper script"
+	case "set_tamper_script":
+		return "Updated tamper script"
 	}
 	return name
 }
@@ -1312,4 +1399,166 @@ func hostOnly(authority string) string {
 
 func hostMatches(host, want string) bool {
 	return scope.Matches(strings.ToLower(host), strings.ToLower(hostOnly(want)))
+}
+
+func (s *Server) oastGeneratePayload(args json.RawMessage) toolResult {
+	if s.deps.OASTGeneratePayload == nil {
+		return errorResult("OAST service is not available")
+	}
+	var a struct {
+		RuleID string `json:"rule_id"`
+		FlowID int64  `json:"flow_id"`
+	}
+	_ = json.Unmarshal(args, &a)
+	payload, err := s.deps.OASTGeneratePayload(a.FlowID, a.RuleID)
+	if err != nil {
+		return errorResult("failed to generate OAST payload: %s", err.Error())
+	}
+	return textResult("Generated OAST Callback Domain: %s\nRule / Correlation: %s\nFlow ID: %d", payload, a.RuleID, a.FlowID)
+}
+
+func (s *Server) oastGetInteractions(args json.RawMessage) toolResult {
+	if s.deps.OASTGetInteractions == nil {
+		return errorResult("OAST service is not available")
+	}
+	var a struct {
+		CorrelationID string `json:"correlation_id"`
+	}
+	_ = json.Unmarshal(args, &a)
+	interactions := s.deps.OASTGetInteractions(a.CorrelationID)
+	if len(interactions) == 0 {
+		return textResult("No out-of-band interactions captured yet.")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Captured %d out-of-band interaction(s):\n\n", len(interactions))
+	for i, in := range interactions {
+		fmt.Fprintf(&b, "#%d [%s] Time: %s, Protocol: %s, Client IP: %s\n",
+			i+1, in.CorrelationID, in.Timestamp.Format(time.RFC3339), in.Protocol, in.ClientIP)
+		if in.RawQuery != "" {
+			fmt.Fprintf(&b, "  Query: %s (Type: %s)\n", in.RawQuery, in.QueryType)
+		}
+		if in.RawRequest != "" {
+			fmt.Fprintf(&b, "  Request Preview:\n%s\n", clip(in.RawRequest, 500))
+		}
+	}
+	return textResult("%s", b.String())
+}
+
+func (s *Server) oastClearInteractions() toolResult {
+	if s.deps.OASTClear == nil {
+		return errorResult("OAST service is not available")
+	}
+	s.deps.OASTClear()
+	return textResult("Cleared all OAST interactions.")
+}
+
+func (s *Server) sendRaceGroup(args json.RawMessage) toolResult {
+	if s.deps.SendRaceGroup == nil {
+		return errorResult("race engine is not available")
+	}
+	var a struct {
+		Targets []struct {
+			Raw    string `json:"raw"`
+			Scheme string `json:"scheme"`
+			Host   string `json:"host"`
+		} `json:"targets"`
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || len(a.Targets) == 0 {
+		return errorResult("targets list cannot be empty")
+	}
+	if a.Mode == "" {
+		a.Mode = "single_packet"
+	}
+	o := s.opts()
+	s.mu.Lock()
+	if s.sent+len(a.Targets) > s.budget(o) {
+		s.mu.Unlock()
+		return errorResult("race group would exceed remaining request budget (%d of %d left)", s.budget(o)-s.sent, s.budget(o))
+	}
+	s.sent += len(a.Targets)
+	s.mu.Unlock()
+
+	raceTargets := make([]race.Target, 0, len(a.Targets))
+	for i, t := range a.Targets {
+		raw := normalizeRaw(s.secrets.unmask(t.Raw))
+		host := t.Host
+		if host == "" {
+			host, _, _ = strings.Cut(headerValue(strings.SplitN(string(raw), "\r\n\r\n", 2)[0], "Host"), " ")
+		}
+		if host == "" {
+			return errorResult("target #%d missing host", i+1)
+		}
+		scheme := t.Scheme
+		if scheme == "" {
+			scheme = "https"
+		}
+		if !strings.Contains(host, ":") || strings.HasSuffix(host, "]") {
+			port := "443"
+			if scheme == "http" {
+				port = "80"
+			}
+			host = net.JoinHostPort(strings.Trim(host, "[]"), port)
+		}
+		if msg, ok := s.allowed(host); !ok {
+			return errorResult("target #%d: %s", i+1, msg)
+		}
+		raceTargets = append(raceTargets, race.Target{
+			ID:     int64(i + 1),
+			Scheme: scheme,
+			Host:   host,
+			Raw:    raw,
+		})
+	}
+
+	flows, err := s.deps.SendRaceGroup(context.Background(), raceTargets, a.Mode)
+	if err != nil {
+		return errorResult("race attack failed: %s", err.Error())
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Dispatched race attack with %d requests (mode: %s).\n\n", len(flows), a.Mode)
+	for i, f := range flows {
+		if f == nil {
+			fmt.Fprintf(&b, "#%d: No response\n", i+1)
+			continue
+		}
+		f.Highlight = aiHighlight
+		f.Comment = "Sent via MCP race attack"
+		s.deps.Store.Add(f)
+		status := fmt.Sprintf("%d", f.StatusCode)
+		if f.Error != "" {
+			status = "ERR (" + f.Error + ")"
+		}
+		fmt.Fprintf(&b, "#%d [Flow #%d]: %s %s -> Status: %s, Time: %dms, Body: %d bytes\n",
+			i+1, f.ID, f.Method, f.URL, status, f.Duration, len(f.Response.Body))
+	}
+	return textResult("%s", b.String())
+}
+
+func (s *Server) getTamperScript() toolResult {
+	if s.deps.TamperGetScript == nil {
+		return errorResult("tamper engine is not available")
+	}
+	script := s.deps.TamperGetScript()
+	if strings.TrimSpace(script) == "" {
+		return textResult("// No active tamper script configured.")
+	}
+	return textResult("%s", script)
+}
+
+func (s *Server) setTamperScript(args json.RawMessage) toolResult {
+	if s.deps.TamperSetScript == nil {
+		return errorResult("tamper engine is not available")
+	}
+	var a struct {
+		Script string `json:"script"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments")
+	}
+	if err := s.deps.TamperSetScript(a.Script); err != nil {
+		return errorResult("failed to set tamper script: %s", err.Error())
+	}
+	return textResult("Tamper script successfully validated and activated.")
 }

@@ -135,12 +135,12 @@ export default function WebSocketView() {
             </button>
           </div>
           <div className="table-scroll-container">
-            <table className="hist-table">
+            <table className="hist-table" style={{ width: "100%", tableLayout: "fixed" }}>
               <thead>
                 <tr>
-                  <th>Host</th>
-                  <th style={{ width: 68 }}>State</th>
-                  <th style={{ width: 65 }}>Frames</th>
+                  <th style={{ overflow: "hidden", textOverflow: "ellipsis" }}>Host</th>
+                  <th style={{ width: 68, textAlign: "center" }}>State</th>
+                  <th style={{ width: 65, textAlign: "right" }}>Frames</th>
                 </tr>
               </thead>
               <tbody>
@@ -153,11 +153,15 @@ export default function WebSocketView() {
                       setSelFrame(s.frames?.[0] ?? null);
                     }}
                   >
-                    <td title={s.url}>{s.host}</td>
-                    <td className={s.open ? "status-2" : "dim"}>
+                    <td title={s.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {s.host}
+                    </td>
+                    <td className={s.open ? "status-2" : "dim"} style={{ textAlign: "center" }}>
                       {s.open ? "open" : "closed"}
                     </td>
-                    <td className="dim">{s.frames?.length ?? 0}</td>
+                    <td className="dim mono" style={{ textAlign: "right" }}>
+                      {s.frames?.length ?? 0}
+                    </td>
                   </tr>
                 ))}
                 {sessions.length === 0 && (
@@ -207,13 +211,13 @@ export default function WebSocketView() {
                   />
                 </div>
                 <div className="table-scroll-container">
-                  <table className="results-table">
+                  <table className="results-table" style={{ width: "100%", tableLayout: "fixed" }}>
                     <thead>
                       <tr>
                         <th style={{ width: 110 }}>Direction</th>
-                        <th style={{ width: 85 }}>Opcode</th>
-                        <th style={{ width: 75 }}>Bytes</th>
-                        <th>Payload</th>
+                        <th style={{ width: 75 }}>Opcode</th>
+                        <th style={{ width: 65, textAlign: "right" }}>Bytes</th>
+                        <th style={{ overflow: "hidden", textOverflow: "ellipsis" }}>Payload</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -224,12 +228,12 @@ export default function WebSocketView() {
                           onClick={() => setSelFrame(f)}
                           style={{ cursor: "pointer" }}
                         >
-                          <td style={{ fontWeight: 600, color: f.direction === "client->server" ? "var(--accent)" : "var(--ok)" }}>
+                          <td style={{ fontWeight: 600, color: f.direction === "client->server" ? "var(--accent)" : "var(--ok)", whiteSpace: "nowrap" }}>
                             {f.direction === "client->server" ? "→ To Server" : "← From Server"}
                           </td>
-                          <td>{f.opcode}</td>
-                          <td className="dim">{f.length}</td>
-                          <td className="mono" style={{ maxWidth: 380, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <td className="mono" style={{ whiteSpace: "nowrap" }}>{f.opcode}</td>
+                          <td className="dim mono" style={{ textAlign: "right", whiteSpace: "nowrap" }}>{f.length}</td>
+                          <td className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {f.isText ? f.text : <span className="dim">(binary)</span>}
                           </td>
                         </tr>

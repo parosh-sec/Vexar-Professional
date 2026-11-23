@@ -96,8 +96,10 @@ def main():
             tools = rpc('tools/list')[1]['result']['tools']
             required_tools = {'search_history', 'list_scan_jobs', 'list_scan_activity',
                               'list_scan_exchanges', 'get_scan_exchange',
-                              'get_websocket_frame_bytes', 'send_request', 'active_scan'}
-            assert len(tools) == 26, len(tools)
+                              'get_websocket_frame_bytes', 'send_request', 'active_scan',
+                              'oast_generate_payload', 'oast_get_interactions', 'send_race_group',
+                              'get_tamper_script', 'set_tamper_script'}
+            assert len(tools) == 32, len(tools)
             assert required_tools <= {tool['name'] for tool in tools}
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
@@ -107,7 +109,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 26, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 32, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={
@@ -159,7 +161,7 @@ def main():
             assert 'flow #1' in call('annotate_flow', {'id': 1, 'comment': 'smoke', 'highlight': 'blue'}).lower()
             assert 'target received /mcp' in call('send_request', {'scheme': 'http', 'raw': f'GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{target.server_port}\r\n\r\n'})
             assert 'requests;' in call('active_scan', {'flow_id': 1})
-            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 26 listed tools, raw credentials, WebSocket frames, and active scan')
+            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 32 listed tools, raw credentials, WebSocket frames, and active scan')
         finally:
             proc.send_signal(signal.SIGTERM)
             try:

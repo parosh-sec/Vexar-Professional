@@ -1,7 +1,9 @@
 package intruder
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -25,6 +27,23 @@ const (
 	ClusterBomb AttackType = "cluster_bomb"
 )
 
+// ExtractRule defines a rule to extract values via regex or delimiter boundaries.
+type ExtractRule struct {
+	Name       string `json:"name"`
+	Type       string `json:"type,omitempty"` // "regex" or "delim"
+	Regex      string `json:"regex,omitempty"`
+	StartDelim string `json:"startDelim,omitempty"`
+	EndDelim   string `json:"endDelim,omitempty"`
+}
+
+// RecursiveChain defines sequential token extraction and payload injection chaining.
+type RecursiveChain struct {
+	Enabled      bool   `json:"enabled"`
+	ExtractIndex int    `json:"extractIndex"` // 0-based index of extracted value to use
+	TargetPos    int    `json:"targetPos"`    // 0-based position in template to inject into
+	InitialValue string `json:"initialValue,omitempty"`
+}
+
 // Config describes an attack to run.
 type Config struct {
 	Type   AttackType
@@ -43,12 +62,15 @@ type Config struct {
 	GrepMatch string
 
 	// ExtractGrep, when non-empty, is compiled as a regexp and the first
-	// match (or its first capture group) is copied into Result.Extracted, so
-	// tokens echoed in responses can be harvested at a glance. Matches are
-	// capped at maxExtractLen.
+	// match (or its first capture group) is copied into Result.Extracted.
 	ExtractGrep string
 	// ExtractGreps returns one captured value per expression, in order.
 	ExtractGreps []string
+	// ExtractRules defines multi-column extraction rules with regex or delimiter matching.
+	ExtractRules []ExtractRule
+
+	// Chaining, when enabled, feeds the extracted token from response N into payload position of request N+1.
+	Chaining *RecursiveChain
 
 	// DelayMs waits this long before every dispatch, including the first,
 	// so rate-limited targets and WAFs are not hammered. Zero means full speed.
@@ -76,21 +98,30 @@ type Result struct {
 	Matched    bool        `json:"matched"`
 	// Extracted holds the first ExtractGrep match (or its first capture
 	// group), capped at maxExtractLen. Empty when nothing matched.
-	Extracted       string   `json:"extracted,omitempty"`
-	ExtractedValues []string `json:"extractedValues,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	Extracted       string            `json:"extracted,omitempty"`
+	ExtractedValues []string          `json:"extractedValues,omitempty"`
+	ExtractedMap    map[string]string `json:"extractedMap,omitempty"`
+	Error           string            `json:"error,omitempty"`
 }
 
 // maxExtractLen caps Result.Extracted so a greedy regexp cannot balloon a result.
 const maxExtractLen = 200
 
+type compiledExtractRule struct {
+	name       string
+	isDelim    bool
+	regex      *regexp.Regexp
+	startDelim []byte
+	endDelim   []byte
+}
+
 // Attack is a runnable intruder job.
 type Attack struct {
-	tmpl    *Template
-	cfg     Config
-	sender  *proxy.Sender
-	grep    *regexp.Regexp
-	extract []*regexp.Regexp
+	tmpl         *Template
+	cfg          Config
+	sender       *proxy.Sender
+	grep         *regexp.Regexp
+	extractRules []compiledExtractRule
 	// mu guards truncated: plan() runs on the dispatch goroutine while
 	// Count/Truncated may be read from the UI thread.
 	mu sync.Mutex
@@ -141,20 +172,40 @@ func NewAttack(tmpl *Template, cfg Config) (*Attack, error) {
 		}
 		a.grep = re
 	}
-	patterns := cfg.ExtractGreps
-	if len(patterns) == 0 && cfg.ExtractGrep != "" {
-		patterns = []string{cfg.ExtractGrep}
-	}
-	if len(patterns) > 10 {
-		return nil, errInvalid("at most 10 extract expressions are allowed")
-	}
-	for _, pattern := range patterns {
-		re, err := regexp.Compile(pattern)
-		if err != nil {
-			return nil, errInvalid("invalid extract regexp: " + err.Error())
+
+	rules := cfg.ExtractRules
+	if len(rules) == 0 {
+		patterns := cfg.ExtractGreps
+		if len(patterns) == 0 && cfg.ExtractGrep != "" {
+			patterns = []string{cfg.ExtractGrep}
 		}
-		a.extract = append(a.extract, re)
+		for i, pattern := range patterns {
+			rules = append(rules, ExtractRule{
+				Name:  fmt.Sprintf("Extract %d", i+1),
+				Type:  "regex",
+				Regex: pattern,
+			})
+		}
 	}
+	if len(rules) > 20 {
+		return nil, errInvalid("at most 20 extract rules are allowed")
+	}
+	for _, r := range rules {
+		cRule := compiledExtractRule{name: r.Name}
+		if r.Type == "delim" || (r.StartDelim != "" && r.Regex == "") {
+			cRule.isDelim = true
+			cRule.startDelim = []byte(r.StartDelim)
+			cRule.endDelim = []byte(r.EndDelim)
+		} else {
+			re, err := regexp.Compile(r.Regex)
+			if err != nil {
+				return nil, errInvalid("invalid extract regexp: " + err.Error())
+			}
+			cRule.regex = re
+		}
+		a.extractRules = append(a.extractRules, cRule)
+	}
+
 	return a, nil
 }
 
@@ -228,11 +279,46 @@ func (a *Attack) plan() []job {
 func (a *Attack) Run(ctx context.Context) <-chan Result {
 	jobs := a.plan()
 	out := make(chan Result)
-	tokens := make(chan struct{}, a.cfg.Concurrency)
-	var wg sync.WaitGroup
 
 	go func() {
 		defer close(out)
+
+		// Recursive chaining requires strictly sequential execution so that the
+		// response from request N can feed into request N+1.
+		if a.cfg.Chaining != nil && a.cfg.Chaining.Enabled {
+			chain := a.cfg.Chaining
+			chainedVal := chain.InitialValue
+			for _, j := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				if !a.sleepDelay(ctx) {
+					return
+				}
+				// Copy values slice so modifications don't mutate planned jobs.
+				vals := append([]string(nil), j.values...)
+				if chainedVal != "" && chain.TargetPos >= 0 && chain.TargetPos < len(vals) {
+					vals[chain.TargetPos] = chainedVal
+				}
+				j.values = vals
+				res := a.dispatch(ctx, j)
+
+				if chain.ExtractIndex >= 0 && chain.ExtractIndex < len(res.ExtractedValues) {
+					if extracted := res.ExtractedValues[chain.ExtractIndex]; extracted != "" {
+						chainedVal = extracted
+					}
+				}
+				select {
+				case out <- res:
+				case <-ctx.Done():
+					return
+				}
+			}
+			return
+		}
+
+		tokens := make(chan struct{}, a.cfg.Concurrency)
+		var wg sync.WaitGroup
 	loop:
 		for _, j := range jobs {
 			// Fast path: an already-cancelled context must not dispatch even
@@ -359,14 +445,59 @@ func (a *Attack) dispatch(ctx context.Context, j job) Result {
 	if a.grep != nil && f.Error == "" {
 		res.Matched = a.grep.Match(f.Response.DecodedBody())
 	}
-	if len(a.extract) > 0 && f.Error == "" {
+	if len(a.extractRules) > 0 && f.Error == "" {
 		body := f.Response.DecodedBody()
-		for _, re := range a.extract {
-			res.ExtractedValues = append(res.ExtractedValues, extractFirst(re, body))
+		res.ExtractedMap = make(map[string]string, len(a.extractRules))
+		for _, rule := range a.extractRules {
+			var val string
+			if rule.isDelim {
+				val = extractDelim(body, rule.startDelim, rule.endDelim)
+			} else if rule.regex != nil {
+				val = extractFirst(rule.regex, body)
+			}
+			res.ExtractedValues = append(res.ExtractedValues, val)
+			if rule.name != "" {
+				res.ExtractedMap[rule.name] = val
+			}
 		}
-		res.Extracted = res.ExtractedValues[0]
+		if len(res.ExtractedValues) > 0 {
+			res.Extracted = res.ExtractedValues[0]
+		}
 	}
 	return res
+}
+
+// extractDelim extracts the substring between startDelim and endDelim from body,
+// capped at maxExtractLen.
+func extractDelim(body, startDelim, endDelim []byte) string {
+	idx := bytes.Index(body, startDelim)
+	if idx == -1 {
+		return ""
+	}
+	start := idx + len(startDelim)
+	rest := body[start:]
+	if len(endDelim) == 0 {
+		lineEnd := bytes.IndexByte(rest, '\n')
+		if lineEnd != -1 {
+			rest = rest[:lineEnd]
+		}
+		if len(rest) > maxExtractLen {
+			rest = rest[:maxExtractLen]
+		}
+		return strings.TrimRight(string(rest), "\r")
+	}
+	endIdx := bytes.Index(rest, endDelim)
+	if endIdx == -1 {
+		if len(rest) > maxExtractLen {
+			rest = rest[:maxExtractLen]
+		}
+		return string(rest)
+	}
+	match := rest[:endIdx]
+	if len(match) > maxExtractLen {
+		match = match[:maxExtractLen]
+	}
+	return string(match)
 }
 
 // extractFirst returns the first match of re in body — the first capture

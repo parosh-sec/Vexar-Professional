@@ -115,9 +115,9 @@ See the [GitHub Releases page](https://github.com/cypher-21/Vexar-Professional/r
 ### Option 1: Debian / Ubuntu / Kali (.deb package)
 Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
 ```bash
-# Download vexar_1.0.5_amd64.deb from its Release page first.
+# Download vexar_1.0.6_amd64.deb from its Release page first.
 # Install via apt (automatically resolves any GTK/WebKit dependencies)
-sudo apt install ./vexar_1.0.5_amd64.deb
+sudo apt install ./vexar_1.0.6_amd64.deb
 
 # Launch GUI from terminal or search "VEXAR" in your application menu
 vexar
@@ -137,7 +137,7 @@ chmod +x vexar-cli-linux-amd64
 
 ### Option 3: Tarball Archive (.tar.gz)
 ```bash
-tar -xzvf vexar-v1.0.5-linux-amd64.tar.gz
+tar -xzvf vexar-v1.0.6-linux-amd64.tar.gz
 chmod +x vexar
 ./vexar
 ```
@@ -183,9 +183,9 @@ Run the headless proxy:
 ./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 ```
 
-Rebuild both executables from the same source before packaging. Then package and verify the local 1.0.5 build from the repository root:
+Rebuild both executables from the same source before packaging. Then package and verify the local 1.0.6 build from the repository root:
 ```bash
-./scripts/package-release.sh v1.0.5
+./scripts/package-release.sh v1.0.6
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```
@@ -265,6 +265,7 @@ Usage of vexar:
 - [Module-by-Module User Guide](docs/USER_GUIDE.md)
 - [Model Context Protocol (AI) Setup](docs/MCP_INTEGRATION.md)
 - [Developer & Contributing Guide](docs/CONTRIBUTING.md)
+- [1.0.6 Release Notes](RELEASE_NOTES_v1.0.6.md)
 - [1.0.5 Release Notes](RELEASE_NOTES_v1.0.5.md)
 
 ---

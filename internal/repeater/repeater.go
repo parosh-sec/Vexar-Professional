@@ -99,6 +99,18 @@ func (r *Repeater) Send(ctx context.Context, id int64) (*proxy.Flow, bool) {
 	return f, true
 }
 
+// AddHistory records an externally generated flow into a tab's history.
+func (r *Repeater) AddHistory(id int64, f *proxy.Flow) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tabs[id]
+	if !ok || f == nil {
+		return false
+	}
+	t.History = append(t.History, f)
+	return true
+}
+
 // Tabs returns a snapshot of all tabs.
 func (r *Repeater) Tabs() []*Tab {
 	r.mu.Lock()

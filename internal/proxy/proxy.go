@@ -37,6 +37,12 @@ type Config struct {
 	InsecureUpstream bool
 }
 
+// RequestTamperer can inspect or rewrite an outbound request, or drop it.
+type RequestTamperer func(raw []byte, scheme, host string) (newRaw []byte, drop bool, err error)
+
+// ResponseTamperer can inspect or rewrite an inbound response, or drop it.
+type ResponseTamperer func(raw []byte, status int, headers http.Header, body []byte) (newRaw []byte, newStatus int, newHeaders http.Header, newBody []byte, drop bool, err error)
+
 // Proxy is a running (or runnable) intercepting proxy instance.
 type Proxy struct {
 	cfg         Config
@@ -65,6 +71,11 @@ type Proxy struct {
 	// the wire; a nil hook is a no-op.
 	rewriteMu sync.RWMutex
 	rewrite   func(phase, host string, raw []byte) []byte
+
+	// tamperMu guards dynamic programmatic tampering hooks (e.g. JavaScript engine).
+	tamperMu         sync.RWMutex
+	requestTamperer  RequestTamperer
+	responseTamperer ResponseTamperer
 
 	// wsMu guards the optional WebSocket observability hooks.
 	wsMu      sync.RWMutex
@@ -126,6 +137,14 @@ func (p *Proxy) SetRewriter(fn func(phase, host string, raw []byte) []byte) {
 	p.rewriteMu.Lock()
 	p.rewrite = fn
 	p.rewriteMu.Unlock()
+}
+
+// SetTamperHooks configures custom request and response tamper hooks.
+func (p *Proxy) SetTamperHooks(reqHook RequestTamperer, respHook ResponseTamperer) {
+	p.tamperMu.Lock()
+	p.requestTamperer = reqHook
+	p.responseTamperer = respHook
+	p.tamperMu.Unlock()
 }
 
 func (p *Proxy) applyRewrite(phase, host string, raw []byte) []byte {
@@ -471,6 +490,26 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 		}
 	}
 
+	// Programmatic tamper scripting on the outbound request.
+	p.tamperMu.RLock()
+	reqTamper := p.requestTamperer
+	p.tamperMu.RUnlock()
+	if reqTamper != nil {
+		newRaw, drop, err := reqTamper(rawReq, scheme, authority)
+		if drop {
+			return nil
+		}
+		if err == nil && !bytes.Equal(newRaw, rawReq) {
+			if edited, perr := rawToRequest(newRaw, scheme, authority); perr == nil {
+				req = edited
+				reqBody, reqBodyErr = captureBody(&req.Body)
+				reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
+				rawReq = newRaw
+				editedExchange = true
+			}
+		}
+	}
+
 	// One ID per transaction: the held request, the held response and the
 	// recorded flow must all carry the same number.
 	id := nextFlowID()
@@ -549,6 +588,35 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 			}
 			rawResp = rewritten
 			f.Edited = true
+		}
+	}
+
+	// Programmatic tamper scripting on the inbound response.
+	p.tamperMu.RLock()
+	respTamper := p.responseTamperer
+	p.tamperMu.RUnlock()
+	if respTamper != nil {
+		newRaw, _, _, _, drop, err := respTamper(rawResp, resp.StatusCode, resp.Header, respBody)
+		if drop {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			return nil
+		}
+		if err == nil && !bytes.Equal(newRaw, rawResp) {
+			if edited, perr := rawToResponse(newRaw, outReq); perr == nil {
+				eb, cerr := captureBody(&edited.Body)
+				respTruncated = errors.Is(cerr, errBodyTooLarge)
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				resp, respBody = edited, eb
+				if cerr != nil && !respTruncated && f.Error == "" {
+					f.Error = "response body: " + cerr.Error()
+				}
+				rawResp = newRaw
+				f.Edited = true
+			}
 		}
 	}
 

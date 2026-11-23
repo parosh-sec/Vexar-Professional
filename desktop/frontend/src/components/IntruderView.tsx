@@ -10,6 +10,7 @@ import {
   api,
   on,
   AttackType,
+  ExtractRule,
   FlowView,
   IntruderConfig,
   IntruderResult,
@@ -28,12 +29,24 @@ interface Props {
 // PSet is the editor state for one payload set: either a literal list or a
 // generated numeric range, plus optional processors applied to each value.
 interface PSet {
-  mode: "list" | "numbers";
+  mode: "list" | "numbers" | "null_payloads" | "char_blocks" | "bruteforce" | "dates";
   list: string;
   from: number;
   to: number;
   step: number;
   pad: number;
+  nullCount: number;
+  charBase: string;
+  charFrom: number;
+  charTo: number;
+  charStep: number;
+  bruteCharset: string;
+  bruteMin: number;
+  bruteMax: number;
+  dateFrom: string;
+  dateTo: string;
+  dateFormat: string;
+  dateStepDays: number;
   processors: Processor[];
 }
 
@@ -44,14 +57,31 @@ const newPSet = (list = ""): PSet => ({
   to: 100,
   step: 1,
   pad: 0,
+  nullCount: 50,
+  charBase: "A",
+  charFrom: 10,
+  charTo: 100,
+  charStep: 10,
+  bruteCharset: "abcdefghijklmnopqrstuvwxyz0123456789",
+  bruteMin: 1,
+  bruteMax: 3,
+  dateFrom: new Date().toISOString().slice(0, 10),
+  dateTo: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+  dateFormat: "YYYY-MM-DD",
+  dateStepDays: 1,
   processors: [],
 });
 
 const ALL_PROCESSORS: Processor[] = [
   "url",
+  "urldecode",
   "base64",
+  "base64decode",
+  "hex",
+  "hexdecode",
   "lower",
   "upper",
+  "reverse",
   "md5",
   "sha1",
   "sha256",
@@ -61,6 +91,52 @@ function toSpec(p: PSet): PayloadSpec {
   const processors = p.processors.length ? p.processors : undefined;
   if (p.mode === "numbers") {
     return { list: [], numbers: { from: p.from, to: p.to, step: p.step, pad: p.pad }, processors };
+  }
+  if (p.mode === "null_payloads") {
+    const list = Array.from({ length: Math.max(1, Math.min(10000, p.nullCount || 50)) }, () => "");
+    return { list, processors };
+  }
+  if (p.mode === "char_blocks") {
+    const base = p.charBase || "A";
+    const list: string[] = [];
+    const step = Math.max(1, p.charStep || 1);
+    for (let len = p.charFrom; len <= p.charTo && list.length < 50000; len += step) {
+      list.push(base.repeat(Math.max(1, len)));
+    }
+    return { list, processors };
+  }
+  if (p.mode === "bruteforce") {
+    const chars = p.bruteCharset || "abcdefghijklmnopqrstuvwxyz";
+    const list: string[] = [];
+    const min = Math.max(1, p.bruteMin || 1);
+    const max = Math.min(5, Math.max(min, p.bruteMax || 3));
+    const generate = (cur: string) => {
+      if (cur.length >= min) list.push(cur);
+      if (cur.length >= max || list.length >= 50000) return;
+      for (let i = 0; i < chars.length; i++) {
+        if (list.length >= 50000) return;
+        generate(cur + chars[i]);
+      }
+    };
+    generate("");
+    return { list, processors };
+  }
+  if (p.mode === "dates") {
+    const list: string[] = [];
+    const start = new Date(p.dateFrom || Date.now());
+    const end = new Date(p.dateTo || Date.now());
+    const stepDays = Math.max(1, p.dateStepDays || 1);
+    const cur = new Date(start);
+    while (cur <= end && list.length < 10000) {
+      const yyyy = cur.getFullYear();
+      const mm = String(cur.getMonth() + 1).padStart(2, "0");
+      const dd = String(cur.getDate()).padStart(2, "0");
+      if (p.dateFormat === "DD/MM/YYYY") list.push(`${dd}/${mm}/${yyyy}`);
+      else if (p.dateFormat === "MM/DD/YYYY") list.push(`${mm}/${dd}/${yyyy}`);
+      else list.push(`${yyyy}-${mm}-${dd}`);
+      cur.setDate(cur.getDate() + stepDays);
+    }
+    return { list, processors };
   }
   return {
     list: p.list.split("\n").filter((x) => x.length > 0),
@@ -134,6 +210,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [delayMs, setDelayMs] = useState(0);
   const [grep, setGrep] = useState("");
   const [extract, setExtract] = useState("");
+  const [chainEnabled, setChainEnabled] = useState(false);
+  const [chainTargetPos, setChainTargetPos] = useState(0);
+  const [chainExtractIdx, setChainExtractIdx] = useState(0);
+  const [chainInitialVal, setChainInitialVal] = useState("");
   const [payloadSets, setPayloadSets] = useState<PSet[]>([
     newPSet("admin\nroot\ntest\nguest"),
   ]);
@@ -160,6 +240,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [selectedError, setSelectedError] = useState("");
   const bufRef = useRef<IntruderResult[]>([]);
   const templateRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live position count: a position is the text between two § markers. Old
   // templates saved with the FUZZ keyword keep the keyword semantics (one
@@ -268,7 +349,15 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           setScheme(saved.scheme); setTemplate(saved.template); setMarker(saved.marker || "§");
           setType(saved.type); setThreads(saved.threads); setDelayMs(saved.delayMs); setGrep(saved.grepMatch);
           setExtract((saved.extractGreps || []).join("\n") || saved.extractGrep || "");
-          if (saved.specs?.length) setPayloadSets(saved.specs.map((spec) => ({ mode: spec.numbers ? "numbers" : "list", list: (spec.list || []).join("\n"), from: spec.numbers?.from ?? 1, to: spec.numbers?.to ?? 100, step: spec.numbers?.step ?? 1, pad: spec.numbers?.pad ?? 0, processors: spec.processors || [] })));
+          if (saved.specs?.length) setPayloadSets(saved.specs.map((spec) => ({
+            ...newPSet((spec.list || []).join("\n")),
+            mode: spec.numbers ? "numbers" : "list",
+            from: spec.numbers?.from ?? 1,
+            to: spec.numbers?.to ?? 100,
+            step: spec.numbers?.step ?? 1,
+            pad: spec.numbers?.pad ?? 0,
+            processors: spec.processors || [],
+          })));
         }
         setRunning(session.status === "running" || session.status === "paused");
         setPaused(session.status === "paused");
@@ -329,6 +418,24 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const cfg = (): IntruderConfig | null => {
     if (requestTarget.error !== undefined) return null;
     const sets = multiSet ? payloadSets : payloadSets.slice(0, 1);
+    const rawLines = extract.split("\n").map((line) => line.trim()).filter(Boolean);
+    const extractRules: ExtractRule[] = rawLines.map((line, idx) => {
+      if (line.startsWith("delim:")) {
+        const parts = line.slice(6).split("||");
+        return {
+          name: `Extract ${idx + 1}`,
+          type: "delim",
+          startDelim: parts[0] || "",
+          endDelim: parts[1] || "",
+        };
+      }
+      return {
+        name: `Extract ${idx + 1}`,
+        type: "regex",
+        regex: line,
+      };
+    });
+
     return {
       type,
       scheme,
@@ -337,8 +444,15 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       marker,
       grepMatch: grep,
       extractGrep: extract,
-      extractGreps: extract.split("\n").map((line) => line.trim()).filter(Boolean),
-      threads,
+      extractGreps: rawLines,
+      extractRules,
+      chaining: chainEnabled ? {
+        enabled: true,
+        extractIndex: chainExtractIdx,
+        targetPos: chainTargetPos,
+        initialValue: chainInitialVal,
+      } : undefined,
+      threads: chainEnabled ? 1 : threads,
       delayMs,
       payloads: [],
       specs: sets.map(toSpec),
@@ -508,6 +622,60 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         };
       })
     );
+
+  const handleLoadFile = async () => {
+    try {
+      const lines = await api.loadIntruderWordlistFile();
+      if (lines && lines.length > 0) {
+        patchSet(activeSetIndex, { list: lines.join("\n") });
+        notify(`Loaded ${lines.length} payloads from file`, "ok");
+        return;
+      }
+    } catch {
+      // Fall back to hidden file input
+    }
+    fileInputRef.current?.click();
+  };
+
+  const onFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const content = String(evt.target?.result || "");
+      const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      patchSet(activeSetIndex, { list: lines.join("\n") });
+      notify(`Loaded ${lines.length} payloads from ${file.name}`, "ok");
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        const cur = activeSet.list ? activeSet.list + "\n" + text : text;
+        patchSet(activeSetIndex, { list: cur });
+        notify("Pasted payloads from clipboard", "ok");
+      }
+    } catch (e: any) {
+      notify("Failed to read clipboard: " + String(e?.message ?? e), "error");
+    }
+  };
+
+  const handlePresetSelect = async (presetKey: string) => {
+    if (!presetKey) return;
+    try {
+      const presets = await api.getIntruderWordlistPresets();
+      if (presets && presets[presetKey]) {
+        patchSet(activeSetIndex, { list: presets[presetKey].join("\n") });
+        notify(`Loaded ${presets[presetKey].length} ${presetKey.replace(/_/g, " ")} payloads`, "ok");
+      }
+    } catch (e: any) {
+      notify("Failed to load preset: " + String(e?.message ?? e), "error");
+    }
+  };
 
   const requestPane = (
     <section className="split-v intruder-setup-panel" role="tabpanel" id="intruder-setup-request"
@@ -759,13 +927,55 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           <input value={grep} onChange={(e) => setGrep(e.target.value)} />
         </label>
         <label className="field" title="First match (or capture group) is copied into the Extract column">
-          Grep Extract (one expression per line, up to 10)
+          Grep Extract (one expression per line, up to 20: regex pattern or delim:start||end)
           <textarea rows={3}
             value={extract}
             onChange={(e) => setExtract(e.target.value)}
-            placeholder="Example: item=([A-Za-z0-9]+)"
+            placeholder="Regex: item=([A-Za-z0-9]+) or Delimiter: delim:token=||&"
           />
         </label>
+      </section>
+      <section className="intruder-section col" aria-label="Recursive payload chaining">
+        <h3>Recursive Payload Chaining</h3>
+        <label className="field" style={{ flexDirection: "row", alignItems: "center", gap: 8, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={chainEnabled}
+            onChange={(e) => setChainEnabled(e.target.checked)}
+          />
+          <span>Enable recursive chaining (feeds extracted token from response N into payload position of request N+1)</span>
+        </label>
+        {chainEnabled && (
+          <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: 1 }}>
+              Target Payload Position (0-based)
+              <input
+                type="number"
+                min={0}
+                value={chainTargetPos}
+                onChange={(e) => setChainTargetPos(Math.max(0, parseInt(e.target.value) || 0))}
+              />
+            </label>
+            <label className="field" style={{ flex: 1 }}>
+              Extract Rule Index (0-based)
+              <input
+                type="number"
+                min={0}
+                value={chainExtractIdx}
+                onChange={(e) => setChainExtractIdx(Math.max(0, parseInt(e.target.value) || 0))}
+              />
+            </label>
+            <label className="field" style={{ flex: 1 }}>
+              Initial Seed Token
+              <input
+                type="text"
+                placeholder="Optional initial token for 1st request"
+                value={chainInitialVal}
+                onChange={(e) => setChainInitialVal(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
       </section>
     </div>
   );
@@ -792,8 +1002,12 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             )}
             <select aria-label={`Payload source for set ${activeSetIndex + 1}`} value={activeSet.mode}
               onChange={(e) => patchSet(activeSetIndex, { mode: e.target.value as PSet["mode"] })}>
-              <option value="list">Text List</option>
+              <option value="list">Text List (Custom & Presets)</option>
               <option value="numbers">Number Range</option>
+              <option value="null_payloads">Null Payloads (Repeat Request)</option>
+              <option value="char_blocks">Character Blocks (Fuzz / Overflow)</option>
+              <option value="bruteforce">Brute Forcer (Permutations)</option>
+              <option value="dates">Dates Sequence</option>
             </select>
             <span className="grow" />
             {multiSet && payloadSets.length > 1 && (
@@ -804,15 +1018,62 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             )}
           </div>
           {activeSet.mode === "list" ? (
-            <textarea
-              className="intruder-payload-list"
-              aria-label={`Text list for set ${activeSetIndex + 1}`}
-              spellCheck={false}
-              placeholder="One value per line"
-              value={activeSet.list}
-              onChange={(e) => patchSet(activeSetIndex, { list: e.target.value })}
-            />
-          ) : (
+            <>
+              <div className="row workbench-bar" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <select
+                  aria-label="Preset wordlists"
+                  defaultValue=""
+                  onChange={(e) => {
+                    handlePresetSelect(e.target.value);
+                    e.target.value = "";
+                  }}
+                >
+                  <option value="" disabled>Load Wordlist Preset...</option>
+                  <option value="sqli_auth_bypass">SQL Injection (Auth Bypass)</option>
+                  <option value="xss_basic">Cross-Site Scripting (Basic)</option>
+                  <option value="path_traversal">Path Traversal (Linux & Win)</option>
+                  <option value="ssrf_internal">SSRF (Localhost & Cloud Metadata)</option>
+                  <option value="common_usernames">Top Usernames (13)</option>
+                  <option value="common_passwords">Top Passwords (14)</option>
+                  <option value="cmd_injection">Command Injection</option>
+                  <option value="json_fuzz">JSON Boundary & Type Fuzz</option>
+                </select>
+                <button type="button" onClick={handleLoadFile} title="Load wordlist from text or dictionary file">
+                  Load File...
+                </button>
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  style={{ display: "none" }}
+                  accept=".txt,.lst,.dic,.csv"
+                  onChange={onFileInputChange}
+                />
+                <button type="button" onClick={handlePasteClipboard} title="Paste from clipboard">
+                  Paste
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patchSet(activeSetIndex, { list: "" })}
+                  disabled={!activeSet.list}
+                  title="Clear payload list"
+                >
+                  Clear
+                </button>
+                <span className="grow" />
+                <span className="dim mono">
+                  {activeSet.list.split("\n").filter((x) => x.length > 0).length} payloads
+                </span>
+              </div>
+              <textarea
+                className="intruder-payload-list"
+                aria-label={`Text list for set ${activeSetIndex + 1}`}
+                spellCheck={false}
+                placeholder="One value per line, or load a preset or custom file from the toolbar above"
+                value={activeSet.list}
+                onChange={(e) => patchSet(activeSetIndex, { list: e.target.value })}
+              />
+            </>
+          ) : activeSet.mode === "numbers" ? (
             <div className="row workbench-bar">
               <label className="field" style={{ width: 70 }}>
                 From
@@ -829,6 +1090,128 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               <label className="field" style={{ width: 60 }}>
                 Pad
                 <input type="number" value={activeSet.pad} onChange={(e) => patchSet(activeSetIndex, { pad: Number(e.target.value) })} />
+              </label>
+            </div>
+          ) : activeSet.mode === "null_payloads" ? (
+            <div className="row workbench-bar" style={{ alignItems: "center", gap: 10 }}>
+              <label className="field" style={{ width: 140 }}>
+                Generation Count
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={activeSet.nullCount}
+                  onChange={(e) => patchSet(activeSetIndex, { nullCount: Number(e.target.value) })}
+                />
+              </label>
+              <span className="dim" style={{ fontSize: 11.5 }}>
+                Generates {activeSet.nullCount} empty payloads. Useful for repeating requests, race condition testing, or session token generation.
+              </span>
+            </div>
+          ) : activeSet.mode === "char_blocks" ? (
+            <div className="row workbench-bar" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <label className="field" style={{ width: 90 }}>
+                Base String
+                <input
+                  type="text"
+                  value={activeSet.charBase}
+                  onChange={(e) => patchSet(activeSetIndex, { charBase: e.target.value })}
+                />
+              </label>
+              <label className="field" style={{ width: 80 }}>
+                From Length
+                <input
+                  type="number"
+                  value={activeSet.charFrom}
+                  onChange={(e) => patchSet(activeSetIndex, { charFrom: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field" style={{ width: 80 }}>
+                To Length
+                <input
+                  type="number"
+                  value={activeSet.charTo}
+                  onChange={(e) => patchSet(activeSetIndex, { charTo: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field" style={{ width: 70 }}>
+                Step
+                <input
+                  type="number"
+                  value={activeSet.charStep}
+                  onChange={(e) => patchSet(activeSetIndex, { charStep: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+          ) : activeSet.mode === "bruteforce" ? (
+            <div className="row workbench-bar" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <label className="field" style={{ flex: 1, minWidth: 200 }}>
+                Character Set
+                <input
+                  type="text"
+                  className="mono"
+                  value={activeSet.bruteCharset}
+                  onChange={(e) => patchSet(activeSetIndex, { bruteCharset: e.target.value })}
+                />
+              </label>
+              <label className="field" style={{ width: 80 }}>
+                Min Length
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={activeSet.bruteMin}
+                  onChange={(e) => patchSet(activeSetIndex, { bruteMin: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field" style={{ width: 80 }}>
+                Max Length
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={activeSet.bruteMax}
+                  onChange={(e) => patchSet(activeSetIndex, { bruteMax: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+          ) : (
+            <div className="row workbench-bar" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <label className="field" style={{ width: 130 }}>
+                From Date
+                <input
+                  type="date"
+                  value={activeSet.dateFrom}
+                  onChange={(e) => patchSet(activeSetIndex, { dateFrom: e.target.value })}
+                />
+              </label>
+              <label className="field" style={{ width: 130 }}>
+                To Date
+                <input
+                  type="date"
+                  value={activeSet.dateTo}
+                  onChange={(e) => patchSet(activeSetIndex, { dateTo: e.target.value })}
+                />
+              </label>
+              <label className="field" style={{ width: 120 }}>
+                Format
+                <select
+                  value={activeSet.dateFormat}
+                  onChange={(e) => patchSet(activeSetIndex, { dateFormat: e.target.value })}
+                >
+                  <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                  <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                  <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                </select>
+              </label>
+              <label className="field" style={{ width: 70 }}>
+                Step (Days)
+                <input
+                  type="number"
+                  min={1}
+                  value={activeSet.dateStepDays}
+                  onChange={(e) => patchSet(activeSetIndex, { dateStepDays: Number(e.target.value) })}
+                />
               </label>
             </div>
           )}

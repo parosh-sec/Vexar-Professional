@@ -74,6 +74,10 @@ type Config struct {
 	OnProgress func(done, total int, label string)
 	// OnExchange reports each baseline and probe exchange, including failed sends.
 	OnExchange func(check string, requestRaw []byte, flow *proxy.Flow) int64
+	// FlowID correlates findings with the source flow.
+	FlowID int64
+	// OASTGenerator, when non-nil, generates correlated out-of-band test domains.
+	OASTGenerator func(flowID int64, ruleID string) string
 }
 
 var checkModes = map[string]string{

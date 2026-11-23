@@ -11,13 +11,15 @@ import InterceptView from "./components/InterceptView";
 import RepeaterView from "./components/RepeaterView";
 import IntruderView from "./components/IntruderView";
 import RulesView from "./components/RulesView";
+import TamperView from "./components/TamperView";
+import OASTView from "./components/OASTView";
 import ScannerView from "./components/ScannerView";
 import WebSocketView from "./components/WebSocketView";
 import SiteMapView from "./components/SiteMapView";
 import SettingsView from "./components/SettingsView";
 import AIView from "./components/AIView";
-import Icon from "./components/Icon";
-import WorkspaceTabs, { WorkspaceTab } from "./components/WorkspaceTabs";
+import Icon, { IconName } from "./components/Icon";
+import Sidebar, { NavItem } from "./components/Sidebar";
 import { ThemeToggle } from "./components/ThemeToggle";
 import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
@@ -35,22 +37,44 @@ type TabKey =
   | "jwt"
   | "comparer"
   | "rules"
+  | "tamper"
+  | "oast"
   | "ai"
   | "settings";
 
-const TABS: WorkspaceTab<TabKey>[] = [
-  { key: "history", label: "Proxy History", icon: "history" },
-  { key: "websocket", label: "WebSocket", icon: "radio" },
-  { key: "intercept", label: "Intercept", icon: "intercept" },
-  { key: "sitemap", label: "Site Map", icon: "sitemap" },
-  { key: "repeater", label: "Repeater", icon: "replay" },
-  { key: "intruder", label: "Intruder", icon: "zap" },
-  { key: "findings", label: "Scanner", icon: "search" },
-  { key: "decoder", label: "Decoder", icon: "code" },
-  { key: "jwt", label: "JWT", icon: "key" },
-  { key: "comparer", label: "Comparer", icon: "compare" },
-  { key: "rules", label: "Match/Replace", icon: "rewrite" },
+const PRIMARY_NAV: { key: TabKey; label: string; icon: IconName; shortcut?: string }[] = [
+  { key: "history", label: "History", icon: "history", shortcut: "Ctrl+1" },
+  { key: "intercept", label: "Intercept", icon: "intercept", shortcut: "Ctrl+2" },
+  { key: "websocket", label: "WebSocket", icon: "radio", shortcut: "Ctrl+3" },
+  { key: "sitemap", label: "Site Map", icon: "sitemap", shortcut: "Ctrl+4" },
+  { key: "repeater", label: "Repeater", icon: "replay", shortcut: "Ctrl+R" },
+  { key: "intruder", label: "Intruder", icon: "zap", shortcut: "Ctrl+I" },
+  { key: "findings", label: "Scanner", icon: "search", shortcut: "Ctrl+7" },
+  { key: "oast", label: "OAST", icon: "radio", shortcut: "Ctrl+8" },
+  { key: "tamper", label: "Tamper", icon: "code" },
   { key: "ai", label: "MCP", icon: "bot" },
+];
+
+const TABS: NavItem<TabKey>[] = [
+  { key: "history", label: "Proxy History", icon: "history", group: "traffic", shortcut: "Ctrl+1" },
+  { key: "intercept", label: "Intercept", icon: "intercept", group: "traffic", shortcut: "Ctrl+2" },
+  { key: "websocket", label: "WebSocket", icon: "radio", group: "traffic", shortcut: "Ctrl+3" },
+  { key: "sitemap", label: "Site Map", icon: "sitemap", group: "traffic", shortcut: "Ctrl+4" },
+
+  { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
+  { key: "intruder", label: "Intruder", icon: "zap", group: "attack", shortcut: "Ctrl+I" },
+  { key: "findings", label: "Scanner", icon: "search", group: "attack", shortcut: "Ctrl+7" },
+  { key: "oast", label: "OAST Engine", icon: "radio", group: "attack", shortcut: "Ctrl+8" },
+
+  { key: "tamper", label: "Tamper Script", icon: "code", group: "automation" },
+  { key: "rules", label: "Match & Replace", icon: "rewrite", group: "automation" },
+
+  { key: "decoder", label: "Decoder", icon: "decoder", group: "tools" },
+  { key: "comparer", label: "Comparer", icon: "compare", group: "tools" },
+  { key: "jwt", label: "JWT Editor", icon: "key", group: "tools" },
+
+  { key: "ai", label: "AI Agent (MCP)", icon: "bot", group: "system" },
+  { key: "settings", label: "Settings", icon: "settings", group: "system" },
 ];
 
 export default function App() {
@@ -60,6 +84,24 @@ export default function App() {
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
   const [queueCount, setQueueCount] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem("vexar_sidebar_open");
+      return saved !== null ? saved === "true" : true;
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("vexar_sidebar_open", String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const refreshHeld = () => api.getPendingHeld().then((held) => setQueueCount(held.length)).catch(() => {});
@@ -235,6 +277,11 @@ export default function App() {
         window.dispatchEvent(new CustomEvent("vexar:send-to-intruder"));
         return;
       }
+      if (key === "b" && !e.shiftKey) {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
       if (key === "t" && !e.shiftKey) {
         e.preventDefault();
         void toggleIntercept();
@@ -309,85 +356,175 @@ export default function App() {
         </div>
       )}
 
-      <div className="workspace-nav">
-      <div className="workspace-brand" title="VEXAR workspace">V<span>EXAR</span></div>
-      <WorkspaceTabs tabs={tabs} active={tab} onSelect={setTab} />
-      <div className="workspace-actions">
-        {ai?.running && <button title="MCP is on · open MCP settings" onClick={() => setTab("ai")}>MCP</button>}
-        <button className="workspace-proxy-btn" title={`${status.running ? "Stop" : "Start"} proxy · ${status.addr}`}
-          onClick={() => void run("Proxy", toggleProxy)}>
-          <span className={"status-dot" + (status.running ? " on" : "")} />
-          <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
-        </button>
-        <button className="workspace-browser-btn" disabled={!!busy} title="Open browser through VEXAR"
-          onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}>
-          <Icon name="globe" size={14} /><span className="workspace-browser-label">Browser</span>
-        </button>
-        <details className="project-menu" ref={projectMenuRef}>
-          <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={17} /></summary>
-          <div className="project-menu-popover">
-            <strong>Project</strong>
-            <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
-            <button onClick={() => void projectAction("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}><Icon name="save" size={14} />Save project</button>
-            <button onClick={() => void projectAction("Import HAR", api.importHAR)}><Icon name="upload" size={14} />Import HAR</button>
-            <button onClick={() => void projectAction("Export HAR", api.exportHAR)}><Icon name="download" size={14} />Export HAR</button>
-            <div className="project-menu-divider" />
-            <label htmlFor="workspace-listener">Proxy listener</label>
-            <input id="workspace-listener" className="mono" value={addr} disabled={status.running}
-              onChange={(e) => setAddr(e.target.value)} />
-            <button onClick={() => void projectAction("Proxy", toggleProxy)}>
-              <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
-            </button>
-            <div className="project-menu-divider" />
-            <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
-            <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
-            <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
+      <header className="app-header">
+        <div className="app-header-left">
+          <button
+            type="button"
+            className={`sidebar-toggle-btn${sidebarOpen ? " active" : ""}`}
+            onClick={toggleSidebar}
+            title={sidebarOpen ? "Collapse Sidebar Navigation (Ctrl+B)" : "Expand Sidebar Navigation (Ctrl+B)"}
+            aria-label="Toggle Sidebar Navigation"
+          >
+            <Icon name="menu" size={15} />
+          </button>
+          <div className="app-header-brand" title="VEXAR Professional">
+            <span className="app-header-brand-name">VEXAR</span>
+            <span className="app-header-brand-badge">PRO</span>
           </div>
-        </details>
-      </div>
-      </div>
+          <div className="app-header-divider" />
+          <div className="app-header-quick-tabs">
+            {PRIMARY_NAV.map((p) => {
+              const isAct = tab === p.key;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  className={`header-tab-pill${isAct ? " active" : ""}`}
+                  onClick={() => setTab(p.key)}
+                  title={p.shortcut ? `${p.label} (${p.shortcut})` : p.label}
+                >
+                  <Icon name={p.icon} size={13} />
+                  <span>{p.label}</span>
+                  {p.key === "intercept" && queueCount > 0 ? (
+                    <span className="badge">{queueCount}</span>
+                  ) : null}
+                </button>
+              );
+            })}
+            {!PRIMARY_NAV.some((p) => p.key === tab) && (
+              <div className="header-tab-pill active">
+                <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={13} />
+                <span>{TABS.find((t) => t.key === tab)?.label || "Tool"}</span>
+              </div>
+            )}
+          </div>
+        </div>
 
-      <div className="content">
-        {tab === "history" && (
-          <HistoryView
-            onSendToRepeater={sendToRepeater}
-            onSendToIntruder={sendToIntruder}
-            onOpenScanner={() => setTab("findings")}
-            onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
-            focusFlow={focusFlow}
-            clearFocus={() => setFocusFlow(null)}
-          />
-        )}
-        {tab === "intercept" && (
-          <InterceptView
-            intercepting={intercepting}
-            setIntercepting={setIntercepting}
-            onQueueChange={setQueueCount}
-            onSendToRepeater={sendToRepeater}
-            onSendToIntruder={sendToIntruder}
-          />
-        )}
-        <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0 }}>
-          <RepeaterView
-            pending={repeaterQueue}
-            clearPending={() => setRepeaterQueue([])}
-            isVisible={tab === "repeater"}
-            onWorkspaceChange={setRepeaterWorkspace}
-            onSendToIntruder={sendToIntruder}
-          />
+        <div className="app-header-actions">
+          {ai?.running && (
+            <button
+              className="badge"
+              style={{ cursor: "pointer", background: "var(--accent-subtle)", color: "var(--accent)", border: "1px solid rgba(224,93,38,0.2)" }}
+              title="MCP is on · click to view settings"
+              onClick={() => setTab("ai")}
+            >
+              MCP Active
+            </button>
+          )}
+          <button
+            className="workspace-proxy-btn"
+            title={`${status.running ? "Stop" : "Start"} proxy · ${status.addr}`}
+            onClick={() => void run("Proxy", toggleProxy)}
+          >
+            <span className={"status-dot" + (status.running ? " on" : "")} />
+            <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
+          </button>
+          <button
+            className="workspace-browser-btn"
+            disabled={!!busy}
+            title="Open browser through VEXAR"
+            onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}
+          >
+            <Icon name="globe" size={14} /><span className="workspace-browser-label">Browser</span>
+          </button>
+          <details className="project-menu" ref={projectMenuRef}>
+            <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={17} /></summary>
+            <div className="project-menu-popover">
+              <strong>Project</strong>
+              <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
+              <button onClick={() => void projectAction("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}><Icon name="save" size={14} />Save project</button>
+              <button onClick={() => void projectAction("Import HAR", api.importHAR)}><Icon name="upload" size={14} />Import HAR</button>
+              <button onClick={() => void projectAction("Export HAR", api.exportHAR)}><Icon name="download" size={14} />Export HAR</button>
+              <div className="project-menu-divider" />
+              <label htmlFor="workspace-listener">Proxy listener</label>
+              <input id="workspace-listener" className="mono" value={addr} disabled={status.running}
+                onChange={(e) => setAddr(e.target.value)} />
+              <button onClick={() => void projectAction("Proxy", toggleProxy)}>
+                <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
+              </button>
+              <div className="project-menu-divider" />
+              <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
+              <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
+              <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
+            </div>
+          </details>
         </div>
-        <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0 }}>
-          <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
-        </div>
-        {tab === "comparer" && <ComparerView />}
-        {tab === "jwt" && <JwtView />}
-        {tab === "decoder" && <DecoderView />}
-        {tab === "rules" && <RulesView />}
-        {tab === "findings" && <ScannerView onOpenFlow={openFlow} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />}
-        {tab === "websocket" && <WebSocketView />}
-        {tab === "sitemap" && <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} />}
-        {tab === "ai" && <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />}
-        {tab === "settings" && <SettingsView />}
+      </header>
+
+      <div className="app-body">
+        <Sidebar
+          items={tabs}
+          active={tab}
+          onSelect={setTab}
+          isOpen={sidebarOpen}
+          onOpenHelp={() => setHelpOpen(true)}
+        />
+        <main className="content">
+          <div style={{ display: tab === "history" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <HistoryView
+              onSendToRepeater={sendToRepeater}
+              onSendToIntruder={sendToIntruder}
+              onOpenScanner={() => setTab("findings")}
+              onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
+              focusFlow={focusFlow}
+              clearFocus={() => setFocusFlow(null)}
+            />
+          </div>
+          <div style={{ display: tab === "intercept" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <InterceptView
+              intercepting={intercepting}
+              setIntercepting={setIntercepting}
+              onQueueChange={setQueueCount}
+              onSendToRepeater={sendToRepeater}
+              onSendToIntruder={sendToIntruder}
+            />
+          </div>
+          <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <RepeaterView
+              pending={repeaterQueue}
+              clearPending={() => setRepeaterQueue([])}
+              isVisible={tab === "repeater"}
+              onWorkspaceChange={setRepeaterWorkspace}
+              onSendToIntruder={sendToIntruder}
+            />
+          </div>
+          <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
+          </div>
+          <div style={{ display: tab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <ScannerView onOpenFlow={openFlow} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
+          </div>
+          <div style={{ display: tab === "oast" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <OASTView />
+          </div>
+          <div style={{ display: tab === "tamper" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <TamperView />
+          </div>
+          <div style={{ display: tab === "websocket" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <WebSocketView />
+          </div>
+          <div style={{ display: tab === "sitemap" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} />
+          </div>
+          <div style={{ display: tab === "comparer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <ComparerView />
+          </div>
+          <div style={{ display: tab === "jwt" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <JwtView />
+          </div>
+          <div style={{ display: tab === "decoder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <DecoderView />
+          </div>
+          <div style={{ display: tab === "rules" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <RulesView />
+          </div>
+          <div style={{ display: tab === "ai" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />
+          </div>
+          <div style={{ display: tab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <SettingsView />
+          </div>
+        </main>
       </div>
         </>
       )}

@@ -34,6 +34,7 @@ export type IconName =
   | "settings"
   | "x"
   | "chevron-right"
+  | "chevron-down"
   | "copy"
   | "external-link"
   | "trash"
@@ -46,9 +47,28 @@ export type IconName =
   | "filter"
   | "columns"
   | "layout"
-  | "fingerprint";
+  | "fingerprint"
+  | "menu"
+  | "sidebar"
+  | "decoder"
+  | "maximize"
+  | "minimize";
 
 const PATHS: Record<IconName, ReactNode> = {
+  decoder: (
+    <>
+      <path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4" />
+      <rect x="5.5" y="17.5" width="3" height="3" rx="0.5" />
+      <rect x="15.5" y="3.5" width="3" height="3" rx="0.5" />
+    </>
+  ),
+  menu: <path d="M3 12h18M3 6h18M3 18h18" />,
+  sidebar: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M9 3v18" />
+    </>
+  ),
   shield: <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z" />,
   play: <path d="M7 4l12 8-12 8V4z" />,
   stop: <rect x="6" y="6" width="12" height="12" rx="1.5" />,
@@ -162,6 +182,7 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   x: <path d="M6 6l12 12M18 6L6 18" />,
   "chevron-right": <path d="M9 5l7 7-7 7" />,
+  "chevron-down": <path d="M6 9l6 6 6-6" />,
   copy: (
     <>
       <rect x="9" y="9" width="11" height="11" rx="2" />
@@ -210,6 +231,8 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M12 4a8 8 0 018 8v1M4 12a8 8 0 014-6.9M7 20a12 12 0 01-2-8M12 8a4 4 0 014 4v3M8 12a4 4 0 014-4M9 20a8 8 0 01-1-8M12 12v5a3 3 0 01-3 3M16 17v3" />
     </>
   ),
+  maximize: <path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3" />,
+  minimize: <path d="M4 14h6m0 0v6m0-6L3 21m17-11h-6m0 0V4m0 6l7-7" />,
 };
 
 interface Props extends Omit<SVGProps<SVGSVGElement>, "name"> {
