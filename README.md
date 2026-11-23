@@ -90,7 +90,7 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 
 ## Keyboard Shortcuts
 
-VEXAR Professional provides built-in keyboard shortcuts across all testing views:
+The module bar keeps icons and labels together on one row. If the modules don't fit, use the arrows on the right to scroll. Open **Settings** from the three-dot menu.
 
 | Shortcut | Action | Where it Works |
 | :--- | :--- | :--- |

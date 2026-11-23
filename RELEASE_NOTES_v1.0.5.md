@@ -32,6 +32,8 @@ VEXAR Professional v1.0.5 updates the Intruder and Site Map workspaces and adds 
   * <kbd>?</kbd>: Opens the keyboard shortcuts cheat sheet.
 
 #### 2. Reorganized Tool Navigation Layout
+The module bar stays on one row when switching tools. Labels stay beside their icons, scroll arrows appear at the right end when space is limited, and Settings opens from the three-dot menu.
+
 Tools are now ordered according to natural penetration testing workflows:
 1. **Proxy History** (<kbd>Ctrl+1</kbd>)
 2. **WebSocket** (<kbd>Ctrl+2</kbd>) — moved early alongside HTTP history for live socket monitoring
@@ -45,7 +47,6 @@ Tools are now ordered according to natural penetration testing workflows:
 10. **Comparer**
 11. **Match/Replace**
 12. **MCP**
-13. **Settings**
 
 #### 3. Selective Response Interception & Armed Requests
 * **Response Interception**: Check "Hold this response" on any forwarded request to hold only that server's response before delivery to the browser.

@@ -20,6 +20,9 @@ export type IconName =
   | "history"
   | "sitemap"
   | "pause"
+  | "intercept"
+  | "replay"
+  | "rewrite"
   | "repeat"
   | "compare"
   | "key"
@@ -104,6 +107,14 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <rect x="7" y="5" width="3.5" height="14" rx="1" />
       <rect x="13.5" y="5" width="3.5" height="14" rx="1" />
+    </>
+  ),
+  intercept: <path d="M3 12h10m-4-4 4 4-4 4M17 4v16m4-16v16" />,
+  replay: <path d="M20 11a8 8 0 1 0-2 6m2-13v7h-7" />,
+  rewrite: (
+    <>
+      <path d="M3 6h14M3 11h8M3 16h4" />
+      <path d="m11 18-.8 3 3-.8 7.7-7.7-2.2-2.2z" />
     </>
   ),
   repeat: <path d="M17 2l4 4-4 4M3 11V9a4 4 0 014-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 01-4 4H3" />,

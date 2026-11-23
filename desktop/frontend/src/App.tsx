@@ -16,7 +16,8 @@ import WebSocketView from "./components/WebSocketView";
 import SiteMapView from "./components/SiteMapView";
 import SettingsView from "./components/SettingsView";
 import AIView from "./components/AIView";
-import Icon, { IconName } from "./components/Icon";
+import Icon from "./components/Icon";
+import WorkspaceTabs, { WorkspaceTab } from "./components/WorkspaceTabs";
 import { ThemeToggle } from "./components/ThemeToggle";
 import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
@@ -37,27 +38,19 @@ type TabKey =
   | "ai"
   | "settings";
 
-interface TabDef {
-  key: TabKey;
-  label: string;
-  icon: IconName;
-  badge?: number;
-}
-
-const TABS: TabDef[] = [
+const TABS: WorkspaceTab<TabKey>[] = [
   { key: "history", label: "Proxy History", icon: "history" },
   { key: "websocket", label: "WebSocket", icon: "radio" },
-  { key: "intercept", label: "Intercept", icon: "pause" },
+  { key: "intercept", label: "Intercept", icon: "intercept" },
   { key: "sitemap", label: "Site Map", icon: "sitemap" },
-  { key: "repeater", label: "Repeater", icon: "repeat" },
+  { key: "repeater", label: "Repeater", icon: "replay" },
   { key: "intruder", label: "Intruder", icon: "zap" },
   { key: "findings", label: "Scanner", icon: "search" },
   { key: "decoder", label: "Decoder", icon: "code" },
   { key: "jwt", label: "JWT", icon: "key" },
   { key: "comparer", label: "Comparer", icon: "compare" },
-  { key: "rules", label: "Match/Replace", icon: "replace" },
+  { key: "rules", label: "Match/Replace", icon: "rewrite" },
   { key: "ai", label: "MCP", icon: "bot" },
-  { key: "settings", label: "Settings", icon: "settings" },
 ];
 
 export default function App() {
@@ -318,30 +311,7 @@ export default function App() {
 
       <div className="workspace-nav">
       <div className="workspace-brand" title="VEXAR workspace">V<span>EXAR</span></div>
-      <div className="tabs" role="tablist" aria-label="Modules">
-        {tabs.map((t, i) => (
-          <div
-            key={t.key}
-            role="tab"
-            aria-selected={tab === t.key}
-            tabIndex={0}
-            title={`${t.label}${i < 9 ? ` (Ctrl+${i + 1})` : ""}`}
-            className={"tab" + (tab === t.key ? " active" : "")}
-            aria-label={t.label}
-            onClick={() => setTab(t.key)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                setTab(t.key);
-              }
-            }}
-          >
-            <Icon name={t.icon} size={13} />
-            <span className="tab-label">{t.label}</span>
-            {t.badge ? <span className="badge">{t.badge}</span> : null}
-          </div>
-        ))}
-      </div>
+      <WorkspaceTabs tabs={tabs} active={tab} onSelect={setTab} />
       <div className="workspace-actions">
         {ai?.running && <button title="MCP is on · open MCP settings" onClick={() => setTab("ai")}>MCP</button>}
         <button className="workspace-proxy-btn" title={`${status.running ? "Stop" : "Start"} proxy · ${status.addr}`}
