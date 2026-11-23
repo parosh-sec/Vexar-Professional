@@ -1,157 +1,80 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, copyText, on, SiteMapNode, Entry, FlowView, HistoryPage } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
-import Icon, { IconName } from "./Icon";
+import Icon from "./Icon";
 import { notify } from "../lib/toast";
 import RawMessage from "./RawMessage";
 import ContextMenu from "./ContextMenu";
 
-function statusClass(code?: number): string {
-  if (!code) return "dim";
-  if (code >= 500) return "status-5";
-  if (code >= 400) return "status-4";
-  if (code >= 300) return "status-3";
-  if (code >= 200) return "status-2";
-  return "";
+const PAGE_SIZE = 100;
+const emptyPage: HistoryPage = { entries: [], total: 0 };
+
+function statusClass(code: number): string {
+  return code >= 200 && code < 600 ? "status-" + Math.floor(code / 100) : "dim";
 }
 
-function getMethodClass(method?: string): string {
-  if (!method) return "";
-  const m = method.toUpperCase();
-  if (m === "GET") return "tok-method-get";
-  if (m === "POST") return "tok-method-post";
-  if (m === "PUT") return "tok-method-put";
-  if (m === "DELETE") return "tok-method-delete";
-  if (m === "PATCH") return "tok-method-patch";
-  return "tok-method-other";
+function origin(node: Pick<SiteMapNode, "scheme" | "host">): string {
+  return node.scheme + "://" + node.host;
 }
 
-function getNodeIcon(node: SiteMapNode, depth: number, hasKids: boolean, open: boolean): IconName {
-  if (depth === 0) return "globe";
-  if (hasKids) return open ? "folder-open" : "folder";
-  const name = node.name.toLowerCase();
-  if (name.endsWith(".js") || name.endsWith(".mjs") || name.endsWith(".ts")) return "code";
-  if (name.endsWith(".json") || name.endsWith(".xml")) return "code";
-  if (name.endsWith(".html") || name.endsWith(".htm") || name.endsWith(".php")) return "file";
-  if (name.endsWith(".css")) return "file";
-  return "file";
+function nodeKey(node: SiteMapNode): string {
+  return origin(node) + node.path;
 }
 
-function TreeNode({
-  node,
-  depth,
-  selected,
-  onSelect,
-  onScan,
-  onContext,
-}: {
-  node: SiteMapNode;
-  depth: number;
-  selected?: SiteMapNode | null;
-  onSelect: (n: SiteMapNode) => void;
-  onScan?: (host: string) => void;
+function findNode(node: SiteMapNode, key: string): SiteMapNode | undefined {
+  if (key === nodeKey(node)) return node;
+  for (const child of node.children ?? []) {
+    const prefix = nodeKey(child);
+    if (key === prefix || key.startsWith(prefix + "/")) return findNode(child, key);
+  }
+}
+
+interface TreeProps {
+  selectedKey: string;
+  onSelect: (node: SiteMapNode) => void;
   onContext: (node: SiteMapNode, x: number, y: number) => void;
-}) {
-  const kids = node.children ?? [];
-  const [open, setOpen] = useState(depth < 2);
-  const hasKids = kids.length > 0;
-  const isSelected = selected?.scheme === node.scheme && selected?.host === node.host && selected?.path === node.path;
+}
 
-  const icon = getNodeIcon(node, depth, hasKids, open);
+function TreeNode({ node, depth, selectedKey, onSelect, onContext }: TreeProps & { node: SiteMapNode; depth: number }) {
+  const [open, setOpen] = useState(false);
+  const children = node.children ?? [];
+  const key = nodeKey(node);
+  const label = depth === 0 ? node.host : node.name;
+  const selected = selectedKey === key;
 
   return (
-    <div>
+    <li>
       <div
-        className={`row tree-node-row ${isSelected ? "sel" : ""}`}
-        style={{
-          padding: "4px 8px",
-          paddingLeft: 8 + depth * 18,
-          cursor: "pointer",
-          borderBottom: "1px solid var(--border-subtle)",
-          alignItems: "center",
-          gap: 6,
+        className={`sitemap-tree-row${selected ? " sel" : ""}`}
+        style={{ paddingInlineStart: 6 + Math.min(depth, 10) * 13 }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onContext(node, e.clientX, e.clientY);
         }}
-        onClick={(e) => {
-          onSelect(node);
-          if (hasKids && (e.target as HTMLElement).tagName !== "BUTTON") {
-            setOpen(!open);
-          }
-        }}
-        onContextMenu={(e) => { e.preventDefault(); onSelect(node); onContext(node, e.clientX, e.clientY); }}
       >
-        <span
-          className="dim"
-          style={{ width: 12, display: "inline-block", textAlign: "center", userSelect: "none" }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (hasKids) setOpen(!open);
-          }}
-        >
-          {hasKids ? (open ? "▾" : "▸") : " "}
-        </span>
-
-        <span style={{ color: depth === 0 ? "var(--accent)" : hasKids ? "var(--accent-2)" : "var(--text-dim)", display: "inline-flex" }}>
-          <Icon name={icon} size={14} />
-        </span>
-
-        {depth > 0 && !hasKids && node.method && (
-          <span className={"method " + getMethodClass(node.method)} style={{ minWidth: 42, fontSize: 10.5, fontWeight: 700 }}>
-            {node.method}
-          </span>
-        )}
-
-        <span
-          className="mono grow"
-          title={node.url || (depth === 0 ? `${node.scheme}://${node.host}/` : node.path)}
-          style={{
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            fontWeight: depth === 0 ? 700 : hasKids ? 600 : 400,
-            color: depth === 0 ? "var(--text)" : "inherit"
-          }}
-        >
-          {depth === 0 ? `${node.scheme}://${node.name}` : "/" + node.name}
-        </span>
-
-        {node.statusCode ? (
-          <span className={"pill " + statusClass(node.statusCode)} style={{ fontSize: 10 }}>
-            {node.statusCode}
-          </span>
-        ) : null}
-
-        <span className="pill dim" style={{ fontSize: 10 }}>{node.count}</span>
-
-        {depth === 0 && onScan && (
-          <button
-            className="scan-site"
-            style={{ padding: "2px 6px", fontSize: 11 }}
-            title="Actively scan every captured request with parameters on this site"
-            onClick={(e) => {
-              e.stopPropagation();
-              onScan(node.name);
-            }}
-          >
-            Scan site
+        {children.length > 0 ? (
+          <button className="sitemap-tree-toggle" aria-label={`${open ? "Collapse" : "Expand"} ${label}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+            <Icon name="chevron-right" size={13} />
           </button>
-        )}
+        ) : <span className="sitemap-tree-toggle" aria-hidden="true" />}
+        <button className="sitemap-tree-entry" aria-current={selected ? "true" : undefined} title={key} onClick={() => onSelect(node)}>
+          <Icon name={depth === 0 ? "globe" : children.length ? (open ? "folder-open" : "folder") : "file"} size={15} />
+          <span className="sitemap-truncate">{label}</span>
+          {depth === 0 && <span className="sitemap-scheme">{node.scheme.toUpperCase()}</span>}
+          <span className="sitemap-count" title={`${node.count} captured exchanges`}>{node.count.toLocaleString()}</span>
+        </button>
       </div>
-      {open &&
-        kids.map((c, i) => (
-          <TreeNode
-            key={i}
-            node={c}
-            depth={depth + 1}
-            selected={selected}
-            onSelect={onSelect}
-            onScan={onScan}
-            onContext={onContext}
-          />
-        ))}
-    </div>
+      {open && children.length > 0 && (
+        <ul>
+          {children.map((child) => (
+            <TreeNode key={nodeKey(child)} node={child} depth={depth + 1} selectedKey={selectedKey} onSelect={onSelect} onContext={onContext} />
+          ))}
+        </ul>
+      )}
+    </li>
   );
 }
 
@@ -162,249 +85,290 @@ interface Props {
   onOpenIntercept: () => void;
 }
 
+type MessageLayout = "request" | "response" | "split";
+
 export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept }: Props) {
   const [roots, setRoots] = useState<SiteMapNode[]>([]);
-  const [selected, setSelected] = useState<SiteMapNode | null>(null);
+  const [treeError, setTreeError] = useState("");
+  const [siteFilter, setSiteFilter] = useState("");
+  const [selection, setSelection] = useState("");
   const [scanHost, setScanHost] = useState<string | null>(null);
   const [page, setPage] = useState(0);
-  const [entries, setEntries] = useState<HistoryPage>({ entries: [], total: 0 });
-  const [selectedFlow, setSelectedFlow] = useState<FlowView | null>(null);
+  const [list, setList] = useState<{ key: string; data: HistoryPage; error?: string }>();
+  const [exchange, setExchange] = useState<{ node: string; id: number }>();
+  const [message, setMessage] = useState<{ id: number; flow?: FlowView; error?: string }>();
+  const [layout, setLayout] = useState<MessageLayout>("request");
   const [context, setContext] = useState<{ x: number; y: number; flowId: number; url: string } | null>(null);
   const { progress } = useSiteScan();
 
-  const refresh = useCoalescedRefresh(async () => setRoots(await api.getSiteMap()));
+  const refresh = useCoalescedRefresh(async () => {
+    try {
+      setRoots(await api.getSiteMap());
+      setTreeError("");
+    } catch (error) {
+      setTreeError(String(error));
+    }
+  });
 
-  useEffect(() => {
-    if (!selected) return;
-    const find = (node: SiteMapNode): SiteMapNode | undefined => {
-      if (node.scheme === selected.scheme && node.host === selected.host && node.path === selected.path) return node;
-      for (const child of node.children ?? []) {
-        const match = find(child);
-        if (match) return match;
-      }
-    };
-    const next = roots.map(find).find(Boolean);
-    if (!next) { setSelected(null); setSelectedFlow(null); }
-    else if (next !== selected) setSelected(next);
-  }, [roots]);
+  const visibleRoots = useMemo(() => {
+    const term = siteFilter.trim().toLowerCase();
+    return roots.filter((root) => origin(root).toLowerCase().includes(term));
+  }, [roots, siteFilter]);
 
-  const selectNode = (node: SiteMapNode) => { setSelected(node); setPage(0); setSelectedFlow(null); };
-  useEffect(() => {
-    if (!selected) { setEntries({ entries: [], total: 0 }); return; }
-    let active = true;
-    api.getSiteMapEntries(selected.scheme, selected.host, selected.path, !!selected.children?.length, page * 100, 100)
-      .then((result) => { if (active) setEntries(result); }).catch(() => {});
-    return () => { active = false; };
-  }, [selected?.scheme, selected?.host, selected?.path, selected?.children?.length, page, roots]);
+  const selected = useMemo(() => {
+    const root = visibleRoots.find((item) => selection.startsWith(nodeKey(item)));
+    return (root && findNode(root, selection)) || visibleRoots[0];
+  }, [selection, visibleRoots]);
 
-  const openExchange = (entry: Entry) => api.getFlow(entry.id).then(setSelectedFlow).catch((e) => notify(String(e?.message ?? e), "error"));
-  const armIntercept = async (id: number) => {
-    try { await api.armInterceptForFlow(id); notify("The next matching live request will pause in Intercept.", "ok"); onOpenIntercept(); }
-    catch (e: any) { notify(String(e?.message ?? e), "error"); }
-  };
+  const selectedKey = selected ? nodeKey(selected) : "";
+  const descendants = !!selected?.children?.length;
+  const listKey = JSON.stringify([selectedKey, descendants, page]);
+  const entries = list?.key === listKey ? list.data : emptyPage;
+  const listError = list?.key === listKey ? list.error : undefined;
+  const flowId = exchange?.node === selectedKey ? exchange.id : undefined;
+  const selectedMessage = message?.id === flowId ? message : undefined;
 
   useEffect(() => {
     refresh();
-    const offFlow = on("proxy:flow", () => refresh());
-    const offProj = on("project:loaded", () => refresh());
-    return () => {
-      offFlow();
-      offProj();
-    };
-  }, []);
+    const offFlow = on("proxy:flow", refresh);
+    const offProject = on("project:loaded", () => {
+      setSelection("");
+      setPage(0);
+      setExchange(undefined);
+      setMessage(undefined);
+      setList(undefined);
+      setContext(null);
+      refresh();
+    });
+    return () => { offFlow(); offProject(); };
+  }, [refresh]);
 
-  const sendFlowToIntruder = async (flowId: number) => {
-    if (!onSendToIntruder || !flowId) return;
+  useEffect(() => {
+    if (!selected) return;
+    let current = true;
+    api.getSiteMapEntries(selected.scheme, selected.host, selected.path, descendants, page * PAGE_SIZE, PAGE_SIZE)
+      .then((data) => {
+        if (!current) return;
+        const lastPage = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1);
+        if (page > lastPage) setPage(lastPage);
+        else setList({ key: listKey, data });
+      })
+      .catch((error) => {
+        if (current) setList({ key: listKey, data: emptyPage, error: String(error) });
+      });
+    return () => { current = false; };
+  }, [selected, descendants, page, listKey]);
+
+  useEffect(() => {
+    if (flowId === undefined) return;
+    let current = true;
+    api.getFlow(flowId)
+      .then((flow) => { if (current) setMessage({ id: flowId, flow }); })
+      .catch((error) => { if (current) setMessage({ id: flowId, error: String(error) }); });
+    return () => { current = false; };
+  }, [flowId]);
+
+  const selectNode = (node: SiteMapNode) => {
+    setSelection(nodeKey(node));
+    setPage(0);
+    setExchange(undefined);
+    setMessage(undefined);
+  };
+
+  const showExchange = (entry: Entry) => {
+    if (flowId === entry.id) return;
+    setMessage(undefined);
+    setExchange({ node: selectedKey, id: entry.id });
+  };
+
+  const armIntercept = async (id: number) => {
     try {
-      const flow = await api.getFlow(flowId);
-      onSendToIntruder(flow);
-      notify(`Exchange #${flowId} sent to Intruder.`, "ok");
-    } catch (e: any) {
-      notify(`Could not send to Intruder: ${e?.message ?? e}`, "error");
+      await api.armInterceptForFlow(id);
+      notify("The next matching live request will pause in Intercept.", "ok");
+      onOpenIntercept();
+    } catch (error) {
+      notify(String(error), "error");
     }
+  };
+
+  const sendFlowToIntruder = async (id: number) => {
+    if (!onSendToIntruder) return;
+    try {
+      onSendToIntruder(await api.getFlow(id));
+      notify(`Exchange #${id} sent to Intruder.`, "ok");
+    } catch (error) {
+      notify(String(error), "error");
+    }
+  };
+
+  const sendFlowToRepeater = (id: number) => {
+    onSendToRepeater(id);
+    notify(`Exchange #${id} sent to Repeater.`, "ok");
   };
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      const key = e.key.toLowerCase();
-      const targetFlowId = selectedFlow?.id || selected?.flowId || (entries.entries[0]?.id);
-      if (key === "r" && !e.shiftKey) {
-        if (targetFlowId) {
-          e.preventDefault();
-          onSendToRepeater(targetFlowId);
-          notify(`Exchange #${targetFlowId} queued into Repeater.`, "ok");
-        }
-      } else if (key === "i" && !e.shiftKey) {
-        if (targetFlowId) {
-          e.preventDefault();
-          void sendFlowToIntruder(targetFlowId);
-        }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      const id = flowId || selected?.flowId || entries.entries[0]?.id;
+      if (!id) return;
+      if (e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        sendFlowToRepeater(id);
+      } else if (e.key.toLowerCase() === "i" && onSendToIntruder) {
+        e.preventDefault();
+        void sendFlowToIntruder(id);
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [selectedFlow, selected, entries, onSendToRepeater, onSendToIntruder]);
+  }, [flowId, selected, entries, onSendToRepeater, onSendToIntruder]);
 
-  const copyNodeUrl = async (url: string) => {
-    if (await copyText(url)) {
-      notify("URL copied.", "ok");
-    } else {
-      notify("Copy failed.", "error");
-    }
+  const copyUrl = async (url: string) => {
+    const copied = await copyText(url);
+    notify(copied ? "URL copied." : "Copy failed.", copied ? "ok" : "error");
   };
 
+  const changePage = (next: number) => {
+    setPage(next);
+    setExchange(undefined);
+    setMessage(undefined);
+  };
+  const flow = selectedMessage?.flow;
+  const request = flow && <RawMessage title="Request" value={flow.requestRaw} />;
+  const response = flow && <RawMessage title="Response" value={flow.responseRaw || flow.error || ""} placeholder="No response captured." />;
+
   return (
-    <div className="split-v">
-      <div className="toolbar">
-        <b>Site map</b>
-        <span className="dim">hierarchical tree of endpoints observed through the proxy</span>
-        <span className="grow" />
-        <button onClick={refresh} title="Refresh site tree">
-          <Icon name="history" size={13} />
-          Refresh
-        </button>
-      </div>
+    <div className="split-v sitemap-workspace">
       <ScanStatusBar onOpenFindings={onOpenFindings} />
       {scanHost && <ScanPlanPanel host={scanHost} onClose={() => setScanHost(null)} />}
-
-      {roots.length === 0 ? (
-        <EmptyState icon="sitemap" title="No endpoints captured yet">
-          Route your browser through VEXAR and browse a target to automatically build out its site tree structure.
-        </EmptyState>
-      ) : (
-        <ResizableSplit
-          direction="horizontal"
-          storageKey="sitemap.main"
-          initialSize={55}
-          first={
-            <div className="pane" style={{ width: "100%", height: "100%" }}>
-              {roots.map((r, i) => (
-                <TreeNode
-                  key={i}
-                  node={r}
-                  depth={0}
-                  selected={selected}
-                  onSelect={selectNode}
-                  onScan={progress ? undefined : setScanHost}
-                  onContext={(node, x, y) => setContext({ x, y, flowId: node.flowId ?? 0, url: node.url ?? "" })}
-                />
-              ))}
+      <ResizableSplit
+        className="sitemap-workspace-split"
+        storageKey="sitemap.origins"
+        initialSize={28}
+        minSize={20}
+        maxSize={45}
+        first={
+          <aside className="split-v sitemap-sidebar" aria-label="Captured sites">
+            <div className="toolbar workbench-bar">
+              <b>Sites</b>
+              <span className="dim" title={`${roots.length} total sites`}>{visibleRoots.length.toLocaleString()}</span>
+              <span className="grow" />
+              <button aria-label="Refresh sites" title="Refresh sites" onClick={refresh}><Icon name="history" size={15} /></button>
             </div>
-          }
-          second={
-            selected ? (
-              <div className="pane pad col" style={{ width: "100%", height: "100%", gap: 12 }}>
-                <div className="row" style={{ gap: 8, alignItems: "center" }}>
-                  <Icon name={selected.children?.length ? "folder" : "file"} size={16} />
-                  <h4 style={{ margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {selected.name}
-                  </h4>
-                  <span className="grow" />
-                  {selected.statusCode && (
-                    <span className={"pill " + statusClass(selected.statusCode)}>
-                      {selected.statusCode}
-                    </span>
-                  )}
-                </div>
-
-                <div className="callout" style={{ fontSize: 12 }}>
-                  <div className="row" style={{ marginBottom: 4 }}>
-                    <span className="dim" style={{ width: 60 }}>Path:</span>
-                    <span className="mono grow">{selected.path || "/" + selected.name}</span>
+            <div className="sitemap-site-search">
+              <input type="search" aria-label="Filter sites" placeholder="Filter by host or scheme…" value={siteFilter} onChange={(e) => {
+                setSiteFilter(e.target.value);
+                setPage(0);
+                setExchange(undefined);
+                setMessage(undefined);
+              }} />
+            </div>
+            <div className="pane">
+              {treeError && <p className="pad err-text" role="alert">{treeError}</p>}
+              {visibleRoots.length > 0 ? (
+                <ul className="sitemap-tree">
+                  {visibleRoots.map((root) => (
+                    <TreeNode key={nodeKey(root)} node={root} depth={0} selectedKey={selectedKey} onSelect={selectNode} onContext={(node, x, y) => {
+                      setContext({ x, y, flowId: node.flowId || 0, url: node.url || nodeKey(node) });
+                    }} />
+                  ))}
+                </ul>
+              ) : !treeError && <p className="pad dim">{roots.length ? "No sites match the filter." : "No captured sites."}</p>}
+            </div>
+          </aside>
+        }
+        second={selected ? (
+          <div className="split-v">
+            <header className="toolbar workbench-bar sitemap-location">
+              <Icon name="sitemap" size={15} />
+              <b className="mono sitemap-truncate grow" title={selectedKey}>{selectedKey}</b>
+              <button onClick={() => void copyUrl(selected.url || selectedKey)}>Copy URL</button>
+              <button onClick={() => setScanHost(selected.host)} disabled={!!progress}>Scan Host</button>
+            </header>
+            <ResizableSplit
+              direction="vertical"
+              storageKey="sitemap.inspector"
+              initialSize={44}
+              first={
+                <section className="split-v" aria-label="Captured exchanges">
+                  <div className="toolbar workbench-bar">
+                    <b>Captured Exchanges</b>
+                    <span className="dim">{entries.total.toLocaleString()}</span>
+                    <span className="grow" />
+                    {entries.total > PAGE_SIZE && <>
+                      <span className="dim">{(page * PAGE_SIZE + 1).toLocaleString()}–{Math.min((page + 1) * PAGE_SIZE, entries.total).toLocaleString()}</span>
+                      <button aria-label="Previous page" disabled={page === 0} onClick={() => changePage(page - 1)}>‹</button>
+                      <button aria-label="Next page" disabled={(page + 1) * PAGE_SIZE >= entries.total} onClick={() => changePage(page + 1)}>›</button>
+                    </>}
                   </div>
-                  {selected.url && (
-                    <div className="row" style={{ marginBottom: 4 }}>
-                      <span className="dim" style={{ width: 60 }}>URL:</span>
-                      <span className="mono grow" style={{ wordBreak: "break-all" }}>{selected.url}</span>
+                  {listError ? <p className="pad err-text" role="alert">{listError}</p> : (
+                    <div className="table-scroll-container">
+                      <table className="hist-table sitemap-exchange-table">
+                        <thead>
+                          <tr><th>Method</th><th>Path</th><th>Status</th><th>Bytes</th><th>Time</th></tr>
+                        </thead>
+                        <tbody>
+                          {entries.entries.map((entry) => (
+                            <tr key={entry.id} className={flowId === entry.id ? "sel" : ""} onClick={() => showExchange(entry)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                showExchange(entry);
+                                setContext({ x: e.clientX, y: e.clientY, flowId: entry.id, url: origin(entry) + entry.path });
+                              }}>
+                              <td className="method">{entry.method}</td>
+                              <td><button className="sitemap-path-btn mono" title={entry.path} aria-current={flowId === entry.id ? "true" : undefined} onClick={(e) => { e.stopPropagation(); showExchange(entry); }}>{entry.path}</button></td>
+                              <td className={statusClass(entry.statusCode)}>{entry.statusCode || "—"}</td>
+                              <td className="dim">{entry.length.toLocaleString()}</td>
+                              <td className="dim">{entry.durationMs.toLocaleString()} ms</td>
+                            </tr>
+                          ))}
+                          {!entries.entries.length && (
+                            <tr><td colSpan={5} className="dim">{list?.key === listKey ? "No captured exchanges." : "Loading exchanges…"}</td></tr>
+                          )}
+                        </tbody>
+                      </table>
                     </div>
                   )}
-                  {selected.method && (
-                    <div className="row" style={{ marginBottom: 4 }}>
-                      <span className="dim" style={{ width: 60 }}>Method:</span>
-                      <span className="method">{selected.method}</span>
-                    </div>
-                  )}
-                  <div className="row">
-                    <span className="dim" style={{ width: 60 }}>Observed:</span>
-                    <span>{selected.count} time{selected.count === 1 ? "" : "s"}</span>
-                  </div>
-                </div>
-
-                <div className="row" style={{ gap: 8 }}>
-                  {selected.url && (
-                    <button onClick={() => copyNodeUrl(selected.url!)}>
-                      <Icon name="copy" size={13} />
-                      Copy URL
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      const host = selected.url ? new URL(selected.url).host : selected.name;
-                      setScanHost(host);
-                    }}
-                    disabled={!!progress}
-                  >
-                    <Icon name="search" size={13} />
-                    Scan host
-                  </button>
-                  {!!selected.flowId && <button onClick={() => onSendToRepeater(selected.flowId!)}>Send latest to Repeater</button>}
-                  {!!selected.flowId && <button onClick={() => armIntercept(selected.flowId!)} title="Pause the next matching live browser request">Intercept next request</button>}
-                </div>
-
-                <div className="sitemap-exchanges">
-                  <div className="row"><b>Captured exchanges ({entries.total})</b><span className="grow" />{page > 0 && <button onClick={() => setPage(page - 1)}>Previous</button>}{(page + 1) * 100 < entries.total && <button onClick={() => setPage(page + 1)}>Next</button>}</div>
-                  <div className="sitemap-exchange-list">{entries.entries.length === 0 ? <span className="dim">No captured exchanges for this path.</span> : entries.entries.map((entry) => <button key={entry.id} className={selectedFlow?.id === entry.id ? "sel" : ""} onClick={() => openExchange(entry)} onContextMenu={(e) => { e.preventDefault(); setContext({ x: e.clientX, y: e.clientY, flowId: entry.id, url: `${entry.scheme}://${entry.host}${entry.path}` }); }}>
-                    <span className="mono">#{entry.id}</span><span className="method">{entry.method}</span><span className="mono grow" title={entry.path}>{entry.path}</span><span className={statusClass(entry.statusCode)}>{entry.statusCode || "—"}</span><span className="dim">{entry.length} B</span>
-                  </button>)}</div>
-                </div>
-
-                {selectedFlow && <div className="sitemap-flow-detail">
-                  <div className="row"><b>Exchange #{selectedFlow.id}</b><span className="grow" /><button onClick={() => onSendToRepeater(selectedFlow.id)}>Send to Repeater</button><button onClick={() => armIntercept(selectedFlow.id)}>Intercept next request</button></div>
-                  <div className="sitemap-flow-messages"><RawMessage title="Request" value={selectedFlow.requestRaw} /><RawMessage title="Response" value={selectedFlow.responseRaw || selectedFlow.error || "No response captured"} /></div>
-                </div>}
-
-                {selected.children && selected.children.length > 0 && (
-                  <div style={{ marginTop: 8 }}>
-                    <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>SUB-PATHS ({selected.children.length})</span>
-                    <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 3 }}>
-                      {selected.children.slice(0, 20).map((c, i) => (
-                        <div
-                          key={i}
-                          className="row"
-                          style={{
-                            padding: "4px 8px",
-                            background: "var(--bg-elev-2)",
-                            borderRadius: 6,
-                            cursor: "pointer",
-                            fontSize: 12,
-                          }}
-                          onClick={() => selectNode(c)}
-                        >
-                          <Icon name={c.children?.length ? "folder" : "file"} size={13} />
-                          <span className="mono grow">{c.name}</span>
-                          <span className="dim">{c.count}</span>
-                        </div>
+                </section>
+              }
+              second={flowId === undefined ? (
+                <EmptyState icon="file" title="Select an exchange">Choose a row to inspect the request and response.</EmptyState>
+              ) : (
+                <section className="split-v" aria-label="Exchange inspector">
+                  <div className="toolbar workbench-bar">
+                    <nav className="workbench-views" aria-label="Message layout">
+                      {([["request", "Request"], ["response", "Response"], ["split", "Side by Side"]] as const).map(([value, label]) => (
+                        <button key={value} aria-pressed={layout === value} onClick={() => setLayout(value)}>{label}</button>
                       ))}
-                    </div>
+                    </nav>
+                    {flow && <span className="sitemap-message-meta dim">#{flow.id} · {flow.statusCode || "—"} · {flow.respLength.toLocaleString()} B · {flow.durationMs.toLocaleString()} ms</span>}
+                    <span className="grow" />
+                    <button onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setContext({ x: rect.right, y: rect.bottom, flowId, url: flow?.url || "" });
+                    }}>Actions</button>
                   </div>
-                )}
-              </div>
-            ) : (
-              <EmptyState icon="sitemap" title="Select an endpoint">
-                Click any domain or path in the site tree to inspect its URL, methods, and child endpoints.
-              </EmptyState>
-            )
-          }
-        />
-      )}
+                  {selectedMessage?.error ? <p className="pad err-text" role="alert">{selectedMessage.error}</p>
+                    : !flow ? <p className="pad dim" role="status">Loading exchange…</p>
+                    : layout === "split" ? (
+                      <div className="sitemap-message-split" key={flow.id}>{request}{response}</div>
+                    ) : <div className="split-v" key={flow.id + layout}>{layout === "request" ? request : response}</div>}
+                </section>
+              )}
+            />
+          </div>
+        ) : (
+          <EmptyState icon="sitemap" title={roots.length ? "No matching sites" : "No captured traffic"}>
+            {roots.length ? "Change the filter to see captured sites." : "Traffic recorded by the proxy will appear here."}
+          </EmptyState>
+        )}
+      />
       {context && <ContextMenu x={context.x} y={context.y} onClose={() => setContext(null)} items={[
-        { label: "Send to Repeater", icon: "repeat", hint: "Ctrl+R", disabled: !context.flowId, onClick: () => onSendToRepeater(context.flowId) },
-        { label: "Send to Intruder", icon: "zap", hint: "Ctrl+I", disabled: !context.flowId, onClick: () => void sendFlowToIntruder(context.flowId) },
+        { label: "Send to Repeater", icon: "repeat", hint: "Ctrl+R", disabled: !context.flowId, onClick: () => sendFlowToRepeater(context.flowId) },
+        { label: "Send to Intruder", icon: "zap", hint: "Ctrl+I", disabled: !context.flowId || !onSendToIntruder, onClick: () => void sendFlowToIntruder(context.flowId) },
         { label: "Intercept next matching request", icon: "pause", disabled: !context.flowId, onClick: () => armIntercept(context.flowId) },
         { separator: true },
-        { label: "Copy URL", icon: "copy", disabled: !context.url, onClick: () => void copyNodeUrl(context.url) },
+        { label: "Copy URL", icon: "copy", disabled: !context.url, onClick: () => void copyUrl(context.url) },
       ]} />}
     </div>
   );

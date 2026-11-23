@@ -19,10 +19,11 @@ interface Props {
   y: number;
   items: ContextMenuItem[];
   onClose: () => void;
+  keyboard?: boolean;
 }
 
 /** A right-click menu rendered into <body> so pane overflow can't clip it. */
-export default function ContextMenu({ x, y, items, onClose }: Props) {
+export default function ContextMenu({ x, y, items, onClose, keyboard = false }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -34,10 +35,14 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
     if (!el) return;
     const r = el.getBoundingClientRect();
     setPos({
-      x: Math.min(x, window.innerWidth - r.width - 8),
-      y: Math.min(y, window.innerHeight - r.height - 8),
+      x: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)),
     });
-  }, [x, y]);
+  }, [x, y, activeSubmenu]);
+
+  useLayoutEffect(() => {
+    if (keyboard) ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, [keyboard, activeSubmenu, x, y]);
 
   useEffect(() => {
     const handleDown = (e: MouseEvent) => {
@@ -77,6 +82,23 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
       className="context-menu ctx-menu"
       style={{ left: pos.x, top: pos.y }}
       role="menu"
+      onKeyDown={keyboard ? (e) => {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          onClose();
+          return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        e.preventDefault();
+        const focusable = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+        if (!focusable.length) return;
+        const current = focusable.indexOf(document.activeElement as HTMLButtonElement);
+        const last = focusable.length - 1;
+        if (e.key === "Home") focusable[0].focus();
+        else if (e.key === "End") focusable[last].focus();
+        else if (e.key === "ArrowDown") focusable[(current + 1) % focusable.length].focus();
+        else focusable[current > 0 ? current - 1 : last].focus();
+      } : undefined}
     >
       {activeSubmenu && <button className="ctx-item ctx-back" role="menuitem" onClick={() => setActiveSubmenu(null)}>← {activeSubmenu.title}</button>}
       {(activeSubmenu?.items ?? items).map((item, i) =>

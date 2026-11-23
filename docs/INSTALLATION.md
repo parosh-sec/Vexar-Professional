@@ -7,8 +7,8 @@ This guide covers the prerequisites, compilation, installation, desktop integrat
 ## 1. Prerequisites
 
 ### Core Toolchains
-- **Go**: Version `1.24` or higher ([golang.org](https://go.dev/dl/))
-- **Node.js**: Version `20` LTS or higher, with `npm` ([nodejs.org](https://nodejs.org/))
+- **Go**: 1.25 or newer for the desktop app, or 1.24 or newer for the standalone CLI ([golang.org](https://go.dev/dl/))
+- **Node.js**: 20.19+ in the 20.x series, or 22.12+, with npm ([nodejs.org](https://nodejs.org/))
 - **Wails v2 CLI**:
   ```bash
   go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -67,7 +67,7 @@ sudo dnf install -y \
 
 #### Windows (Windows 10 / 11)
 - Install **Microsoft Edge WebView2 Runtime** (pre-installed on modern Windows 10/11 installations).
-- Install **Go 1.24+** and **Node.js 20+** from their official installers.
+- Install the Go and Node.js versions listed under Core Toolchains.
 
 ---
 
@@ -80,12 +80,12 @@ cd Vexar-Professional
 ```
 
 ### Step 2: Build the Desktop Application (GUI)
-The desktop frontend is built automatically by the Wails CLI:
+The Wails CLI builds the desktop frontend. On Linux with WebKitGTK 4.1, use:
 ```bash
 cd desktop
 wails build -tags webkit2_41 -clean
 ```
-Upon completion, the compiled desktop executable is located at:
+On macOS or Windows, run `wails build -clean` from `desktop/`. On Linux, the resulting executable is at:
 ```bash
 desktop/build/bin/vexar
 ```

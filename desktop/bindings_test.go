@@ -107,12 +107,16 @@ func TestDiffTextCapBinding(t *testing.T) {
 func TestPreviewRulesUsesDraftOrderWithoutSaving(t *testing.T) {
 	a := testApp()
 	proposed := []rules.Rule{
-		{Name:"first",Enabled:true,Phase:rules.PhaseRequest,Part:rules.PartHeaders,Match:"one",Replace:"two"},
-		{Name:"second",Enabled:true,Phase:rules.PhaseRequest,Part:rules.PartHeaders,Match:"two",Replace:"three"},
+		{Name: "first", Enabled: true, Phase: rules.PhaseRequest, Part: rules.PartHeaders, Match: "one", Replace: "two"},
+		{Name: "second", Enabled: true, Phase: rules.PhaseRequest, Part: rules.PartHeaders, Match: "two", Replace: "three"},
 	}
-	preview,err := a.PreviewRules("request","example.com","GET / HTTP/1.1\r\nHost: example.com\r\nX-A: one\r\n\r\n",proposed)
-	if err != nil || !strings.Contains(preview.Output,"X-A: three") || len(preview.Steps) != 2 || !preview.Steps[0].Changed || !preview.Steps[1].Changed { t.Fatalf("rule preview: %+v, %v",preview,err) }
-	if len(a.GetRules()) != 0 { t.Fatal("preview changed live rules") }
+	preview, err := a.PreviewRules("request", "example.com", "GET / HTTP/1.1\r\nHost: example.com\r\nX-A: one\r\n\r\n", proposed)
+	if err != nil || !strings.Contains(preview.Output, "X-A: three") || len(preview.Steps) != 2 || !preview.Steps[0].Changed || !preview.Steps[1].Changed {
+		t.Fatalf("rule preview: %+v, %v", preview, err)
+	}
+	if len(a.GetRules()) != 0 {
+		t.Fatal("preview changed live rules")
+	}
 }
 
 func TestListHistoryHideStatusBinding(t *testing.T) {

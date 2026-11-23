@@ -21,6 +21,8 @@ yarn-error.log*
 
 # Wails bindings (regenerated on build)
 desktop/frontend/wailsjs/
+desktop/frontend/package.json.md5
+*.tsbuildinfo
 
 # Operating System files
 .DS_Store
@@ -33,6 +35,16 @@ Thumbs.db
 # Local certificates and runtime state
 .vexar/
 opencode.local.json
+/mcp.json
+/.env
+/.env.*
+!/.env.example
+*.har
+*.vexar
+*.vexar.json
+ca-key.pem
+ca-cert.pem
+vexar-ca.crt
 
 # Release artifacts
 /dist-release/

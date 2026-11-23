@@ -560,6 +560,8 @@ interface WailsBackend {
 interface WailsRuntime {
   EventsOn(event: string, cb: (...data: any[]) => void): () => void;
   EventsOff(event: string): void;
+  ClipboardGetText?(): Promise<string>;
+  ClipboardSetText?(text: string): Promise<boolean>;
 }
 
 declare global {

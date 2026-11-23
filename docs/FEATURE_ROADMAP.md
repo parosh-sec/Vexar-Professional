@@ -11,4 +11,4 @@ Improve one workflow at a time. For each item, inspect the current VEXAR behavio
 | 5 | Proxy History workflow | Audit table filtering, sorting, selection, and context actions; improve one gap at a time. | The operation works on large histories and preserves selected flow context. |
 | 6 | Settings and visual consistency | Consolidate scattered editor and network preferences, then refine spacing, labels, and states. | Settings persist across restart and each control has an observable effect. |
 
-The first item is implemented in the shared `RawMessage` viewer. The remaining items are ordered for review; each needs its own focused scope and tests before implementation.
+The shared `RawMessage` viewer implements in-message search. Current Intruder and Site Map workflow details are in the [User Guide](USER_GUIDE.md). The remaining items are candidates for review. See the [improvement plan](IMPROVEMENT_PLAN.md) for the current implementation and validation priorities.

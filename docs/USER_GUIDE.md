@@ -8,8 +8,8 @@
 1. [Proxy & Live Interception](#1-proxy--live-interception)
 2. [Target Scope & Filtering](#2-target-scope--filtering)
 3. [Repeater & Race Condition Testing](#3-repeater--race-condition-testing)
-4. [Intruder (Fuzzing & Parameter Attacks)](#4-intruder-fuzzing--parameter-attacks)
-5. [Scanner, ActiveScan++ & Scan Traffic Inspector](#5-scanner-activescan--scan-traffic-inspector)
+4. [Intruder](#4-intruder)
+5. [Scanner & ActiveScan++](#5-scanner--activescan)
 6. [Site Map & Discovery Tree](#6-site-map--discovery-tree)
 7. [Comparer & Differential Analysis](#7-comparer--differential-analysis)
 8. [Decoder & Transformer](#8-decoder--transformer)
@@ -86,38 +86,22 @@ Repeater lets you modify HTTP requests and analyze server responses iteratively.
 
 ---
 
-## 4. Intruder (Fuzzing & Parameter Attacks)
+## 4. Intruder
 
-Intruder automates customized attacks against web applications by injecting payload lists into defined positions.
+The Intruder workspace keeps setup and Results visible together. The single layout button at the far right switches between **Top / Bottom** and **Side by Side**. Drag the divider or focus it and use the arrow keys to resize the panes. The app remembers each layout's divider position. Windows under 900 pixels use Top / Bottom.
 
-### Attack Modes
-1. **Sniper**: Uses a single payload set. Targets one position at a time while leaving others at their baseline values. Ideal for parameter fuzzing and XSS discovery.
-2. **Battering Ram**: Uses a single payload set. Injects the same payload into all marked positions simultaneously.
-3. **Pitchfork**: Uses multiple payload sets iterating in lockstep across positions.
-4. **Cluster Bomb**: Uses multiple payload sets and tests every possible combination. Ideal for credential stuffing and multi-factor enumeration.
+- **Request** is the syntax-colored raw editor. Edit the `Host` header to set the destination, including an explicit port if needed. Right-click or press <kbd>Shift+F10</kbd> in the editor to switch HTTP/HTTPS, use clipboard commands, or manage markers. **Mark selection** wraps the selected text with the current marker, which defaults to `§`.
+- **Payload Sets** opens in the same setup pane. The existing sources are **Text List** and **Number Range**. When a configuration uses multiple sets, use the set selector to edit each one independently.
+- **Settings** holds the marker, run type, threads, delay, and response matching and extraction expressions.
+- **Results** shows the captured exchanges for the current run. Sort the table by status, size, or time, or narrow the list with search and filters. Select a row to open its Request and Response inspector. **Raw** keeps the original layout and **Formatted** separates headers and body and can pretty-print JSON. Both views keep syntax colors.
 
-### Attack Position Markers
-Wrap target parameters in the template editor using `§` markers:
-```http
-POST /api/v1/auth/login HTTP/1.1
-Host: target.internal
-Content-Type: application/json
-
-{"username":"admin","password":"§password§"}
-```
-
-### Payload Processors
-Transform payloads dynamically before injection:
-- URL encode / decode
-- Base64 encode / decode
-- Hash generators (MD5, SHA-1, SHA-256)
-- Case conversion (Uppercase / Lowercase)
+Switching setup tabs leaves Results and the selected exchange visible. The workspace shows a position count beside the marker controls.
 
 ---
 
 ## 5. Scanner & ActiveScan++
 
-VEXAR combines passive traffic analysis with active vulnerability verification.
+VEXAR separates passive observations from active scan findings. Treat active findings as leads and review the retained request and response evidence.
 
 ### Passive Scanning
 Runs silently in the background against all recorded proxy flows:
@@ -132,17 +116,15 @@ Perform targeted active audits from Proxy History or Repeater:
 - **Reflected Cross-Site Scripting (XSS)**: Payload reflection analysis with HTML context detection.
 - **SQL Injection (SQLi)**: Error-based and boolean differential detection.
 - **Server-Side Template Injection (SSTI)**: Expression evaluation checks across Jinja2, Twig, Freemarker, and ERB.
-- **ActiveScan++ Suite**: Edge-case checks including host header poisoning, CRLF header injection, SAML manipulation, and SSRF callbacks.
+- **ActiveScan++ Suite**: Extended checks with configurable request budgets and job controls.
 
 ---
 
 ## 6. Site Map & Discovery Tree
 
-The **Site Map** organizes observed traffic into a hierarchical directory tree:
-- Automatic grouping by host, protocol, and URL path segments.
-- Visual node icons for endpoints, directories, JavaScript files, and data streams.
-- Status code badges for quick identification of error responses (`4xx`, `5xx`).
-- Right-click or button actions to initiate recursive site scanning against subtrees.
+The **Site Map** organizes retained proxy captures by origin and URL path. Filter the site tree by host or scheme. Use the chevron to expand a branch, or select a site or path to update the exchange table. A branch shows exchanges for that path and its descendants.
+
+The table shows each exchange's method, path, status, response size, and duration. Select a row to inspect **Request**, **Response**, or **Side by Side**. The message viewer supports search, copy, and download. Use the row menu to send the request to Repeater or Intruder, copy its URL, or arm the next matching live request in Intercept.
 
 ---
 
@@ -197,7 +179,7 @@ Intercept, inspect, and tamper with RFC 6455 WebSocket traffic:
 
 ## 12. Project Persistence & HAR Export
 
-- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings, repeater tabs, scan jobs, scan traffic, intruder results) to a compressed `.vexar` project file.
+- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings, repeater tabs, scan jobs, scan traffic, intruder results) to a VEXAR project file (default `session.vexar.json`).
 - **Import / Export HAR**: Fully compliant with HTTP Archive (HAR 1.2) standards for interoperability with external tools.
 - **Batch Export**: Select specific flows in Proxy History and export as cURL commands, raw requests, or HAR files.
 

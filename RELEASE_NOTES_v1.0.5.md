@@ -1,10 +1,16 @@
-# VEXAR Professional v1.0.5 — Navigation Overhaul, Response Interception & Scan Profiles
+# VEXAR Professional v1.0.5 — Workspace and Traffic Inspection
 
-**VEXAR Professional v1.0.5** brings comprehensive built-in keyboard shortcuts across all views, a redesigned tool navigation order prioritizing live traffic (moving WebSocket early), selective response interception, targeted armed requests, live active scan probe inspection, reusable scan profiles, and WebSocket frame injection.
+VEXAR Professional v1.0.5 updates the Intruder and Site Map workspaces and adds keyboard shortcuts, selective response interception, scan traffic inspection, and saved scan profiles.
 
 ---
 
 ### Key Highlights & What's New
+
+#### Intruder and Site Map
+
+- Intruder keeps setup and Results together. A single button switches between Top / Bottom and Side by Side. **Request**, **Payload Sets**, and **Settings** share the setup pane. The layout and divider sizes are saved locally.
+- The request editor highlights HTTP syntax and position markers. Edit the `Host` header directly and use the context menu for scheme and marker actions. The results inspector has separate Raw and Formatted views, both with syntax colors.
+- Site Map adds origin filtering, independent branch expansion and selection, and a paged exchange table with response status, size, and duration. The inspector shows the request, response, or both.
 
 #### 1. Productivity Keyboard Shortcuts
 * **Cross-Tool Dispatch**:
@@ -46,17 +52,17 @@ Tools are now ordered according to natural penetration testing workflows:
 * **Targeted Armed Requests**: Right-click any URL in Site Map or History and select "Intercept next matching request" to pause only that specific route without freezing all background browser traffic.
 
 #### 4. Active Scan Traffic Inspector & Reusable Scan Profiles
-* **Probe Traffic Inspector**: Full visibility into active scanner probes with headers, injected payloads, latency, and status codes.
-* **Scan Profiles**: Save up to 30 custom scan configurations (concurrency, timeout, delay, parameter limits, and check profiles).
+* **Probe Traffic Inspector**: Review retained scanner requests and responses alongside status, latency, and response size. Long messages are marked when truncated.
+* **Scan Profiles**: Save up to 30 profiles for check selection, request and parameter limits, and timing settings.
 * **Scan Gates**: Cooperative pausing and per-host rate limiting.
-* **Site Scan Planner**: Automatically groups target endpoints into safe (GET/HEAD) and state-changing unsafe operations.
+* **Site Scan Planner**: Groups GET and HEAD requests separately from methods that may change state.
 
 #### 5. WebSocket Frame Injection & Live Replay
 * Inject custom client text or binary frames directly into open WebSocket connections without desynchronizing active streams (`SendWebSocketFrame`).
 
 #### 6. Match/Replace Simulation & Deep Project Snapshots
 * **Rule Simulation Preview**: Test proposed regex/literal replacement rules step-by-step against sample payloads in memory before activating on live traffic.
-* **Compressed Project State**: Export complete sessions into `.vexar` project files with gzip-compressed scan jobs, activity logs, probe traffic, and intruder configurations.
+* **Compressed Project State**: Save projects as `session.vexar.json` files with compressed scan jobs, activity, retained probe exchanges, and Intruder state.
 
 ---
 
@@ -70,20 +76,13 @@ Tools are now ordered according to natural penetration testing workflows:
 | **`vexar-v1.0.5-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Full GUI bundle containing desktop launcher and icon assets |
 | **`vexar-cli-v1.0.5-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI tool bundle |
 | **`vexar-extension-v1.0.5.zip`** | Zip Archive | All Platforms (Chromium) | Companion browser extension (Manifest v3) |
-| **`checksums.txt`** | Text File | — | Official SHA256 integrity checksums |
+| **`checksums.txt`** | Text File | — | SHA256 checksums for the accompanying build |
 
 ---
 
 ### SHA256 Checksums
 
-```text
-a325a73bf02f171171f3e5ffc13996bf37fda4b54d32e655cd30d150c1709b17  vexar-linux-amd64
-f0d33300aeff8f00d3a90d80a40c52826226b4315e32174429c549a369fdb42e  vexar-cli-linux-amd64
-d28f499159ed925399b45e6bcb28dc415c0e27813248786cfda9d864589f1a1e  vexar_1.0.5_amd64.deb
-75600bef29035423e3e7ac60dc5c40aa96827e23dc23aac378c28d313ec0a808  vexar-cli-v1.0.5-linux-amd64.tar.gz
-13d5b4b7fca2d54850f5b68903d3a44c91deb61cff0e8081b9284e3dbed763cf  vexar-v1.0.5-linux-amd64.tar.gz
-f596a675c0b6b233943145560ef0533111ab33bf923cf9f943fee277a003db1d  vexar-extension-v1.0.5.zip
-```
+Use the `checksums.txt` that accompanies the binaries. The packaging script writes a new manifest for each build. Install instructions are in the [Installation Guide](docs/INSTALLATION.md).
 
 ---
 
@@ -95,7 +94,7 @@ sudo apt install ./vexar_1.0.5_amd64.deb
 vexar
 ```
 
-#### 2. Standalone Portable Binary (Zero Setup)
+#### 2. Standalone Desktop Binary (GTK3 and WebKitGTK 4.1)
 ```bash
 chmod +x vexar-linux-amd64
 ./vexar-linux-amd64

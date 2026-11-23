@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject, TextareaHTMLAttributes } from "react";
 import Icon from "./Icon";
 import { copyText, downloadFile } from "../lib/api";
 import { notify } from "../lib/toast";
@@ -15,6 +15,11 @@ interface RawMessageProps {
   defaultMode?: "highlight" | "raw";
   toolbarPrefix?: ReactNode;
   toolbarSuffix?: ReactNode;
+  alwaysColor?: boolean;
+  editorRef?: RefObject<HTMLTextAreaElement>;
+  editorAttributes?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>, "aria-describedby" | "onContextMenu" | "onKeyDown">;
+  editLineEndings?: "lf" | "crlf";
+  payloadMarkers?: { text: string; paired: boolean };
 }
 
 function getMethodClass(method: string): string {
@@ -141,7 +146,21 @@ function JsonHighlighted({ jsonStr, query }: { jsonStr: string; query?: string }
 // Each emitted segment contains exactly the same characters as the textarea.
 // Keeping a one-to-one text model makes caret, selection and scroll positions
 // line up with the colored layer while an operator edits raw HTTP.
-function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch = -1): JSX.Element[] {
+function payloadRanges(value: string, marker?: RawMessageProps["payloadMarkers"]) {
+  if (!marker?.text) return [];
+  const { text, paired } = marker;
+  const ranges: { start: number; end: number }[] = [];
+  let offset = 0;
+  for (let start = value.indexOf(text, offset); start !== -1; start = value.indexOf(text, offset)) {
+    offset = start + text.length;
+    const close = paired ? value.indexOf(text, offset) : -1;
+    if (close !== -1) offset = close + text.length;
+    ranges.push({ start, end: offset });
+  }
+  return ranges;
+}
+
+function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch = -1, markers?: RawMessageProps["payloadMarkers"]): JSX.Element[] {
   const boundary = value.indexOf("\r\n\r\n") >= 0
     ? value.indexOf("\r\n\r\n")
     : value.indexOf("\n\n");
@@ -150,9 +169,11 @@ function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch
   let offset = 0;
   let emitted = 0;
   let firstLine = true;
-  const push = (key: string, text: string, className?: string) => {
-    const start = emitted;
-    emitted += text.length;
+  const ranges = payloadRanges(value, markers);
+  let rangeIndex = 0;
+  const decorateMatches = (text: string, start: number, key: string) => {
+    if (!matches.length) return text;
+    const end = start + text.length;
     const decorated: (string | JSX.Element)[] = [];
     let cursor = 0;
     let low = 0;
@@ -164,7 +185,7 @@ function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch
     }
     for (let index = low; index < matches.length; index++) {
       const match = matches[index];
-      if (match.start >= emitted) break;
+      if (match.start >= end) break;
       const localStart = Math.max(0, match.start - start);
       const localEnd = Math.min(text.length, match.end - start);
       if (localStart > cursor) decorated.push(text.slice(cursor, localStart));
@@ -177,7 +198,31 @@ function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch
       cursor = localEnd;
     }
     if (cursor < text.length) decorated.push(text.slice(cursor));
-    out.push(<span key={key} className={className}>{matches.length ? decorated : text}</span>);
+    return decorated;
+  };
+  const push = (key: string, text: string, className?: string) => {
+    const start = emitted;
+    emitted += text.length;
+    const parts: ReactNode[] = [];
+    let cursor = start;
+    while (rangeIndex < ranges.length && ranges[rangeIndex].start < emitted) {
+      const range = ranges[rangeIndex];
+      const from = Math.max(cursor, range.start);
+      const to = Math.min(emitted, range.end);
+      if (to > from) {
+        if (from > cursor) {
+          parts.push(decorateMatches(text.slice(cursor - start, from - start), cursor, `${key}-${cursor}`));
+        }
+        parts.push(<span key={from} className="tok-payload">
+          {decorateMatches(text.slice(from - start, to - start), from, `${key}-${from}`)}
+        </span>);
+        cursor = to;
+      }
+      if (range.end > emitted) break;
+      rangeIndex++;
+    }
+    if (cursor < emitted) parts.push(decorateMatches(text.slice(cursor - start), cursor, `${key}-${cursor}`));
+    out.push(<span key={key} className={className}>{parts}</span>);
   };
   for (let i = 0; i < pieces.length; i++) {
     const part = pieces[i];
@@ -193,7 +238,12 @@ function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch
       if (request) {
         push(`method-${i}`, request[1], getMethodClass(request[1]));
         push(`space-${i}`, request[2]);
-        push(`path-${i}`, request[3], "tok-path");
+        const queryAt = request[3].indexOf("?");
+        if (queryAt === -1) push(`path-${i}`, request[3], "tok-path");
+        else {
+          push(`path-${i}`, request[3].slice(0, queryAt), "tok-path");
+          push(`query-${i}`, request[3].slice(queryAt), "tok-query-val");
+        }
         push(`version-${i}`, request[4], "tok-version");
         continue;
       }
@@ -212,7 +262,8 @@ function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch
       if (colon > 0) {
         push(`header-${i}`, part.slice(0, colon), "tok-header-key");
         push(`colon-${i}`, ":", "tok-header-colon");
-        push(`value-${i}`, part.slice(colon + 1), "tok-header-val");
+        const valueClass = /^host$/i.test(part.slice(0, colon).trim()) ? "tok-header-host" : "tok-header-val";
+        push(`value-${i}`, part.slice(colon + 1), valueClass);
       } else {
         push(`plain-${i}`, part);
       }
@@ -222,14 +273,14 @@ function editableTokens(value: string, matches: MessageMatch[] = [], activeMatch
     let cursor = 0;
     let match: RegExpExecArray | null;
     while ((match = tokenRe.exec(part)) !== null) {
-      if (match.index > cursor) push(`body-${i}-${cursor}`, part.slice(cursor, match.index));
+      if (match.index > cursor) push(`body-${i}-${cursor}`, part.slice(cursor, match.index), "tok-body-text");
       const cls = match[1] ? (match[2] ? "tok-json-key" : "tok-json-str")
         : /^(true|false|null)$/.test(match[0]) ? "tok-json-bool"
         : /^-?\d/.test(match[0]) ? "tok-json-num" : "tok-json-punct";
       push(`token-${i}-${match.index}`, match[0], cls);
       cursor = tokenRe.lastIndex;
     }
-    if (cursor < part.length || part.length === 0) push(`tail-${i}`, part.slice(cursor));
+    if (cursor < part.length) push(`tail-${i}`, part.slice(cursor), "tok-body-text");
   }
   return out;
 }
@@ -243,6 +294,11 @@ export default function RawMessage({
   defaultMode = "highlight",
   toolbarPrefix,
   toolbarSuffix,
+  alwaysColor = false,
+  editorRef,
+  editorAttributes,
+  editLineEndings = "crlf",
+  payloadMarkers,
 }: RawMessageProps) {
   const [mode, setMode] = useState<"highlight" | "raw">(defaultMode);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -251,6 +307,7 @@ export default function RawMessage({
   const [regex, setRegex] = useState(false);
   const [activeMatch, setActiveMatch] = useState(0);
   const [prettyJson, setPrettyJson] = useState(true);
+  const [formatted, setFormatted] = useState(true);
   const [editorSettings, setEditorSettings] = useState<EditorSettings>(getEditorSettings);
 
   useEffect(() => {
@@ -260,7 +317,8 @@ export default function RawMessage({
   }, []);
 
   const backdropRef = useRef<HTMLPreElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const localEditorRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = editorRef ?? localEditorRef;
   const contentRef = useRef<HTMLPreElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -268,6 +326,7 @@ export default function RawMessage({
   // same text model, then convert edits back to HTTP CRLF for storage/sending.
   const editorValue = editable ? value.replace(/\r\n?|\n/g, "\n") : value;
   const finding = searchOpen && searchQuery.length > 0;
+  const syntaxColors = alwaysColor || (mode === "highlight" && editorSettings.syntaxColors);
 
   useLayoutEffect(() => {
     const backdrop = backdropRef.current;
@@ -334,8 +393,8 @@ export default function RawMessage({
   };
 
   const renderFindContent = () => {
-    if (mode === "highlight" && editorSettings.syntaxColors) {
-      return editableTokens(editorValue, findResult.matches, selectedMatch);
+    if (syntaxColors) {
+      return editableTokens(editorValue, findResult.matches, selectedMatch, payloadMarkers);
     }
     const parts: (string | JSX.Element)[] = [];
     let cursor = 0;
@@ -487,13 +546,14 @@ export default function RawMessage({
           const key = line.slice(0, colonIdx);
           const val = line.slice(colonIdx + 1);
           const isAuthOrCookie = /^(authorization|cookie|set-cookie)$/i.test(key.trim());
+          const valueClass = /^host$/i.test(key.trim()) ? "tok-header-host" : isAuthOrCookie ? "tok-token-val" : "tok-header-val";
           return (
             <div key={idx} className="http-line">
               <span className="tok-header-key">
                 <SearchableText text={key} query={searchQuery} />
               </span>
               <span className="tok-header-colon">:</span>
-              <span className={isAuthOrCookie ? "tok-header-val tok-token-val" : "tok-header-val"}>
+              <span className={valueClass}>
                 <SearchableText text={val} query={searchQuery} />
               </span>
             </div>
@@ -521,7 +581,7 @@ export default function RawMessage({
         (isJson && prettyJson ? (
           <JsonHighlighted jsonStr={parsedJsonStr} query={searchQuery} />
         ) : (
-          <div className="http-raw-body">
+          <div className="http-raw-body tok-body-text">
             <SearchableText text={bodyText} query={searchQuery} />
           </div>
         ))}
@@ -543,13 +603,13 @@ export default function RawMessage({
       }}
       style={{ height: "100%", display: "flex", flexDirection: "column" }}>
       {/* Header bar with title and interactive formatting controls */}
-      <div className={`msg-head row${toolbarPrefix ? " repeater-response-head" : ""}`} style={{ alignItems: "center" }}>
+      <div className={`msg-head row${alwaysColor ? " workbench-bar" : toolbarPrefix ? " repeater-response-head" : ""}`} style={{ alignItems: "center" }}>
         <span style={{ fontWeight: 600 }}>{title}</span>
         {toolbarPrefix}
         <span className="grow" />
 
         <div className="row" style={{ gap: 4, alignItems: "center" }}>
-          {isJson && (
+          {!editable && isJson && !alwaysColor && (
             <button
               className="icon-btn"
               style={{
@@ -565,8 +625,13 @@ export default function RawMessage({
             </button>
           )}
 
-          {/* Mode Segmented Controls */}
-          <div className="row" style={{ gap: 1, background: "var(--bg-elev-2)", padding: 1, borderRadius: 4 }}>
+          {alwaysColor && !editable && (
+            <div className="workbench-views" role="group" aria-label="Message formatting">
+              <button aria-pressed={!formatted} onClick={() => setFormatted(false)} title="Show the original message layout">Raw</button>
+              <button aria-pressed={formatted} onClick={() => setFormatted(true)} title="Separate headers and body and format JSON">Formatted</button>
+            </div>
+          )}
+          {!alwaysColor && <div className="row" style={{ gap: 1, background: "var(--bg-elev-2)", padding: 1, borderRadius: 4 }}>
             <button
               className="icon-btn"
               style={{
@@ -595,7 +660,7 @@ export default function RawMessage({
             >
               Plain Text
             </button>
-          </div>
+          </div>}
 
           {/* Search Toggle */}
           <button
@@ -685,21 +750,22 @@ export default function RawMessage({
       {/* Main Content Area */}
       {editable ? (
         <div className={`code-editor-layer${editorSettings.wrap ? " wrapped" : " nowrap"}`} style={{ flex: 1 }}>
-          {(finding || (mode === "highlight" && editorSettings.syntaxColors)) && (
+          {(finding || syntaxColors) && (
             <pre className="code-editor-backdrop http-highlight-view" ref={backdropRef} aria-hidden="true">
-              {finding ? renderFindContent() : editableTokens(editorValue)}
+              {finding ? renderFindContent() : editableTokens(editorValue, [], -1, payloadMarkers)}
               {editorValue.endsWith("\n") && <span>{"\u200b"}</span>}
             </pre>
           )}
           <textarea
             ref={textareaRef}
-            className={`code-editor-textarea ${!finding && (mode === "raw" || !editorSettings.syntaxColors) ? "plain-mode" : ""}`}
+            className={`code-editor-textarea ${!finding && !syntaxColors ? "plain-mode" : ""}`}
             wrap={editorSettings.wrap ? "soft" : "off"}
             aria-label={title || "HTTP message"}
             spellCheck={false}
             value={editorValue}
             placeholder={placeholder}
-            onChange={(e) => onChange?.(e.target.value.replace(/\r\n?|\n/g, "\r\n"))}
+            {...editorAttributes}
+            onChange={(e) => onChange?.(editLineEndings === "lf" ? e.target.value : e.target.value.replace(/\r\n?|\n/g, "\r\n"))}
             onScroll={(e) => {
               if (backdropRef.current) {
                 backdropRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -709,8 +775,12 @@ export default function RawMessage({
           />
         </div>
       ) : finding ? (
-        <pre className="http-highlight-view" ref={contentRef} style={{ flex: 1, margin: 0, padding: 12 }}>
+        <pre className="http-highlight-view http-exact-view" ref={contentRef} style={{ flex: 1, margin: 0, padding: 12 }}>
           {renderFindContent()}
+        </pre>
+      ) : alwaysColor && !formatted ? (
+        <pre className="http-highlight-view http-exact-view">
+          {value ? editableTokens(value) : <span className="dim">{placeholder ?? ""}</span>}
         </pre>
       ) : mode === "raw" ? (
         <pre className="http-highlight-view" style={{ flex: 1, margin: 0, padding: 12 }}>

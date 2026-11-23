@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ResizableSplit from "./ResizableSplit";
+import EmptyState from "./EmptyState";
 import RawMessage from "./RawMessage";
+import Icon from "./Icon";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import { resolveIntruderRequest } from "../lib/intruderRequest.js";
+import { notify } from "../lib/toast";
 import {
   api,
   on,
   AttackType,
   FlowView,
   IntruderConfig,
-  IntruderPreview,
   IntruderResult,
   PayloadSpec,
   Processor,
   downloadFile,
+  copyText,
 } from "../lib/api";
 
 interface Props {
@@ -70,13 +75,60 @@ const ATTACKS: { value: AttackType; label: string; hint: string }[] = [
   { value: "cluster_bomb", label: "Cluster bomb", hint: "every combination" },
 ];
 
+const RESULT_PAGE_SIZE = 200;
+const MESSAGE_VIEWS = [
+  ["request", "Request"],
+  ["response", "Response"],
+  ["split", "Side by Side"],
+] as const;
+type SortColumn = "index" | "statusCode" | "length" | "durationMs";
+
+type Layout = "stacked" | "side-by-side";
+const SETUP_TABS = [
+  { id: "request", label: "Request" },
+  { id: "payloads", label: "Payload Sets" },
+  { id: "settings", label: "Settings" },
+] as const;
+type SetupPanel = (typeof SETUP_TABS)[number]["id"];
+
+const LAYOUT_KEY = "vexar.intruder.layout";
+const WIDE_WINDOW = "(min-width: 900px)";
+
+function savedLayout(): Layout {
+  try {
+    if (localStorage.getItem(LAYOUT_KEY) === "side-by-side") return "side-by-side";
+  } catch {}
+  return "stacked";
+}
+
 export default function IntruderView({ seed, clearSeed }: Props) {
+  const [layout, setLayout] = useState<Layout>(savedLayout);
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE_WINDOW).matches);
+  const [setup, setSetup] = useState<SetupPanel>("request");
+  const sideBySide = layout === "side-by-side" && wide;
+
+  useEffect(() => {
+    const query = window.matchMedia(WIDE_WINDOW);
+    const update = () => setWide(query.matches);
+    query.addEventListener("change", update);
+    update();
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  const chooseLayout = (next: Layout) => {
+    setLayout(next);
+    try { localStorage.setItem(LAYOUT_KEY, next); } catch {}
+  };
+
+  const [starting, setStarting] = useState(false);
+  const inspection = useRef(0);
   const [scheme, setScheme] = useState("https");
-  const [host, setHost] = useState("example.com");
   const [template, setTemplate] = useState(
     "GET /?q=§1§ HTTP/1.1\r\nHost: example.com\r\n\r\n"
   );
   const [marker, setMarker] = useState("§");
+  const [requestMenu, setRequestMenu] = useState<{ x: number; y: number; start: number; end: number } | null>(null);
+  const requestTarget = useMemo(() => resolveIntruderRequest(template, marker || "§"), [template, marker]);
   const [type, setType] = useState<AttackType>("sniper");
   const [threads, setThreads] = useState(10);
   const [delayMs, setDelayMs] = useState(0);
@@ -85,7 +137,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [payloadSets, setPayloadSets] = useState<PSet[]>([
     newPSet("admin\nroot\ntest\nguest"),
   ]);
-  const [preview, setPreview] = useState<IntruderPreview | null>(null);
+  const [payloadSetIndex, setPayloadSetIndex] = useState(0);
   const [running, setRunning] = useState(false);
   const [paused, setPaused] = useState(false);
   const [results, setResults] = useState<IntruderResult[]>([]);
@@ -99,9 +151,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [lengthMax, setLengthMax] = useState("");
   const [timeMin, setTimeMin] = useState("");
   const [timeMax, setTimeMax] = useState("");
-  const [resultSort, setResultSort] = useState<"index" | "slowest" | "fastest" | "largest" | "smallest">("index");
+  const [resultSort, setResultSort] = useState<{ column: SortColumn; descending: boolean }>({ column: "index", descending: false });
   const [clusterFilter, setClusterFilter] = useState("all");
   const [resultPage, setResultPage] = useState(0);
+  const [messageView, setMessageView] = useState<(typeof MESSAGE_VIEWS)[number][0]>("response");
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [selectedFlow, setSelectedFlow] = useState<FlowView | null>(null);
   const [selectedError, setSelectedError] = useState("");
@@ -122,10 +175,12 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const markerUnbalanced = !legacy && markerHits % 2 === 1;
 
   /** Wrap the textarea's current selection in a marker pair. */
-  const markSelection = () => {
+  const markSelection = (selection?: { start: number; end: number }) => {
     const el = templateRef.current;
     if (!el || !marker) return;
-    const { selectionStart: s, selectionEnd: e, value } = el;
+    const { value } = el;
+    const s = selection?.start ?? el.selectionStart;
+    const e = selection?.end ?? el.selectionEnd;
     if (s == null || e == null || s === e) return;
     const next =
       value.slice(0, s) + marker + value.slice(s, e) + marker + value.slice(e);
@@ -144,10 +199,57 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     setTemplate((t) => t.split(activeMarker).join(""));
   };
 
+  const openRequestMenu = (x: number, y: number) => {
+    const editor = templateRef.current;
+    if (editor) setRequestMenu({ x, y, start: editor.selectionStart, end: editor.selectionEnd });
+  };
+
+  const closeRequestMenu = () => {
+    setRequestMenu(null);
+    templateRef.current?.focus({ preventScroll: true });
+  };
+
+  const editRequestFromClipboard = async (action: "copy" | "cut" | "paste") => {
+    const editor = templateRef.current;
+    if (!editor || !requestMenu) return;
+    const { start, end } = requestMenu;
+    const text = editor.value;
+    try {
+      let replacement = "";
+      if (action === "paste") {
+        replacement = await (window.runtime?.ClipboardGetText?.() ?? navigator.clipboard.readText());
+      } else {
+        const selected = text.slice(start, end);
+        const copied = await window.runtime?.ClipboardSetText?.(selected);
+        if (!copied && !(await copyText(selected))) throw new Error("Unable to copy.");
+        if (action === "copy") return;
+      }
+      if (templateRef.current !== editor || editor.value !== text ||
+          editor.selectionStart !== start || editor.selectionEnd !== end) return;
+      editor.setRangeText(replacement, start, end, "end");
+      setTemplate(editor.value);
+    } catch {
+      notify(action === "paste" ? "Clipboard access is unavailable. Use the editor’s paste shortcut." : "Clipboard copy failed.", "error");
+    }
+  };
+
+  const requestMenuItems: ContextMenuItem[] = requestMenu ? [
+    { label: "Cut", disabled: requestMenu.start === requestMenu.end, onClick: () => void editRequestFromClipboard("cut") },
+    { label: "Copy", icon: "copy", disabled: requestMenu.start === requestMenu.end, onClick: () => void editRequestFromClipboard("copy") },
+    { label: "Paste", onClick: () => void editRequestFromClipboard("paste") },
+    { label: "Select All", onClick: () => templateRef.current?.select() },
+    { separator: true },
+    { label: "Mark Selection", disabled: !marker || requestMenu.start === requestMenu.end, onClick: () => markSelection(requestMenu) },
+    { label: "Clear Markers", disabled: markerHits === 0, onClick: clearMarkers },
+    { separator: true },
+    { label: "Use HTTP", icon: scheme === "http" ? "check" : "globe", disabled: scheme === "http", onClick: () => setScheme("http") },
+    { label: "Use HTTPS", icon: scheme === "https" ? "check" : "globe", disabled: scheme === "https", onClick: () => setScheme("https") },
+  ] : [];
+
   useEffect(() => {
     if (seed) {
+      setSetup("request");
       setScheme(seed.scheme);
-      setHost(seed.host);
       setTemplate(seed.requestRaw);
       clearSeed();
     }
@@ -163,7 +265,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         if (!live || request !== hydration) return;
         const saved = session.config;
         if (restoreConfig && saved?.template) {
-          setScheme(saved.scheme); setHost(saved.host); setTemplate(saved.template); setMarker(saved.marker || "§");
+          setScheme(saved.scheme); setTemplate(saved.template); setMarker(saved.marker || "§");
           setType(saved.type); setThreads(saved.threads); setDelayMs(saved.delayMs); setGrep(saved.grepMatch);
           setExtract((saved.extractGreps || []).join("\n") || saved.extractGrep || "");
           if (saved.specs?.length) setPayloadSets(saved.specs.map((spec) => ({ mode: spec.numbers ? "numbers" : "list", list: (spec.list || []).join("\n"), from: spec.numbers?.from ?? 1, to: spec.numbers?.to ?? 100, step: spec.numbers?.step ?? 1, pad: spec.numbers?.pad ?? 0, processors: spec.processors || [] })));
@@ -182,7 +284,14 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       } catch (e) { if (live && request === hydration) setError(String((e as any)?.message ?? e)); }
     };
     hydrate(!seed);
-    const off = on("project:loaded", () => { bufRef.current = []; setResults([]); setSelectedFlow(null); setSelectedIndex(null); hydrate(true, true); });
+    const off = on("project:loaded", () => {
+      bufRef.current = [];
+      setPayloadSetIndex(0);
+      setSetup("request");
+      setResults([]);
+      closeInspection();
+      void hydrate(true, true);
+    });
     return () => { live = false; off(); };
   }, []);
 
@@ -198,6 +307,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         [...prev, ...batch].sort((a, b) => a.index - b.index)
       );
       setRunning(false);
+      setPaused(false);
     });
     // Flush the buffer periodically so a large attack stays responsive.
     const timer = setInterval(() => {
@@ -216,13 +326,14 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     };
   }, []);
 
-  const cfg = (): IntruderConfig => {
+  const cfg = (): IntruderConfig | null => {
+    if (requestTarget.error !== undefined) return null;
     const sets = multiSet ? payloadSets : payloadSets.slice(0, 1);
     return {
       type,
       scheme,
-      host,
-      template,
+      host: requestTarget.host,
+      template: requestTarget.raw,
       marker,
       grepMatch: grep,
       extractGrep: extract,
@@ -234,30 +345,26 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     };
   };
 
-  const doPreview = async () => {
-    setError("");
-    try {
-      setPreview(await api.previewIntruder(cfg()));
-    } catch (e: any) {
-      setPreview(null);
-      setError(String(e?.message ?? e));
-    }
-  };
-
   const start = async () => {
+    const config = cfg();
+    if (!config) return;
+    setStarting(true);
     setError("");
     setResults([]);
-    setSelectedIndex(null);
-    setSelectedFlow(null);
+    closeInspection();
+    setResultPage(0);
     bufRef.current = [];
     // Set before awaiting: a short attack can emit "intruder:done" before the call returns.
     setRunning(true);
     setPaused(false);
     try {
-      await api.startIntruder(cfg());
+      await api.startIntruder(config);
+      setSetup("request");
     } catch (e: any) {
       setRunning(false);
       setError(String(e?.message ?? e));
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -290,6 +397,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   };
 
   const multiSet = type === "pitchfork" || type === "cluster_bomb";
+  const activeSetIndex = multiSet ? Math.min(payloadSetIndex, payloadSets.length - 1) : 0;
+  const activeSet = payloadSets[activeSetIndex];
   const responseGroups = useMemo(() => {
     const groups = new Map<string, number>();
     for (const result of results) {
@@ -322,36 +431,66 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         within(r.length, lengthMin, lengthMax) &&
         within(r.durationMs, timeMin, timeMax);
     });
-    const compare = {
-      index: (a: IntruderResult, b: IntruderResult) => a.index - b.index,
-      slowest: (a: IntruderResult, b: IntruderResult) => b.durationMs - a.durationMs || a.index - b.index,
-      fastest: (a: IntruderResult, b: IntruderResult) => a.durationMs - b.durationMs || a.index - b.index,
-      largest: (a: IntruderResult, b: IntruderResult) => b.length - a.length || a.index - b.index,
-      smallest: (a: IntruderResult, b: IntruderResult) => a.length - b.length || a.index - b.index,
-    }[resultSort];
-    return filtered.sort(compare);
+    const { column, descending } = resultSort;
+    return filtered.sort((a, b) => {
+      const difference = a[column] - b[column];
+      return (descending ? -difference : difference) || a.index - b.index;
+    });
   }, [results, resultFilter, clusterFilter, responseGroups, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
-  const resultPageCount = Math.max(1, Math.ceil(shownResults.length / 200));
+  const showExtract = !!extract || results.some((row) => row.extracted || row.extractedValues?.length);
+  const resultPageCount = Math.max(1, Math.ceil(shownResults.length / RESULT_PAGE_SIZE));
   const currentResultPage = Math.min(resultPage, resultPageCount - 1);
-  const pageResults = useMemo(() => shownResults.slice(currentResultPage * 200, (currentResultPage + 1) * 200), [shownResults, currentResultPage]);
+  const pageResults = useMemo(() => shownResults.slice(currentResultPage * RESULT_PAGE_SIZE, (currentResultPage + 1) * RESULT_PAGE_SIZE), [shownResults, currentResultPage]);
   useEffect(() => setResultPage(0), [resultFilter, clusterFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]);
 
+  function closeInspection() {
+    inspection.current++;
+    setSelectedIndex(null);
+    setSelectedFlow(null);
+    setSelectedError("");
+  }
+
   const inspectResult = async (index: number) => {
+    const request = ++inspection.current;
     setSelectedIndex(index);
     setSelectedFlow(null);
     setSelectedError("");
     try {
-      setSelectedFlow(await api.getIntruderFlow(index));
+      const flow = await api.getIntruderFlow(index);
+      if (request === inspection.current) setSelectedFlow(flow);
     } catch (e: any) {
-      setSelectedError(String(e?.message ?? e));
+      if (request === inspection.current) setSelectedError(String(e?.message ?? e));
     }
+  };
+
+  const selectedResult = results.find((result) => result.index === selectedIndex);
+  const selectedRow = shownResults.findIndex((result) => result.index === selectedIndex);
+  const previousResult = selectedRow > 0 ? shownResults[selectedRow - 1] : undefined;
+  const nextResult = selectedRow >= 0 ? shownResults[selectedRow + 1] : undefined;
+  const moveInspection = (row: number) => {
+    const result = shownResults[row];
+    if (!result) return;
+    setResultPage(Math.floor(row / RESULT_PAGE_SIZE));
+    void inspectResult(result.index);
+  };
+
+  const sortHeader = (column: SortColumn, label: string) => {
+    const active = resultSort.column === column;
+    const direction = resultSort.descending ? "descending" : "ascending";
+    return (
+      <th scope="col" aria-sort={active ? direction : undefined} className="intruder-sort-header">
+        <button onClick={() => setResultSort({ column, descending: active && !resultSort.descending })}>
+          {label}{active && <span aria-hidden="true">{resultSort.descending ? "↓" : "↑"}</span>}
+        </button>
+      </th>
+    );
   };
 
   const exportResults = () => {
     const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const columns = ["index", "payloads", "status", "length", "durationMs", "matched", "extracted", "error"];
     const lines = shownResults.map((r) => [r.index, r.payloads.join(" | "), r.statusCode, r.length,
-      r.durationMs, r.matched, r.extracted ?? "", r.error ?? ""].map(quote).join(","));
+      r.durationMs, r.matched, r.extractedValues?.join(" | ") || r.extracted || "", r.error ?? ""].map(quote).join(","));
     downloadFile(`vexar-intruder-${Date.now()}.csv`, [columns.join(","), ...lines].join("\n"), "text/csv");
   };
   const patchSet = (i: number, p: Partial<PSet>) =>
@@ -370,91 +509,213 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       })
     );
 
-  return (
-    <ResizableSplit
-      direction="horizontal"
-      storageKey="intruder.main"
-      initialSize={45}
-      first={
-        <div className="pane pad col" style={{ width: "100%", height: "100%" }}>
-        <div className="callout">
-          Wrap the value to fuzz in <b>{marker || "§"}</b> pairs, e.g.{" "}
-          <span className="mono">
-            id={marker || "§"}1{marker || "§"}
-          </span>{" "}
-          — or select a value and hit <b>Mark selection</b>. Every pair is one
-          payload position and the text inside it is the base value; old
-          templates that still use the <span className="mono">FUZZ</span>{" "}
-          keyword keep working. Run only against systems you are authorised to
-          test.
-        </div>
-        <div className="row">
-          <label className="field">
-            Scheme
-            <select value={scheme} onChange={(e) => setScheme(e.target.value)}>
-              <option value="https">https</option>
-              <option value="http">http</option>
-            </select>
-          </label>
-          <label className="field grow">
-            Host
-            <input value={host} onChange={(e) => setHost(e.target.value)} />
-          </label>
-          <label className="field" style={{ width: 76 }}>
-            Marker
-            <input value={marker} onChange={(e) => setMarker(e.target.value)} />
-          </label>
-        </div>
-        <label className="field grow">
-          Request template
-          <textarea
-            ref={templateRef}
-            className="payloads"
-            style={{ minHeight: 160 }}
-            spellCheck={false}
-            value={template}
-            onChange={(e) => setTemplate(e.target.value)}
-          />
+  const requestPane = (
+    <section className="split-v intruder-setup-panel" role="tabpanel" id="intruder-setup-request"
+      aria-labelledby="intruder-tab-request" hidden={setup !== "request"}>
+      {requestTarget.error && <div className="workbench-feedback err-text" id="intruder-request-error" role="status">{requestTarget.error}</div>}
+      <RawMessage
+        title="Request Template"
+        value={template}
+        editable
+        alwaysColor
+        editorRef={templateRef}
+        editLineEndings="lf"
+        payloadMarkers={{ text: activeMarker, paired: !legacy }}
+        onChange={setTemplate}
+        editorAttributes={{
+          "aria-describedby": requestTarget.error ? "intruder-request-error" : undefined,
+          onContextMenu: (event) => {
+            event.preventDefault();
+            openRequestMenu(event.clientX, event.clientY);
+          },
+          onKeyDown: (event) => {
+            if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            openRequestMenu(rect.left + 12, rect.top + 12);
+          },
+        }}
+        toolbarPrefix={(
+          <div className="row workbench-bar">
+            <span className="pill mono" title="Right-click the editor to switch HTTP or HTTPS">{scheme.toUpperCase()}</span>
+            <button
+              onClick={() => markSelection()}
+              title="Wrap the selected text in a marker pair"
+              disabled={!marker}
+            >
+              Mark selection
+            </button>
+            <button
+              onClick={clearMarkers}
+              title="Remove every marker from the template"
+              disabled={!marker || markerHits === 0}
+            >
+              Clear markers
+            </button>
+            <span className={markerUnbalanced ? "pill err-text" : "pill"} title={legacy ? "Legacy FUZZ markers" : undefined}>
+              {!marker ? "No marker" : markerUnbalanced ? "Unbalanced markers" : `${markerCount} ${markerCount === 1 ? "position" : "positions"}`}
+            </span>
+          </div>
+        )}
+      />
+      {requestMenu && <ContextMenu keyboard x={requestMenu.x} y={requestMenu.y} onClose={closeRequestMenu} items={requestMenuItems} />}
+    </section>
+  );
+
+  const resultsPane = (
+    <section className="split-v intruder-results" aria-label="Intruder results">
+      <div className="toolbar workbench-bar">
+        <b>Results</b>
+        <span className="dim">{shownResults.length.toLocaleString()} of {results.length.toLocaleString()}</span>
+        {results.length > 0 && <span className="dim intruder-response-groups" title="Groups use exact response status and wire body length">{responseGroups.size} response groups</span>}
+        {resultPageCount > 1 && <div className="row" style={{ gap: 4 }}>
+          <button aria-label="Previous result page" disabled={currentResultPage === 0} onClick={() => setResultPage(currentResultPage - 1)}>‹</button>
+          <span className="dim mono">{currentResultPage + 1} / {resultPageCount}</span>
+          <button aria-label="Next result page" disabled={currentResultPage >= resultPageCount - 1} onClick={() => setResultPage(currentResultPage + 1)}>›</button>
+        </div>}
+        <span className="grow" />
+        <input aria-label="Search result payloads" type="search" placeholder="Search payloads…" value={payloadQuery} onChange={(e) => setPayloadQuery(e.target.value)} />
+        <button aria-expanded={resultFiltersOpen} onClick={() => setResultFiltersOpen((open) => !open)}>
+          Filters {resultFiltersOpen ? "▴" : "▾"}
+        </button>
+        <button onClick={exportResults} disabled={shownResults.length === 0}>Export CSV</button>
+        <button onClick={() => { setResults([]); closeInspection(); }} disabled={running || results.length === 0}>
+          Clear
+        </button>
+      </div>
+      {resultFiltersOpen && <div className="intruder-result-filter-panel">
+        <label>Show
+          <select value={resultFilter} onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)}>
+            <option value="all">All Results</option>
+            <option value="matched">Grep Matches</option>
+            <option value="errors">Errors and 4xx/5xx</option>
+            <option value="changed">Different from First Result</option>
+          </select>
         </label>
-        <div className="row">
-          <button
-            onClick={markSelection}
-            title="Wrap the selected text in a marker pair"
-            disabled={!marker}
-          >
-            Mark selection
-          </button>
-          <button
-            onClick={clearMarkers}
-            title="Remove every marker from the template"
-            disabled={!marker || markerHits === 0}
-          >
-            Clear markers
-          </button>
-          <span
-            className="pill"
-            title={
-              !marker
-                ? "Set a marker first"
-                : markerUnbalanced
-                  ? "Unbalanced markers: every position needs a closing marker"
-                  : legacy
-                    ? `${markerCount} legacy FUZZ positions (no base values)`
-                    : `${markerCount} payload positions`
-            }
-          >
-            {!marker
-              ? "no marker"
-              : markerUnbalanced
-                ? "unbalanced markers"
-                : legacy
-                  ? `${markerCount} legacy FUZZ position${markerCount === 1 ? "" : "s"}`
-                  : `${markerCount} position${markerCount === 1 ? "" : "s"}`}
-          </span>
-        </div>
-        <div className="row">
+        <label>Response Group
+          <select value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
+            <option value="all">All Groups</option>
+            <option value="rare">Rare Results ({rareResults})</option>
+            {displayedGroups.map(([key, count]) => <option key={key} value={`group:${key}`}>{key.replace(":", " · ")} bytes ({count})</option>)}
+          </select>
+        </label>
+        <label>Minimum Status
+          <input type="number" min="100" max="599" placeholder="Any" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
+        </label>
+        <label>Maximum Status
+          <input type="number" min="100" max="599" placeholder="Any" value={statusMax} onChange={(e) => setStatusMax(e.target.value)} />
+        </label>
+        <label>Minimum Wire Body (bytes)
+          <input type="number" min="0" placeholder="Any" value={lengthMin} onChange={(e) => setLengthMin(e.target.value)} />
+        </label>
+        <label>Maximum Wire Body (bytes)
+          <input type="number" min="0" placeholder="Any" value={lengthMax} onChange={(e) => setLengthMax(e.target.value)} />
+        </label>
+        <label>Minimum Time (ms)
+          <input type="number" min="0" placeholder="Any" value={timeMin} onChange={(e) => setTimeMin(e.target.value)} />
+        </label>
+        <label>Maximum Time (ms)
+          <input type="number" min="0" placeholder="Any" value={timeMax} onChange={(e) => setTimeMax(e.target.value)} />
+        </label>
+        <button onClick={() => { setResultFilter("all"); setClusterFilter("all"); setPayloadQuery(""); setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setTimeMin(""); setTimeMax(""); }}>Reset Filters</button>
+      </div>}
+      {results.length === 0 && !running ? (
+        <EmptyState icon="zap" title="No results yet">
+          Results will appear here when a run starts.
+        </EmptyState>
+      ) : (
+        <ResizableSplit
+          direction="vertical"
+          storageKey="intruder.results.inspector"
+          initialSize={46}
+          minSize={26}
+          maxSize={68}
+          separatorLabel="Resize results and exchange inspector"
+          hideSecond={selectedIndex === null}
+          first={(
+            <div className="table-scroll-container">
+              <table className="hist-table intruder-results-table">
+                <thead>
+                  <tr>
+                    {sortHeader("index", "#")}
+                    <th scope="col">Payload</th>
+                    {sortHeader("statusCode", "Status")}
+                    {sortHeader("length", "Bytes")}
+                    {sortHeader("durationMs", "Time (ms)")}
+                    <th scope="col">Match</th>
+                    {showExtract && <th scope="col">Extract</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageResults.map((r) => (
+                    <tr key={r.index} className={selectedIndex === r.index ? "sel" : ""}
+                      onClick={() => void inspectResult(r.index)}>
+                      <td className="dim">{r.index}</td>
+                      <td><button className="intruder-result-payload mono" title={r.payloads.join(" · ")} aria-current={selectedIndex === r.index ? "true" : undefined}
+                        aria-label={`Inspect result ${r.index}`} onClick={(e) => { e.stopPropagation(); void inspectResult(r.index); }}>
+                        {r.payloads.join(" · ") || "—"}
+                      </button></td>
+                      <td title={r.error || undefined}>{r.error ? "Error" : r.statusCode || "—"}</td>
+                      <td className="dim">{r.length.toLocaleString()}</td>
+                      <td className="dim">{r.durationMs.toLocaleString()}</td>
+                      <td className={r.matched ? "matched" : "dim"}>
+                        {r.matched ? "✓" : ""}
+                      </td>
+                      {showExtract && (
+                        <td className="mono dim" title={(r.extractedValues || []).join(" | ") || r.extracted || ""}>
+                          {(r.extractedValues || []).filter(Boolean).join(" | ") || r.extracted || "—"}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                  {shownResults.length === 0 && (
+                    <tr>
+                      <td colSpan={showExtract ? 7 : 6} className="empty">
+                        {results.length === 0 ? "Waiting for results…" : "No results match the current filters."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+          second={selectedIndex !== null && (
+            <section className="split-v" aria-label="Result inspector">
+              <div className="toolbar workbench-bar">
+                <nav className="workbench-views" aria-label="Result messages">
+                  {MESSAGE_VIEWS.map(([value, label]) => (
+                    <button key={value} aria-pressed={messageView === value} onClick={() => setMessageView(value)}>{label}</button>
+                  ))}
+                </nav>
+                <span className="dim">#{selectedIndex}{selectedResult ? ` · ${selectedResult.error ? "Error" : selectedResult.statusCode || "—"} · ${selectedResult.length.toLocaleString()} B · ${selectedResult.durationMs.toLocaleString()} ms` : ""}</span>
+                <span className="grow" />
+                <button aria-label="Previous exchange" disabled={!previousResult} onClick={() => moveInspection(selectedRow - 1)}>‹</button>
+                <button aria-label="Next exchange" disabled={!nextResult} onClick={() => moveInspection(selectedRow + 1)}>›</button>
+                <button onClick={closeInspection}>Close</button>
+              </div>
+              {selectedError ? <p className="pad err-text" role="alert">{selectedError}</p>
+                : !selectedFlow ? <p className="pad dim" role="status">Loading exchange…</p>
+                : (
+                  <div key={selectedIndex} className={messageView === "split" ? "intruder-message-split" : "split-v"}>
+                    {messageView !== "response" && <RawMessage key="request" title="Request" alwaysColor value={selectedFlow.requestRaw} />}
+                    {messageView !== "request" && <RawMessage key="response" title="Response" alwaysColor value={selectedFlow.responseRaw || selectedFlow.error || ""} placeholder="No response captured." />}
+                  </div>
+                )}
+            </section>
+          )}
+        />
+      )}
+    </section>
+  );
+
+  const settingsPane = (
+    <div className="pane intruder-configuration intruder-setup-panel intruder-settings-grid"
+      role="tabpanel" id="intruder-setup-settings" aria-labelledby="intruder-tab-settings" hidden={setup !== "settings"} tabIndex={0}>
+      <section className="intruder-section col" aria-label="Execution">
+        <h3>Execution</h3>
+        <div className="row workbench-bar">
           <label className="field grow">
-            Attack type
+            Attack Type
             <select
               value={type}
               onChange={(e) => setType(e.target.value as AttackType)}
@@ -475,8 +736,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               onChange={(e) => setThreads(Number(e.target.value) || 1)}
             />
           </label>
-          <label className="field" style={{ width: 90 }} title="Milliseconds to wait between dispatches (WAF/rate-limit courtesy)">
-            Delay ms
+          <label className="field" style={{ width: 90 }} title="Milliseconds between requests">
+            Delay (ms)
             <input
               type="number"
               min={0}
@@ -485,270 +746,171 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             />
           </label>
         </div>
+        <label className="field intruder-marker-setting">
+          Payload Marker
+          <input value={marker} onChange={(e) => setMarker(e.target.value)}
+            onBlur={() => { if (!marker) setMarker("§"); }} spellCheck={false} />
+        </label>
+      </section>
+      <section className="intruder-section col" aria-label="Response analysis">
+        <h3>Response Analysis</h3>
         <label className="field">
-          Grep-match (regexp, flags matching responses)
+          Grep Match (regular expression)
           <input value={grep} onChange={(e) => setGrep(e.target.value)} />
         </label>
         <label className="field" title="First match (or capture group) is copied into the Extract column">
-          Grep-extract (one regexp per line, up to 10)
+          Grep Extract (one expression per line, up to 10)
           <textarea rows={3}
             value={extract}
             onChange={(e) => setExtract(e.target.value)}
-            placeholder="e.g. csrf=([A-Za-z0-9]+)"
+            placeholder="Example: item=([A-Za-z0-9]+)"
           />
         </label>
+      </section>
+    </div>
+  );
 
-        <div className="col">
-          <div className="row">
-            <b>Payload sets</b>
+  const payloadsPane = (
+    <div className="pane intruder-configuration intruder-setup-panel" role="tabpanel"
+      id="intruder-setup-payloads" aria-labelledby="intruder-tab-payloads" hidden={setup !== "payloads"} tabIndex={0}>
+      <section className="intruder-section col" aria-label="Payload sets">
+        <div className="row workbench-bar">
+          <h3>Payload Sets</h3>
+          <span className="grow" />
+          {multiSet && <button onClick={() => {
+            setPayloadSetIndex(payloadSets.length);
+            setPayloadSets((sets) => [...sets, newPSet()]);
+          }}>Add Set</button>}
+        </div>
+        <div className="col intruder-payload-set">
+          <div className="row workbench-bar">
             {multiSet && (
-              <button
-                onClick={() => setPayloadSets((p) => [...p, newPSet()])}
-                style={{ marginLeft: "auto" }}
-              >
-                + Set
-              </button>
+              <select aria-label="Active payload set" value={activeSetIndex}
+                onChange={(e) => setPayloadSetIndex(Number(e.target.value))}>
+                {payloadSets.map((_, index) => <option key={index} value={index}>Set {index + 1} · Position {index + 1}</option>)}
+              </select>
+            )}
+            <select aria-label={`Payload source for set ${activeSetIndex + 1}`} value={activeSet.mode}
+              onChange={(e) => patchSet(activeSetIndex, { mode: e.target.value as PSet["mode"] })}>
+              <option value="list">Text List</option>
+              <option value="numbers">Number Range</option>
+            </select>
+            <span className="grow" />
+            {multiSet && payloadSets.length > 1 && (
+              <button className="danger" onClick={() => {
+                setPayloadSets((sets) => sets.filter((_, index) => index !== activeSetIndex));
+                setPayloadSetIndex(Math.min(activeSetIndex, payloadSets.length - 2));
+              }}>Remove Set</button>
             )}
           </div>
-          {(multiSet ? payloadSets : payloadSets.slice(0, 1)).map((s, i) => (
-            <div className="col" key={i} style={{ borderTop: "1px solid var(--border)", paddingTop: 8 }}>
-              <div className="row">
-                <span className="dim">
-                  {multiSet ? `Set ${i + 1} (position ${i + 1})` : "Payloads"}
-                </span>
-                <select
-                  value={s.mode}
-                  onChange={(e) => patchSet(i, { mode: e.target.value as PSet["mode"] })}
-                >
-                  <option value="list">List</option>
-                  <option value="numbers">Numbers</option>
-                </select>
-                {multiSet && payloadSets.length > 1 && (
-                  <button
-                    className="danger"
-                    style={{ marginLeft: "auto" }}
-                    onClick={() =>
-                      setPayloadSets((prev) => prev.filter((_, j) => j !== i))
-                    }
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-              {s.mode === "list" ? (
-                <textarea
-                  className="payloads"
-                  spellCheck={false}
-                  placeholder="one payload per line"
-                  value={s.list}
-                  onChange={(e) => patchSet(i, { list: e.target.value })}
-                />
-              ) : (
-                <div className="row">
-                  <label className="field" style={{ width: 70 }}>
-                    From
-                    <input type="number" value={s.from} onChange={(e) => patchSet(i, { from: Number(e.target.value) })} />
-                  </label>
-                  <label className="field" style={{ width: 70 }}>
-                    To
-                    <input type="number" value={s.to} onChange={(e) => patchSet(i, { to: Number(e.target.value) })} />
-                  </label>
-                  <label className="field" style={{ width: 60 }}>
-                    Step
-                    <input type="number" value={s.step} onChange={(e) => patchSet(i, { step: Number(e.target.value) })} />
-                  </label>
-                  <label className="field" style={{ width: 60 }}>
-                    Pad
-                    <input type="number" value={s.pad} onChange={(e) => patchSet(i, { pad: Number(e.target.value) })} />
-                  </label>
-                </div>
-              )}
-              <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-                <span className="dim">Process:</span>
-                {ALL_PROCESSORS.map((proc) => (
-                  <label key={proc} className="row" style={{ gap: 3 }} title={`apply ${proc} to each payload`}>
-                    <input
-                      type="checkbox"
-                      checked={s.processors.includes(proc)}
-                      onChange={() => toggleProc(i, proc)}
-                    />
-                    <span className="dim">{proc}</span>
-                  </label>
-                ))}
-              </div>
+          {activeSet.mode === "list" ? (
+            <textarea
+              className="intruder-payload-list"
+              aria-label={`Text list for set ${activeSetIndex + 1}`}
+              spellCheck={false}
+              placeholder="One value per line"
+              value={activeSet.list}
+              onChange={(e) => patchSet(activeSetIndex, { list: e.target.value })}
+            />
+          ) : (
+            <div className="row workbench-bar">
+              <label className="field" style={{ width: 70 }}>
+                From
+                <input type="number" value={activeSet.from} onChange={(e) => patchSet(activeSetIndex, { from: Number(e.target.value) })} />
+              </label>
+              <label className="field" style={{ width: 70 }}>
+                To
+                <input type="number" value={activeSet.to} onChange={(e) => patchSet(activeSetIndex, { to: Number(e.target.value) })} />
+              </label>
+              <label className="field" style={{ width: 60 }}>
+                Step
+                <input type="number" value={activeSet.step} onChange={(e) => patchSet(activeSetIndex, { step: Number(e.target.value) })} />
+              </label>
+              <label className="field" style={{ width: 60 }}>
+                Pad
+                <input type="number" value={activeSet.pad} onChange={(e) => patchSet(activeSetIndex, { pad: Number(e.target.value) })} />
+              </label>
             </div>
+          )}
+          <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+            <span className="dim">Processing</span>
+            {ALL_PROCESSORS.map((proc) => (
+              <label key={proc} className="row" style={{ gap: 3 }} title={`apply ${proc} to each payload`}>
+                <input
+                  type="checkbox"
+                  checked={activeSet.processors.includes(proc)}
+                  onChange={() => toggleProc(activeSetIndex, proc)}
+                />
+                <span className="dim">{proc}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+
+  const chooseSetup = (panel: SetupPanel) => {
+    setSetup(panel);
+    setRequestMenu(null);
+  };
+
+  return (
+    <div className="split-v intruder-workspace">
+      <div className="toolbar workbench-bar">
+        <div className="workbench-views" role="tablist" aria-label="Intruder setup"
+          onKeyDown={(event) => {
+            const direction = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+            if (!direction && event.key !== "Home" && event.key !== "End") return;
+            event.preventDefault();
+            const index = SETUP_TABS.findIndex((tab) => tab.id === setup);
+            const total = SETUP_TABS.length;
+            const next = event.key === "Home" ? 0 : event.key === "End" ? total - 1 : (index + direction + total) % total;
+            chooseSetup(SETUP_TABS[next].id);
+            event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+          }}
+        >
+          {SETUP_TABS.map(({ id, label }) => (
+            <button key={id} id={`intruder-tab-${id}`} role="tab" aria-controls={`intruder-setup-${id}`}
+              aria-selected={setup === id} tabIndex={setup === id ? 0 : -1} onClick={() => chooseSetup(id)}>
+              {label}
+            </button>
           ))}
         </div>
-
-        <div className="row">
-          <button onClick={doPreview}>Preview</button>
-          {!running ? (
-            <button className="primary" onClick={start}>
-              Start attack
-            </button>
-          ) : (
-            <>
-              {!paused ? (
-                <button onClick={pause} title="Freeze dispatching; in-flight requests finish">
-                  Pause
-                </button>
-              ) : (
-                <button className="primary" onClick={resume}>
-                  Resume
-                </button>
-              )}
-              <button className="danger" onClick={stop}>
-                Stop
-              </button>
-            </>
-          )}
-          {preview && (
-            <span className="pill">
-              {preview.positions} positions · {preview.requests} requests
-              {preview.capped && " · capped"}
-            </span>
-          )}
-          {preview?.capped && (
-            <span className="dim" title="The combination space exceeded the safety cap; narrow a payload set or range to cover the rest.">
-              capped at the safety limit — tail combinations dropped
-            </span>
-          )}
-        </div>
-        {error && <div className="callout" style={{ borderColor: "var(--err)", color: "var(--err)" }}>{error}</div>}
+        <span className="grow" />
+        {running ? (
+          <>
+            <span className="dim" role="status">{starting ? "Starting…" : paused ? "Paused" : "Running"}</span>
+            <button disabled={starting} onClick={paused ? resume : pause}>{paused ? "Resume" : "Pause"}</button>
+            <button disabled={starting} className="danger" onClick={stop}>Stop</button>
+          </>
+        ) : (
+          <button disabled={starting || !!requestTarget.error} title={requestTarget.error} className="primary" onClick={start}>Start attack</button>
+        )}
+        <button className="intruder-layout-toggle" disabled={!wide}
+          onClick={() => chooseLayout(sideBySide ? "stacked" : "side-by-side")}
+          title={!wide ? "Side by Side is available in wider windows" : sideBySide ? "Place Request above Results" : "Place Request beside Results"}>
+          <Icon name={sideBySide ? "layout" : "columns"} size={15} />
+          {sideBySide ? "Top / Bottom" : "Side by Side"}
+        </button>
       </div>
-      }
-      second={
-        <div className="split-v" style={{ width: "100%", height: "100%" }}>
-          <div className="toolbar">
-            <b>Results</b>
-            <span className="pill">{shownResults.length} / {results.length}</span>
-            {results.length > 0 && <span className="dim" title="Groups use exact response status and wire body length">{responseGroups.size} response groups</span>}
-            {running && <span className="dim">{paused ? "paused" : "running…"}</span>}
-            {resultPageCount > 1 && <div className="row" style={{ gap: 4 }}>
-              <button aria-label="Previous result page" disabled={currentResultPage === 0} onClick={() => setResultPage(currentResultPage - 1)}>‹</button>
-              <span className="dim mono">{currentResultPage + 1} / {resultPageCount}</span>
-              <button aria-label="Next result page" disabled={currentResultPage >= resultPageCount - 1} onClick={() => setResultPage(currentResultPage + 1)}>›</button>
-            </div>}
-            <span className="grow" />
-            <button aria-expanded={resultFiltersOpen} onClick={() => setResultFiltersOpen((open) => !open)}>
-              Filters {resultFiltersOpen ? "▴" : "▾"}
-            </button>
-            <select aria-label="Sort attack results" value={resultSort} onChange={(e) => setResultSort(e.target.value as typeof resultSort)}>
-              <option value="index">Request Order</option>
-              <option value="slowest">Slowest First</option>
-              <option value="fastest">Fastest First</option>
-              <option value="largest">Largest First</option>
-              <option value="smallest">Smallest First</option>
-            </select>
-            <button onClick={exportResults} disabled={shownResults.length === 0}>Export CSV</button>
-            <button onClick={() => setResults([])} disabled={running}>
-              Clear
-            </button>
-          </div>
-          {resultFiltersOpen && <div className="intruder-result-filter-panel">
-            <label>Show
-              <select value={resultFilter} onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)}>
-                <option value="all">All Results</option>
-                <option value="matched">Grep Matches</option>
-                <option value="errors">Errors and 4xx/5xx</option>
-                <option value="changed">Different from First Result</option>
-              </select>
-            </label>
-            <label>Payload Contains
-              <input placeholder="Search payloads…" value={payloadQuery} onChange={(e) => setPayloadQuery(e.target.value)} />
-            </label>
-            <label>Response Group
-              <select value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
-                <option value="all">All Groups</option>
-                <option value="rare">Rare Results ({rareResults})</option>
-                {displayedGroups.map(([key, count]) => <option key={key} value={`group:${key}`}>{key.replace(":", " · ")} bytes ({count})</option>)}
-              </select>
-            </label>
-            <label>Minimum Status
-              <input type="number" min="100" max="599" placeholder="Any" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
-            </label>
-            <label>Maximum Status
-              <input type="number" min="100" max="599" placeholder="Any" value={statusMax} onChange={(e) => setStatusMax(e.target.value)} />
-            </label>
-            <label>Minimum Wire Body (bytes)
-              <input type="number" min="0" placeholder="Any" value={lengthMin} onChange={(e) => setLengthMin(e.target.value)} />
-            </label>
-            <label>Maximum Wire Body (bytes)
-              <input type="number" min="0" placeholder="Any" value={lengthMax} onChange={(e) => setLengthMax(e.target.value)} />
-            </label>
-            <label>Minimum Time (ms)
-              <input type="number" min="0" placeholder="Any" value={timeMin} onChange={(e) => setTimeMin(e.target.value)} />
-            </label>
-            <label>Maximum Time (ms)
-              <input type="number" min="0" placeholder="Any" value={timeMax} onChange={(e) => setTimeMax(e.target.value)} />
-            </label>
-            <button onClick={() => { setResultFilter("all"); setClusterFilter("all"); setPayloadQuery(""); setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setTimeMin(""); setTimeMax(""); }}>Reset Filters</button>
-          </div>}
-          <div className="table-scroll-container">
-            <table className="results-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 50 }}>#</th>
-                  <th>Payload</th>
-                  <th style={{ width: 70 }}>Status</th>
-                  <th style={{ width: 80 }}>Length</th>
-                  <th style={{ width: 70 }}>Time</th>
-                  <th style={{ width: 70 }}>Match</th>
-                  {extract && <th style={{ width: 160 }}>Extract</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {pageResults.map((r) => (
-                  <tr key={r.index} className={selectedIndex === r.index ? "sel" : ""}
-                    onClick={() => inspectResult(r.index)} tabIndex={0}
-                    onKeyDown={(e) => { if (e.key === "Enter") inspectResult(r.index); }}
-                    style={{ cursor: "pointer" }}>
-                    <td className="dim">{r.index}</td>
-                    <td className="mono">{r.payloads.join(" · ")}</td>
-                    <td>{r.error ? "ERR" : r.statusCode}</td>
-                    <td className="dim">{r.length}</td>
-                    <td className="dim">{r.durationMs}ms</td>
-                    <td className={r.matched ? "matched" : "dim"}>
-                      {r.matched ? "✓" : ""}
-                    </td>
-                    {extract && (
-                      <td className="mono dim" title={(r.extractedValues || []).join(" | ") || r.extracted || ""}>
-                        {(r.extractedValues || []).filter(Boolean).join(" | ") || r.extracted || "—"}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-                {shownResults.length === 0 && (
-                  <tr>
-                    <td colSpan={extract ? 7 : 6} className="empty">
-                      {results.length === 0 ? "Configure an attack and press Start." : "No results match the current filters."}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          {selectedIndex !== null && (
-            <div className="split-v" style={{ height: "45%", minHeight: 200, borderTop: "1px solid var(--border)" }}>
-              <div className="toolbar">
-                <b>Result #{selectedIndex}</b>
-                {(() => {
-                  const result = results.find((r) => r.index === selectedIndex);
-                  return result ? <span className="dim">Status {result.error ? "Error" : result.statusCode} · {result.length.toLocaleString()} bytes · {result.durationMs.toLocaleString()} ms</span> : null;
-                })()}
-                <span className="dim">Last 100 exchanges retained; messages capped at 64 KiB.</span>
-                <span className="grow" />
-                <button onClick={() => { setSelectedIndex(null); setSelectedFlow(null); }}>Close</button>
-              </div>
-              {selectedError ? <div className="pad err-text">{selectedError}</div> : selectedFlow ? (
-                <ResizableSplit direction="horizontal" storageKey="intruder.result" initialSize={50}
-                  first={<RawMessage title="Request" value={selectedFlow.requestRaw} />}
-                  second={<RawMessage title={`Response ${selectedFlow.statusCode}`} value={selectedFlow.error || selectedFlow.responseRaw} />} />
-              ) : <div className="pad dim">Loading exchange…</div>}
-            </div>
-          )}
-        </div>
-      }
-    />
+      {error && <div className="workbench-feedback err-text" role="alert">{error}</div>}
+      <ResizableSplit
+        direction={sideBySide ? "horizontal" : "vertical"}
+        storageKey={sideBySide ? "intruder.workspace.columns" : "intruder.workspace.rows"}
+        initialSize={sideBySide ? 42 : 36}
+        minSize={sideBySide ? 28 : 25}
+        maxSize={sideBySide ? 58 : 60}
+        separatorLabel="Resize setup and results"
+        first={
+          <>
+            {requestPane}
+            {payloadsPane}
+            {settingsPane}
+          </>
+        }
+        second={resultsPane}
+      />
+    </div>
   );
 }

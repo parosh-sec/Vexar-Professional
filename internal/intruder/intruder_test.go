@@ -301,14 +301,18 @@ func TestExtractGrepHarvestsFirstGroup(t *testing.T) {
 }
 
 func TestMultipleExtractorsKeepPatternOrder(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) { fmt.Fprint(w,"user alice; session abc123") }))
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "user alice; session abc123") }))
 	defer backend.Close()
-	u,_ := url.Parse(backend.URL)
-	tmpl,_ := Parse([]byte("GET /?id=§1§ HTTP/1.1\r\nHost: "+u.Host+"\r\n\r\n"),DefaultMarker)
-	attack,err := NewAttack(tmpl,Config{Type:Sniper,Scheme:"http",Host:u.Host,Payloads:[][]string{{"1"}},ExtractGreps:[]string{`user ([a-z]+)`,`session ([a-z0-9]+)`}})
-	if err != nil { t.Fatal(err) }
+	u, _ := url.Parse(backend.URL)
+	tmpl, _ := Parse([]byte("GET /?id=§1§ HTTP/1.1\r\nHost: "+u.Host+"\r\n\r\n"), DefaultMarker)
+	attack, err := NewAttack(tmpl, Config{Type: Sniper, Scheme: "http", Host: u.Host, Payloads: [][]string{{"1"}}, ExtractGreps: []string{`user ([a-z]+)`, `session ([a-z0-9]+)`}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for result := range attack.Run(context.Background()) {
-		if len(result.ExtractedValues) != 2 || result.ExtractedValues[0] != "alice" || result.ExtractedValues[1] != "abc123" || result.Extracted != "alice" { t.Fatalf("extractor order: %+v",result) }
+		if len(result.ExtractedValues) != 2 || result.ExtractedValues[0] != "alice" || result.ExtractedValues[1] != "abc123" || result.Extracted != "alice" {
+			t.Fatalf("extractor order: %+v", result)
+		}
 	}
 }
 

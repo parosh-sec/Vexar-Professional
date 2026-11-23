@@ -4,14 +4,13 @@
 
 <p align="center">
   <a href="https://github.com/cypher-21/Vexar-Professional.git"><img src="https://img.shields.io/badge/VEXAR-Professional-orange?style=flat-square" alt="VEXAR Professional"></a>
-  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Version"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Version"></a>
   <a href="desktop/frontend/package.json"><img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 18"></a>
   <a href="desktop/wails.json"><img src="https://img.shields.io/badge/Wails-v2-DF1A29?style=flat-square" alt="Wails v2"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
 </p>
 
 <p align="center">
-  <a href="#quickstart"><b>Quickstart</b></a> •
+  <a href="#quickstart-building-from-source"><b>Quickstart</b></a> •
   <a href="#screenshots"><b>Screenshots</b></a> •
   <a href="docs/INSTALLATION.md"><b>Installation Guide</b></a> •
   <a href="docs/USER_GUIDE.md"><b>User Guide</b></a> •
@@ -32,49 +31,37 @@
 
 ## Screenshots
 
-### 1. Proxy History & Real-Time Traffic Inspection
-Filter and inspect captured HTTP/1.1 requests and responses with timing information, search, and syntax highlighting.
+These images show an earlier build. The [User Guide](docs/USER_GUIDE.md) describes the current Intruder and Site Map layouts.
 
-![VEXAR Proxy History](docs/screenshots/01-proxy-history.png)
-
----
-
-### 2. Repeater & Parallel Race Condition Testing
-Edit and replay HTTP requests in tabbed workspaces. Send groups sequentially or concurrently over separate connections.
-
-![VEXAR Repeater](docs/screenshots/03-repeater.png)
-
----
-
-### 3. Vulnerability Scanner & ActiveScan++
+### Scanner
 Passive observations and bounded active probes for common vulnerability classes. Scan results are leads to review and verify.
 
 ![VEXAR Scanner](docs/screenshots/05-scanner.png)
 
 ---
 
-### 4. Hierarchical Site Map & Discovery Tree
-Organize observed traffic into an interactive endpoint tree with status codes, directory folding, and recursive scanning triggers.
+### Site Map
+Browse captured sites by origin and path. Select an exchange to inspect its request, response, status, size, and duration.
 
 ![VEXAR Site Map](docs/screenshots/02-sitemap.png)
 
 ---
 
-### 5. Intruder — Automated Parameter Fuzzing
-High-throughput parameter fuzzing supporting **Sniper**, **Battering Ram**, **Pitchfork**, and **Cluster Bomb** attack modes with payload transformations.
+### Intruder
+Edit the request and review results in one workspace. Use the layout button to switch between stacked and side-by-side panes, and open Payload Sets or Settings from the setup tabs.
 
 ![VEXAR Intruder](docs/screenshots/04-intruder.png)
 
 ---
 
-### 6. Certificate Authority & One-Click System Trust
-Manage your local ECDSA Root CA with zero-friction browser launches or one-click automated operating system trust registration.
+### Certificate Authority
+Manage the local ECDSA root CA and choose whether to trust it through a dedicated browser profile or the operating system.
 
 ![VEXAR CA Settings](docs/screenshots/06-ca-settings.png)
 
 ---
 
-### 7. Decoder & Transformation Workbench
+### Decoder
 Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and ROT13 with step inspection and live hash calculations.
 
 ![VEXAR Decoder Workbench](docs/screenshots/07-decoder.png)
@@ -86,16 +73,17 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 | Module | Description |
 |---|---|
 | **Live Proxy & Intercept** | HTTP/1.1 and HTTP/2 cleartext/TLS interception with selective response interception and targeted armed requests. |
+| **Proxy History** | Captured HTTP exchanges with timing, search, filtering, and annotations. |
 | **WebSocket Inspector** | RFC 6455 frame-level bridge, inspection, session history, and live frame injection (`SendWebSocketFrame`). |
 | **Repeater** | Multi-tab request editor with response diffing, hex dumps, and sequential or concurrent group sends (race conditions). |
-| **Intruder** | Parameter attack engine with Sniper, Battering Ram, Pitchfork, and Cluster Bomb modes with live attack metrics. |
+| **Intruder** | Syntax-colored request editor, inline setup tabs, and a sortable results table with an exchange inspector. |
 | **Scanner & ActiveScan++** | ActiveScan++ detection, background scan jobs, rate-limited scan gates, scan profiles, and live probe traffic inspector. |
-| **Site Map** | Hierarchical discovery tree categorized by origin and paths with safe vs. unsafe site scan planning and armed request triggers. |
+| **Site Map** | Searchable origin tree, paged captured exchanges, and Request, Response, and Side by Side inspection. |
 | **Decoder** | Multi-layer encoder/decoder for URL, Base64, Hex, HTML Entities, Unicode, Gzip, and MD5/SHA hashes. |
 | **JWT Workbench** | Decode, modify, sign, and verify JSON Web Tokens (HS256/384/512 and `none` unsigned attack simulation). |
 | **Comparer** | Side-by-side differential comparison of requests, responses, or raw text payloads with additions/deletions statistics. |
 | **Match & Replace** | Header and body modification engine with live simulation preview and User-Agent / CSP presets. |
-| **MCP Suite** | Local MCP server (HTTP & Stdio) with 18+ tools, credential masking, and automated assistant orchestration. |
+| **MCP Suite** | Local MCP endpoint and stdio bridge for captured traffic, findings, and related tools, with optional credential masking. |
 | **Theme System** | Information-dense slate design with instant Dark, Light, and System theme switching. |
 
 ---
@@ -122,14 +110,12 @@ VEXAR Professional provides built-in keyboard shortcuts across all testing views
 
 ## Installation & Downloads
 
-Pre-built binaries and native packages for Linux x86_64 are available on the [GitHub Releases Page](https://github.com/cypher-21/Vexar-Professional/releases/latest).
+See the [GitHub Releases page](https://github.com/cypher-21/Vexar-Professional/releases) for published Linux x86_64 packages. Build from source to use changes in your local checkout.
 
 ### Option 1: Debian / Ubuntu / Kali (.deb package)
 Installs `vexar` and `vexar-cli` directly into `/usr/bin/` and registers the application menu launcher with high-resolution vector icons:
 ```bash
-# Download latest .deb package
-curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar_1.0.5_amd64.deb
-
+# Download vexar_1.0.5_amd64.deb from its Release page first.
 # Install via apt (automatically resolves any GTK/WebKit dependencies)
 sudo apt install ./vexar_1.0.5_amd64.deb
 
@@ -137,16 +123,14 @@ sudo apt install ./vexar_1.0.5_amd64.deb
 vexar
 ```
 
-### Option 2: Direct Standalone Binary (Zero-installation)
-Download the standalone executable directly, mark as executable, and run immediately:
+### Option 2: Standalone Binary
+Download the executable from the release assets, make it executable, and run it. The desktop binary needs GTK3 and WebKitGTK 4.1 on the system.
 ```bash
 # Desktop GUI Application
-curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar-linux-amd64
 chmod +x vexar-linux-amd64
 ./vexar-linux-amd64
 
 # Headless CLI Tool
-curl -LO https://github.com/cypher-21/Vexar-Professional/releases/latest/download/vexar-cli-linux-amd64
 chmod +x vexar-cli-linux-amd64
 ./vexar-cli-linux-amd64 -addr 127.0.0.1:8080
 ```
@@ -163,8 +147,8 @@ chmod +x vexar
 ## Quickstart (Building from Source)
 
 ### Prerequisites
-- **Go**: Version `1.24+`
-- **Node.js**: Version `20+` LTS and `npm`
+- **Go**: 1.25 or newer for the desktop app. The standalone CLI uses Go 1.24 or newer.
+- **Node.js**: 20.19+ in the 20.x series, or 22.12+, with npm.
 - **Wails v2 CLI**:
   ```bash
   go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -199,13 +183,13 @@ Run the headless proxy:
 ./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 ```
 
-Package and verify the local 1.0.5 build from the repository root:
+Rebuild both executables from the same source before packaging. Then package and verify the local 1.0.5 build from the repository root:
 ```bash
 ./scripts/package-release.sh v1.0.5
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```
-Set `VEXAR_DATA_DIR` to use an isolated data directory for the desktop app, CLI, and their MCP stdio bridges.
+Set `VEXAR_DATA_DIR` to use an isolated data directory for the desktop app, CLI, and their MCP stdio bridges. Keep generated packages, real captures, project exports, and local credentials out of source contributions.
 
 ---
 
@@ -281,10 +265,10 @@ Usage of vexar:
 - [Module-by-Module User Guide](docs/USER_GUIDE.md)
 - [Model Context Protocol (AI) Setup](docs/MCP_INTEGRATION.md)
 - [Developer & Contributing Guide](docs/CONTRIBUTING.md)
+- [1.0.5 Release Notes](RELEASE_NOTES_v1.0.5.md)
 
 ---
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.  
-Original Copyright (c) 2026 cypher-21.
+Copyright (c) 2026 cypher-21. The stated license is MIT. This checkout does not include the license text.

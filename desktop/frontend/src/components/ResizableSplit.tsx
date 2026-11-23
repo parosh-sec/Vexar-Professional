@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface Props {
   direction?: "horizontal" | "vertical";
@@ -9,6 +9,17 @@ interface Props {
   first: React.ReactNode;
   second: React.ReactNode;
   className?: string;
+  separatorLabel?: string;
+  hideSecond?: boolean;
+}
+
+function readSize(key: string | undefined, initialSize: number, minSize: number, maxSize: number) {
+  try {
+    const saved = key ? localStorage.getItem(`vexar.split.${key}`) : null;
+    const size = saved === null ? NaN : Number(saved);
+    if (size >= minSize && size <= maxSize) return size;
+  } catch {}
+  return initialSize;
 }
 
 export default function ResizableSplit({
@@ -20,22 +31,25 @@ export default function ResizableSplit({
   first,
   second,
   className = "",
+  separatorLabel,
+  hideSecond = false,
 }: Props) {
-  const [size, setSize] = useState<number>(() => {
-    if (storageKey) {
-      try {
-        const saved = localStorage.getItem(`vexar.split.${storageKey}`);
-        if (saved != null) {
-          const n = parseFloat(saved);
-          if (!isNaN(n) && n >= minSize && n <= maxSize) return n;
-        }
-      } catch {}
-    }
-    return initialSize;
-  });
+  const [size, setSize] = useState(() => readSize(storageKey, initialSize, minSize, maxSize));
+  useLayoutEffect(() => {
+    setSize(readSize(storageKey, initialSize, minSize, maxSize));
+  }, [storageKey, initialSize, minSize, maxSize]);
 
   const [isDragging, setIsDragging] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const resize = useCallback((value: number) => {
+    const percent = Math.max(minSize, Math.min(maxSize, value));
+    setSize(percent);
+    if (storageKey) {
+      try {
+        localStorage.setItem(`vexar.split.${storageKey}`, String(percent));
+      } catch {}
+    }
+  }, [minSize, maxSize, storageKey]);
 
   const onMouseDown = useCallback(
     (e: React.MouseEvent) => {
@@ -46,7 +60,7 @@ export default function ResizableSplit({
   );
 
   useEffect(() => {
-    if (!isDragging) return;
+    if (!isDragging || hideSecond) return;
 
     const onMouseMove = (e: MouseEvent) => {
       if (!containerRef.current) return;
@@ -60,15 +74,7 @@ export default function ResizableSplit({
         percent = (offset / rect.height) * 100;
       }
 
-      if (percent < minSize) percent = minSize;
-      if (percent > maxSize) percent = maxSize;
-
-      setSize(percent);
-      if (storageKey) {
-        try {
-          localStorage.setItem(`vexar.split.${storageKey}`, String(percent));
-        } catch {}
-      }
+      if (Number.isFinite(percent)) resize(percent);
     };
 
     const onMouseUp = () => {
@@ -88,7 +94,7 @@ export default function ResizableSplit({
       document.body.style.userSelect = "";
       document.body.style.cursor = "";
     };
-  }, [isDragging, direction, minSize, maxSize, storageKey]);
+  }, [isDragging, direction, resize, hideSecond]);
 
   const isH = direction === "horizontal";
 
@@ -109,7 +115,7 @@ export default function ResizableSplit({
       <div
         className="split-pane first-pane"
         style={{
-          flex: `0 0 ${size}%`,
+          flex: hideSecond ? "1" : `0 0 ${size}%`,
           overflow: "hidden",
           display: "flex",
           flexDirection: "column",
@@ -125,9 +131,23 @@ export default function ResizableSplit({
           isDragging ? "dragging" : ""
         }`}
         onMouseDown={onMouseDown}
+        hidden={hideSecond}
         role="separator"
+        aria-label={separatorLabel}
         aria-orientation={isH ? "vertical" : "horizontal"}
+        aria-valuenow={Math.round(size)}
+        aria-valuemin={minSize}
+        aria-valuemax={maxSize}
         tabIndex={0}
+        onKeyDown={(e) => {
+          const backward = isH ? "ArrowLeft" : "ArrowUp";
+          const forward = isH ? "ArrowRight" : "ArrowDown";
+          if (![backward, forward, "Home", "End"].includes(e.key)) return;
+          e.preventDefault();
+          if (e.key === "Home") resize(minSize);
+          else if (e.key === "End") resize(maxSize);
+          else resize(size + (e.key === forward ? 2 : -2));
+        }}
       />
 
       <div
@@ -135,7 +155,7 @@ export default function ResizableSplit({
         style={{
           flex: `1 1 calc(${100 - size}% - 5px)`,
           overflow: "hidden",
-          display: "flex",
+          display: hideSecond ? "none" : "flex",
           flexDirection: "column",
           minWidth: 0,
           minHeight: 0,
