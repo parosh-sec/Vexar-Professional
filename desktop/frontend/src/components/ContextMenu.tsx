@@ -100,7 +100,7 @@ export default function ContextMenu({ x, y, items, onClose, keyboard = false }: 
         else focusable[current > 0 ? current - 1 : last].focus();
       } : undefined}
     >
-      {activeSubmenu && <button className="ctx-item ctx-back" role="menuitem" onClick={() => setActiveSubmenu(null)}>← {activeSubmenu.title}</button>}
+      {activeSubmenu && <button className="ctx-item ctx-back" role="menuitem" onClick={() => setActiveSubmenu(null)}>Back: {activeSubmenu.title}</button>}
       {(activeSubmenu?.items ?? items).map((item, i) =>
         "separator" in item ? (
           <div key={i} className="ctx-sep" />

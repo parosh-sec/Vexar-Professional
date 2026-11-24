@@ -24,12 +24,10 @@ export default function StartSession({ defaultAddr, busy, onTemporary, onOpen }:
           <button className="start-session-option" disabled={busy} onClick={() => onTemporary(addr, startProxy)}>
             <Icon name="file" size={20} />
             <span><strong>Temporary session</strong><small>Work in memory. Save the project when you need it.</small></span>
-            <Icon name="chevron-right" size={16} />
           </button>
           <button className="start-session-option" disabled={busy} onClick={() => onOpen(addr, startProxy)}>
             <Icon name="folder-open" size={20} />
             <span><strong>Open project</strong><small>Load a saved VEXAR project.</small></span>
-            <Icon name="chevron-right" size={16} />
           </button>
         </div>
 

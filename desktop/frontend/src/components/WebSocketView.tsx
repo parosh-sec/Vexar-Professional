@@ -168,7 +168,7 @@ export default function WebSocketView() {
                   <tr>
                     <td colSpan={3}>
                       <EmptyState icon="radio" title="No WebSocket Traffic">
-                        Connect to a WebSocket endpoint through the proxy to observe frames in real time.
+                        Connect to a WebSocket endpoint through the proxy to inspect frames live.
                       </EmptyState>
                     </td>
                   </tr>
@@ -200,8 +200,8 @@ export default function WebSocketView() {
                     title="Filter direction"
                   >
                     <option value="all">All frames</option>
-                    <option value="client">Client → Server</option>
-                    <option value="server">Server → Client</option>
+                    <option value="client">Client to Server</option>
+                    <option value="server">Server to Client</option>
                   </select>
                   <input
                     placeholder="Search frames…"
@@ -229,7 +229,7 @@ export default function WebSocketView() {
                           style={{ cursor: "pointer" }}
                         >
                           <td style={{ fontWeight: 600, color: f.direction === "client->server" ? "var(--accent)" : "var(--ok)", whiteSpace: "nowrap" }}>
-                            {f.direction === "client->server" ? "→ To Server" : "← From Server"}
+                            {f.direction === "client->server" ? "To Server" : "From Server"}
                           </td>
                           <td className="mono" style={{ whiteSpace: "nowrap" }}>{f.opcode}</td>
                           <td className="dim mono" style={{ textAlign: "right", whiteSpace: "nowrap" }}>{f.length}</td>
@@ -255,7 +255,7 @@ export default function WebSocketView() {
                 <div className="split-v msg" style={{ width: "100%", height: "100%" }}>
                   <div className="msg-head row" style={{ gap: 8 }}>
                     <span>
-                      Frame Inspector ({selFrame.direction === "client->server" ? "Client → Server" : "Server → Client"}) — {selFrame.opcode}
+                      Frame Inspector ({selFrame.direction === "client->server" ? "Client to Server" : "Server to Client"}) — {selFrame.opcode}
                     </span>
                     <span className="grow" />
                     <div className="row" style={{ gap: 4 }}>

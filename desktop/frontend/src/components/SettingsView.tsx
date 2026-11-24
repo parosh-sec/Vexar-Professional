@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, CAInfo, copyText, NetworkSettings, on, ScopeConfig, SingleScanOptions, TrustStatus } from "../lib/api";
+import { api, CAInfo, copyText, NetworkSettings, on, SingleScanOptions, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
 import { ThemePicker } from "./ThemeToggle";
 import { applyFontSize, FONT_SIZES, FontSize, getFontSize } from "../lib/theme";
 import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { applyEditorSettings, EDITOR_FONTS, EditorSettings, getEditorSettings } from "../lib/editorSettings";
+import ScopeEditor from "./ScopeEditor";
 
 function platformName(p?: string): string {
   if (p === "darwin") return "macOS";
@@ -20,17 +21,16 @@ interface CategoryDef {
   key: SettingsCategory;
   label: string;
   icon: IconName;
-  desc: string;
 }
 
 const CATEGORIES: CategoryDef[] = [
-  { key: "cert", label: "Certificates", icon: "shield", desc: "Export and trust the proxy certificate" },
-  { key: "proxy", label: "Proxy", icon: "globe", desc: "Listener address and upstream TLS" },
-  { key: "scope", label: "Scope", icon: "shield", desc: "Target hosts and capture filter" },
-  { key: "scan", label: "Scanning", icon: "search", desc: "Project scan defaults" },
-  { key: "appearance", label: "Appearance", icon: "sun", desc: "Theme and editor text" },
-  { key: "shortcuts", label: "Shortcuts", icon: "zap", desc: "Keyboard shortcuts" },
-  { key: "browser", label: "Browser", icon: "terminal", desc: "Browser and extension setup" },
+  { key: "cert", label: "Certificates", icon: "shield" },
+  { key: "proxy", label: "Proxy", icon: "globe" },
+  { key: "scope", label: "Scope", icon: "filter" },
+  { key: "scan", label: "Scanning", icon: "search" },
+  { key: "appearance", label: "Appearance", icon: "sun" },
+  { key: "shortcuts", label: "Shortcuts", icon: "zap" },
+  { key: "browser", label: "Browser", icon: "terminal" },
 ];
 
 export default function SettingsView() {
@@ -47,11 +47,6 @@ export default function SettingsView() {
   const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
   const [scanRetention, setScanRetention] = useState(500);
 
-  // Scope configuration state
-  const [scope, setScopeState] = useState<ScopeConfig>({ enabled: false, hosts: [] });
-  const [newTarget, setNewTarget] = useState("");
-
-  // Proxy status
   const [network, setNetwork] = useState<NetworkSettings>({ listenerAddr: "127.0.0.1:8080", insecureUpstream: false });
   const [proxyRunning, setProxyRunning] = useState(false);
   const [networkBusy, setNetworkBusy] = useState(false);
@@ -67,19 +62,19 @@ export default function SettingsView() {
     api.getTrustStatus().then(setTrust).catch(() => setTrust(null));
     api.getRootCA().then(setCa).catch(() => setCa(""));
     api.getCAInfo().then(setInfo).catch(() => setInfo(null));
-    api.getScope().then(setScopeState).catch(() => {});
     api.getNetworkSettings().then(setNetwork).catch(() => {});
     api.getScanDefaults().then(setScanDefaults).catch(() => {});
     api.getScanRetention().then(setScanRetention).catch(() => {});
     api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => {});
 
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
-    const offScope = on("scope:changed", (s: ScopeConfig) => setScopeState(s));
     const offProxy = on("proxy:status", (s: { running: boolean }) => setProxyRunning(s.running));
-    const offProject = on("project:loaded", () => { api.getScanDefaults().then(setScanDefaults).catch(() => {}); api.getScanRetention().then(setScanRetention).catch(() => {}); });
+    const offProject = on("project:loaded", () => {
+      api.getScanDefaults().then(setScanDefaults).catch(() => {});
+      api.getScanRetention().then(setScanRetention).catch(() => {});
+    });
     return () => {
       offTrust();
-      offScope();
       offProxy();
       offProject();
     };
@@ -191,46 +186,6 @@ export default function SettingsView() {
     }
   };
 
-  // Target scope handlers
-  const toggleScopeEnabled = async () => {
-    const updated = { ...scope, enabled: !scope?.enabled, hosts: targetHosts };
-    setScopeState(updated);
-    await api.setScope(updated);
-    notify(
-      updated.enabled
-        ? "Scope filter enabled: proxy will only record traffic matching target hosts."
-        : "Scope filter disabled: proxy records all traffic.",
-      "ok"
-    );
-  };
-
-  const targetHosts = scope?.hosts || [];
-
-  const addTargetHost = async () => {
-    const t = newTarget.trim();
-    if (!t) return;
-    if (targetHosts.includes(t)) {
-      notify(`Target "${t}" is already in scope.`, "warn");
-      return;
-    }
-    try {
-      const next = await api.addTarget(t);
-      setScopeState(next);
-      setNewTarget("");
-      notify(`Added "${t}" to target scope.`, "ok");
-    } catch (e: any) {
-      notify(`Failed to add target: ${e?.message ?? e}`, "error");
-    }
-  };
-
-  const removeTargetHost = async (hostToRemove: string) => {
-    const updatedHosts = targetHosts.filter((h) => h !== hostToRemove);
-    const updated = { ...scope, hosts: updatedHosts };
-    setScopeState(updated);
-    await api.setScope(updated);
-    notify(`Removed "${hostToRemove}" from target scope.`, "ok");
-  };
-
   const installLabel = trustBusy
     ? trust?.platform === "darwin"
       ? "Waiting for macOS…"
@@ -249,13 +204,14 @@ export default function SettingsView() {
 
   return (
     <div className="settings-layout">
-      {/* Left Sidebar Navigation */}
-      <aside className="settings-sidebar">
-        <div className="settings-sidebar-header">Settings & Configuration</div>
+      {/* Vertical Left Settings Navigation */}
+      <aside className="settings-sidebar" aria-label="Settings categories">
+        <div className="settings-sidebar-header">Settings</div>
         {CATEGORIES.map((c) => (
           <button
             key={c.key}
-            className={`settings-nav-btn ${category === c.key ? "active" : ""}`}
+            type="button"
+            className={`settings-nav-btn${category === c.key ? " active" : ""}`}
             onClick={() => setCategory(c.key)}
           >
             <Icon name={c.icon} size={15} />
@@ -264,396 +220,324 @@ export default function SettingsView() {
         ))}
       </aside>
 
-      {/* Right Content Pane */}
-      <main className="settings-content">
-        {/* Category: Root CA & Certificates */}
-        {category === "cert" && (
-          <>
-            <div className="settings-card">
-              <h3>VEXAR Root Certificate Authority (CA)</h3>
-              <p className="dim" style={{ margin: 0 }}>
-                VEXAR generates a completely independent, unique root certificate authority to intercept and inspect TLS/HTTPS traffic.
-                The private signing key is securely generated and kept strictly in <span className="mono">~/.vexar</span>.
-              </p>
+      {category === "scope" ? (
+        <div className="settings-scope-pane">
+          <ScopeEditor />
+        </div>
+      ) : (
+        <main className="settings-content pane">
+          {category === "cert" && (
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Root Certificate Authority</h3>
+                <p className="dim">
+                  Local ECDSA root certificate generated and kept inside <span className="mono">~/.vexar</span> for TLS interception.
+                </p>
 
-              {trust && (
-                <div
-                  className="row"
-                  style={{
-                    padding: "10px 14px",
-                    borderRadius: "var(--radius)",
-                    background: trust.trusted ? "var(--ok-subtle)" : "var(--warn-subtle)",
-                    border: `1px solid ${trust.trusted ? "var(--ok)" : "var(--warn)"}`,
-                    gap: 8,
-                  }}
-                >
-                  <span className={`status-dot ${trust.trusted ? "on" : ""}`} />
-                  <span style={{ fontWeight: 500 }}>
-                    {trust.trusted
-                      ? "This computer trusts VEXAR's Root CA. HTTPS interception is active and verified."
-                      : "Not trusted by this computer yet. HTTPS sites will show certificate warnings in native browsers."}
-                  </span>
-                </div>
-              )}
+                {trust && (
+                  <div
+                    className="row settings-notice"
+                    style={{
+                      background: trust.trusted ? "var(--ok-subtle)" : "var(--warn-subtle)",
+                      borderColor: trust.trusted ? "var(--ok)" : "var(--warn)",
+                    }}
+                  >
+                    <span className={`status-dot ${trust.trusted ? "on" : ""}`} />
+                    <span>
+                      {trust.trusted
+                        ? "Trusted by this system. HTTPS interception is active."
+                        : "Not trusted in the OS store yet. Managed browser still routes HTTPS cleanly."}
+                    </span>
+                  </div>
+                )}
 
-              {info && (
-                <div className="ca-grid">
-                  <div className="ca-field">
-                    <span className="dim">Common Name</span>
-                    <b>{info.commonName || "VEXAR Root CA"}</b>
-                  </div>
-                  <div className="ca-field">
-                    <span className="dim">Organization</span>
-                    <b>{info.organization || "VEXAR Professional"}</b>
-                  </div>
-                  <div className="ca-field">
-                    <span className="dim">Serial Number</span>
-                    <span className="mono">{info.serial || "—"}</span>
-                  </div>
-                  <div className="ca-field">
-                    <span className="dim">Key / Algorithm</span>
-                    <span className="mono">{info.keyType} / {info.signatureAlgorithm}</span>
-                  </div>
-                  <div className="ca-field">
-                    <span className="dim">Valid From</span>
-                    <span className="mono">{info.notBefore ? new Date(info.notBefore).toLocaleDateString() : "—"}</span>
-                  </div>
-                  <div className="ca-field">
-                    <span className="dim">Valid Until</span>
-                    <span className="mono">{info.notAfter ? new Date(info.notAfter).toLocaleDateString() : "—"}</span>
-                  </div>
-                  <div className="ca-field ca-field-wide">
-                    <span className="dim">SHA-256 Fingerprint</span>
-                    <div className="row" style={{ gap: 8 }}>
-                      <span className="mono ca-fingerprint">{info.fingerprint || "—"}</span>
-                      <button
-                        className="icon-btn"
-                        title="Copy fingerprint"
-                        disabled={!info.fingerprint}
-                        onClick={() => copy(info.fingerprint, "Fingerprint")}
-                      >
-                        <Icon name="copy" size={13} />
-                      </button>
+                {info && (
+                  <div className="ca-grid">
+                    <div className="ca-field">
+                      <span className="dim">Common Name</span>
+                      <b>{info.commonName || "VEXAR Root CA"}</b>
+                    </div>
+                    <div className="ca-field">
+                      <span className="dim">Organization</span>
+                      <b>{info.organization || "VEXAR Professional"}</b>
+                    </div>
+                    <div className="ca-field">
+                      <span className="dim">Serial Number</span>
+                      <span className="mono">{info.serial || "—"}</span>
+                    </div>
+                    <div className="ca-field">
+                      <span className="dim">Key / Algorithm</span>
+                      <span className="mono">{info.keyType} / {info.signatureAlgorithm}</span>
+                    </div>
+                    <div className="ca-field">
+                      <span className="dim">Valid From</span>
+                      <span className="mono">{info.notBefore ? new Date(info.notBefore).toLocaleDateString() : "—"}</span>
+                    </div>
+                    <div className="ca-field">
+                      <span className="dim">Valid Until</span>
+                      <span className="mono">{info.notAfter ? new Date(info.notAfter).toLocaleDateString() : "—"}</span>
+                    </div>
+                    <div className="ca-field ca-field-wide">
+                      <span className="dim">SHA-256 Fingerprint</span>
+                      <div className="row" style={{ gap: 8 }}>
+                        <span className="mono ca-fingerprint">{info.fingerprint || "—"}</span>
+                        <button
+                          className="icon-btn"
+                          title="Copy fingerprint"
+                          disabled={!info.fingerprint}
+                          onClick={() => copy(info.fingerprint, "Fingerprint")}
+                        >
+                          <Icon name="copy" size={13} />
+                        </button>
+                      </div>
                     </div>
                   </div>
+                )}
+
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {trust?.supported &&
+                    (trust.trusted ? (
+                      <button disabled={trustBusy} onClick={() => changeTrust(false)}>
+                        {trust.platform === "darwin" ? "Remove from this Mac" : "Remove from this system"}
+                      </button>
+                    ) : (
+                      <button className="primary" disabled={trustBusy} onClick={() => changeTrust(true)}>
+                        <Icon name="shield" size={13} />
+                        {installLabel}
+                      </button>
+                    ))}
+                  <button onClick={exportCA}>
+                    <Icon name="download" size={13} />
+                    Export PEM
+                  </button>
+                  <button onClick={() => copy(ca, "PEM certificate")} disabled={!ca}>
+                    <Icon name="copy" size={13} />
+                    {copied ? "Copied" : "Copy PEM"}
+                  </button>
+                  <button className="danger" onClick={handleRegenerate}>
+                    <Icon name="replace" size={13} />
+                    Regenerate CA
+                  </button>
                 </div>
-              )}
 
-              <div className="row wrap" style={{ gap: 8, marginTop: 4 }}>
-                {trust?.supported &&
-                  (trust.trusted ? (
-                    <button disabled={trustBusy} onClick={() => changeTrust(false)}>
-                      {trust.platform === "darwin" ? "Remove from this Mac" : "Remove from this system"}
-                    </button>
-                  ) : (
-                    <button className="primary" disabled={trustBusy} onClick={() => changeTrust(true)}>
-                      <Icon name="shield" size={13} />
-                      {installLabel}
-                    </button>
-                  ))}
-                <button onClick={exportCA}>
-                  <Icon name="download" size={13} />
-                  Export to file…
-                </button>
-                <button onClick={() => copy(ca, "PEM certificate")} disabled={!ca}>
-                  <Icon name="copy" size={13} />
-                  {copied ? "Copied!" : "Copy PEM"}
-                </button>
-                <button
-                  className="danger"
-                  onClick={handleRegenerate}
-                  title="Generate a brand-new root CA and private signing key"
-                >
-                  <Icon name="replace" size={13} />
-                  Regenerate Root CA
-                </button>
-              </div>
+                {caMsg && <p className={caMsg.ok ? "ok-text" : "err-text"}>{caMsg.text}</p>}
+              </section>
 
-              {caMsg && <p className={caMsg.ok ? "ok-text" : "err-text"}>{caMsg.text}</p>}
-
-              <details style={{ marginTop: 8 }}>
-                <summary className="dim" style={{ cursor: "pointer", fontWeight: 600 }}>
-                  Show Raw Certificate PEM
-                </summary>
+              <section className="settings-section col">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <h3 style={{ margin: 0 }}>Certificate PEM</h3>
+                  <button onClick={() => copy(ca, "PEM certificate")} disabled={!ca}>
+                    <Icon name="copy" size={13} /> Copy
+                  </button>
+                </div>
                 <textarea
-                  className="payloads mono"
-                  style={{ minHeight: 160, marginTop: 8, width: "100%" }}
+                  className="payloads mono grow"
+                  style={{ minHeight: 280, width: "100%", resize: "none", padding: 12, background: "var(--editor-bg)" }}
                   readOnly
                   value={ca}
                 />
-              </details>
+              </section>
             </div>
-          </>
-        )}
+          )}
 
-        {/* Category: Proxy & Listeners */}
-        {category === "proxy" && (
-          <>
-            <div className="settings-card">
-              <h3>Proxy Listener Configuration</h3>
-              <p className="dim" style={{ margin: 0 }}>
-                Configure local intercepting proxy endpoints. By default, VEXAR listens on loopback <span className="mono">127.0.0.1:8080</span>.
-              </p>
+          {category === "proxy" && (
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Proxy Listener & Upstream TLS</h3>
+                <p className="dim">
+                  Configure the local listening socket and certificate validation policy for outbound traffic.
+                </p>
 
-              <div className="row" style={{ gap: 12, alignItems: "center" }}>
-                <label className="field">
+                <label className="field" style={{ maxWidth: 260 }}>
                   Listener Binding
                   <input
                     value={network.listenerAddr}
                     onChange={(e) => setNetwork((prev) => ({ ...prev, listenerAddr: e.target.value }))}
-                    style={{ width: 180, fontFamily: "var(--mono)" }}
+                    className="mono"
                   />
                 </label>
-              </div>
 
-              <label className="row" style={{ gap: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={network.insecureUpstream}
-                  onChange={(e) => setNetwork((prev) => ({ ...prev, insecureUpstream: e.target.checked }))}
-                />
-                Allow invalid upstream TLS certificates
-              </label>
-              <p className="dim" style={{ margin: 0, fontSize: 12 }}>
-                Applies to proxy, Repeater, Intruder and active scans. Leave off to verify server certificates.
-              </p>
-              <div className="row" style={{ gap: 8 }}>
-                <button className="primary" onClick={saveNetwork} disabled={proxyRunning || networkBusy}>
-                  {networkBusy ? "Saving…" : "Apply network settings"}
-                </button>
-                {proxyRunning && <span className="dim">Stop the proxy before applying changes.</span>}
-              </div>
-              {networkError && <p className="err-text">{networkError}</p>}
+                <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={network.insecureUpstream}
+                    onChange={(e) => setNetwork((prev) => ({ ...prev, insecureUpstream: e.target.checked }))}
+                  />
+                  <span>Allow invalid or self-signed upstream TLS certificates</span>
+                </label>
+                <p className="dim" style={{ fontSize: 12 }}>
+                  Applies across Proxy, Repeater, Intruder, and Active Scanner. Keep disabled to verify target certificates.
+                </p>
 
-              <h4>Manual Browser / System Setup</h4>
-              <div className="callout" style={{ fontSize: 12 }}>
-                To route third-party tools, cURL, or phones through VEXAR:
-                <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                  <li>Listener: <span className="mono">{network.listenerAddr}</span></li>
-                  <li>HTTPS Proxy: Same as HTTP</li>
-                </ul>
-              </div>
-            </div>
-          </>
-        )}
+                <div className="row" style={{ gap: 10 }}>
+                  <button className="primary" onClick={saveNetwork} disabled={proxyRunning || networkBusy}>
+                    {networkBusy ? "Saving…" : "Apply Network Settings"}
+                  </button>
+                  {proxyRunning && <span className="dim">Stop the proxy before changing listener settings.</span>}
+                </div>
+                {networkError && <p className="err-text">{networkError}</p>}
+              </section>
 
-        {/* Category: Target Scope */}
-        {category === "scope" && (
-          <>
-            <div className="settings-card">
-              <h3>Target Scope Definition</h3>
-              <p className="dim" style={{ margin: 0 }}>
-                Target scope limits testing activities (Active Scans, Site Scans, AI interactions) strictly to hosts you own or are authorized to test.
-              </p>
-
-              <label className="row" style={{ cursor: "pointer", gap: 8, padding: "8px 0" }}>
-                <input
-                  type="checkbox"
-                  className="hist-checkbox"
-                  checked={!!scope?.enabled}
-                  onChange={toggleScopeEnabled}
-                />
-                <div>
-                  <b>Limit Proxy Recording to In-Scope Targets</b>
-                  <div className="dim" style={{ fontSize: 12 }}>
-                    When enabled, out-of-scope traffic is forwarded transparently but not recorded into Proxy History or Site Map.
+              <section className="settings-section">
+                <h3>Client Proxy Routing</h3>
+                <p className="dim">
+                  Point external HTTP clients, mobile devices, or command-line tools at the active listener.
+                </p>
+                <div className="ca-grid">
+                  <div className="ca-field">
+                    <span className="dim">HTTP Proxy</span>
+                    <span className="mono">{network.listenerAddr}</span>
+                  </div>
+                  <div className="ca-field">
+                    <span className="dim">HTTPS Proxy</span>
+                    <span className="mono">{network.listenerAddr}</span>
+                  </div>
+                  <div className="ca-field ca-field-wide">
+                    <span className="dim">cURL Example</span>
+                    <span className="mono">curl -x http://{network.listenerAddr} https://example.com</span>
                   </div>
                 </div>
-              </label>
-
-              <h4>In-Scope Target Hosts</h4>
-              <div className="row" style={{ gap: 8 }}>
-                <input
-                  className="grow mono"
-                  placeholder="e.g. example.com, *.target.com, api.service.io"
-                  value={newTarget}
-                  onChange={(e) => setNewTarget(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") addTargetHost();
-                  }}
-                />
-                <button className="primary" onClick={addTargetHost}>
-                  <Icon name="shield" size={13} />
-                  Add Target
-                </button>
-              </div>
-
-              <div
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: "var(--radius)",
-                  overflow: "hidden",
-                  marginTop: 4,
-                }}
-              >
-                <table className="race-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 40 }}>#</th>
-                      <th>Target Pattern</th>
-                      <th>Match Type</th>
-                      <th style={{ width: 80, textAlign: "right" }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {targetHosts.map((h, i) => (
-                      <tr key={h}>
-                        <td className="dim">{i + 1}</td>
-                        <td className="mono" style={{ fontWeight: 600 }}>{h}</td>
-                        <td className="dim">
-                          {h.startsWith("*.") ? "Wildcard subdomain" : "Domain & subdomains"}
-                        </td>
-                        <td style={{ textAlign: "right" }}>
-                          <button
-                            className="danger"
-                            style={{ padding: "2px 8px", fontSize: 11 }}
-                            onClick={() => removeTargetHost(h)}
-                          >
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                    {targetHosts.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="dim" style={{ textAlign: "center", padding: "16px 0" }}>
-                          No targets configured. All proxied traffic is currently treated as in-scope.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="callout" style={{ fontSize: 12 }}>
-                <b>Scope Wildcard Tips:</b>
-                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                  <li><span className="mono">example.com</span> matches <span className="mono">example.com</span> and any subdomain like <span className="mono">api.example.com</span>.</li>
-                  <li><span className="mono">*.example.com</span> matches subdomains only.</li>
-                </ul>
-              </div>
+              </section>
             </div>
-          </>
-        )}
+          )}
 
-        {category === "scan" && (
-          <div className="settings-card">
-            <h3>Project Scan Defaults</h3>
-            <p className="dim">These settings fill new request scans and are saved with the project.</p>
-            {scanDefaults ? <div className="scan-options row wrap">
-              <label>Request budget <input type="number" min="1" max="1000" value={scanDefaults.maxRequests} onChange={(e) => setScanDefaults({ ...scanDefaults, maxRequests: Number(e.target.value) })} /></label>
-              <label>Max parameters <input type="number" min="1" max="100" value={scanDefaults.maxParams} onChange={(e) => setScanDefaults({ ...scanDefaults, maxParams: Number(e.target.value) })} /></label>
-              <label>Delay between requests (ms) <input type="number" min="0" max="5000" value={scanDefaults.rateLimitMs} onChange={(e) => setScanDefaults({ ...scanDefaults, rateLimitMs: Number(e.target.value) })} /></label>
-              <label>Timing probe delay (ms) <input type="number" min="500" max="10000" value={scanDefaults.timeDelayMs} onChange={(e) => setScanDefaults({ ...scanDefaults, timeDelayMs: Number(e.target.value) })} /></label>
-              <label>Retained scan exchanges <input type="number" min="50" max="500" value={scanRetention} onChange={(e) => setScanRetention(Number(e.target.value))} /></label>
-              <label><input type="checkbox" checked={scanDefaults.aggressive} onChange={(e) => setScanDefaults({ ...scanDefaults, aggressive: e.target.checked })} /> Aggressive checks</label>
-              <label><input type="checkbox" checked={scanDefaults.plus} onChange={(e) => setScanDefaults({ ...scanDefaults, plus: e.target.checked })} /> Extended checks</label>
-              <button className="primary" onClick={() => Promise.all([api.setScanDefaults(scanDefaults), api.setScanRetention(scanRetention)]).then(([next, retention]) => { setScanDefaults(next); setScanRetention(retention); notify("Scan settings saved with this project.", "ok"); }).catch((e) => notify(String(e?.message ?? e), "error"))}>Save Defaults</button>
-            </div> : <span className="dim">Loading scan settings…</span>}
-          </div>
-        )}
-
-        {/* Category: Appearance & Themes */}
-        {category === "appearance" && (
-          <>
-            <div className="settings-card">
-              <h3>Visual Theme & Palette</h3>
-              <p className="dim" style={{ margin: "0 0 12px" }}>
-                Select your preferred theme. <b>System</b> dynamically syncs with your desktop OS preference.
-              </p>
-              <ThemePicker />
-
-              <h4 style={{ marginTop: 22 }}>Interface Font Size & UI Scale</h4>
-              <p className="dim" style={{ margin: "0 0 10px", fontSize: 12 }}>
-                Adjust application font sizing and information density. Shortcuts: <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd>.
-              </p>
-              <div className="row wrap" style={{ gap: 8 }}>
-                {(["small", "medium", "large", "xlarge"] as FontSize[]).map((sz) => (
-                  <button
-                    key={sz}
-                    className={currentFontSize === sz ? "primary" : ""}
-                    onClick={() => {
-                      applyFontSize(sz);
-                      setCurrentFontSize(sz);
-                      notify(`Font scale set to ${FONT_SIZES[sz].label}`, "ok");
-                    }}
-                  >
-                    {FONT_SIZES[sz].label}
-                  </button>
-                ))}
-              </div>
-
-              <h4 style={{ marginTop: 22 }}>HTTP message editor</h4>
-              <div className="row wrap" style={{ gap: 12 }}>
-                <label className="field">Font
-                  <select value={editor.fontFamily} onChange={(e) => updateEditor({ ...editor, fontFamily: e.target.value })}>
-                    {EDITOR_FONTS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                  </select>
-                </label>
-                <label className="field">Size
-                  <input type="number" min={10} max={22} value={editor.fontSize}
-                    onChange={(e) => updateEditor({ ...editor, fontSize: Math.min(22, Math.max(10, Number(e.target.value) || 12)) })} />
-                </label>
-                <label className="field">Line spacing
-                  <select value={editor.lineHeight} onChange={(e) => updateEditor({ ...editor, lineHeight: Number(e.target.value) })}>
-                    <option value={1.3}>Compact</option><option value={1.5}>Standard</option><option value={1.75}>Spacious</option>
-                  </select>
-                </label>
-                <label className="field">Tab width
-                  <select value={editor.tabSize} onChange={(e) => updateEditor({ ...editor, tabSize: Number(e.target.value) })}>
-                    <option value={2}>2</option><option value={4}>4</option><option value={8}>8</option>
-                  </select>
-                </label>
-              </div>
-              <div className="row wrap" style={{ gap: 18 }}>
-                <label className="row"><input type="checkbox" checked={editor.wrap}
-                  onChange={(e) => updateEditor({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
-                <label className="row"><input type="checkbox" checked={editor.syntaxColors}
-                  onChange={(e) => updateEditor({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
-              </div>
-              <pre className="editor-settings-preview">GET /api/items?id=7 HTTP/1.1{"\n"}Host: example.com{"\n"}Accept: application/json</pre>
-            </div>
-          </>
-        )}
-
-        {/* Category: Keyboard Shortcuts */}
-        {category === "shortcuts" && (
-          <>
-            <div className="settings-card">
-              <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <h3 style={{ margin: 0 }}>Global Keyboard Shortcuts</h3>
-                  <p className="dim" style={{ margin: "4px 0 0", fontSize: 12 }}>
-                    Speed up navigation and workflows with desktop hotkeys.
-                  </p>
+          {category === "scan" && (
+            <section className="settings-section">
+              <h3>Project Scan Defaults</h3>
+              <p className="dim">These defaults pre-fill new Active Scan jobs and persist inside saved projects.</p>
+              {scanDefaults ? (
+                <div className="settings-form-grid">
+                  <label className="field">
+                    Request budget
+                    <input type="number" min="1" max="1000" value={scanDefaults.maxRequests} onChange={(e) => setScanDefaults({ ...scanDefaults, maxRequests: Number(e.target.value) })} />
+                  </label>
+                  <label className="field">
+                    Max parameters
+                    <input type="number" min="1" max="100" value={scanDefaults.maxParams} onChange={(e) => setScanDefaults({ ...scanDefaults, maxParams: Number(e.target.value) })} />
+                  </label>
+                  <label className="field">
+                    Request delay (ms)
+                    <input type="number" min="0" max="5000" value={scanDefaults.rateLimitMs} onChange={(e) => setScanDefaults({ ...scanDefaults, rateLimitMs: Number(e.target.value) })} />
+                  </label>
+                  <label className="field">
+                    Timing probe delay (ms)
+                    <input type="number" min="500" max="10000" value={scanDefaults.timeDelayMs} onChange={(e) => setScanDefaults({ ...scanDefaults, timeDelayMs: Number(e.target.value) })} />
+                  </label>
+                  <label className="field">
+                    Retained scan exchanges
+                    <input type="number" min="50" max="500" value={scanRetention} onChange={(e) => setScanRetention(Number(e.target.value))} />
+                  </label>
                 </div>
+              ) : (
+                <span className="dim">Loading scan settings…</span>
+              )}
+              {scanDefaults && (
+                <>
+                  <div className="row wrap" style={{ gap: 18 }}>
+                    <label className="row" style={{ cursor: "pointer" }}>
+                      <input type="checkbox" checked={scanDefaults.aggressive} onChange={(e) => setScanDefaults({ ...scanDefaults, aggressive: e.target.checked })} />
+                      <span>Aggressive checks by default</span>
+                    </label>
+                    <label className="row" style={{ cursor: "pointer" }}>
+                      <input type="checkbox" checked={scanDefaults.plus} onChange={(e) => setScanDefaults({ ...scanDefaults, plus: e.target.checked })} />
+                      <span>Extended checks (ActiveScan++)</span>
+                    </label>
+                  </div>
+                  <div className="row">
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        Promise.all([api.setScanDefaults(scanDefaults), api.setScanRetention(scanRetention)])
+                          .then(([next, retention]) => {
+                            setScanDefaults(next);
+                            setScanRetention(retention);
+                            notify("Scan settings saved with this project.", "ok");
+                          })
+                          .catch((e) => notify(String(e?.message ?? e), "error"))
+                      }
+                    >
+                      Save Defaults
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+
+          {category === "appearance" && (
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Theme & Interface Scale</h3>
+                <ThemePicker />
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {(["small", "medium", "large", "xlarge"] as FontSize[]).map((sz) => (
+                    <button
+                      key={sz}
+                      className={currentFontSize === sz ? "primary" : ""}
+                      onClick={() => {
+                        applyFontSize(sz);
+                        setCurrentFontSize(sz);
+                        notify(`Font scale set to ${FONT_SIZES[sz].label}`, "ok");
+                      }}
+                    >
+                      {FONT_SIZES[sz].label}
+                    </button>
+                  ))}
+                </div>
+                <span className="dim" style={{ fontSize: 12 }}>
+                  Shortcuts: <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd>
+                </span>
+              </section>
+
+              <section className="settings-section">
+                <h3>HTTP Message Editor</h3>
+                <div className="row wrap" style={{ gap: 12 }}>
+                  <label className="field">Font
+                    <select value={editor.fontFamily} onChange={(e) => updateEditor({ ...editor, fontFamily: e.target.value })}>
+                      {EDITOR_FONTS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                    </select>
+                  </label>
+                  <label className="field">Size
+                    <input type="number" min={10} max={22} style={{ width: 72 }} value={editor.fontSize}
+                      onChange={(e) => updateEditor({ ...editor, fontSize: Math.min(22, Math.max(10, Number(e.target.value) || 12)) })} />
+                  </label>
+                  <label className="field">Line spacing
+                    <select value={editor.lineHeight} onChange={(e) => updateEditor({ ...editor, lineHeight: Number(e.target.value) })}>
+                      <option value={1.3}>Compact</option><option value={1.5}>Standard</option><option value={1.75}>Spacious</option>
+                    </select>
+                  </label>
+                  <label className="field">Tab width
+                    <select value={editor.tabSize} onChange={(e) => updateEditor({ ...editor, tabSize: Number(e.target.value) })}>
+                      <option value={2}>2</option><option value={4}>4</option><option value={8}>8</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="row wrap" style={{ gap: 18 }}>
+                  <label className="row"><input type="checkbox" checked={editor.wrap}
+                    onChange={(e) => updateEditor({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
+                  <label className="row"><input type="checkbox" checked={editor.syntaxColors}
+                    onChange={(e) => updateEditor({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
+                </div>
+                <pre className="editor-settings-preview">GET /api/items?id=7 HTTP/1.1{"\n"}Host: example.com{"\n"}Accept: application/json</pre>
+              </section>
+            </div>
+          )}
+
+          {category === "shortcuts" && (
+            <section className="settings-section">
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                <h3 style={{ margin: 0 }}>Keyboard Shortcuts</h3>
                 <input
                   placeholder="Filter shortcuts…"
                   value={shortcutFilter}
                   onChange={(e) => setShortcutFilter(e.target.value)}
-                  style={{ width: 180 }}
+                  style={{ width: 220 }}
                 />
               </div>
 
-              <div
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: "var(--radius)",
-                  overflow: "hidden",
-                  marginTop: 8,
-                }}
-              >
+              <div className="shortcuts-grid">
                 {filteredShortcuts.map((s) => (
-                  <div
-                    key={s.label}
-                    className="row"
-                    style={{
-                      justifyContent: "space-between",
-                      padding: "8px 12px",
-                      borderBottom: "1px solid var(--border-subtle)",
-                      fontSize: 12,
-                    }}
-                  >
+                  <div key={s.label} className="shortcut-row">
                     <span>{s.label}</span>
                     <span className="shortcut-keys">
                       {s.keys.map((k) => (
@@ -663,58 +547,56 @@ export default function SettingsView() {
                   </div>
                 ))}
                 {filteredShortcuts.length === 0 && (
-                  <div className="dim" style={{ textAlign: "center", padding: "16px 0" }}>
-                    No shortcuts matching “{shortcutFilter}”.
+                  <div className="dim" style={{ padding: "16px 0" }}>
+                    No shortcuts matching "{shortcutFilter}".
                   </div>
                 )}
               </div>
-            </div>
-          </>
-        )}
+            </section>
+          )}
 
-        {/* Category: Browser & Extensions */}
-        {category === "browser" && (
-          <>
-            <div className="settings-card">
-              <h3>Pre-Configured Sandboxed Browser</h3>
-              <p className="dim" style={{ margin: 0 }}>
-                VEXAR can launch an isolated Chrome, Edge, or Brave instance pre-configured to route through the local proxy.
-                HTTPS interception works immediately without requiring certificate installation into your OS trust store.
-              </p>
-              <div className="row" style={{ gap: 8 }}>
-                <button className="primary" onClick={openBrowser}>
-                  <Icon name="globe" size={13} />
-                  Launch Sandboxed Browser
-                </button>
-              </div>
-              {browserMsg && (
-                <p className={browserMsg.ok ? "ok-text" : "err-text"} style={{ margin: 0 }}>
-                  {browserMsg.text}
+          {category === "browser" && (
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Managed Browser</h3>
+                <p className="dim">
+                  Launches an isolated Chromium profile configured for the VEXAR proxy with local root CA trust pre-loaded.
                 </p>
-              )}
+                <div className="row">
+                  <button className="primary" onClick={openBrowser}>
+                    <Icon name="globe" size={14} />
+                    Launch Sandboxed Browser
+                  </button>
+                </div>
+                {browserMsg && (
+                  <p className={browserMsg.ok ? "ok-text" : "err-text"}>{browserMsg.text}</p>
+                )}
+              </section>
 
-              <h4 style={{ marginTop: 12 }}>VEXAR Helper Extension</h4>
-              <p className="dim" style={{ margin: 0 }}>
-                Export the bundled browser extension to easily toggle proxy routing directly inside your personal browser.
-              </p>
-              <div className="row" style={{ gap: 8 }}>
-                <button onClick={getExtension}>
-                  <Icon name="download" size={13} />
-                  Export Extension Files
-                </button>
-              </div>
-              {extErr && <p className="err-text" style={{ margin: 0 }}>{extErr}</p>}
-              {extDir && (
-                <ol className="steps" style={{ margin: "4px 0 0" }}>
-                  <li>Open <span className="mono">chrome://extensions</span> (or <span className="mono">edge://extensions</span>).</li>
-                  <li>Enable the <b>Developer mode</b> toggle in the top right.</li>
-                  <li>Click <b>Load unpacked</b> and select <span className="mono">{extDir}</span>.</li>
-                </ol>
-              )}
+              <section className="settings-section">
+                <h3>Browser Helper Extension</h3>
+                <p className="dim">
+                  Export the unpacked Manifest v3 extension to switch proxy routing directly inside your primary browser.
+                </p>
+                <div className="row">
+                  <button onClick={getExtension}>
+                    <Icon name="download" size={14} />
+                    Export Extension Files
+                  </button>
+                </div>
+                {extErr && <p className="err-text">{extErr}</p>}
+                {extDir && (
+                  <ol className="steps" style={{ margin: "4px 0 0" }}>
+                    <li>Open <span className="mono">chrome://extensions</span> (or <span className="mono">edge://extensions</span>).</li>
+                    <li>Enable <b>Developer mode</b>.</li>
+                    <li>Click <b>Load unpacked</b> and select <span className="mono">{extDir}</span>.</li>
+                  </ol>
+                )}
+              </section>
             </div>
-          </>
-        )}
-      </main>
+          )}
+        </main>
+      )}
     </div>
   );
 }

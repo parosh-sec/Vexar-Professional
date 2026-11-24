@@ -571,7 +571,7 @@ export default function RawMessage({
       {bodyText.length > 0 && (
         <div className="http-body-divider">
           <span>
-            Payload Body ({bodyText.length} bytes{isJson ? " · JSON" : ""})
+            Payload Body ({bodyText.length} bytes{isJson ? ", JSON" : ""})
           </span>
         </div>
       )}

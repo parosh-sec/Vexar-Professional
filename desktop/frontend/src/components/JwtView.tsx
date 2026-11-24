@@ -127,7 +127,7 @@ export default function JwtView() {
       <div className="toolbar" style={{ gap: 8 }}>
         <Icon name="key" size={14} />
         <b>JWT Workbench</b>
-        <span className="dim">decode · edit claims · re-sign · test signature verification</span>
+        <span className="dim">Decode, edit claims, re-sign, and verify signatures</span>
         <span className="grow" />
         <button
           className="primary"

@@ -524,7 +524,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       )}
       {displayedResponse && (
         <span className="repeater-response-meta mono">
-          {displayedResponse.statusCode} · {displayedResponse.respLength} B · {displayedResponse.durationMs} ms
+          {displayedResponse.statusCode}, {displayedResponse.respLength} B, {displayedResponse.durationMs} ms
         </span>
       )}
     </>
@@ -739,7 +739,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 )}
                 {t.sending && (
                   <span className="dim" style={{ fontSize: 9.5, color: "var(--accent)" }}>
-                    ● sending…
+                    sending…
                   </span>
                 )}
                 {t.response && (
@@ -979,7 +979,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               <span className="pill" style={{ fontFamily: "var(--mono)", fontSize: 11 }}>
                 {cur.response.error
                   ? "error"
-                  : `${cur.response.statusCode} · ${cur.response.respLength}B · ${cur.response.durationMs}ms`}
+                  : `${cur.response.statusCode}, ${cur.response.respLength}B, ${cur.response.durationMs}ms`}
               </span>
             )}
 
@@ -988,9 +988,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               <select aria-label="Inspect Repeater send" value={viewingHistory ? selectedSendIndex! : "latest"}
                 onChange={(e) => void chooseSend(cur.id, e.target.value === "latest" ? null : Number(e.target.value))}>
                 <option value="latest">Current Editor</option>
-                {viewingHistory && !sendSummaries.some((send) => send.index === selectedSendIndex) && <option value={selectedSendIndex!}>#{selectedSendIndex! + 1} · selected send</option>}
+                {viewingHistory && !sendSummaries.some((send) => send.index === selectedSendIndex) && <option value={selectedSendIndex!}>#{selectedSendIndex! + 1} (selected send)</option>}
                 {sendSummaries.map((send) => <option key={send.index} value={send.index}>
-                  #{send.index + 1} · {send.error ? "Error" : send.statusCode} · {send.length} B · {send.durationMs} ms
+                  #{send.index + 1}: {send.error ? "Error" : send.statusCode}, {send.length} B, {send.durationMs} ms
                 </option>)}
               </select>
             </label>}
@@ -1095,7 +1095,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
           {/* Request and Response Editors */}
           {showDiff && diff ? (
             <div className="split-v">
-              <DiffLines diff={diff} caption="previous → latest response" onClose={() => setShowDiff(false)} />
+              <DiffLines diff={diff} caption="previous vs latest response" onClose={() => setShowDiff(false)} />
             </div>
           ) : (
             <ResizableSplit
@@ -1205,7 +1205,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         </div>
       ) : (
         <EmptyState icon="repeat" title="No Repeater Tab Open">
-          Open a request from Proxy History with “→ Repeater”, or click “+ Tab” to craft a custom request from scratch.
+          Open a request from Proxy History with “Send to Repeater”, or click “+ Tab” to craft a custom request from scratch.
         </EmptyState>
       )}
 

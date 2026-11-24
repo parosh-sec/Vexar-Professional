@@ -36,3 +36,27 @@ func TestTargetsAreSeparateFromRecording(t *testing.T) {
 		t.Fatalf("AddTarget = %q", got)
 	}
 }
+
+func TestBurpStyleScopeIncludeExcludeAndURLTesting(t *testing.T) {
+	a := &App{}
+	a.AddScopeRule(false, "https://example.com:8443/api")
+	a.AddScopeRule(true, "https://example.com:8443/api/logout")
+
+	if res := a.TestScopeURL("https://example.com:8443/api/users"); !res.InScope {
+		t.Fatalf("expected /api/users to be in scope, got %+v", res)
+	}
+	if res := a.TestScopeURL("https://example.com:8443/api/logout"); res.InScope {
+		t.Fatalf("expected /api/logout to be excluded, got %+v", res)
+	}
+	if err := a.checkTargetFlow("https", "example.com:8443", "/api/logout"); err == nil {
+		t.Fatal("excluded path should fail checkTargetFlow")
+	}
+	if err := a.checkTargetFlow("https", "example.com:8443", "/api/users"); err != nil {
+		t.Fatalf("included path should pass checkTargetFlow: %v", err)
+	}
+
+	removed := a.RemoveTarget("example.com")
+	if len(removed.Hosts) != 0 || len(removed.Include) != 0 {
+		t.Fatalf("expected RemoveTarget to clear example.com, got %+v", removed)
+	}
+}

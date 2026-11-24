@@ -46,20 +46,19 @@ const PRIMARY_NAV: { key: TabKey; label: string; icon: IconName; shortcut?: stri
   { key: "history", label: "History", icon: "history", shortcut: "Ctrl+1" },
   { key: "intercept", label: "Intercept", icon: "intercept", shortcut: "Ctrl+2" },
   { key: "websocket", label: "WebSocket", icon: "radio", shortcut: "Ctrl+3" },
-  { key: "sitemap", label: "Site Map", icon: "sitemap", shortcut: "Ctrl+4" },
+  { key: "sitemap", label: "Target", icon: "sitemap", shortcut: "Ctrl+4" },
   { key: "repeater", label: "Repeater", icon: "replay", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "zap", shortcut: "Ctrl+I" },
   { key: "findings", label: "Scanner", icon: "search", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST", icon: "radio", shortcut: "Ctrl+8" },
-  { key: "tamper", label: "Tamper", icon: "code" },
-  { key: "ai", label: "MCP", icon: "bot" },
+  { key: "settings", label: "Settings", icon: "settings" },
 ];
 
 const TABS: NavItem<TabKey>[] = [
   { key: "history", label: "Proxy History", icon: "history", group: "traffic", shortcut: "Ctrl+1" },
   { key: "intercept", label: "Intercept", icon: "intercept", group: "traffic", shortcut: "Ctrl+2" },
   { key: "websocket", label: "WebSocket", icon: "radio", group: "traffic", shortcut: "Ctrl+3" },
-  { key: "sitemap", label: "Site Map", icon: "sitemap", group: "traffic", shortcut: "Ctrl+4" },
+  { key: "sitemap", label: "Target / Site Map", icon: "sitemap", group: "traffic", shortcut: "Ctrl+4" },
 
   { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "zap", group: "attack", shortcut: "Ctrl+I" },
@@ -73,8 +72,8 @@ const TABS: NavItem<TabKey>[] = [
   { key: "comparer", label: "Comparer", icon: "compare", group: "tools" },
   { key: "jwt", label: "JWT Editor", icon: "key", group: "tools" },
 
-  { key: "ai", label: "AI Agent (MCP)", icon: "bot", group: "system" },
   { key: "settings", label: "Settings", icon: "settings", group: "system" },
+  { key: "ai", label: "AI Agent (MCP)", icon: "bot", group: "system" },
 ];
 
 export default function App() {
@@ -84,23 +83,10 @@ export default function App() {
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
   const [queueCount, setQueueCount] = useState(0);
-  const [sidebarOpen, setSidebarOpen] = useState(() => {
-    try {
-      const saved = localStorage.getItem("vexar_sidebar_open");
-      return saved !== null ? saved === "true" : true;
-    } catch {
-      return true;
-    }
-  });
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const toggleSidebar = useCallback(() => {
-    setSidebarOpen((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("vexar_sidebar_open", String(next));
-      } catch {}
-      return next;
-    });
+    setSidebarOpen((prev) => !prev);
   }, []);
 
   useEffect(() => {
@@ -362,10 +348,10 @@ export default function App() {
             type="button"
             className={`sidebar-toggle-btn${sidebarOpen ? " active" : ""}`}
             onClick={toggleSidebar}
-            title={sidebarOpen ? "Collapse Sidebar Navigation (Ctrl+B)" : "Expand Sidebar Navigation (Ctrl+B)"}
-            aria-label="Toggle Sidebar Navigation"
+            title={sidebarOpen ? "Close Navigation Menu (Ctrl+B)" : "Open Navigation Menu (Ctrl+B)"}
+            aria-label="Toggle Navigation Menu"
           >
-            <Icon name="menu" size={15} />
+            <Icon name="menu" size={16} />
           </button>
           <div className="app-header-brand" title="VEXAR Professional">
             <span className="app-header-brand-name">VEXAR</span>
@@ -383,7 +369,7 @@ export default function App() {
                   onClick={() => setTab(p.key)}
                   title={p.shortcut ? `${p.label} (${p.shortcut})` : p.label}
                 >
-                  <Icon name={p.icon} size={13} />
+                  <Icon name={p.icon} size={14} />
                   <span>{p.label}</span>
                   {p.key === "intercept" && queueCount > 0 ? (
                     <span className="badge">{queueCount}</span>
@@ -391,9 +377,9 @@ export default function App() {
                 </button>
               );
             })}
-            {!PRIMARY_NAV.some((p) => p.key === tab) && (
+            {!PRIMARY_NAV.some((p) => p.key === tab) && !(tab === "ai" && ai?.running) && (
               <div className="header-tab-pill active">
-                <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={13} />
+                <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={14} />
                 <span>{TABS.find((t) => t.key === tab)?.label || "Tool"}</span>
               </div>
             )}
@@ -403,17 +389,18 @@ export default function App() {
         <div className="app-header-actions">
           {ai?.running && (
             <button
-              className="badge"
-              style={{ cursor: "pointer", background: "var(--accent-subtle)", color: "var(--accent)", border: "1px solid rgba(224,93,38,0.2)" }}
-              title="MCP is on · click to view settings"
+              type="button"
+              className={`workspace-mcp-btn${tab === "ai" ? " active" : ""}`}
+              title="MCP server is active - click to manage AI Agent settings"
               onClick={() => setTab("ai")}
             >
-              MCP Active
+              <span className="status-dot on" />
+              <span>MCP Active</span>
             </button>
           )}
           <button
             className="workspace-proxy-btn"
-            title={`${status.running ? "Stop" : "Start"} proxy · ${status.addr}`}
+            title={`${status.running ? "Stop" : "Start"} proxy (${status.addr})`}
             onClick={() => void run("Proxy", toggleProxy)}
           >
             <span className={"status-dot" + (status.running ? " on" : "")} />
@@ -425,10 +412,10 @@ export default function App() {
             title="Open browser through VEXAR"
             onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}
           >
-            <Icon name="globe" size={14} /><span className="workspace-browser-label">Browser</span>
+            <Icon name="globe" size={15} /><span className="workspace-browser-label">Browser</span>
           </button>
           <details className="project-menu" ref={projectMenuRef}>
-            <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={17} /></summary>
+            <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={18} /></summary>
             <div className="project-menu-popover">
               <strong>Project</strong>
               <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
@@ -457,6 +444,7 @@ export default function App() {
           active={tab}
           onSelect={setTab}
           isOpen={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
           onOpenHelp={() => setHelpOpen(true)}
         />
         <main className="content">
@@ -492,7 +480,7 @@ export default function App() {
             <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
           </div>
           <div style={{ display: tab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <ScannerView onOpenFlow={openFlow} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
+            <ScannerView onOpenFlow={openFlow} onOpenScope={() => setTab("sitemap")} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
           </div>
           <div style={{ display: tab === "oast" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
             <OASTView />

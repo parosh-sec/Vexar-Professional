@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { api, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, ScanTraffic, ScanTrafficSummary, SingleScanOptions, ScanProfile, SiteScanJob, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
+import { api, copyText, downloadFile, hostOf, matchesTarget, on, ActiveScanJob, ScanActivity, ScanTraffic, ScanTrafficSummary, SingleScanOptions, ScanProfile, SiteScanJob, FlowView, Finding, FindingStatus, ScopeConfig, Severity } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import EmptyState from "./EmptyState";
 import RawMessage from "./RawMessage";
+import ContextMenu from "./ContextMenu";
+import { notify } from "../lib/toast";
 import { SCAN_RULES, toggleScanRule } from "../lib/scanRules";
 
 const SEV_ORDER: Record<Severity, number> = {
@@ -32,13 +34,15 @@ function statusOf(f: Finding): FindingStatus {
 
 interface Props {
   onOpenFlow: (flowId: number) => void;
+  onOpenScope?: () => void;
   scanSeed: number | null;
   clearScanSeed: () => void;
 }
 
 const defaultScanOptions: SingleScanOptions = { aggressive: false, plus: false, skipQuery: false, skipBody: false, skipJson: false, maxParams: 20, maxRequests: 200, timeDelayMs: 3000, rateLimitMs: 0 };
 
-export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Props) {
+export default function ScannerView({ onOpenFlow, onOpenScope, scanSeed, clearScanSeed }: Props) {
+  const [chipCtx, setChipCtx] = useState<{ x: number; y: number; host: string } | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [scope, setScope] = useState<ScopeConfig>({ enabled: false, hosts: [] });
   const [newTarget, setNewTarget] = useState("");
@@ -210,16 +214,29 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
             </span>
           ) : (
             targets.map((h) => (
-              <span key={h} className="target-chip">
+              <span
+                key={h}
+                className="target-chip"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setChipCtx({ x: e.clientX, y: e.clientY, host: h });
+                }}
+              >
                 <span className="mono">{h}</span>
                 <button
                   title={`Remove ${h}`}
-                  onClick={() => saveScope({ ...scope, hosts: targets.filter((x) => x !== h) })}
+                  onClick={() => api.removeTarget(h).then(setScope)}
                 >
                   ×
                 </button>
               </span>
             ))
+          )}
+          {onOpenScope && (
+            <button style={{ marginLeft: "auto", fontSize: 11.5 }} onClick={onOpenScope}>
+              Manage Scope Rules
+            </button>
           )}
         </div>
         <div className="row">
@@ -436,6 +453,20 @@ export default function ScannerView({ onOpenFlow, scanSeed, clearScanSeed }: Pro
           </tbody>
         </table>
       </div>
+      {chipCtx && (
+        <ContextMenu
+          x={chipCtx.x}
+          y={chipCtx.y}
+          onClose={() => setChipCtx(null)}
+          items={[
+            { label: "Copy target", icon: "copy", onClick: () => { void copyText(chipCtx.host); notify(`Copied ${chipCtx.host}.`, "ok"); } },
+            ...(onOpenScope ? [{ label: "Edit in Target Scope…", icon: "shield" as const, onClick: onOpenScope }] : []),
+            { label: `Exclude ${chipCtx.host} from scope`, icon: "x", onClick: () => void api.addScopeRule(true, chipCtx.host).then(setScope) },
+            { separator: true },
+            { label: `Remove ${chipCtx.host}`, icon: "trash", danger: true, onClick: () => void api.removeTarget(chipCtx.host).then(setScope) },
+          ]}
+        />
+      )}
     </div>
   );
 }

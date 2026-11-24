@@ -17,6 +17,7 @@ import (
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/scope"
 )
 
 // ProjectVersion is stamped into every new file by Save.
@@ -44,9 +45,12 @@ type File struct {
 	Repeater []RepeaterDTO     `json:"repeater,omitempty"`
 	// ScanState is a compressed, versioned snapshot of desktop scan jobs and logs.
 	// Older projects omit it; the desktop validates its decoded size on load.
-	ScanState  []byte   `json:"scanState,omitempty"`
-	ScopeOn    bool     `json:"scopeEnabled"`
-	ScopeHosts []string `json:"scopeHosts"`
+	ScanState     []byte       `json:"scanState,omitempty"`
+	ScopeOn       bool         `json:"scopeEnabled"`
+	ScopeAdvanced bool         `json:"scopeAdvanced,omitempty"`
+	ScopeHosts    []string     `json:"scopeHosts"`
+	ScopeInclude  []scope.Rule `json:"scopeInclude,omitempty"`
+	ScopeExclude  []scope.Rule `json:"scopeExclude,omitempty"`
 }
 
 // RepeaterDTO stores an editable tab and its previous sends in a project.

@@ -764,7 +764,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           <select value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
             <option value="all">All Groups</option>
             <option value="rare">Rare Results ({rareResults})</option>
-            {displayedGroups.map(([key, count]) => <option key={key} value={`group:${key}`}>{key.replace(":", " · ")} bytes ({count})</option>)}
+            {displayedGroups.map(([key, count]) => <option key={key} value={`group:${key}`}>{key.replace(":", ", ")} bytes ({count})</option>)}
           </select>
         </label>
         <label>Minimum Status
@@ -819,9 +819,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                     <tr key={r.index} className={selectedIndex === r.index ? "sel" : ""}
                       onClick={() => void inspectResult(r.index)}>
                       <td className="dim">{r.index}</td>
-                      <td><button className="intruder-result-payload mono" title={r.payloads.join(" · ")} aria-current={selectedIndex === r.index ? "true" : undefined}
+                      <td><button className="intruder-result-payload mono" title={r.payloads.join(", ")} aria-current={selectedIndex === r.index ? "true" : undefined}
                         aria-label={`Inspect result ${r.index}`} onClick={(e) => { e.stopPropagation(); void inspectResult(r.index); }}>
-                        {r.payloads.join(" · ") || "—"}
+                        {r.payloads.join(", ") || "—"}
                       </button></td>
                       <td title={r.error || undefined}>{r.error ? "Error" : r.statusCode || "—"}</td>
                       <td className="dim">{r.length.toLocaleString()}</td>
@@ -855,7 +855,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                     <button key={value} aria-pressed={messageView === value} onClick={() => setMessageView(value)}>{label}</button>
                   ))}
                 </nav>
-                <span className="dim">#{selectedIndex}{selectedResult ? ` · ${selectedResult.error ? "Error" : selectedResult.statusCode || "—"} · ${selectedResult.length.toLocaleString()} B · ${selectedResult.durationMs.toLocaleString()} ms` : ""}</span>
+                <span className="dim">#{selectedIndex}{selectedResult ? ` — ${selectedResult.error ? "Error" : selectedResult.statusCode || "—"}, ${selectedResult.length.toLocaleString()} B, ${selectedResult.durationMs.toLocaleString()} ms` : ""}</span>
                 <span className="grow" />
                 <button aria-label="Previous exchange" disabled={!previousResult} onClick={() => moveInspection(selectedRow - 1)}>‹</button>
                 <button aria-label="Next exchange" disabled={!nextResult} onClick={() => moveInspection(selectedRow + 1)}>›</button>
@@ -997,7 +997,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             {multiSet && (
               <select aria-label="Active payload set" value={activeSetIndex}
                 onChange={(e) => setPayloadSetIndex(Number(e.target.value))}>
-                {payloadSets.map((_, index) => <option key={index} value={index}>Set {index + 1} · Position {index + 1}</option>)}
+                {payloadSets.map((_, index) => <option key={index} value={index}>Set {index + 1} (Position {index + 1})</option>)}
               </select>
             )}
             <select aria-label={`Payload source for set ${activeSetIndex + 1}`} value={activeSet.mode}

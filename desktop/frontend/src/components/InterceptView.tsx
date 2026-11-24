@@ -304,7 +304,7 @@ export default function InterceptView({
       ) : (
         <EmptyState icon="pause" title={intercepting || armed.length ? "Waiting for traffic…" : "Request interception is OFF"}>
           {armed.length ? "The next request matching an armed URL will pause here. You can then choose to hold its response before forwarding." : intercepting
-            ? "Waiting for browser requests… traffic will pause here for real-time inspection and editing before forwarding."
+            ? "Waiting for browser requests… traffic pauses here for inspection and editing before forwarding."
             : "Traffic passes straight through without stopping. Toggle Intercept ON above to hold requests for modification."}
         </EmptyState>
       )}

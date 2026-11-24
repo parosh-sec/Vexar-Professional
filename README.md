@@ -55,10 +55,17 @@ Edit request and response transformations and review the local execution console
 
 ---
 
-### Site Map
-Browse captured sites by origin and path. Select an exchange to inspect its request, response, status, size, and duration.
+### Target & Site Map
+Browse captured sites by origin and path, manage Burp-style Include/Exclude scope rules, and inspect each exchange's request, response, status, size, and duration.
 
-![VEXAR Site Map](docs/screenshots/02-sitemap.png)
+![VEXAR Target Site Map](docs/screenshots/02-sitemap.png)
+
+---
+
+### Scope Configuration
+Define Include and Exclude scope rules by protocol, host/IP, port, or path prefix (with optional regex mode), test candidate URLs live, and right-click any host, branch, or history row to add or exclude it from scope.
+
+![VEXAR Target Scope](docs/screenshots/08-scope.png)
 
 ---
 
@@ -93,7 +100,8 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 | **Repeater** | Multi-tab request editor with response diffing, hex dumps, and sequential or concurrent group sends (race conditions). |
 | **Intruder** | Syntax-colored request editor, inline setup tabs, and a sortable results table with an exchange inspector. |
 | **Scanner & ActiveScan++** | ActiveScan++ detection, background scan jobs, rate-limited scan gates, scan profiles, and live probe traffic inspector. |
-| **Site Map** | Searchable origin tree, paged captured exchanges, and Request, Response, and Side by Side inspection. |
+| **Target & Scope** | Searchable origin tree, paged captured exchanges, Burp-style Include/Exclude URL scope rules (prefix & regex), URL tester, and Request/Response/Side-by-Side inspection. |
+| **Settings** | Vertical settings navigation (`Certificates`, `Proxy`, `Scope`, `Scanning`, `Appearance`, `Shortcuts`, `Browser`) with root CA management, proxy listener configuration, and scope rules. |
 | **Decoder** | Multi-layer encoder/decoder for URL, Base64, Hex, HTML Entities, Unicode, Gzip, and MD5/SHA hashes. |
 | **JWT Workbench** | Decode, modify, sign, and verify JSON Web Tokens (HS256/384/512 and `none` unsigned attack simulation). |
 | **Comparer** | Side-by-side differential comparison of requests, responses, or raw text payloads with additions/deletions statistics. |
@@ -105,7 +113,7 @@ Multi-layer pipeline transformations for URL, Base64, Hex, HTML, Unicode, and RO
 
 ## Keyboard Shortcuts
 
-The module bar keeps icons and labels together on one row. If the modules don't fit, use the arrows on the right to scroll. Open **Settings** from the three-dot menu.
+The top header provides one-click access to primary tools and **Settings**, while the hamburger navigation menu (<kbd>Ctrl+B</kbd>) opens an overlay drawer for all proxy, tamper, decoder, and MCP modules without resizing the workspace.
 
 | Shortcut | Action | Where it Works |
 | :--- | :--- | :--- |

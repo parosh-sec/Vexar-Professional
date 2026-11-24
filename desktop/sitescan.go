@@ -91,12 +91,30 @@ type SiteScanOptions struct {
 // (host:port, as the site map shows it), which must be a target, or on every
 // target when host is "". The same options as ScanSite apply, so the preview
 // matches what ScanSite would probe.
-func (a *App) PlanSiteScan(host string, opts SiteScanOptions) (SiteScanPlan, error) {
+func (a *App) siteFlows(host string) ([]*proxy.Flow, func(authority string) bool, error) {
 	include, err := a.scanFilter(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	flows := a.store.Snapshot()
+	if um := a.targetURLMatcher(); um != nil {
+		filtered := make([]*proxy.Flow, 0, len(flows))
+		for _, f := range flows {
+			if um(f.Scheme, f.Host, f.Path) {
+				filtered = append(filtered, f)
+			}
+		}
+		flows = filtered
+	}
+	return flows, include, nil
+}
+
+func (a *App) PlanSiteScan(host string, opts SiteScanOptions) (SiteScanPlan, error) {
+	flows, include, err := a.siteFlows(host)
 	if err != nil {
 		return SiteScanPlan{Host: host}, err
 	}
-	p := activescan.PlanSite(a.store.Snapshot(), include, activescan.SiteOptions{
+	p := activescan.PlanSite(flows, include, activescan.SiteOptions{
 		IncludeDelete: opts.IncludeDelete, Plus: opts.Plus,
 		SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 	})
@@ -128,11 +146,11 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 	if err := activescan.ValidateCheckSelection(opts.EnabledChecks, opts.Aggressive, opts.Plus); err != nil {
 		return err
 	}
-	include, err := a.scanFilter(host)
+	flowsSnapshot, include, err := a.siteFlows(host)
 	if err != nil {
 		return err
 	}
-	plan := activescan.PlanSite(a.store.Snapshot(), include, activescan.SiteOptions{
+	plan := activescan.PlanSite(flowsSnapshot, include, activescan.SiteOptions{
 		IncludeDelete: opts.IncludeDelete, Plus: opts.Plus,
 		SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 	})

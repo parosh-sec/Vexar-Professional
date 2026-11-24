@@ -11,6 +11,7 @@ import {
   exportFlowsToRawHTTP,
   hostOf,
   isNotTarget,
+  matchesTarget,
   on,
   Entry,
   FlowView,
@@ -249,6 +250,7 @@ export default function HistoryView({
   queryRef.current = {
     text: filter, methods: method ? [method] : [], searchBodies,
     hideStatus: parseHideStatus(hideStatus), scopeHosts: inScopeOnly ? targetHosts : [],
+    inScopeOnly: inScopeOnly || undefined,
     minStatus: numeric(statusMin), maxStatus: numeric(statusMax),
     minLength: numeric(lengthMin), maxLength: numeric(lengthMax),
     maxLengthSet: hasNonnegativeBound(lengthMax),
@@ -417,10 +419,6 @@ export default function HistoryView({
       if (!el) return;
       el.focus();
       el.select();
-      el.classList.remove("focus-pulse");
-      // Restart the animation on repeated presses.
-      void el.offsetWidth;
-      el.classList.add("focus-pulse");
     };
     window.addEventListener("vexar:focus-filter", focus);
     return () => window.removeEventListener("vexar:focus-filter", focus);
@@ -756,7 +754,13 @@ export default function HistoryView({
     }
   };
 
-  const ctxHost = ctx ? rows.find((r) => r.id === ctx.id)?.host : undefined;
+  const ctxRow = ctx ? rows.find((r) => r.id === ctx.id) : undefined;
+  const ctxHost = ctxRow?.host;
+  const ctxBare = ctxHost ? hostOf(ctxHost) : "";
+  const ctxInTarget = Boolean(ctxBare && matchesTarget(ctxBare, targetHosts));
+  const ctxBranchRule = ctxRow
+    ? `${ctxRow.scheme || "https"}://${ctxRow.host}${(ctxRow.path || "/").split("?")[0]}`
+    : "";
   const isMulti = ctx && selectedIds.has(ctx.id) && selectedIds.size > 1;
 
   const ctxItems: ContextMenuItem[] = ctx
@@ -822,21 +826,60 @@ export default function HistoryView({
           void scanFromMenu(ctx.id, true);
         },
       },
-      ...(ctxHost
+      ...(ctxBare
         ? [
           { separator: true } as ContextMenuItem,
+          ctxInTarget
+            ? {
+              label: `Remove ${ctxBare} from scope`,
+              icon: "trash" as const,
+              onClick: async () => {
+                try {
+                  await api.removeTarget(ctxBare);
+                  notify(`${ctxBare} removed from scope.`, "ok");
+                } catch (e: any) {
+                  notify(`Remove target failed: ${e?.message ?? e}`, "error");
+                }
+              },
+            }
+            : {
+              label: `Add ${ctxBare} to scope`,
+              icon: "shield" as const,
+              onClick: async () => {
+                try {
+                  await api.addTarget(ctxBare);
+                  notify(`${ctxBare} added to scope.`, "ok");
+                } catch (e: any) {
+                  notify(`Add target failed: ${e?.message ?? e}`, "error");
+                }
+              },
+            },
           {
-            label: `Add ${hostOf(ctxHost)} as target`,
-            icon: "shield" as const,
+            label: `Exclude ${ctxBare} from scope`,
+            icon: "x" as const,
             onClick: async () => {
               try {
-                await api.addTarget(hostOf(ctxHost));
-                notify(`${hostOf(ctxHost)} added to targets.`, "ok");
+                await api.addScopeRule(true, ctxBare);
+                notify(`Excluded ${ctxBare} from scope.`, "ok");
               } catch (e: any) {
-                notify(`Add target failed: ${e?.message ?? e}`, "error");
+                notify(`Exclude host failed: ${e?.message ?? e}`, "error");
               }
             },
           },
+          ...(ctxRow?.path && ctxRow.path !== "/"
+            ? [{
+              label: `Exclude ${(ctxRow.path || "/").split("?")[0]} from scope`,
+              icon: "x" as const,
+              onClick: async () => {
+                try {
+                  await api.addScopeRule(true, ctxBranchRule);
+                  notify(`Excluded ${ctxBranchRule} from scope.`, "ok");
+                } catch (e: any) {
+                  notify(`Exclude path failed: ${e?.message ?? e}`, "error");
+                }
+              },
+            }]
+            : []),
         ]
         : []),
     ]
@@ -1252,11 +1295,11 @@ export default function HistoryView({
                 </span>
                 <button onClick={() => onSendToRepeater(view.id)} title="Send to Repeater (Ctrl+R)">
                   <Icon name="repeat" size={13} />
-                  → Repeater
+                  Repeater
                 </button>
                 <button onClick={() => onSendToIntruder(view)} title="Send to Intruder (Ctrl+I)">
                   <Icon name="zap" size={13} />
-                  → Intruder
+                  Intruder
                 </button>
                 <button
                   onClick={() => setPoc((p) => (p == null ? buildCSRFPoC(view) : null))}
@@ -1430,7 +1473,7 @@ export default function HistoryView({
                       view.error
                         ? "Response — error"
                         : `Response — ${view.statusCode}` +
-                        (view.respEncoding ? ` · decoded ${view.respEncoding}` : "")
+                        (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
                     }
                     value={view.error ? view.error : view.responseRaw}
                   />

@@ -62,9 +62,10 @@ type Proxy struct {
 	onFlowMu sync.RWMutex
 	onFlow   func(*Flow)
 
-	// scopeMu guards the optional in-scope host filter.
-	scopeMu sync.RWMutex
-	inScope func(host string) bool
+	// scopeMu guards the optional in-scope host/URL filter.
+	scopeMu    sync.RWMutex
+	inScope    func(host string) bool
+	inScopeURL func(scheme, authority, path string) bool
 
 	// rewriteMu guards the optional match-and-replace hook. It rewrites the
 	// raw bytes of a request ("request") or response ("response") in place on
@@ -227,6 +228,13 @@ func (p *Proxy) SetScope(fn func(host string) bool) {
 	p.scopeMu.Unlock()
 }
 
+// SetURLScope restricts recording to full (scheme, authority, path) matches when set.
+func (p *Proxy) SetURLScope(fn func(scheme, authority, path string) bool) {
+	p.scopeMu.Lock()
+	p.inScopeURL = fn
+	p.scopeMu.Unlock()
+}
+
 func (p *Proxy) hostInScope(host string) bool {
 	p.scopeMu.RLock()
 	fn := p.inScope
@@ -235,6 +243,20 @@ func (p *Proxy) hostInScope(host string) bool {
 		return true
 	}
 	return fn(host)
+}
+
+func (p *Proxy) requestInScope(scheme, authority, path string) bool {
+	p.scopeMu.RLock()
+	urlFn := p.inScopeURL
+	hostFn := p.inScope
+	p.scopeMu.RUnlock()
+	if urlFn != nil {
+		return urlFn(scheme, authority, path)
+	}
+	if hostFn != nil {
+		return hostFn(hostOnly(authority))
+	}
+	return true
 }
 
 func (p *Proxy) emit(f *Flow) {
@@ -471,7 +493,11 @@ func (p *Proxy) serveTunnel(conn net.Conn, authority, scheme string) {
 func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	start := time.Now()
 	host := hostOnly(authority)
-	recording := p.hostInScope(host)
+	reqPath := "/"
+	if req.URL != nil && req.URL.RequestURI() != "" {
+		reqPath = req.URL.RequestURI()
+	}
+	recording := p.requestInScope(scheme, authority, reqPath)
 
 	reqBody, reqBodyErr := captureBody(&req.Body)
 	reqTruncated := errors.Is(reqBodyErr, errBodyTooLarge)

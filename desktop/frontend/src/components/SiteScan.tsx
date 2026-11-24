@@ -285,7 +285,7 @@ export function ScanStatusBar({ onOpenFindings }: StatusProps) {
       <div className="scan-status">
         <span>
           {progress.paused ? "Paused" : "Scanning"} <b>{scanLabel(progress.host)}</b>: {progress.done} of {progress.total}
-          {progress.found > 0 && <> · {progress.found} found</>}
+          {progress.found > 0 && <>, {progress.found} found</>}
         </span>
         <span className="scan-bar">
           <span style={{ width: `${(100 * progress.done) / Math.max(progress.total, 1)}%` }} />

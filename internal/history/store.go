@@ -153,8 +153,9 @@ type Filter struct {
 	Text string
 	// Methods, when non-empty, restricts to these HTTP methods.
 	Methods []string
-	// OnlyInScope, when set with a Scope func, hides out-of-scope hosts.
-	Scope func(host string) bool
+	// Scope, when set, hides out-of-scope hosts; URLScope evaluates full URLs when present.
+	Scope    func(host string) bool
+	URLScope func(scheme, authority, path string) bool
 	// HideStatus lists status codes to omit (e.g. 404s).
 	HideStatus map[int]bool
 	// SearchBodies, when true, also matches Text against the request and
@@ -219,7 +220,11 @@ func (f Filter) matches(e *proxy.Flow) bool {
 			return false
 		}
 	}
-	if f.Scope != nil && !f.Scope(hostOnly(e.Host)) {
+	if f.URLScope != nil {
+		if !f.URLScope(e.Scheme, e.Host, e.Path) {
+			return false
+		}
+	} else if f.Scope != nil && !f.Scope(hostOnly(e.Host)) {
 		return false
 	}
 	if f.Text != "" {

@@ -36,11 +36,11 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
 - **Protocol Filtering**: Segmented filter tabs for `All`, `HTTP`, `DNS`, and `SMTP` with live callback counters and search filter.
 
 #### 2. JavaScript Tamper Scripting Engine
-- **High-Performance ECMAScript Runtime**: Integrated synchronous Goja ECMAScript engine allowing real-time request and response transformations directly in the proxy data path.
+- **High-Performance ECMAScript Runtime**: Integrated synchronous Goja ECMAScript engine for live request and response transformations directly in the proxy data path.
 - **Line-Numbered Code Editor**: Synchronized line-numbering gutter with active line tracking, caret position counter (`Ln X, Col Y`), script statistics, and tab indentation handling.
 - **Multi-Layout Workspace Modes**:
-  - `Split View`: Code editor on left, real-time execution console on right.
-  - `Full Screen Editor`: Maximizes editor to 100% of pane width and height, collapsing console to an active status bar.
+  - `Split View`: Code editor on left, execution console on right.
+  - `Full Screen Editor`: Maximizes editor to 100% of pane width and height, collapsing console to a status bar.
   - `Stacked View`: Vertical split with editor on top and console on bottom.
 - **Dry-Run Simulation**: Integrated `TamperTestRun` endpoint simulating mock HTTP requests and responses to verify syntax, transformations, and log outputs without requiring live proxy traffic.
 - **Security Templates Popover**: Categorized security presets:
@@ -61,11 +61,13 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
   - *Dates Sequence*: Date iteration between start/end ranges with custom date formats (`YYYY-MM-DD`, `DD/MM/YYYY`).
 - **Expanded Encoders & Decoders**: URL encode/decode, Base64 encode/decode, Hex encode/decode, and string reversal.
 
-#### 4. Navigation Architecture & UI Polish
-- **Collapsible Left Sidebar**: Categorized 5-group vertical sidebar (*Traffic & Proxy*, *Attacks & Testing*, *Tamper & Rules*, *Utilities*, *System & Config*) with keyboard shortcuts and persistent state stored in `localStorage`.
-- **Top Header Quick Access Tabs**: Streamlined access to primary daily tools (`History`, `Intercept`, `WebSocket`, `Site Map`, `Repeater`, `Intruder`, `Scanner`, `OAST`, `Tamper`, and `MCP`) with dynamic active pill display for secondary utilities.
-- **Full Viewport Stretching**: Corrected flexbox constraints across all view containers, ensuring all tools occupy 100% of the viewport height down to the window boundary.
-- **Decoder Icon & Brand Identity**: Custom cipher/decode transformation icon and strict zero-whitespace `VEXAR PRO` branding.
+#### 4. Navigation Architecture, Target Scope & UI Polish
+- **Hidden-by-Default Navigation Overlay**: Left navigation stays hidden until clicking the menu button (`Ctrl+B`), revealing a grouped overlay drawer with tool names, icons, and shortcuts without shifting workspace panes.
+- **Streamlined Header Controls**: Top header displays `History`, `Intercept`, `WebSocket`, `Target`, `Repeater`, `Intruder`, `Scanner`, `OAST`, and `Settings` cleanly separated from right-side `MCP Active`, `Proxy`, and `Browser` controls (`Tamper` and `MCP` live in the navigation overlay).
+- **Burp-Style Target Scope & Context Menus**: Integrated `Site map` + `Scope` sub-views in **Target** and **Settings → Scope** featuring Include/Exclude rules (`Protocol`, `Host/IP`, `Port`, `File/Path`), Basic prefix & Advanced regex matching, Static Asset presets, a dedicated `Test URL` evaluator, and right-click context menus across Scope tables (rows and empty space), Site Map tree nodes, Proxy History, and Scanner targets.
+- **Vertical Settings Navigation**: Left sidebar inside Settings (`Certificates`, `Proxy`, `Scope`, `Scanning`, `Appearance`, `Shortcuts`, `Browser`) paired with crisp outlined forms and balanced contrast across Dark and Light themes.
+- **Enhanced OAST & Tamper Workspaces**: Larger Callback Domain bar, 10 outlined Quick Payload snippet buttons (`HTTP`, `HTTPS`, `cURL`, `nslookup`, `dig`, `XXE`, `Blind XSS`, `JNDI`, `Host Header`, `SVG`), right-click context actions on OAST interactions, and flush edge-to-edge split panes.
+- **Decoder Icon & Brand Identity**: Custom cipher/decode transformation icon and consistent `VEXAR PRO` branding.
 
 ---
 

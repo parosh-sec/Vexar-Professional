@@ -45,3 +45,67 @@ func TestNormalizeAcceptsPastedURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestParseInputPreservesComponents(t *testing.T) {
+	r := ParseInput("https://API.Example.com:8443/v1/users?active=1")
+	if r.Protocol != "https" || r.Host != "api.example.com" || r.Port != "8443" || r.File != "/v1/users" || !r.Enabled {
+		t.Fatalf("unexpected ParseInput result: %+v", r)
+	}
+	r2 := ParseInput("*.target.local")
+	if r2.Protocol != "any" || r2.Host != "*.target.local" || r2.Port != "" || r2.File != "" {
+		t.Fatalf("unexpected wildcard ParseInput result: %+v", r2)
+	}
+}
+
+func TestURLMatcherIncludeExcludeAndRegex(t *testing.T) {
+	inc := []Rule{
+		{ID: "i1", Enabled: true, Protocol: "https", Host: "example.com", File: "/api"},
+		{ID: "i2", Enabled: false, Protocol: "any", Host: "disabled.test"},
+		{ID: "i3", Enabled: true, Host: `^sub-\d+\.corp\.local$`, Port: "8080|8443", File: `^/admin/.*`, Regex: true},
+	}
+	exc := []Rule{
+		{ID: "e1", Enabled: true, Protocol: "any", Host: "example.com", File: "/api/logout"},
+		{ID: "e2", Enabled: true, Host: ".*", File: `\.png$`, Regex: true},
+		{ID: "e3", Enabled: false, Host: "example.com", File: "/api/users"},
+	}
+
+	m := URLMatcher(inc, exc)
+	if m == nil {
+		t.Fatal("URLMatcher returned nil")
+	}
+
+	cases := []struct {
+		scheme, auth, path string
+		want               bool
+	}{
+		{"https", "api.example.com:443", "/api/users", true},
+		{"http", "api.example.com", "/api/users", false},           // protocol mismatch
+		{"https", "api.example.com", "/static/app.js", false},      // path outside /api
+		{"https", "api.example.com", "/api/logout", false},         // excluded prefix
+		{"https", "api.example.com", "/api/avatar.png", false},     // excluded regex
+		{"https", "disabled.test", "/", false},                     // disabled include rule
+		{"http", "sub-12.corp.local:8080", "/admin/panel", true},   // regex host/port/path match
+		{"http", "sub-12.corp.local:9000", "/admin/panel", false},  // regex port mismatch
+		{"https", "sub-x.corp.local:8443", "/admin/panel", false},  // regex host mismatch
+	}
+	for _, tc := range cases {
+		if got := m(tc.scheme, tc.auth, tc.path); got != tc.want {
+			t.Errorf("URLMatcher(%q, %q, %q) = %v, want %v", tc.scheme, tc.auth, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestMatchDetailExplainsDecision(t *testing.T) {
+	cfg := Config{
+		Include: []Rule{{ID: "inc-1", Enabled: true, Protocol: "any", Host: "example.com"}},
+		Exclude: []Rule{{ID: "exc-1", Enabled: true, Protocol: "any", Host: "example.com", File: "/logout"}},
+	}
+	resIn := MatchDetail(cfg, "https://app.example.com/dashboard")
+	if !resIn.InScope || resIn.RuleID != "inc-1" {
+		t.Fatalf("expected in-scope match, got %+v", resIn)
+	}
+	resOut := MatchDetail(cfg, "https://app.example.com/logout")
+	if resOut.InScope || resOut.RuleID != "exc-1" {
+		t.Fatalf("expected exclude match, got %+v", resOut)
+	}
+}

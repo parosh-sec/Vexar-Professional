@@ -70,9 +70,12 @@ type App struct {
 	intruderStatus     string
 	intruderGeneration int64
 
-	scopeMu      sync.Mutex
-	scopeEnabled bool // record only target traffic
-	scopeHosts   []string
+	scopeMu       sync.Mutex
+	scopeEnabled  bool // record only target traffic
+	scopeAdvanced bool
+	scopeHosts    []string
+	scopeInclude  []scope.Rule
+	scopeExclude  []scope.Rule
 
 	siteScanMu     sync.Mutex
 	siteScanCancel context.CancelFunc
@@ -224,6 +227,7 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 		wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))
 	})
 	p.SetScope(a.recordMatcher())
+	p.SetURLScope(a.recordURLMatcher())
 	p.SetRewriter(a.rulesRewriter())
 	if a.tamperEngine != nil {
 		p.SetTamperHooks(a.tamperEngine.AsHooks())
@@ -393,12 +397,23 @@ func (a *App) trustChanged() TrustStatus {
 
 // ---- Scope -----------------------------------------------------------------
 
-// ScopeConfig is the frontend-facing target list. Hosts are the targets:
-// active scans, site scans and the AI assistant may only test these. Enabled
-// additionally limits recording to them; otherwise everything is recorded.
+// ScopeConfig is the frontend-facing target scope configuration supporting
+// Burp-style Include/Exclude rules and legacy Hosts target lists.
 type ScopeConfig struct {
-	Enabled bool     `json:"enabled"`
-	Hosts   []string `json:"hosts"`
+	Enabled  bool         `json:"enabled"`
+	Advanced bool         `json:"advanced,omitempty"`
+	Hosts    []string     `json:"hosts"`
+	Include  []scope.Rule `json:"include,omitempty"`
+	Exclude  []scope.Rule `json:"exclude,omitempty"`
+}
+
+func nonNilRules(in []scope.Rule) []scope.Rule {
+	if len(in) == 0 {
+		return []scope.Rule{}
+	}
+	out := make([]scope.Rule, len(in))
+	copy(out, in)
+	return out
 }
 
 // GetScope returns the current scope configuration.
@@ -411,51 +426,196 @@ func (a *App) GetScope() ScopeConfig {
 	} else {
 		hosts = append([]string{}, hosts...)
 	}
-	return ScopeConfig{Enabled: a.scopeEnabled, Hosts: hosts}
+	return ScopeConfig{
+		Enabled:  a.scopeEnabled,
+		Advanced: a.scopeAdvanced,
+		Hosts:    hosts,
+		Include:  nonNilRules(a.scopeInclude),
+		Exclude:  nonNilRules(a.scopeExclude),
+	}
 }
 
-// SetScope sets the targets and whether only their traffic is recorded (the
-// rest is still proxied). Patterns match a host exactly, as a parent domain
-// ("example.com" covers "api.example.com"), or via a "*." wildcard; URLs and
-// host:port are reduced to the host.
+// SetScope updates targets, Include/Exclude rules, and proxy recording filtering.
 func (a *App) SetScope(cfg ScopeConfig) {
+	norm := scope.NormalizeConfig(scope.Config{
+		Enabled:  cfg.Enabled,
+		Advanced: cfg.Advanced,
+		Hosts:    cfg.Hosts,
+		Include:  cfg.Include,
+		Exclude:  cfg.Exclude,
+	})
 	a.scopeMu.Lock()
-	a.scopeEnabled = cfg.Enabled
-	a.scopeHosts = scope.Normalize(cfg.Hosts)
+	a.scopeEnabled = norm.Enabled
+	a.scopeAdvanced = norm.Advanced
+	a.scopeHosts = norm.Hosts
+	if a.scopeHosts == nil {
+		a.scopeHosts = []string{}
+	}
+	a.scopeInclude = norm.Include
+	a.scopeExclude = norm.Exclude
 	a.scopeMu.Unlock()
-	a.withProxy(func(p *proxy.Proxy) { p.SetScope(a.recordMatcher()) })
+	a.withProxy(func(p *proxy.Proxy) {
+		p.SetScope(a.recordMatcher())
+		p.SetURLScope(a.recordURLMatcher())
+	})
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "scope:changed", a.GetScope())
 	}
 }
 
-// AddTarget adds host (a host, host:port or URL) to the targets.
+// AddTarget adds host (a host, host:port or URL) as an Include host target.
 func (a *App) AddTarget(host string) ScopeConfig {
+	normHosts := scope.Normalize([]string{host})
+	if len(normHosts) == 0 {
+		return a.GetScope()
+	}
 	cfg := a.GetScope()
-	cfg.Hosts = append(cfg.Hosts, host)
+	targetHost := normHosts[0]
+	exists := false
+	for _, r := range cfg.Include {
+		if !r.Regex && strings.EqualFold(r.Host, targetHost) && r.File == "" && r.Port == "" && (r.Protocol == "" || r.Protocol == "any") {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		cfg.Include = append(cfg.Include, scope.Rule{
+			ID:       fmt.Sprintf("inc-%d", len(cfg.Include)+1),
+			Enabled:  true,
+			Protocol: "any",
+			Host:     targetHost,
+		})
+	}
+	cfg.Hosts = append(cfg.Hosts, targetHost)
 	a.SetScope(cfg)
 	return a.GetScope()
 }
 
+// AddScopeRule parses raw (host, wildcard, or full URL prefix) into a rule and adds it to Include or Exclude.
+func (a *App) AddScopeRule(exclude bool, raw string) ScopeConfig {
+	parsed := scope.ParseInput(raw)
+	if parsed.Host == "" && parsed.File == "" {
+		return a.GetScope()
+	}
+	cfg := a.GetScope()
+	list := cfg.Include
+	prefix := "inc"
+	if exclude {
+		list = cfg.Exclude
+		prefix = "exc"
+	}
+	for _, r := range list {
+		if !r.Regex && strings.EqualFold(r.Host, parsed.Host) && r.Protocol == parsed.Protocol && r.Port == parsed.Port && r.File == parsed.File {
+			return cfg
+		}
+	}
+	parsed.ID = fmt.Sprintf("%s-%d", prefix, len(list)+1)
+	if exclude {
+		cfg.Exclude = append(cfg.Exclude, parsed)
+	} else {
+		cfg.Include = append(cfg.Include, parsed)
+	}
+	a.SetScope(cfg)
+	return a.GetScope()
+}
+
+// RemoveTarget removes all Include rules matching hostOrPattern from scope.
+func (a *App) RemoveTarget(hostOrPattern string) ScopeConfig {
+	norm := scope.Normalize([]string{hostOrPattern})
+	target := strings.ToLower(strings.TrimSpace(hostOrPattern))
+	if len(norm) > 0 {
+		target = norm[0]
+	}
+	cfg := a.GetScope()
+	kept := make([]scope.Rule, 0, len(cfg.Include))
+	for _, r := range cfg.Include {
+		if strings.EqualFold(r.Host, target) {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	cfg.Include = kept
+	keptHosts := make([]string, 0, len(cfg.Hosts))
+	for _, h := range cfg.Hosts {
+		if !strings.EqualFold(h, target) {
+			keptHosts = append(keptHosts, h)
+		}
+	}
+	cfg.Hosts = keptHosts
+	a.SetScope(cfg)
+	return a.GetScope()
+}
+
+// TestScopeURL evaluates a URL or host against the current Include and Exclude scope rules.
+func (a *App) TestScopeURL(raw string) scope.TestResult {
+	cfg := a.GetScope()
+	return scope.MatchDetail(scope.Config{
+		Enabled:  cfg.Enabled,
+		Advanced: cfg.Advanced,
+		Hosts:    cfg.Hosts,
+		Include:  cfg.Include,
+		Exclude:  cfg.Exclude,
+	}, raw)
+}
+
+func (a *App) scopeSnapshot() scope.Config {
+	a.scopeMu.Lock()
+	defer a.scopeMu.Unlock()
+	return scope.NormalizeConfig(scope.Config{
+		Enabled:  a.scopeEnabled,
+		Advanced: a.scopeAdvanced,
+		Hosts:    a.scopeHosts,
+		Include:  a.scopeInclude,
+		Exclude:  a.scopeExclude,
+	})
+}
+
 // recordMatcher is the proxy's recording filter, or nil to record everything.
 func (a *App) recordMatcher() func(host string) bool {
-	a.scopeMu.Lock()
-	enabled := a.scopeEnabled
-	hosts := append([]string(nil), a.scopeHosts...)
-	a.scopeMu.Unlock()
-	if !enabled {
+	cfg := a.scopeSnapshot()
+	if !cfg.Enabled {
 		return nil
 	}
-	return scope.Matcher(hosts)
+	if len(cfg.Hosts) > 0 && len(cfg.Exclude) == 0 {
+		return scope.Matcher(cfg.Hosts)
+	}
+	um := scope.URLMatcher(cfg.Include, cfg.Exclude)
+	if um == nil {
+		return scope.Matcher(cfg.Hosts)
+	}
+	return func(host string) bool { return um("https", host, "/") }
+}
+
+func (a *App) recordURLMatcher() func(scheme, authority, path string) bool {
+	cfg := a.scopeSnapshot()
+	if !cfg.Enabled {
+		return nil
+	}
+	return scope.URLMatcher(cfg.Include, cfg.Exclude)
 }
 
 // targetMatcher reports which hosts may be tested, or nil when no targets are
 // set (then nothing may be).
 func (a *App) targetMatcher() func(host string) bool {
-	a.scopeMu.Lock()
-	hosts := append([]string(nil), a.scopeHosts...)
-	a.scopeMu.Unlock()
-	return scope.Matcher(hosts)
+	cfg := a.scopeSnapshot()
+	um := scope.URLMatcher(cfg.Include, cfg.Exclude)
+	if um == nil {
+		return scope.Matcher(cfg.Hosts)
+	}
+	// If host-only rules are configured without strict scheme/path restrictions, allow host test;
+	// checkTargetFlow also validates full scheme/path/Exclude rules.
+	m := scope.Matcher(cfg.Hosts)
+	return func(host string) bool {
+		if m != nil && m(host) {
+			return true
+		}
+		return um("https", host, "/") || um("http", host, "/")
+	}
+}
+
+func (a *App) targetURLMatcher() func(scheme, authority, path string) bool {
+	cfg := a.scopeSnapshot()
+	return scope.URLMatcher(cfg.Include, cfg.Exclude)
 }
 
 // checkTarget explains that a host has to be added to the targets first.
@@ -463,7 +623,17 @@ func (a *App) checkTarget(authority string) error {
 	if m := a.targetMatcher(); m != nil && m(hostOnlyApp(authority)) {
 		return nil
 	}
-	return fmt.Errorf("%s is not one of your targets; add it in the Scanner tab to scan it", hostOnlyApp(authority))
+	return fmt.Errorf("%s is not one of your targets; add it in Target > Scope or the Scanner tab to scan it", hostOnlyApp(authority))
+}
+
+func (a *App) checkTargetFlow(scheme, authority, path string) error {
+	if um := a.targetURLMatcher(); um != nil {
+		if um(scheme, authority, path) {
+			return nil
+		}
+		return fmt.Errorf("%s is not one of your targets or is excluded by Target Scope", hostOnlyApp(authority))
+	}
+	return a.checkTarget(authority)
 }
 
 // ---- Match & replace rules -------------------------------------------------
@@ -537,7 +707,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	if !ok {
 		return fmt.Errorf("flow %d not found", flowID)
 	}
-	if err := a.checkTarget(f.Host); err != nil {
+	if err := a.checkTargetFlow(f.Scheme, f.Host, f.Path); err != nil {
 		return err
 	}
 	if opts.MaxParams <= 0 {
@@ -864,9 +1034,12 @@ func (a *App) saveProjectTo(path string) error {
 		Rules:      a.rules.List(),
 		Findings:   a.scanner.Findings(),
 		Repeater:   repDTOs,
-		ScanState:  scanState,
-		ScopeOn:    sc.Enabled,
-		ScopeHosts: sc.Hosts,
+		ScanState:     scanState,
+		ScopeOn:       sc.Enabled,
+		ScopeAdvanced: sc.Advanced,
+		ScopeHosts:    sc.Hosts,
+		ScopeInclude:  sc.Include,
+		ScopeExclude:  sc.Exclude,
 	})
 }
 
@@ -921,7 +1094,13 @@ func (a *App) loadProjectFrom(path string) error {
 	if err := a.rules.Replace(f.Rules); err != nil {
 		return fmt.Errorf("load project rules: %w", err)
 	}
-	a.SetScope(ScopeConfig{Enabled: f.ScopeOn, Hosts: f.ScopeHosts})
+	a.SetScope(ScopeConfig{
+		Enabled:  f.ScopeOn,
+		Advanced: f.ScopeAdvanced,
+		Hosts:    f.ScopeHosts,
+		Include:  f.ScopeInclude,
+		Exclude:  f.ScopeExclude,
+	})
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(f.Flows))
 	}
@@ -966,6 +1145,22 @@ func (a *App) GetSiteMap() []*sitemap.Node {
 	return sitemap.Build(a.store.Snapshot())
 }
 
+// GetSiteMapInScope returns a path tree restricted to in-scope Include/Exclude URL rules.
+func (a *App) GetSiteMapInScope() []*sitemap.Node {
+	um := a.targetURLMatcher()
+	if um == nil {
+		return []*sitemap.Node{}
+	}
+	all := a.store.Snapshot()
+	filtered := make([]*proxy.Flow, 0, len(all))
+	for _, fl := range all {
+		if um(fl.Scheme, fl.Host, fl.Path) {
+			filtered = append(filtered, fl)
+		}
+	}
+	return sitemap.Build(filtered)
+}
+
 // GetSiteMapEntries pages the captured exchanges for a selected tree node.
 func (a *App) GetSiteMapEntries(scheme, host, path string, descendants bool, offset, limit int) history.Page {
 	return a.store.ListSitePage(scheme, host, path, descendants, offset, limit)
@@ -1006,6 +1201,7 @@ type HistoryQuery struct {
 	SearchBodies   bool     `json:"searchBodies"`
 	HideStatus     []int    `json:"hideStatus"`
 	ScopeHosts     []string `json:"scopeHosts"`
+	InScopeOnly    bool     `json:"inScopeOnly,omitempty"`
 	MinStatus      int      `json:"minStatus"`
 	MaxStatus      int      `json:"maxStatus"`
 	MinLength      int      `json:"minLength"`
@@ -1025,13 +1221,23 @@ type HistoryQuery struct {
 }
 
 func (a *App) ListHistoryPage(q HistoryQuery) history.Page {
-	return a.store.ListPage(historyFilter(q), q.Offset, q.Limit)
+	return a.store.ListPage(a.buildHistoryFilter(q), q.Offset, q.Limit)
 }
 
 // ListHistorySnapshot returns one consistent filtered set for an explicit export.
 // Normal browsing uses ListHistoryPage so this bulk transfer is opt-in.
 func (a *App) ListHistorySnapshot(q HistoryQuery) []history.Entry {
-	return a.store.List(historyFilter(q))
+	return a.store.List(a.buildHistoryFilter(q))
+}
+
+func (a *App) buildHistoryFilter(q HistoryQuery) history.Filter {
+	f := historyFilter(q)
+	if q.InScopeOnly {
+		if um := a.targetURLMatcher(); um != nil {
+			f.URLScope = um
+		}
+	}
+	return f
 }
 
 func historyFilter(q HistoryQuery) history.Filter {

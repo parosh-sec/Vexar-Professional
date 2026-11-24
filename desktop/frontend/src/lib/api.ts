@@ -51,6 +51,7 @@ export interface HistoryQuery {
   searchBodies: boolean;
   hideStatus: number[];
   scopeHosts: string[];
+  inScopeOnly?: boolean;
   minStatus: number;
   maxStatus: number;
   minLength: number;
@@ -218,11 +219,30 @@ export interface JwtToken {
   unsigned: boolean;
 }
 
+export interface ScopeRule {
+  id: string;
+  enabled: boolean;
+  protocol?: string;
+  host: string;
+  port?: string;
+  file?: string;
+  regex?: boolean;
+}
+
+export interface ScopeTestResult {
+  inScope: boolean;
+  reason: string;
+  ruleId?: string;
+}
+
 /** hosts are the targets (the only hosts VEXAR scans); enabled also limits
  * recording to them. */
 export interface ScopeConfig {
   enabled: boolean;
+  advanced?: boolean;
   hosts: string[];
+  include?: ScopeRule[];
+  exclude?: ScopeRule[];
 }
 
 export interface SiteScanPlan {
@@ -481,6 +501,10 @@ interface WailsBackend {
   GetScope(): Promise<ScopeConfig>;
   SetScope(cfg: ScopeConfig): Promise<void>;
   AddTarget(host: string): Promise<ScopeConfig>;
+  AddScopeRule(exclude: boolean, raw: string): Promise<ScopeConfig>;
+  RemoveTarget(hostOrPattern: string): Promise<ScopeConfig>;
+  TestScopeURL(raw: string): Promise<ScopeTestResult>;
+  GetSiteMapInScope(): Promise<SiteMapNode[]>;
   PlanSiteScan(host: string, opts: SiteScanOptions): Promise<SiteScanPlan>;
   ScanSite(host: string, opts: SiteScanOptions): Promise<void>;
   StopSiteScan(): Promise<void>;
@@ -647,6 +671,9 @@ export const api = {
   getScope: () => backend().GetScope(),
   setScope: (cfg: ScopeConfig) => backend().SetScope(cfg),
   addTarget: (host: string) => backend().AddTarget(host),
+  addScopeRule: (exclude: boolean, raw: string) => backend().AddScopeRule(exclude, raw),
+  removeTarget: (hostOrPattern: string) => backend().RemoveTarget(hostOrPattern),
+  testScopeURL: (raw: string) => backend().TestScopeURL(raw),
   planSiteScan: (host: string, opts: SiteScanOptions) =>
     backend().PlanSiteScan(host, opts),
   scanSite: (host: string, opts: SiteScanOptions) =>
@@ -696,6 +723,7 @@ export const api = {
   clearWSSessions: () => backend().ClearWSSessions(),
   importHAR: () => backend().ImportHAR(),
   getSiteMap: () => backend().GetSiteMap().then(asList),
+  getSiteMapInScope: () => backend().GetSiteMapInScope().then(asList),
   getSiteMapEntries: (scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number) => backend().GetSiteMapEntries(scheme, host, path, descendants, offset, limit).then(asHistoryPage),
   diffText: (before: string, after: string) => backend().DiffText(before, after),
   setIntercept: (on: boolean) => backend().SetIntercept(on),

@@ -25,6 +25,7 @@ SHOTS = {
     "scanner": "05-scanner.png",
     "settings": "06-ca-settings.png",
     "decoder": "07-decoder.png",
+    "scope": "08-scope.png",
 }
 
 # This mock is injected before Vite's module script. The application itself
@@ -70,11 +71,28 @@ const oastInteractions = [
 const methods = {
   GetStatus: () => ({running:false,addr:'127.0.0.1:8080'}),
   GetTrustStatus: () => ({supported:false,trusted:false,platform:'linux'}),
-  GetMCPStatus: () => ({enabled:false,running:false,level:'read',mask:false,allowDelete:false,url:'http://127.0.0.1:8765/mcp',sent:0,budget:500,claudeCode:'',claudeDesktop:'',claudeDesktopPath:''}),
+  GetMCPStatus: () => ({enabled:true,running:true,level:'read',mask:false,allowDelete:false,url:'http://127.0.0.1:8765/mcp',sent:0,budget:500,claudeCode:'',claudeDesktop:'',claudeDesktopPath:''}),
   GetPendingHeld: () => [],
-  GetScope: () => ({enabled:false,hosts:['example.test']}),
+  GetScope: () => ({
+    enabled:false,
+    hosts:['example.test'],
+    advanced:false,
+    include:[
+      {enabled:true,protocol:'any',host:'example.test',port:'',file:''},
+      {enabled:true,protocol:'https',host:'api.example.test',port:'443',file:'/v2/'},
+    ],
+    exclude:[
+      {enabled:true,protocol:'any',host:'example.test',port:'',file:'/static/'},
+      {enabled:true,protocol:'any',host:'cdn.example.test',port:'',file:''},
+    ],
+  }),
+  TestScopeURL: raw => ({
+    inScope: !String(raw).includes('/static/'),
+    ruleId: String(raw).includes('/static/') ? 'exc-1' : 'inc-1',
+    reason: String(raw).includes('/static/') ? 'Excluded by Exclude rule' : 'Matched Include rule',
+  }),
   GetNetworkSettings: () => ({listenerAddr:'127.0.0.1:8080',insecureUpstream:false}),
-  GetRootCAPEM: () => '',
+  GetRootCAPEM: () => '-----BEGIN CERTIFICATE-----\nMIIBkTCB+wIJAKSampleSyntheticPlaceholderOnlyNotARealCert0DQYJKoZI\nhvcNAQELBQAwFjEUMBIGA1UEAwwLVkVYQVIgc2FtcGxlMB4XDTI2MDEwMTAwMDAw\nMFoXDTMwMDEwMTAwMDAwMFowFjEUMBIGA1UEAwwLVkVYQVIgc2FtcGxlMFkwEwYH\n-----END CERTIFICATE-----',
   GetCAInfo: () => ({subject:'VEXAR sample CA',commonName:'VEXAR sample CA',organization:'Sample data',serial:'DEMO-001',fingerprint:'00:11:22:33:44:55:66:77',notBefore:'2026-01-01T00:00:00Z',notAfter:'2030-01-01T00:00:00Z',keyType:'ECDSA P-256',signatureAlgorithm:'SHA-256',path:'Local sample'}),
   GetScanDefaults: () => scanOptions,
   GetScanProfiles: () => [],
@@ -97,6 +115,11 @@ const methods = {
     {name:'static',host:'example.test',scheme:'https',path:'/static',count:1,children:[]},
     {name:'help',host:'example.test',scheme:'https',path:'/help',count:1,flowId:4,children:[]},
   ]}],
+  GetSiteMapInScope: () => [{name:'example.test',host:'example.test',scheme:'https',path:'/',count:4,children:[
+    {name:'account',host:'example.test',scheme:'https',path:'/account',count:1,flowId:1,children:[]},
+    {name:'api',host:'example.test',scheme:'https',path:'/api',count:1,children:[{name:'profile',host:'example.test',scheme:'https',path:'/api/profile',count:1,flowId:2,children:[]}]},
+    {name:'help',host:'example.test',scheme:'https',path:'/help',count:1,flowId:4,children:[]},
+  ]}],
   GetSiteMapEntries: () => ({entries,total:entries.length}),
   GetFlow: id => flow(id),
   GetIntruderSession: () => ({config:intruderConfig,status:'completed',total:results.length}),
@@ -116,11 +139,21 @@ function tick() {
   if (document.querySelector('.start-session-option') && !opened) {
     opened = true; document.querySelector('.start-session-option').click();
   }
-  const label = {oast:'OAST',sitemap:'Site Map',tamper:'Tamper',intruder:'Intruder',scanner:'Scanner',settings:'Settings',decoder:'Decoder'}[shot];
+  const label = {oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',scanner:'Scanner',settings:'Settings',decoder:'Decoder'}[shot];
   if (!selected && label) {
-    const nav = shot === 'settings' || shot === 'decoder' ? '.sidebar-nav-item' : '.header-tab-pill';
-    const button = [...document.querySelectorAll(nav)].find(x => x.textContent.trim() === label);
-    if (button) { selected = true; button.click(); }
+    if (shot === 'decoder' || shot === 'tamper') {
+      const toggle = document.querySelector('.sidebar-toggle-btn');
+      if (toggle && !document.querySelector('.app-sidebar-drawer')) { toggle.click(); }
+      const drawerBtn = [...document.querySelectorAll('.sidebar-nav-item')].find(x => x.querySelector('.sidebar-item-label')?.textContent.trim() === label);
+      if (drawerBtn) { selected = true; drawerBtn.click(); }
+    } else {
+      const button = [...document.querySelectorAll('.header-tab-pill')].find(x => x.textContent.trim() === label);
+      if (button) { selected = true; button.click(); }
+    }
+  }
+  if (shot === 'scope') {
+    const scopeTab = [...document.querySelectorAll('.workbench-views button')].find(x => x.textContent.trim().startsWith('Scope'));
+    if (scopeTab && !scopeTab.dataset.sampleSelected) { scopeTab.dataset.sampleSelected = '1'; scopeTab.click(); }
   }
   if (shot === 'sitemap') {
     const row = document.querySelector('.sitemap-path-btn');
@@ -145,8 +178,9 @@ function tick() {
     if (encode && input?.value === 'VEXAR sample text' && !encode.dataset.sampleClicked) { encode.dataset.sampleClicked = '1'; encode.click(); }
   }
   const ready = {
-    oast: () => document.querySelector('.oast-view tbody tr.selected') && document.querySelector('.oast-view')?.textContent.includes('Interaction Details'),
+    oast: () => document.querySelector('.oast-view tbody tr.sel') && document.querySelector('.oast-view')?.textContent.includes('Interaction Details'),
     sitemap: () => document.querySelector('.sitemap-message-meta')?.textContent.includes('384 B'),
+    scope: () => document.querySelector('.scope-rules-table')?.textContent.includes('api.example.test'),
     tamper: () => document.querySelector('.tamper-view textarea')?.value.includes('X-Demo-Trace'),
     intruder: () => document.querySelector('.intruder-result-payload') && document.querySelector('.intruder-results-table .sel'),
     scanner: () => document.querySelector('.scan-job-list') && document.querySelectorAll('.scan-traffic-list button').length === 2,

@@ -65,7 +65,7 @@ export default function ComparerView() {
           <option value="text">Text</option><option value="headers">HTTP headers</option><option value="json">JSON structure</option>
         </select>
         <button onClick={runDiff} disabled={busy || (!a && !b)} className="primary">
-          {busy ? "Diffing…" : "Compare A ↔ B"}
+          {busy ? "Diffing…" : "Compare A and B"}
         </button>
         <button
           onClick={() => {
@@ -159,11 +159,11 @@ export default function ComparerView() {
         second={
           diff ? (
             <div className="split-v" style={{ height: "100%" }}>
-              <DiffLines diff={diff} caption={`${mode === "text" ? "Text" : mode === "headers" ? "HTTP Headers" : "JSON Structure"}: A → B`} onClose={() => setDiff(null)} />
+              <DiffLines diff={diff} caption={`${mode === "text" ? "Text" : mode === "headers" ? "HTTP Headers" : "JSON Structure"}: A vs B`} onClose={() => setDiff(null)} />
             </div>
           ) : (
             <EmptyState icon="compare" title="Differences will appear here">
-              Paste or load texts into pane A and B above, then click “Compare A ↔ B” to inspect added, deleted and changed lines.
+              Paste or load texts into pane A and B above, then click “Compare A and B” to inspect added, deleted and changed lines.
             </EmptyState>
           )
         }
