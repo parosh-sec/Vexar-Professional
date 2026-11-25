@@ -3,6 +3,11 @@
 package history
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +32,28 @@ type Entry struct {
 	Comment    string `json:"comment,omitempty"`
 	Highlight  string `json:"highlight,omitempty"`
 	Error      string `json:"error,omitempty"`
+	CustomCol  string `json:"customCol,omitempty"`
+}
+
+// flowRecord wraps a captured flow with cached list metadata and optional
+// compressed/disk-spooled cold payloads so massive histories stay fast and
+// memory-bounded on low-RAM machines.
+type flowRecord struct {
+	flow      *proxy.Flow
+	entry     Entry
+	hasParams bool
+	compGZ    []byte // gzipped packed payloads when demoted from hot cache
+	spoolOff  int64  // >= 0 when written to temp disk spool
+	spoolLen  int32
+}
+
+type StoreStats struct {
+	Total      int   `json:"total"`
+	MaxFlows   int   `json:"maxFlows"`
+	HotFlows   int   `json:"hotFlows"`
+	Compressed int   `json:"compressed"`
+	Spooled    int   `json:"spooled"`
+	SpoolBytes int64 `json:"spoolBytes"`
 }
 
 // Store is a ring buffer of flows keyed by ID with a fast index for retrieval.
@@ -34,22 +61,112 @@ type Store struct {
 	mu    sync.RWMutex
 	max   int
 	order []int64
-	byID  map[int64]*proxy.Flow
+	byID  map[int64]*flowRecord
 	// monotonicIDs lets paged reads avoid sorting normal capture traffic.
 	monotonicIDs bool
+
+	hotLimit    int
+	spoolDir    string
+	spoolFile   *os.File
+	spoolSize   int64
+	compressedN int
+	spooledN    int
 
 	// listeners are notified (id) whenever a flow is added.
 	listeners []func(int64)
 }
 
-// New returns a store that retains at most max flows (0 or negative means an
-// effectively unbounded 100k cap to avoid unbounded memory growth).
+// New returns a store that retains at most max flows (0 or negative defaults
+// to 100k flows) with automatic payload compression for older entries.
 func New(max int) *Store {
 	if max <= 0 {
 		max = 100_000
 	}
 	return &Store{
-		max: max, byID: make(map[int64]*proxy.Flow, 1024), monotonicIDs: true,
+		max:          max,
+		hotLimit:     2000,
+		byID:         make(map[int64]*flowRecord, 1024),
+		monotonicIDs: true,
+	}
+}
+
+// Configure updates retention and payload spooling policy at runtime.
+func (s *Store) Configure(maxFlows, hotFlows int, spoolDir string) {
+	if maxFlows <= 0 {
+		maxFlows = 100_000
+	}
+	if maxFlows > 500_000 {
+		maxFlows = 500_000
+	}
+	if hotFlows < 100 {
+		hotFlows = 100
+	}
+	if hotFlows > maxFlows {
+		hotFlows = maxFlows
+	}
+	s.mu.Lock()
+	s.max = maxFlows
+	s.hotLimit = hotFlows
+	if spoolDir != "" && spoolDir != s.spoolDir {
+		s.closeSpoolLocked()
+		s.spoolDir = spoolDir
+	}
+	for len(s.order) > s.max {
+		oldest := s.order[0]
+		s.order = s.order[1:]
+		if rec := s.byID[oldest]; rec != nil {
+			s.unaccountLocked(rec)
+		}
+		delete(s.byID, oldest)
+	}
+	s.demoteColdLocked()
+	s.mu.Unlock()
+}
+
+// Stats returns live counts of total, hot, compressed, and disk-spooled flows.
+func (s *Store) Stats() StoreStats {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	total := len(s.order)
+	hot := total - s.compressedN - s.spooledN
+	if hot < 0 {
+		hot = 0
+	}
+	return StoreStats{
+		Total:      total,
+		MaxFlows:   s.max,
+		HotFlows:   hot,
+		Compressed: s.compressedN,
+		Spooled:    s.spooledN,
+		SpoolBytes: s.spoolSize,
+	}
+}
+
+// Close closes and removes any temporary disk spool file owned by this store.
+func (s *Store) Close() {
+	s.mu.Lock()
+	s.closeSpoolLocked()
+	s.mu.Unlock()
+}
+
+func (s *Store) closeSpoolLocked() {
+	if s.spoolFile != nil {
+		name := s.spoolFile.Name()
+		_ = s.spoolFile.Close()
+		_ = os.Remove(name)
+		s.spoolFile = nil
+		s.spoolSize = 0
+	}
+}
+
+func (s *Store) unaccountLocked(rec *flowRecord) {
+	if rec == nil {
+		return
+	}
+	if rec.spoolLen > 0 {
+		s.spooledN--
+	} else if len(rec.compGZ) > 0 {
+		s.compressedN--
 	}
 }
 
@@ -60,21 +177,45 @@ func (s *Store) Subscribe(fn func(int64)) {
 	s.mu.Unlock()
 }
 
-// Add records a flow, evicting the oldest when at capacity.
+func flowHasParams(f *proxy.Flow) bool {
+	if strings.Contains(f.Path, "?") {
+		return true
+	}
+	if len(f.Request.Body) > 0 || f.Request.ContentLength > 0 {
+		ct := strings.ToLower(f.Request.Headers.Get("Content-Type"))
+		return strings.Contains(ct, "application/x-www-form-urlencoded") || strings.Contains(ct, "application/json")
+	}
+	return false
+}
+
+// Add records a flow, evicting the oldest when at capacity and compressing/
+// spooling aged payloads beyond the hot RAM window.
 func (s *Store) Add(f *proxy.Flow) {
+	rec := &flowRecord{
+		flow:      f,
+		entry:     toEntry(f),
+		hasParams: flowHasParams(f),
+		spoolOff:  -1,
+	}
 	s.mu.Lock()
-	if _, exists := s.byID[f.ID]; !exists {
+	if prev, exists := s.byID[f.ID]; !exists {
 		if len(s.order) > 0 && f.ID < s.order[len(s.order)-1] {
 			s.monotonicIDs = false
 		}
 		s.order = append(s.order, f.ID)
+	} else {
+		s.unaccountLocked(prev)
 	}
-	s.byID[f.ID] = f
+	s.byID[f.ID] = rec
 	for len(s.order) > s.max {
 		oldest := s.order[0]
 		s.order = s.order[1:]
+		if old := s.byID[oldest]; old != nil {
+			s.unaccountLocked(old)
+		}
 		delete(s.byID, oldest)
 	}
+	s.demoteColdLocked()
 	listeners := make([]func(int64), len(s.listeners))
 	copy(listeners, s.listeners)
 	s.mu.Unlock()
@@ -84,27 +225,172 @@ func (s *Store) Add(f *proxy.Flow) {
 	}
 }
 
-// Snapshot returns all retained flows in capture order (oldest first). The
-// slice is a fresh copy; the flows themselves are shared, so callers must not
-// mutate them.
+func (s *Store) demoteColdLocked() {
+	if s.hotLimit <= 0 || len(s.order) <= s.hotLimit {
+		return
+	}
+	cutoff := len(s.order) - s.hotLimit
+	// Demote flows just sliding out of the hot window.
+	for i := cutoff - 1; i >= 0; i-- {
+		rec := s.byID[s.order[i]]
+		if rec == nil || len(rec.compGZ) > 0 || rec.spoolLen > 0 {
+			break
+		}
+		f := rec.flow
+		if f == nil {
+			continue
+		}
+		rawBytes := len(f.Request.Raw) + len(f.Request.Body) + len(f.Response.Raw) + len(f.Response.Body)
+		if rawBytes <= 512 {
+			continue
+		}
+		packed := packPayloads(f)
+		if len(packed) == 0 {
+			continue
+		}
+		if s.spoolDir != "" {
+			if s.spoolFile == nil {
+				_ = os.MkdirAll(s.spoolDir, 0o700)
+				if fh, err := os.CreateTemp(s.spoolDir, "vexar-spool-*.bin"); err == nil {
+					s.spoolFile = fh
+					s.spoolSize = 0
+				}
+			}
+			if s.spoolFile != nil {
+				if n, err := s.spoolFile.Write(packed); err == nil && n == len(packed) {
+					rec.spoolOff = s.spoolSize
+					rec.spoolLen = int32(len(packed))
+					s.spoolSize += int64(len(packed))
+					s.spooledN++
+					stripPayloads(f)
+					continue
+				}
+			}
+		}
+		rec.compGZ = packed
+		s.compressedN++
+		stripPayloads(f)
+	}
+}
+
+func stripPayloads(f *proxy.Flow) {
+	f.Request.Raw = nil
+	f.Request.Body = nil
+	f.Response.Raw = nil
+	f.Response.Body = nil
+}
+
+func packPayloads(f *proxy.Flow) []byte {
+	var raw bytes.Buffer
+	writePart := func(p []byte) {
+		var hdr [4]byte
+		binary.LittleEndian.PutUint32(hdr[:], uint32(len(p)))
+		raw.Write(hdr[:])
+		raw.Write(p)
+	}
+	writePart(f.Request.Raw)
+	writePart(f.Request.Body)
+	writePart(f.Response.Raw)
+	writePart(f.Response.Body)
+
+	var gz bytes.Buffer
+	w, _ := gzip.NewWriterLevel(&gz, gzip.BestSpeed)
+	_, _ = w.Write(raw.Bytes())
+	_ = w.Close()
+	return gz.Bytes()
+}
+
+func unpackPayloads(gz []byte) (reqRaw, reqBody, respRaw, respBody []byte, ok bool) {
+	r, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil, nil, nil, nil, false
+	}
+	plain, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		return nil, nil, nil, nil, false
+	}
+	pos := 0
+	readPart := func() ([]byte, bool) {
+		if pos+4 > len(plain) {
+			return nil, false
+		}
+		ln := int(binary.LittleEndian.Uint32(plain[pos : pos+4]))
+		pos += 4
+		if ln < 0 || pos+ln > len(plain) {
+			return nil, false
+		}
+		if ln == 0 {
+			return []byte{}, true
+		}
+		out := make([]byte, ln)
+		copy(out, plain[pos:pos+ln])
+		pos += ln
+		return out, true
+	}
+	var ok1, ok2, ok3, ok4 bool
+	reqRaw, ok1 = readPart()
+	reqBody, ok2 = readPart()
+	respRaw, ok3 = readPart()
+	respBody, ok4 = readPart()
+	return reqRaw, reqBody, respRaw, respBody, ok1 && ok2 && ok3 && ok4
+}
+
+func (s *Store) materializeLocked(rec *flowRecord) *proxy.Flow {
+	if rec == nil || rec.flow == nil {
+		return nil
+	}
+	if len(rec.compGZ) == 0 && rec.spoolLen <= 0 {
+		return rec.flow
+	}
+	var gz []byte
+	if rec.spoolLen > 0 && s.spoolFile != nil {
+		buf := make([]byte, rec.spoolLen)
+		if _, err := s.spoolFile.ReadAt(buf, rec.spoolOff); err == nil {
+			gz = buf
+		}
+	} else if len(rec.compGZ) > 0 {
+		gz = rec.compGZ
+	}
+	if len(gz) == 0 {
+		return rec.flow
+	}
+	reqRaw, reqBody, respRaw, respBody, ok := unpackPayloads(gz)
+	if !ok {
+		return rec.flow
+	}
+	cp := *rec.flow
+	cp.Request.Raw = reqRaw
+	cp.Request.Body = reqBody
+	cp.Response.Raw = respRaw
+	cp.Response.Body = respBody
+	return &cp
+}
+
+// Snapshot returns all retained flows in capture order (oldest first).
 func (s *Store) Snapshot() []*proxy.Flow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]*proxy.Flow, 0, len(s.order))
 	for _, id := range s.order {
-		if f := s.byID[id]; f != nil {
-			out = append(out, f)
+		if rec := s.byID[id]; rec != nil {
+			if f := s.materializeLocked(rec); f != nil {
+				out = append(out, f)
+			}
 		}
 	}
 	return out
 }
 
-// Get returns the full flow for id.
+// Get returns the full flow for id, transparently rehydrating compressed or spooled bodies.
 func (s *Store) Get(id int64) (*proxy.Flow, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	f, ok := s.byID[id]
-	return f, ok
+	rec, ok := s.byID[id]
+	if !ok || rec == nil {
+		return nil, false
+	}
+	return s.materializeLocked(rec), true
 }
 
 // Len reports the number of retained flows.
@@ -114,12 +400,15 @@ func (s *Store) Len() int {
 	return len(s.order)
 }
 
-// Clear discards all retained flows.
+// Clear discards all retained flows and resets disk spool storage.
 func (s *Store) Clear() {
 	s.mu.Lock()
 	s.order = nil
-	s.byID = make(map[int64]*proxy.Flow, 1024)
+	s.byID = make(map[int64]*flowRecord, 1024)
 	s.monotonicIDs = true
+	s.compressedN = 0
+	s.spooledN = 0
+	s.closeSpoolLocked()
 	s.mu.Unlock()
 }
 
@@ -128,11 +417,12 @@ func (s *Store) Clear() {
 func (s *Store) Annotate(id int64, comment, highlight string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, ok := s.byID[id]
-	if !ok {
+	rec, ok := s.byID[id]
+	if !ok || rec == nil || rec.flow == nil {
 		return false
 	}
-	f.Comment, f.Highlight = comment, highlight
+	rec.flow.Comment, rec.flow.Highlight = comment, highlight
+	rec.entry.Comment, rec.entry.Highlight = comment, highlight
 	return true
 }
 
@@ -140,11 +430,11 @@ func (s *Store) Annotate(id int64, comment, highlight string) bool {
 func (s *Store) Annotation(id int64) (comment, highlight string, ok bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	f, ok := s.byID[id]
-	if !ok {
+	rec, ok := s.byID[id]
+	if !ok || rec == nil || rec.flow == nil {
 		return "", "", false
 	}
-	return f.Comment, f.Highlight, true
+	return rec.entry.Comment, rec.entry.Highlight, true
 }
 
 // Filter narrows which entries List returns.
@@ -172,9 +462,38 @@ type Filter struct {
 	Annotated                bool
 	Edited                   bool
 	Listener                 string
+	Query                    string
+	Bambda                   string
+	CustomColScript          string
+	Deduplicate              bool
+	parsedQuery              QueryPredicate
+	compiledBambda           *CompiledBambda
+}
+
+// Compile validates Filter.Query and Bambda scripts once before scanning flows.
+func (f Filter) Compile() (Filter, error) {
+	if strings.TrimSpace(f.Query) != "" {
+		pred, err := ParseQuery(f.Query)
+		if err != nil {
+			return f, err
+		}
+		f.parsedQuery = pred
+	}
+	if strings.TrimSpace(f.Bambda) != "" || strings.TrimSpace(f.CustomColScript) != "" {
+		cb, err := CompileBambda(f.Bambda, f.CustomColScript)
+		if err != nil {
+			return f, err
+		}
+		f.compiledBambda = cb
+	}
+	return f, nil
 }
 
 func (f Filter) matches(e *proxy.Flow) bool {
+	return f.matchesMeta(e, len(e.Response.Body), mimeOf(e), flowHasParams(e)) && f.matchesFull(e)
+}
+
+func (f Filter) matchesMeta(e *proxy.Flow, respLen int, mime string, hasParams bool) bool {
 	if len(f.Methods) > 0 {
 		ok := false
 		for _, m := range f.Methods {
@@ -190,13 +509,12 @@ func (f Filter) matches(e *proxy.Flow) bool {
 	if f.HideStatus != nil && f.HideStatus[e.StatusCode] {
 		return false
 	}
-	length := len(e.Response.Body)
 	if (f.MinStatus > 0 && e.StatusCode < f.MinStatus) || (f.MaxStatus > 0 && e.StatusCode > f.MaxStatus) ||
-		(f.MinLength > 0 && length < f.MinLength) || (f.MaxLengthSet && length > f.MaxLength) ||
+		(f.MinLength > 0 && respLen < f.MinLength) || (f.MaxLengthSet && respLen > f.MaxLength) ||
 		(f.MinDuration > 0 && e.Duration < f.MinDuration) || (f.MaxDurationSet && e.Duration > f.MaxDuration) {
 		return false
 	}
-	if f.MIME != "" && !strings.Contains(strings.ToLower(mimeOf(e)), strings.ToLower(strings.TrimSpace(f.MIME))) {
+	if f.MIME != "" && !strings.Contains(strings.ToLower(mime), strings.ToLower(strings.TrimSpace(f.MIME))) {
 		return false
 	}
 	if f.Annotated && e.Comment == "" && e.Highlight == "" {
@@ -208,7 +526,7 @@ func (f Filter) matches(e *proxy.Flow) bool {
 	if f.Listener != "" && !strings.Contains(strings.ToLower(e.Listener), strings.ToLower(strings.TrimSpace(f.Listener))) {
 		return false
 	}
-	if f.HasParameters && !strings.Contains(e.Path, "?") && !(len(e.Request.Body) > 0 && (strings.Contains(e.Request.Headers.Get("Content-Type"), "application/x-www-form-urlencoded") || strings.Contains(e.Request.Headers.Get("Content-Type"), "application/json"))) {
+	if f.HasParameters && !hasParams {
 		return false
 	}
 	if ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.Extension)), "."); ext != "" {
@@ -227,46 +545,202 @@ func (f Filter) matches(e *proxy.Flow) bool {
 	} else if f.Scope != nil && !f.Scope(hostOnly(e.Host)) {
 		return false
 	}
-	if f.Text != "" {
+	if f.Text != "" && !f.SearchBodies {
 		needle := strings.ToLower(f.Text)
-		hay := strings.ToLower(e.Method + " " + e.Host + " " + e.Path)
-		if strings.Contains(hay, needle) {
+		if !containsFold(e.Method, needle) && !containsFold(e.Host, needle) && !containsFold(e.Path, needle) {
+			// Fall back to space-joined header search if needle spans method/host/path (e.g. "GET api")
+			if !strings.Contains(strings.ToLower(e.Method+" "+e.Host+" "+e.Path), needle) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (f Filter) needsFullFlow() bool {
+	return f.SearchBodies || f.parsedQuery != nil || f.Query != "" || f.compiledBambda != nil
+}
+
+func (f Filter) matchesFull(e *proxy.Flow) bool {
+	if f.parsedQuery != nil {
+		if !f.parsedQuery(e) {
+			return false
+		}
+	} else if f.Query != "" {
+		if pred, err := ParseQuery(f.Query); err == nil && pred != nil && !pred(e) {
+			return false
+		}
+	}
+	if f.Text != "" && f.SearchBodies {
+		needle := strings.ToLower(f.Text)
+		if containsFold(e.Method, needle) || containsFold(e.Host, needle) || containsFold(e.Path, needle) ||
+			strings.Contains(strings.ToLower(e.Method+" "+e.Host+" "+e.Path), needle) {
 			return true
 		}
-		if f.SearchBodies {
-			if bytesContainsFold(e.Request.Body, needle) || bytesContainsFold(e.Response.DecodedBody(), needle) {
-				return true
-			}
+		if bytesContainsFold(e.Request.Body, needle) || bytesContainsFold(e.Response.DecodedBody(), needle) {
+			return true
 		}
 		return false
 	}
 	return true
 }
 
+func containsFold(hay, lowerNeedle string) bool {
+	return bytesContainsFold([]byte(hay), lowerNeedle)
+}
+
 // bytesContainsFold reports whether b contains the lowercased needle,
-// case-insensitively, without allocating a full lowercased copy of b.
+// case-insensitively, without allocating a lowercased copy of b for ASCII needles.
 func bytesContainsFold(b []byte, lowerNeedle string) bool {
-	return strings.Contains(strings.ToLower(string(b)), lowerNeedle)
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if n > len(b) {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if lowerNeedle[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(string(b)), lowerNeedle)
+		}
+	}
+	first := lowerNeedle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(b) - n
+	for i := 0; i <= limit; i++ {
+		c := b[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			bc := b[i+j]
+			if bc >= 'A' && bc <= 'Z' {
+				bc += 'a' - 'A'
+			}
+			if bc != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func (f Filter) ensureCompiled() Filter {
+	if (f.Query != "" && f.parsedQuery == nil) || ((f.Bambda != "" || f.CustomColScript != "") && f.compiledBambda == nil) {
+		if compiled, err := f.Compile(); err == nil {
+			return compiled
+		}
+	}
+	return f
+}
+
+func fmtInt(v int) string {
+	return string([]byte{byte('0' + v/100%10), byte('0' + v/10%10), byte('0' + v%10)})
+}
+
+func dedupKey(f *proxy.Flow) string {
+	pathPart := f.Path
+	if q := strings.IndexByte(pathPart, '?'); q >= 0 {
+		pathPart = pathPart[:q]
+	}
+	return strings.ToUpper(f.Method) + "|" + strings.ToLower(f.Host) + "|" + pathPart + "|" + fmtInt(f.StatusCode)
+}
+
+func (s *Store) evalRecord(rec *flowRecord, filter Filter, bambdaEval func(*proxy.Flow, bool) (bool, string), wantEntry bool, seenDedup map[string]bool) (Entry, bool) {
+	if rec == nil || rec.flow == nil {
+		return Entry{}, false
+	}
+	if !filter.matchesMeta(rec.flow, rec.entry.Length, rec.entry.MIME, rec.hasParams) {
+		return Entry{}, false
+	}
+	var mat *proxy.Flow
+	if filter.SearchBodies || filter.parsedQuery != nil || filter.Query != "" {
+		mat = s.materializeLocked(rec)
+		if !filter.matchesFull(mat) {
+			return Entry{}, false
+		}
+	}
+	var customCol string
+	if filter.compiledBambda != nil {
+		wantFilter := filter.compiledBambda.NeedsFilter()
+		wantCol := wantEntry && filter.compiledBambda.NeedsColumn()
+		if wantFilter || wantCol {
+			if mat == nil {
+				mat = s.materializeLocked(rec)
+			}
+			ok, colVal := bambdaEval(mat, wantCol)
+			if !ok {
+				return Entry{}, false
+			}
+			customCol = colVal
+		}
+	}
+	if filter.Deduplicate {
+		key := dedupKey(rec.flow)
+		if seenDedup[key] {
+			return Entry{}, false
+		}
+		seenDedup[key] = true
+	}
+	if !wantEntry {
+		return Entry{}, true
+	}
+	e := rec.entry
+	e.CustomCol = customCol
+	return e, true
 }
 
 // List returns matching entries newest-first. A zero Filter returns all.
 func (s *Store) List(filter Filter) []Entry {
+	filter = filter.ensureCompiled()
+	var bambdaEval func(*proxy.Flow, bool) (bool, string)
+	if filter.compiledBambda != nil {
+		bambdaEval = filter.compiledBambda.NewEvaluator()
+	}
+	var seenDedup map[string]bool
+	if filter.Deduplicate {
+		seenDedup = make(map[string]bool)
+	}
 	s.mu.RLock()
-	flows := make([]*proxy.Flow, 0, len(s.order))
+	defer s.mu.RUnlock()
+	if s.monotonicIDs {
+		out := make([]Entry, 0, minInt(len(s.order), 1024))
+		for i := len(s.order) - 1; i >= 0; i-- {
+			if e, ok := s.evalRecord(s.byID[s.order[i]], filter, bambdaEval, true, seenDedup); ok {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	recs := make([]*flowRecord, 0, len(s.order))
 	for _, id := range s.order {
-		if f := s.byID[id]; f != nil && filter.matches(f) {
-			flows = append(flows, f)
+		if rec := s.byID[id]; rec != nil && rec.flow != nil {
+			recs = append(recs, rec)
 		}
 	}
-	s.mu.RUnlock()
-
-	sort.Slice(flows, func(i, j int) bool { return flows[i].ID > flows[j].ID })
-
-	out := make([]Entry, 0, len(flows))
-	for _, f := range flows {
-		out = append(out, toEntry(f))
+	sort.Slice(recs, func(i, j int) bool { return recs[i].flow.ID > recs[j].flow.ID })
+	out := make([]Entry, 0, len(recs))
+	for _, rec := range recs {
+		if e, ok := s.evalRecord(rec, filter, bambdaEval, true, seenDedup); ok {
+			out = append(out, e)
+		}
 	}
 	return out
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // Page is a bounded projection of matching history plus the total match count.
@@ -275,48 +749,55 @@ type Page struct {
 	Total   int     `json:"total"`
 }
 
-// ListPage applies filters before paging and never projects more than 500 entries.
-// The matching pointer slice is transient; raw request/response bodies never cross
-// the UI bridge through this method.
+// ListPage applies filters before paging and projects up to 2000 entries per page.
 func (s *Store) ListPage(filter Filter, offset, limit int) Page {
+	filter = filter.ensureCompiled()
 	if offset < 0 {
 		offset = 0
 	}
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > 2000 {
 		limit = 200
 	}
+	var bambdaEval func(*proxy.Flow, bool) (bool, string)
+	if filter.compiledBambda != nil {
+		bambdaEval = filter.compiledBambda.NewEvaluator()
+	}
+	var seenDedup map[string]bool
+	if filter.Deduplicate {
+		seenDedup = make(map[string]bool)
+	}
+
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.monotonicIDs {
 		page := Page{Entries: make([]Entry, 0, limit)}
 		for i := len(s.order) - 1; i >= 0; i-- {
-			if f := s.byID[s.order[i]]; f != nil && filter.matches(f) {
-				if page.Total >= offset && len(page.Entries) < limit {
-					page.Entries = append(page.Entries, toEntry(f))
+			wantEntry := page.Total >= offset && len(page.Entries) < limit
+			if e, ok := s.evalRecord(s.byID[s.order[i]], filter, bambdaEval, wantEntry, seenDedup); ok {
+				if wantEntry {
+					page.Entries = append(page.Entries, e)
 				}
 				page.Total++
 			}
 		}
-		s.mu.RUnlock()
 		return page
 	}
-	flows := make([]*proxy.Flow, 0, len(s.order))
+	recs := make([]*flowRecord, 0, len(s.order))
 	for _, id := range s.order {
-		if f := s.byID[id]; f != nil && filter.matches(f) {
-			flows = append(flows, f)
+		if rec := s.byID[id]; rec != nil && rec.flow != nil {
+			recs = append(recs, rec)
 		}
 	}
-	s.mu.RUnlock()
-	sort.Slice(flows, func(i, j int) bool { return flows[i].ID > flows[j].ID })
-	page := Page{Entries: make([]Entry, 0, limit), Total: len(flows)}
-	if offset >= len(flows) {
-		return page
-	}
-	end := offset + limit
-	if end > len(flows) {
-		end = len(flows)
-	}
-	for _, f := range flows[offset:end] {
-		page.Entries = append(page.Entries, toEntry(f))
+	sort.Slice(recs, func(i, j int) bool { return recs[i].flow.ID > recs[j].flow.ID })
+	page := Page{Entries: make([]Entry, 0, limit)}
+	for _, rec := range recs {
+		wantEntry := page.Total >= offset && len(page.Entries) < limit
+		if e, ok := s.evalRecord(rec, filter, bambdaEval, wantEntry, seenDedup); ok {
+			if wantEntry {
+				page.Entries = append(page.Entries, e)
+			}
+			page.Total++
+		}
 	}
 	return page
 }
@@ -327,7 +808,7 @@ func (s *Store) ListSitePage(scheme, host, path string, descendants bool, offset
 	if offset < 0 {
 		offset = 0
 	}
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	if path == "" {
@@ -337,8 +818,12 @@ func (s *Store) ListSitePage(scheme, host, path string, descendants bool, offset
 	defer s.mu.RUnlock()
 	page := Page{Entries: make([]Entry, 0, limit)}
 	for i := len(s.order) - 1; i >= 0; i-- {
-		f := s.byID[s.order[i]]
-		if f == nil || !strings.EqualFold(f.Scheme, scheme) || !strings.EqualFold(f.Host, host) {
+		rec := s.byID[s.order[i]]
+		if rec == nil || rec.flow == nil {
+			continue
+		}
+		f := rec.flow
+		if !strings.EqualFold(f.Scheme, scheme) || !strings.EqualFold(f.Host, host) {
 			continue
 		}
 		flowPath := f.Path
@@ -350,7 +835,7 @@ func (s *Store) ListSitePage(scheme, host, path string, descendants bool, offset
 			continue
 		}
 		if page.Total >= offset && len(page.Entries) < limit {
-			page.Entries = append(page.Entries, toEntry(f))
+			page.Entries = append(page.Entries, rec.entry)
 		}
 		page.Total++
 	}
@@ -363,8 +848,8 @@ func (s *Store) EntriesByID(ids []int64) []Entry {
 	defer s.mu.RUnlock()
 	out := make([]Entry, 0, len(ids))
 	for _, id := range ids {
-		if f := s.byID[id]; f != nil {
-			out = append(out, toEntry(f))
+		if rec := s.byID[id]; rec != nil {
+			out = append(out, rec.entry)
 		}
 	}
 	return out

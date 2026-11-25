@@ -14,6 +14,33 @@ import (
 // errBodyTooLarge so the flow is marked instead of silently ballooning memory.
 const maxBodyBytes = 64 << 20
 
+var captureLimitBytes atomic.Int64
+
+func init() {
+	captureLimitBytes.Store(maxBodyBytes)
+}
+
+// SetMaxCaptureBytes configures the per-message buffered inspection limit
+// (clamped between 256 KiB and 64 MiB). Downstream forwarding always relays full streams.
+func SetMaxCaptureBytes(limit int) {
+	if limit < 256<<10 {
+		limit = 256 << 10
+	}
+	if limit > maxBodyBytes {
+		limit = maxBodyBytes
+	}
+	captureLimitBytes.Store(int64(limit))
+}
+
+// MaxCaptureBytes returns the active per-message buffered inspection limit.
+func MaxCaptureBytes() int {
+	v := int(captureLimitBytes.Load())
+	if v <= 0 {
+		return maxBodyBytes
+	}
+	return v
+}
+
 // errBodyTooLarge reports a body that exceeded maxBodyBytes; the returned
 // bytes hold the first maxBodyBytes.
 var errBodyTooLarge = errors.New("proxy: message body exceeds 64 MiB, truncated")
@@ -29,11 +56,12 @@ type Flow struct {
 	Host     string    `json:"host"` // authority, e.g. example.com:443
 	Path     string    `json:"path"` // path + raw query
 	URL      string    `json:"url"`  // full reconstructed URL
-	Started  time.Time `json:"started"`
-	Duration int64     `json:"durationMs"`
-	Listener string    `json:"listener,omitempty"`
-	Edited   bool      `json:"edited,omitempty"`
-	Proto    string    `json:"proto,omitempty"`
+	Started  time.Time   `json:"started"`
+	Duration int64       `json:"durationMs"`
+	Timings  *FlowTimings `json:"timings,omitempty"`
+	Listener string      `json:"listener,omitempty"`
+	Edited   bool        `json:"edited,omitempty"`
+	Proto    string      `json:"proto,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`
@@ -101,7 +129,8 @@ func captureBody(rc *io.ReadCloser) ([]byte, error) {
 	if rc == nil || *rc == nil {
 		return []byte{}, nil
 	}
-	head, err := io.ReadAll(io.LimitReader(*rc, maxBodyBytes+1))
+	limit := MaxCaptureBytes()
+	head, err := io.ReadAll(io.LimitReader(*rc, int64(limit)+1))
 	if err != nil {
 		// A read error makes the rest of the stream unusable, but leave a
 		// readable (partial) body rather than a closed one.
@@ -109,17 +138,26 @@ func captureBody(rc *io.ReadCloser) ([]byte, error) {
 		*rc = io.NopCloser(bytes.NewReader(head))
 		return head, err
 	}
-	if len(head) > maxBodyBytes {
+	if len(head) > limit {
 		original := *rc
 		*rc = replayReadCloser{
 			Reader: io.MultiReader(bytes.NewReader(head), original),
 			Closer: original,
 		}
-		return head[:maxBodyBytes], errBodyTooLarge
+		return head[:limit], errBodyTooLarge
 	}
 	_ = (*rc).Close()
 	*rc = io.NopCloser(bytes.NewReader(head))
 	return head, nil
+}
+
+// FlowTimings records phase latency milestones in milliseconds.
+type FlowTimings struct {
+	DNS     int64 `json:"dnsMs"`
+	Connect int64 `json:"connectMs"`
+	TLS     int64 `json:"tlsMs"`
+	TTFB    int64 `json:"ttfbMs"`
+	Total   int64 `json:"totalMs"`
 }
 
 // replayReadCloser replays a buffered prefix and then continues with the

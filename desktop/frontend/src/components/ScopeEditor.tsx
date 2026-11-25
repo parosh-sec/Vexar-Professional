@@ -3,6 +3,7 @@ import { api, copyText, on, ScopeConfig, ScopeRule, ScopeTestResult } from "../l
 import { notify } from "../lib/toast";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import ResizableSplit from "./ResizableSplit";
+import SelectMenu from "./SelectMenu";
 
 interface RuleDialogState {
   target: "include" | "exclude";
@@ -421,10 +422,9 @@ export default function ScopeEditor() {
     <div className="split-v" style={{ height: "100%", width: "100%", minHeight: 0 }}>
       {/* Global Scope Options */}
       <div className="toolbar workbench-bar scope-controls-bar">
-        <label className="row" style={{ cursor: "pointer", gap: 7 }}>
+        <label className={`check-pill ${scope.enabled ? "checked" : ""}`}>
           <input
             type="checkbox"
-            className="hist-checkbox"
             checked={scope.enabled}
             onChange={(e) =>
               void persistScope(
@@ -438,12 +438,9 @@ export default function ScopeEditor() {
           <span>Drop out-of-scope traffic from Proxy History</span>
         </label>
 
-        <div className="scope-toolbar-sep" />
-
-        <label className="row" style={{ cursor: "pointer", gap: 7 }}>
+        <label className={`check-pill ${scope.advanced ? "checked" : ""}`}>
           <input
             type="checkbox"
-            className="hist-checkbox"
             checked={!!scope.advanced}
             onChange={(e) => void persistScope({ ...scope, advanced: e.target.checked })}
           />
@@ -477,7 +474,7 @@ export default function ScopeEditor() {
         )}
       </div>
 
-      {/* Burp-Style Include & Exclude Split Tables */}
+      {/* Include & Exclude Scope Rule Split Tables */}
       <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <ResizableSplit
           direction="vertical"
@@ -525,14 +522,16 @@ export default function ScopeEditor() {
               <div className="row wrap" style={{ gap: 12 }}>
                 <label className="field" style={{ minWidth: 110 }}>
                   Protocol
-                  <select
+                  <SelectMenu
+                    ariaLabel="Rule protocol"
                     value={dialog.rule.protocol || "any"}
-                    onChange={(e) => setDialog({ ...dialog, rule: { ...dialog.rule, protocol: e.target.value } })}
-                  >
-                    <option value="any">Any</option>
-                    <option value="http">HTTP</option>
-                    <option value="https">HTTPS</option>
-                  </select>
+                    options={[
+                      { value: "any", label: "Any" },
+                      { value: "http", label: "HTTP" },
+                      { value: "https", label: "HTTPS" },
+                    ]}
+                    onChange={(val) => setDialog({ ...dialog, rule: { ...dialog.rule, protocol: val } })}
+                  />
                 </label>
 
                 <label className="field grow" style={{ minWidth: 220 }}>
@@ -566,8 +565,8 @@ export default function ScopeEditor() {
                 />
               </label>
 
-              <div className="row" style={{ gap: 16 }}>
-                <label className="row" style={{ cursor: "pointer", gap: 6 }}>
+              <div className="row wrap" style={{ gap: 10 }}>
+                <label className={`check-pill ${dialog.rule.regex ? "checked" : ""}`}>
                   <input
                     type="checkbox"
                     checked={!!dialog.rule.regex}
@@ -576,7 +575,7 @@ export default function ScopeEditor() {
                   <span>Match using regular expressions</span>
                 </label>
 
-                <label className="row" style={{ cursor: "pointer", gap: 6 }}>
+                <label className={`check-pill ${dialog.rule.enabled ? "checked" : ""}`}>
                   <input
                     type="checkbox"
                     checked={dialog.rule.enabled}

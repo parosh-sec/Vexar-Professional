@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, copyText, hostOf, matchesTarget, on, SiteMapNode, Entry, FlowView, HistoryPage, ScopeConfig } from "../lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, AuthCompareRow, AuthRoleSpec, copyText, CrawlProgress, DiscoveryHit, DiscoveryItem, hostOf, matchesTarget, on, SiteMapNode, Entry, FlowView, HistoryPage, ScopeConfig } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
@@ -9,8 +9,9 @@ import { notify } from "../lib/toast";
 import RawMessage from "./RawMessage";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import ScopeEditor from "./ScopeEditor";
+import SelectMenu from "./SelectMenu";
 
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 200;
 const emptyPage: HistoryPage = { entries: [], total: 0 };
 
 function statusClass(code: number): string {
@@ -86,10 +87,11 @@ interface Props {
   onSendToRepeater: (flowId: number) => void;
   onSendToIntruder?: (flow: FlowView) => void;
   onOpenIntercept: () => void;
+  isVisible?: boolean;
 }
 
 type MessageLayout = "request" | "response" | "split";
-type TargetTab = "sitemap" | "scope";
+type TargetTab = "sitemap" | "scope" | "discovery" | "auth";
 
 interface SiteMapContext {
   x: number;
@@ -101,8 +103,20 @@ interface SiteMapContext {
   url: string;
 }
 
-export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept }: Props) {
+export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept, isVisible = true }: Props) {
+  const dirtyRef = useRef(false);
+  const visibleRef = useRef(isVisible);
+  visibleRef.current = isVisible;
   const [subTab, setSubTab] = useState<TargetTab>("sitemap");
+  const [crawlSeedUrl, setCrawlSeedUrl] = useState("https://example.com/");
+  const [crawlBrowser, setCrawlBrowser] = useState(false);
+  const [crawlProg, setCrawlProg] = useState<CrawlProgress | null>(null);
+  const [discBaseUrl, setDiscBaseUrl] = useState("https://example.com/");
+  const [discPreset, setDiscPreset] = useState("common");
+  const [discHits, setDiscHits] = useState<DiscoveryHit[]>([]);
+  const [discBusy, setDiscBusy] = useState(false);
+  const [gqlText, setGqlText] = useState("");
+  const [gqlEndpoint, setGqlEndpoint] = useState("https://example.com/graphql");
   const [roots, setRoots] = useState<SiteMapNode[]>([]);
   const [treeError, setTreeError] = useState("");
   const [siteFilter, setSiteFilter] = useState("");
@@ -122,6 +136,15 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   const [message, setMessage] = useState<{ id: number; flow?: FlowView; error?: string }>();
   const [layout, setLayout] = useState<MessageLayout>("request");
   const [context, setContext] = useState<SiteMapContext | null>(null);
+  const [discovery, setDiscovery] = useState<DiscoveryItem[]>([]);
+  const [openApiText, setOpenApiText] = useState("");
+  const [authRoles, setAuthRoles] = useState<AuthRoleSpec[]>([
+    { name: "Unauthenticated", cookie: "", authorization: "" },
+    { name: "Low-Privilege", cookie: "", authorization: "" },
+  ]);
+  const [authFlowIds, setAuthFlowIds] = useState("");
+  const [authResults, setAuthResults] = useState<AuthCompareRow[]>([]);
+  const [authBusy, setAuthBusy] = useState(false);
   const { progress } = useSiteScan();
 
   const refresh = useCoalescedRefresh(async () => {
@@ -166,7 +189,11 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
 
   useEffect(() => {
     refresh();
-    const offFlow = on("proxy:flow", refresh);
+    const markOrRefresh = () => {
+      if (visibleRef.current) refresh();
+      else dirtyRef.current = true;
+    };
+    const offFlow = on("proxy:flow", markOrRefresh);
     const offProject = on("project:loaded", () => {
       setSelection("");
       setPage(0);
@@ -174,10 +201,17 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
       setMessage(undefined);
       setList(undefined);
       setContext(null);
-      refresh();
+      markOrRefresh();
     });
     return () => { offFlow(); offProject(); };
   }, [refresh]);
+
+  useEffect(() => {
+    if (isVisible && dirtyRef.current) {
+      dirtyRef.current = false;
+      refresh();
+    }
+  }, [isVisible, refresh]);
 
   useEffect(() => {
     if (!selected) return;
@@ -340,7 +374,7 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
 
   return (
     <div className="split-v sitemap-workspace">
-      {/* Target Workspace Sub-Navigation (Burp-style Site Map + Scope) */}
+      {/* Target Workspace Sub-Navigation (Site Map, Scope, Discovery & Auth Compare) */}
       <div className="toolbar workbench-bar" style={{ gap: 10 }}>
         <nav className="workbench-views" aria-label="Target views">
           <button aria-pressed={subTab === "sitemap"} onClick={() => setSubTab("sitemap")}>
@@ -350,6 +384,20 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
           <button aria-pressed={subTab === "scope"} onClick={() => setSubTab("scope")}>
             <Icon name="shield" size={14} />
             Scope{scopeRuleCount > 0 ? ` (${scopeRuleCount})` : ""}
+          </button>
+          <button
+            aria-pressed={subTab === "discovery"}
+            onClick={() => {
+              setSubTab("discovery");
+              api.extractTargetDiscovery().then(setDiscovery).catch(() => {});
+            }}
+          >
+            <Icon name="search" size={14} />
+            Discovery &amp; OpenAPI
+          </button>
+          <button aria-pressed={subTab === "auth"} onClick={() => setSubTab("auth")}>
+            <Icon name="key" size={14} />
+            Auth Compare
           </button>
         </nav>
         <span className="grow" />
@@ -366,6 +414,323 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
       {subTab === "scope" ? (
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
           <ScopeEditor />
+        </div>
+      ) : subTab === "discovery" ? (
+        <div className="split-v pad" style={{ flex: 1, minHeight: 0, gap: 12, overflowY: "auto" }}>
+          <div className="pane pad" style={{ border: "1px solid var(--border)", borderRadius: 6, gap: 8, display: "flex", flexDirection: "column" }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <b>Import OpenAPI 3 / Swagger 2 Spec into Repeater</b>
+              <button
+                className="primary"
+                disabled={!openApiText.trim()}
+                onClick={async () => {
+                  try {
+                    const tabs = await api.importOpenAPIToRepeater(openApiText);
+                    notify(`Created ${tabs.length} Repeater tabs from OpenAPI spec.`, "ok");
+                  } catch (e: any) {
+                    notify(`OpenAPI import failed: ${e?.message ?? e}`, "error");
+                  }
+                }}
+              >
+                Import to Repeater
+              </button>
+            </div>
+            <textarea
+              className="mono pane"
+              rows={4}
+              placeholder='Paste OpenAPI JSON here (must contain "paths")...'
+              value={openApiText}
+              onChange={(e) => setOpenApiText(e.target.value)}
+              style={{ padding: 8 }}
+            />
+          </div>
+
+          <div className="pane pad" style={{ border: "1px solid var(--border)", borderRadius: 6, gap: 8, display: "flex", flexDirection: "column" }}>
+            <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+              <b>Autonomous Target Crawler &amp; Soft-404 Content Discovery</b>
+              <span className="grow" />
+              {crawlProg?.status && <span className="pill">{crawlProg.status} ({crawlProg.visited} visited, {crawlProg.found} URLs, {crawlProg.mode})</span>}
+            </div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <input className="mono grow" value={crawlSeedUrl} onChange={(e) => setCrawlSeedUrl(e.target.value)} placeholder="https://target.internal/" />
+              <label className={`check-pill ${crawlBrowser ? "checked" : ""}`}>
+                <input type="checkbox" checked={crawlBrowser} onChange={(e) => setCrawlBrowser(e.target.checked)} />
+                <span>Headless Browser (CDP)</span>
+              </label>
+              <button
+                className="primary"
+                disabled={crawlProg?.status === "running"}
+                onClick={async () => {
+                  try {
+                    await api.startCrawl({ seedUrl: crawlSeedUrl, maxDepth: 2, maxPages: 100, concurrency: 4, useBrowser: crawlBrowser });
+                    notify("Crawler started.", "ok");
+                    const timer = window.setInterval(async () => {
+                      const p = await api.getCrawlProgress();
+                      setCrawlProg(p);
+                      if (p.status !== "running") window.clearInterval(timer);
+                    }, 500);
+                  } catch (e: any) {
+                    notify(String(e?.message ?? e), "error");
+                  }
+                }}
+              >
+                Start Crawl
+              </button>
+              {crawlProg?.status === "running" && (
+                <button className="danger" onClick={() => void api.stopCrawl()}>Stop</button>
+              )}
+            </div>
+            <div className="row wrap" style={{ gap: 8, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+              <input className="mono grow" value={discBaseUrl} onChange={(e) => setDiscBaseUrl(e.target.value)} placeholder="Content Discovery Base URL" />
+              <SelectMenu
+                ariaLabel="Content discovery preset"
+                value={discPreset}
+                options={[
+                  { value: "common", label: "Common API / Config Paths" },
+                  { value: "actuator", label: "Spring / Actuator / OpenAPI" },
+                ]}
+                onChange={setDiscPreset}
+              />
+              <button
+                disabled={discBusy}
+                onClick={async () => {
+                  setDiscBusy(true);
+                  try {
+                    const hits = await api.runContentDiscovery({ baseUrl: discBaseUrl, preset: discPreset, concurrency: 6 });
+                    setDiscHits(hits);
+                    notify(`Content Discovery found ${hits.length} path(s).`, "ok");
+                  } catch (e: any) {
+                    notify(String(e?.message ?? e), "error");
+                  } finally {
+                    setDiscBusy(false);
+                  }
+                }}
+              >
+                {discBusy ? "Probing…" : "Run Content Discovery"}
+              </button>
+            </div>
+            {discHits.length > 0 && (
+              <div className="row wrap" style={{ gap: 6 }}>
+                {discHits.slice(0, 12).map((h, i) => (
+                  <span key={i} className="pill mono">{h.statusCode} {h.path} ({h.length}B)</span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="pane pad" style={{ border: "1px solid var(--border)", borderRadius: 6, gap: 8, display: "flex", flexDirection: "column" }}>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <b>Import GraphQL Introspection (__schema) to Repeater</b>
+              <input className="mono grow" value={gqlEndpoint} onChange={(e) => setGqlEndpoint(e.target.value)} placeholder="https://example.com/graphql" />
+              <button
+                disabled={!gqlText.trim()}
+                onClick={async () => {
+                  try {
+                    const tabs = await api.importGraphQLToRepeater(gqlText, gqlEndpoint);
+                    notify(`Imported ${tabs.length} GraphQL operations into Repeater.`, "ok");
+                  } catch (e: any) {
+                    notify(String(e?.message ?? e), "error");
+                  }
+                }}
+              >
+                Import GraphQL
+              </button>
+            </div>
+            <textarea
+              className="mono pane"
+              rows={3}
+              placeholder='Paste GraphQL introspection response JSON containing "__schema"...'
+              value={gqlText}
+              onChange={(e) => setGqlText(e.target.value)}
+              style={{ padding: 8 }}
+            />
+          </div>
+
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <b>Passively Extracted Endpoints, Secrets &amp; Comments ({discovery.length})</b>
+            <button onClick={() => api.extractTargetDiscovery().then(setDiscovery)}>Refresh Discovery</button>
+          </div>
+          {discovery.length === 0 ? (
+            <EmptyState icon="search" title="No discovery artifacts found yet">
+              Browse captured JavaScript, JSON, or HTML pages through the proxy and click Refresh Discovery.
+            </EmptyState>
+          ) : (
+            <table className="race-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 90 }}>Kind</th>
+                  <th style={{ width: 160 }}>Category</th>
+                  <th style={{ width: 180 }}>Host</th>
+                  <th>Extracted Value</th>
+                  <th style={{ width: 70 }}>Flow</th>
+                </tr>
+              </thead>
+              <tbody>
+                {discovery.map((item, idx) => (
+                  <tr key={idx}>
+                    <td><span className="pill" style={{ fontSize: 10 }}>{item.kind}</span></td>
+                    <td>{item.label}</td>
+                    <td className="mono dim">{item.host}</td>
+                    <td className="mono" style={{ wordBreak: "break-all" }}>{item.value}</td>
+                    <td className="mono">
+                      <button onClick={() => onSendToRepeater(item.flowId)}>#{item.flowId}</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ) : subTab === "auth" ? (
+        <div className="split-v pad" style={{ flex: 1, minHeight: 0, gap: 12, overflowY: "auto" }}>
+          <div className="row wrap" style={{ gap: 8, alignItems: "flex-end" }}>
+            <label className="field grow">
+              Flow IDs to Test (comma-separated)
+              <input
+                className="mono"
+                placeholder="e.g. 12, 15, 19"
+                value={authFlowIds}
+                onChange={(e) => setAuthFlowIds(e.target.value)}
+              />
+            </label>
+            <button
+              onClick={async () => {
+                try {
+                  const res = await api.listHistoryPage({
+                    text: "", methods: [], searchBodies: false, hideStatus: [],
+                    scopeHosts: scope.hosts || [], inScopeOnly: (scope.hosts || []).length > 0,
+                    minStatus: 200, maxStatus: 299, minLength: 0, maxLength: 0, maxLengthSet: false,
+                    minDuration: 0, maxDuration: 0, maxDurationSet: false, mime: "", extension: "",
+                    hasParameters: false, annotated: false, edited: false, listener: "", query: "",
+                    offset: 0, limit: 10,
+                  });
+                  const ids = (res.entries || []).map((e) => e.id).join(", ");
+                  if (ids) setAuthFlowIds(ids);
+                  else notify("No 2xx flows captured yet to fill.", "info");
+                } catch (e: any) {
+                  notify(String(e?.message ?? e), "error");
+                }
+              }}
+              title="Populate from latest 10 captured 2xx requests"
+            >
+              Load Recent Flows
+            </button>
+            <button
+              onClick={() => setAuthRoles((prev) => [...prev, { name: "Unauthenticated", cookie: "", authorization: "" }])}
+              title="Add role that strips Cookie and Authorization headers"
+            >
+              + Unauthenticated
+            </button>
+            <button
+              onClick={() => setAuthRoles((prev) => [...prev, { name: `Role ${prev.length + 1}`, cookie: "", authorization: "" }])}
+            >
+              + Add Role
+            </button>
+            <button
+              className="primary"
+              disabled={authBusy || !authFlowIds.trim()}
+              onClick={async () => {
+                const ids = authFlowIds.split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0);
+                if (!ids.length) {
+                  notify("Enter valid numeric Flow IDs.", "warn");
+                  return;
+                }
+                setAuthBusy(true);
+                try {
+                  const res = await api.runAuthCompare(authRoles, ids);
+                  setAuthResults(res);
+                  notify(`Completed Auth Compare on ${res.length} flows.`, "ok");
+                } catch (e: any) {
+                  notify(`Auth Compare error: ${e?.message ?? e}`, "error");
+                } finally {
+                  setAuthBusy(false);
+                }
+              }}
+            >
+              {authBusy ? "Comparing..." : "Run Auth Matrix"}
+            </button>
+          </div>
+          <div className="rule-list">
+            {authRoles.map((role, idx) => (
+              <div key={idx} className="rule-card">
+                <input
+                  value={role.name}
+                  placeholder="Role name"
+                  style={{ width: 150 }}
+                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                />
+                <input
+                  className="mono grow"
+                  value={role.cookie || ""}
+                  placeholder="Cookie override (blank = strip Cookie header)"
+                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, cookie: e.target.value } : r)))}
+                />
+                <input
+                  className="mono grow"
+                  value={role.authorization || ""}
+                  placeholder="Authorization override (blank = strip Authorization header)"
+                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, authorization: e.target.value } : r)))}
+                />
+                {authRoles.length > 1 && (
+                  <button className="danger" onClick={() => setAuthRoles((prev) => prev.filter((_, i) => i !== idx))}>Remove</button>
+                )}
+              </div>
+            ))}
+          </div>
+          {authResults.length > 0 && (() => {
+            const allOutcomes = authResults.flatMap((r) => r.outcomes);
+            const bypassCount = allOutcomes.filter((o) => o.verdict === "SAME_ACCESS").length;
+            const diffCount = allOutcomes.filter((o) => o.verdict === "DIFF").length;
+            const deniedCount = allOutcomes.filter((o) => o.verdict === "DENIED").length;
+            return (
+              <div className="row wrap" style={{ gap: 8 }}>
+                <span className="pill" style={{ color: "var(--err)", borderColor: "var(--err)" }}>{bypassCount} SAME_ACCESS (Bypass Lead)</span>
+                <span className="pill" style={{ color: "var(--warn)", borderColor: "var(--warn)" }}>{diffCount} DIFF</span>
+                <span className="pill" style={{ color: "var(--ok)", borderColor: "var(--ok)" }}>{deniedCount} DENIED</span>
+              </div>
+            );
+          })()}
+          {authResults.length > 0 && (
+            <table className="race-table">
+              <thead>
+                <tr>
+                  <th>Flow</th>
+                  <th>Baseline</th>
+                  <th>Role Outcomes &amp; Length Delta</th>
+                  <th style={{ width: 90 }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {authResults.map((row) => (
+                  <tr key={row.flowId}>
+                    <td className="mono">
+                      <div>#{row.flowId} {row.method}</div>
+                      <div className="dim" style={{ fontSize: 11 }}>{row.url}</div>
+                    </td>
+                    <td className="mono">{row.baselineStatus} ({row.baselineLen} B)</td>
+                    <td>
+                      <div className="row wrap" style={{ gap: 6 }}>
+                        {row.outcomes.map((o, i) => (
+                          <span
+                            key={i}
+                            className="pill"
+                            style={{
+                              color: o.verdict === "SAME_ACCESS" ? "var(--err)" : o.verdict === "DENIED" ? "var(--ok)" : "var(--warn)",
+                            }}
+                          >
+                            {o.roleName}: {o.statusCode || "ERR"} · {o.length}B ({o.verdict})
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <button onClick={() => onSendToRepeater(row.flowId)}>Repeater</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       ) : (
         <>

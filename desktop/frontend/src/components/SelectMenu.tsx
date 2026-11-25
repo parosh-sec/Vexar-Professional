@@ -1,0 +1,180 @@
+import { CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import Icon from "./Icon";
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+interface Props {
+  value: string;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  title?: string;
+  disabled?: boolean;
+  className?: string;
+  style?: CSSProperties;
+}
+
+/**
+ * Reusable frosted-glass dropdown trigger + portal menu matching VEXAR's
+ * consistent control radius and dark/light theme surfaces across all views.
+ */
+export default function SelectMenu({
+  value,
+  options,
+  onChange,
+  placeholder,
+  ariaLabel,
+  title,
+  disabled,
+  className = "",
+  style,
+}: Props) {
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [pos, setPos] = useState<{ top: number; left: number; minWidth: number; maxHeight: number }>({
+    top: 0,
+    left: 0,
+    minWidth: 140,
+    maxHeight: 280,
+  });
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const selected = options.find((opt) => opt.value === value);
+  const displayLabel = selected?.label ?? placeholder ?? value ?? "Select…";
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const estimatedH = Math.min(280, options.length * 32 + 12);
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
+      const openUp = spaceBelow < estimatedH && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(120, Math.min(280, openUp ? spaceAbove : spaceBelow));
+      const width = Math.max(rect.width, 150);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      const top = openUp
+        ? Math.max(8, rect.top - Math.min(estimatedH, maxHeight) - 5)
+        : rect.bottom + 5;
+      setPos({ top, left, minWidth: rect.width, maxHeight });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, options.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const selIndex = Math.max(
+      0,
+      options.findIndex((opt) => opt.value === value && !opt.disabled)
+    );
+    setActiveIdx(selIndex);
+
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIdx((i) => Math.min(options.length - 1, i + 1));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === "Enter") {
+        const item = options[activeIdx];
+        if (item && !item.disabled) {
+          e.preventDefault();
+          onChange(item.value);
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
+      }
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, options, value, activeIdx, onChange]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-label={ariaLabel}
+        title={title}
+        disabled={disabled}
+        className={`select-menu-trigger ${open ? "open" : ""} ${!selected && placeholder ? "is-placeholder" : ""} ${className}`}
+        style={style}
+        onClick={() => !disabled && setOpen((v) => !v)}
+      >
+        <span className="select-menu-label">{displayLabel}</span>
+        <Icon name="chevron-down" size={12} className="select-menu-chevron" />
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            className="select-menu-popover glass-panel"
+            style={{
+              top: pos.top,
+              left: pos.left,
+              minWidth: pos.minWidth,
+              maxHeight: pos.maxHeight,
+            }}
+          >
+            {options.map((opt, idx) => {
+              const isSelected = opt.value === value && (value !== "" || !placeholder);
+              return (
+                <button
+                  key={`${opt.value}-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  disabled={opt.disabled}
+                  className={`select-menu-option ${isSelected ? "selected" : ""} ${idx === activeIdx ? "active" : ""}`}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => {
+                    if (opt.disabled) return;
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="select-menu-option-text">{opt.label}</span>
+                  {isSelected && <Icon name="check" size={12} className="select-menu-check" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}

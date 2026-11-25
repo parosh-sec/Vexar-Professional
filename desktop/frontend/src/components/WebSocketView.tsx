@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, copyText, downloadFile, on, WSFrameView, WSSession } from "../lib/api";
+import { api, copyText, downloadFile, HeldWSView, on, WSFrameView, WSSession } from "../lib/api";
+import { toHexDump } from "../lib/codec";
 import { notify } from "../lib/toast";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
@@ -15,6 +16,14 @@ export default function WebSocketView() {
   const [replayOpcode, setReplayOpcode] = useState<"text" | "binary">("text");
   const [replayPayload, setReplayPayload] = useState("");
   const [replayBusy, setReplayBusy] = useState(false);
+  const [wsIntercept, setWsIntercept] = useState(false);
+  const [heldFrames, setHeldFrames] = useState<HeldWSView[]>([]);
+  const [heldDraft, setHeldDraft] = useState("");
+  const [heldOpcode, setHeldOpcode] = useState<"text" | "binary">("text");
+  const [fuzzerOpen, setFuzzerOpen] = useState(false);
+  const [fuzzList, setFuzzList] = useState("{\"ping\":1}\n{\"admin\":true}\n{\"id\":-1}");
+  const [fuzzDelay, setFuzzDelay] = useState(50);
+  const [fuzzBusy, setFuzzBusy] = useState(false);
 
   const refresh = async () => {
     const list = await api.getWSSessions();
@@ -23,15 +32,31 @@ export default function WebSocketView() {
 
   useEffect(() => {
     refresh();
+    api.getWSIntercept().then(setWsIntercept).catch(() => {});
+    api.getPendingWSFrames().then(setHeldFrames).catch(() => {});
     const offs = ["ws:open", "ws:frame", "ws:close"].map((ev) =>
       on(ev, () => refresh())
     );
+    const offHold = on("ws:hold", (h: HeldWSView) => {
+      setHeldFrames((prev) => (prev.some((x) => x.id === h.id) ? prev : [...prev, h]));
+    });
     const offProj = on("project:loaded", () => refresh());
     return () => {
       offs.forEach((off) => off());
+      offHold();
       offProj();
     };
   }, []);
+
+  const currentHeld = heldFrames[0] ?? null;
+  useEffect(() => {
+    if (currentHeld) {
+      setHeldOpcode(currentHeld.opcode === "binary" ? "binary" : "text");
+      setHeldDraft(currentHeld.opcode === "binary" ? currentHeld.dataBase64 : currentHeld.text);
+    } else {
+      setHeldDraft("");
+    }
+  }, [currentHeld?.id]);
 
   const sel = sessions.find((s) => s.id === selId) ?? null;
 
@@ -99,23 +124,49 @@ export default function WebSocketView() {
       }
     }
     if (formatView === "hex") {
+      if (frame.isText) return toHexDump(text, 8192);
       const bytes = frameBytes(frame);
-      let dump = "";
-      for (let i = 0; i < bytes.length; i += 16) {
-        const chunk = bytes.slice(i, i + 16);
-        const addr = i.toString(16).padStart(6, "0");
-        const hex = Array.from(chunk)
-          .map((b) => b.toString(16).padStart(2, "0"))
-          .join(" ")
-          .padEnd(48, " ");
-        const ascii = Array.from(chunk)
-          .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : "."))
-          .join("");
-        dump += `${addr}  ${hex} |${ascii}|\n`;
-      }
-      return dump;
+      return toHexDump(Array.from(bytes, (b) => String.fromCharCode(b)).join(""), 8192);
     }
     return frame.isText ? text : `[Binary frame: ${frame.length} bytes${frame.truncated ? ", first 64 KiB captured" : ""}. Select Hex or export the session for base64 data.]`;
+  };
+
+  const forwardHeldWS = async () => {
+    if (!currentHeld) return;
+    let b64: string;
+    if (heldOpcode === "text") {
+      const bytes = new TextEncoder().encode(heldDraft);
+      b64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+    } else {
+      b64 = heldDraft.replace(/\s/g, "");
+    }
+    try {
+      await api.forwardHeldWSFrame(currentHeld.id, heldOpcode, b64);
+      setHeldFrames((prev) => prev.slice(1));
+    } catch (e: any) {
+      notify(String(e?.message ?? e), "error");
+    }
+  };
+
+  const dropHeldWS = async () => {
+    if (!currentHeld) return;
+    await api.dropHeldWSFrame(currentHeld.id);
+    setHeldFrames((prev) => prev.slice(1));
+  };
+
+  const sendWSFuzzBatch = async () => {
+    if (!sel || !sel.open || fuzzBusy) return;
+    const list = fuzzList.split(/\r?\n/).filter((x) => x.length > 0);
+    if (list.length === 0) return;
+    setFuzzBusy(true);
+    try {
+      const count = await api.sendWSBatch(sel.id, replayOpcode, list, fuzzDelay);
+      notify(`Sent ${count} WebSocket frames.`, "ok");
+    } catch (e: any) {
+      notify(`WS fuzz failed: ${e?.message ?? e}`, "error");
+    } finally {
+      setFuzzBusy(false);
+    }
   };
 
   return (
@@ -129,11 +180,46 @@ export default function WebSocketView() {
             <Icon name="radio" size={14} />
             <b>WebSocket Sessions</b>
             <span className="grow" />
+            <button
+              className={wsIntercept ? "primary" : ""}
+              onClick={() => {
+                const next = !wsIntercept;
+                setWsIntercept(next);
+                void api.setWSIntercept(next);
+              }}
+              title="Hold and edit live WebSocket frames before forwarding"
+            >
+              {wsIntercept ? `Intercept ON (${heldFrames.length})` : "Intercept OFF"}
+            </button>
             <button onClick={() => api.clearWSSessions().then(refresh)} title="Clear captured WebSocket traffic">
               <Icon name="trash" size={13} />
               Clear
             </button>
           </div>
+          {currentHeld && (
+            <div className="pane pad" style={{ borderBottom: "1px solid var(--border)", background: "var(--bg-elev-2)", gap: 6, display: "flex", flexDirection: "column" }}>
+              <div className="row" style={{ gap: 6, justifyContent: "space-between" }}>
+                <strong style={{ fontSize: 11.5 }}>
+                  Held WS Frame ({currentHeld.direction}) [{heldFrames.length}]
+                </strong>
+                <select value={heldOpcode} onChange={(e) => setHeldOpcode(e.target.value as "text" | "binary")}>
+                  <option value="text">Text</option>
+                  <option value="binary">Binary (base64)</option>
+                </select>
+              </div>
+              <textarea
+                className="mono pane"
+                rows={3}
+                value={heldDraft}
+                onChange={(e) => setHeldDraft(e.target.value)}
+                style={{ padding: 6, fontSize: 11 }}
+              />
+              <div className="row" style={{ gap: 6 }}>
+                <button className="primary" onClick={forwardHeldWS}>Forward</button>
+                <button className="danger" onClick={dropHeldWS}>Drop</button>
+              </div>
+            </div>
+          )}
           <div className="table-scroll-container">
             <table className="hist-table" style={{ width: "100%", tableLayout: "fixed" }}>
               <thead>
@@ -306,10 +392,48 @@ export default function WebSocketView() {
                       <option value="text">Text</option>
                       <option value="binary">Binary (base64)</option>
                     </select>
+                    <button
+                      className={fuzzerOpen ? "primary" : ""}
+                      onClick={() => setFuzzerOpen((v) => !v)}
+                      title="Toggle batch WebSocket payload fuzzer"
+                    >
+                      WS Fuzzer
+                    </button>
                     <span className="grow" />
-                    <button className="primary" disabled={!sel.open || replayBusy} onClick={sendReplay}>Send to Server</button>
+                    {fuzzerOpen ? (
+                      <button className="primary" disabled={!sel.open || fuzzBusy} onClick={sendWSFuzzBatch}>
+                        {fuzzBusy ? "Fuzzing..." : "Run WS Batch"}
+                      </button>
+                    ) : (
+                      <button className="primary" disabled={!sel.open || replayBusy} onClick={sendReplay}>Send to Server</button>
+                    )}
                   </div>
-                  <textarea className="mono" spellCheck={false} value={replayPayload} onChange={(e) => setReplayPayload(e.target.value)} placeholder={replayOpcode === "text" ? "Frame text" : "Base64 frame bytes"} style={{ resize: "vertical", minHeight: 64, maxHeight: 180, margin: 8 }} />
+                  {fuzzerOpen ? (
+                    <div className="split-v" style={{ gap: 6, padding: 8 }}>
+                      <div className="row" style={{ gap: 8 }}>
+                        <label className="row" style={{ gap: 6, fontSize: 11.5 }}>
+                          <span className="dim">Delay (ms):</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={fuzzDelay}
+                            onChange={(e) => setFuzzDelay(Math.max(0, Number(e.target.value) || 0))}
+                            style={{ width: 70 }}
+                          />
+                        </label>
+                        <span className="dim" style={{ fontSize: 11 }}>One frame payload per line</span>
+                      </div>
+                      <textarea
+                        className="mono pane"
+                        rows={4}
+                        value={fuzzList}
+                        onChange={(e) => setFuzzList(e.target.value)}
+                        style={{ padding: 6 }}
+                      />
+                    </div>
+                  ) : (
+                    <textarea className="mono" spellCheck={false} value={replayPayload} onChange={(e) => setReplayPayload(e.target.value)} placeholder={replayOpcode === "text" ? "Frame text" : "Base64 frame bytes"} style={{ resize: "vertical", minHeight: 64, maxHeight: 180, margin: 8 }} />
+                  )}
                 </div>
               ) : (
                 <EmptyState icon="radio" title="Select a Frame">

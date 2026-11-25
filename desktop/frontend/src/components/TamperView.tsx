@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { api, on, TamperLogEntry, copyText } from "../lib/api";
+import { api, on, TamperLogEntry, TamperScriptItem, copyText } from "../lib/api";
 import { notify } from "../lib/toast";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
 
 const DEFAULT_SCRIPT = `// VEXAR JavaScript Tamper Script
 // Programmatic request/response transformation engine for security testing
@@ -205,6 +206,8 @@ export default function TamperView() {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("split");
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
   const [templatesMenuOpen, setTemplatesMenuOpen] = useState(false);
+  const [library, setLibrary] = useState<TamperScriptItem[]>([]);
+  const [selectedLibId, setSelectedLibId] = useState<string>("");
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
@@ -250,6 +253,9 @@ export default function TamperView() {
 
     api.tamperGetLogs()
       .then((l: TamperLogEntry[]) => setLogs(l || []))
+      .catch(() => {});
+    api.tamperGetLibrary()
+      .then((items) => setLibrary(items || []))
       .catch(() => {});
 
     const unsub = on("tamper:log", (entry: TamperLogEntry) => {
@@ -431,6 +437,52 @@ export default function TamperView() {
         <span className="mono dim">Ln {cursorPos.line}, Col {cursorPos.col}</span>
         <span className="grow" />
         <span className="dim">Ctrl+S save, Tab indent</span>
+        <button
+          type="button"
+          className="btn-subtle"
+          onClick={async () => {
+            const name = prompt("Name this script in Tamper Library:", "Custom Script");
+            if (!name?.trim()) return;
+            const item: TamperScriptItem = {
+              id: selectedLibId || `tamper-${Date.now()}`,
+              name: name.trim(),
+              enabled: true,
+              code: script,
+              tools: ["proxy", "repeater"],
+            };
+            const next = selectedLibId
+              ? library.map((x) => (x.id === selectedLibId ? { ...x, name: item.name, code: script } : x))
+              : [...library, item];
+            try {
+              await api.tamperSetLibrary(next);
+              setLibrary(next);
+              setSelectedLibId(item.id);
+              notify("Saved script to multi-script library.", "ok");
+            } catch (err: any) {
+              notify(`Library error: ${err?.message ?? err}`, "error");
+            }
+          }}
+        >
+          + Save to Library ({library.length})
+        </button>
+        {library.length > 0 && (
+          <SelectMenu
+            ariaLabel="Multi-script Tamper Library"
+            value={selectedLibId}
+            options={[
+              { value: "", label: "Active Draft" },
+              ...library.map((it) => ({
+                value: it.id,
+                label: `${it.enabled ? "[ON] " : "[OFF] "}${it.name}`,
+              })),
+            ]}
+            onChange={(val) => {
+              const found = library.find((x) => x.id === val);
+              setSelectedLibId(val);
+              if (found) setScript(found.code);
+            }}
+          />
+        )}
         <button
           type="button"
           className="btn-subtle"

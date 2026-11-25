@@ -72,30 +72,52 @@ func headerHasToken(h http.Header, name, token string) bool {
 	return false
 }
 
-// pipeAndCapture copies bytes from src to dst one WebSocket frame at a time,
-// invoking onFrame for each successfully parsed frame. It always relays every
-// byte it manages to read from src, even when a frame fails to parse (a
-// truncated read, an oversized length field, or plain non-WebSocket garbage):
-// proxying stays byte-transparent regardless of whether capture succeeds. On
-// a parse error other than a clean EOF, it stops parsing and falls back to a
-// raw io.Copy for the remainder of the stream so the connection is never
-// broken by a framing edge case VEXAR doesn't understand (e.g. an
-// extension it doesn't decode).
+// pipeAndCapture copies bytes from src to dst one WebSocket frame at a time without interception.
 func pipeAndCapture(direction string, src io.Reader, dst io.Writer, onFrame func(WSFrame)) {
+	pipeAndCaptureIntercept(direction, src, dst, nil, onFrame)
+}
+
+// pipeAndCaptureIntercept copies bytes from src to dst one WebSocket frame at a time,
+// invoking onFrame for each captured frame and consulting interceptFrame when set.
+func pipeAndCaptureIntercept(
+	direction string,
+	src io.Reader,
+	dst io.Writer,
+	interceptFrame func(WSFrame) (forward bool, modified bool, opcode WSOpcode, payload []byte),
+	onFrame func(WSFrame),
+) {
 	for {
 		raw, frame, err := readWSFrame(src)
-		if len(raw) > 0 {
-			if _, werr := dst.Write(raw); werr != nil {
-				return
-			}
-		}
 		if err != nil {
+			if len(raw) > 0 {
+				if _, werr := dst.Write(raw); werr != nil {
+					return
+				}
+			}
 			if err != io.EOF {
 				_, _ = io.Copy(dst, src)
 			}
 			return
 		}
 		frame.Direction = direction
+		forward, modified, editOp, editPayload := true, false, frame.Opcode, frame.Payload
+		if interceptFrame != nil {
+			forward, modified, editOp, editPayload = interceptFrame(frame)
+		}
+		if !forward {
+			continue
+		}
+		if modified {
+			if werr := writeWSFrame(dst, editOp, frame.Masked, editPayload); werr != nil {
+				return
+			}
+			frame.Opcode = editOp
+			frame.Payload = editPayload
+		} else if len(raw) > 0 {
+			if _, werr := dst.Write(raw); werr != nil {
+				return
+			}
+		}
 		if onFrame != nil {
 			onFrame(frame)
 		}
@@ -244,6 +266,12 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	defer func() { p.wsMu.Lock(); delete(p.wsWriters, id); p.wsMu.Unlock() }()
 	p.emitWSOpen(id, host, url)
 	onFrame := func(f WSFrame) { p.emitWSFrame(id, host, url, f) }
+	interceptFrame := func(f WSFrame) (bool, bool, WSOpcode, []byte) {
+		if p.wsInterceptor == nil {
+			return true, false, f.Opcode, nil
+		}
+		return p.wsInterceptor.Hold(id, host, url, f)
+	}
 
 	var closeOnce sync.Once
 	closeBoth := func() {
@@ -257,12 +285,12 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		pipeAndCapture("client->server", clientReader, writer, onFrame)
+		pipeAndCaptureIntercept("client->server", clientReader, writer, interceptFrame, onFrame)
 		closeBoth() // client is gone (or errored): unblock the server->client reader too
 	}()
 	go func() {
 		defer wg.Done()
-		pipeAndCapture("server->client", upstreamReader, clientWriter, onFrame)
+		pipeAndCaptureIntercept("server->client", upstreamReader, clientWriter, interceptFrame, onFrame)
 		closeBoth() // server is gone (or errored): unblock the client->server reader too
 	}()
 	wg.Wait()

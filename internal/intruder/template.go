@@ -11,7 +11,7 @@ import (
 
 // DefaultMarker delimits payload positions in a template. A position is the
 // text between a pair of markers, e.g. "id=§1§" marks the position whose base
-// value is "1". The section sign is the same convention Burp uses.
+// value is "1". Delimiting positions with section signs matches the Intruder template convention.
 const DefaultMarker = "§"
 
 // legacyMarker is the keyword syntax earlier VEXAR releases wrote. It is

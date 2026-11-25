@@ -86,7 +86,7 @@ func TestLoadRejectsUnknownVersion(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	// Rewrite with a foreign version marker.
-	rewritten := strings.Replace(string(data), `"version": "1"`, `"version": "v99-foreign"`, 1)
+	rewritten := strings.Replace(string(data), `"version": "2"`, `"version": "v99-foreign"`, 1)
 	if rewritten == string(data) {
 		t.Fatal("version stamp not found in saved file")
 	}
@@ -96,9 +96,16 @@ func TestLoadRejectsUnknownVersion(t *testing.T) {
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load accepted a foreign version, want an error")
 	}
-	// A newer major ("2") must also fail, while the 0.x/1.x lineage loads.
-	for _, v := range []string{"2", "10.0"} {
-		rewritten2 := strings.Replace(string(data), `"version": "1"`, `"version": "`+v+`"`, 1)
+	// Version 2.0.0 must load cleanly; a newer major ("3", "10.0") must fail.
+	rewrittenV2 := strings.Replace(string(data), `"version": "2"`, `"version": "2.0.0"`, 1)
+	if err := os.WriteFile(path, []byte(rewrittenV2), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load rejected v2.0.0 project: %v", err)
+	}
+	for _, v := range []string{"3", "10.0"} {
+		rewritten2 := strings.Replace(string(data), `"version": "2"`, `"version": "`+v+`"`, 1)
 		if err := os.WriteFile(path, []byte(rewritten2), 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}

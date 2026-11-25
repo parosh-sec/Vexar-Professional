@@ -86,7 +86,7 @@ npm run build
 
 - **Go**: Follow standard Go idioms (`gofmt`, `go vet`). All exported types, interfaces, and methods must have descriptive doc comments.
 - **TypeScript**: Strict type-checking is enforced (`noImplicitAny`, strict null checks). Guard all external Wails responses against `null` or `undefined`.
-- **UI/UX Aesthetics**: Maintain the information-dense, dark slate aesthetic (Burp Suite / Caido design language). Avoid generic gradients, unnecessary animations, or excessive padding.
+- **UI/UX Aesthetics**: Maintain the information-dense, minimal frosted slate aesthetic. Avoid generic gradients, unnecessary animations, or excessive padding.
 - **Security Principles**:
   - Always validate target scope before initiating automated traffic.
   - Never log unmasked authorization secrets or private keys.

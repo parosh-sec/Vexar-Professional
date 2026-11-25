@@ -5,6 +5,7 @@ package project
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,27 +13,33 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/session"
+	"github.com/vexar/vexar/internal/tamper"
 )
 
 // ProjectVersion is stamped into every new file by Save.
-const ProjectVersion = "1"
+const ProjectVersion = "2"
 
-// maxProjectBytes caps both how much of a project file is read before
+// maxProjectBytes caps how much of a project file is read before
 // parsing and how much Save will write, so a runaway session cannot create a
 // file that this application can no longer open.
-const maxProjectBytes int64 = 256 << 20
+const maxProjectBytes int64 = 512 << 20
 
-// versionRe accepts the 0.x/1.x lineage VEXAR writes (empty for very old
-// files, "1.0", app versions like "0.3.1", "1" for new files). A newer major
-// ("2", "10.0") fails loudly so a foreign or future format never loads
+// versionRe accepts the 0.x/1.x/2.x lineage VEXAR writes (empty for very old
+// files, "1.0", app versions like "0.3.1", "2.0.0", "2" for new files). A newer major
+// ("3", "10.0") fails loudly so a foreign or future format never loads
 // half-wrong.
-var versionRe = regexp.MustCompile(`^(0|[01])(\.[0-9]+)*$`)
+var versionRe = regexp.MustCompile(`^(0|1|2)(\.[0-9]+)*$`)
 
 // File is the on-disk project structure. Byte fields (raw messages, bodies)
 // marshal as base64 strings via encoding/json, so the file is plain JSON.
@@ -48,20 +55,61 @@ type File struct {
 	ScanState     []byte       `json:"scanState,omitempty"`
 	ScopeOn       bool         `json:"scopeEnabled"`
 	ScopeAdvanced bool         `json:"scopeAdvanced,omitempty"`
-	ScopeHosts    []string     `json:"scopeHosts"`
-	ScopeInclude  []scope.Rule `json:"scopeInclude,omitempty"`
-	ScopeExclude  []scope.Rule `json:"scopeExclude,omitempty"`
+	ScopeHosts       []string              `json:"scopeHosts"`
+	ScopeInclude     []scope.Rule          `json:"scopeInclude,omitempty"`
+	ScopeExclude     []scope.Rule          `json:"scopeExclude,omitempty"`
+	Organizer        []organizer.Item      `json:"organizer,omitempty"`
+	InterceptRules   []proxy.InterceptRule `json:"interceptRules,omitempty"`
+	CustomScanRules  []scanner.CustomRule  `json:"customScanRules,omitempty"`
+	BChecks          []activescan.BCheck   `json:"bchecks,omitempty"`
+	TamperLibrary    []tamper.ScriptItem   `json:"tamperLibrary,omitempty"`
+	TamperScript     string                `json:"tamperScript,omitempty"`
+	TamperEnabled    bool                  `json:"tamperEnabled,omitempty"`
+	SessionRules     []session.Rule        `json:"sessionRules,omitempty"`
+	Cookies          []session.StoredCookie `json:"cookies,omitempty"`
+	CookieJarEnabled bool                  `json:"cookieJarEnabled,omitempty"`
+	OASTPayloads     []oast.PayloadRecord  `json:"oastPayloads,omitempty"`
+	WSSessions       []WSSessionDTO        `json:"wsSessions,omitempty"`
+}
+
+// WSFrameDTO stores a captured WebSocket frame for project save/load.
+type WSFrameDTO struct {
+	Direction  string    `json:"direction"`
+	Opcode     string    `json:"opcode"`
+	Final      bool      `json:"final"`
+	Masked     bool      `json:"masked"`
+	Length     int       `json:"length"`
+	Text       string    `json:"text"`
+	IsText     bool      `json:"isText"`
+	DataBase64 string    `json:"dataBase64,omitempty"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	At         time.Time `json:"at"`
+}
+
+// WSSessionDTO stores a WebSocket session for project save/load.
+type WSSessionDTO struct {
+	ID       int64        `json:"id"`
+	Host     string       `json:"host"`
+	URL      string       `json:"url"`
+	Open     bool         `json:"open"`
+	OpenedAt time.Time    `json:"openedAt"`
+	ClosedAt time.Time    `json:"closedAt,omitempty"`
+	Frames   []WSFrameDTO `json:"frames,omitempty"`
 }
 
 // RepeaterDTO stores an editable tab and its previous sends in a project.
 type RepeaterDTO struct {
-	ID      int64     `json:"id"`
-	Name    string    `json:"name"`
-	Scheme  string    `json:"scheme"`
-	Host    string    `json:"host"`
-	Raw     []byte    `json:"raw"`
-	Group   string    `json:"group,omitempty"`
-	History []FlowDTO `json:"history,omitempty"`
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	Scheme          string    `json:"scheme"`
+	Host            string    `json:"host"`
+	Raw             []byte    `json:"raw"`
+	Group           string    `json:"group,omitempty"`
+	Notes           string    `json:"notes,omitempty"`
+	Protocol        string    `json:"protocol,omitempty"`
+	FollowRedirects bool      `json:"followRedirects,omitempty"`
+	PreserveCL      bool      `json:"preserveCL,omitempty"`
+	History         []FlowDTO `json:"history,omitempty"`
 }
 
 // FlowDTO is a fully serialisable projection of a proxy.Flow (whose raw/body
@@ -193,7 +241,8 @@ func Save(path string, f File) error {
 }
 
 // saveTo is Save with an explicit cap, so tests can exercise the rejection
-// path without allocating a project larger than maxProjectBytes.
+// path without allocating a project larger than maxProjectBytes. Paths ending
+// in ".gz" or ".vexar" are written gzip-compressed for fast compact saves.
 func saveTo(path string, f File, limit int64) error {
 	f.SavedAt = time.Now()
 	if f.Version == "" {
@@ -205,6 +254,17 @@ func saveTo(path string, f File, limit int64) error {
 	}
 	if int64(len(data)) > limit {
 		return fmt.Errorf("project: session is %d bytes, exceeds %d; remove some flows and retry", len(data), limit)
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".gz") || strings.HasSuffix(strings.ToLower(path), ".vexar") {
+		var gz bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&gz, gzip.BestSpeed)
+		if _, err := zw.Write(data); err != nil {
+			return fmt.Errorf("project: compress: %w", err)
+		}
+		if err := zw.Close(); err != nil {
+			return fmt.Errorf("project: compress: %w", err)
+		}
+		return writeAtomic(path, gz.Bytes())
 	}
 	return writeAtomic(path, data)
 }
@@ -256,7 +316,21 @@ func Load(path string) (File, error) {
 		return f, fmt.Errorf("project: read %s: %w", path, err)
 	}
 	defer fh.Close()
-	counting := &countReader{r: io.LimitReader(fh, maxProjectBytes+1)}
+	var magic [2]byte
+	n, _ := io.ReadFull(fh, magic[:])
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		return f, fmt.Errorf("project: read %s: %w", path, err)
+	}
+	var src io.Reader = fh
+	if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(fh)
+		if err != nil {
+			return f, fmt.Errorf("project: open gzip %s: %w", path, err)
+		}
+		defer gz.Close()
+		src = gz
+	}
+	counting := &countReader{r: io.LimitReader(src, maxProjectBytes+1)}
 	if err := json.NewDecoder(counting).Decode(&f); err != nil {
 		return f, fmt.Errorf("project: parse %s: %w", path, err)
 	}

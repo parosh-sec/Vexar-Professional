@@ -177,11 +177,12 @@ Intercept, inspect, and tamper with RFC 6455 WebSocket traffic:
 
 ---
 
-## 12. Project Persistence & HAR Export
+## 12. Project Persistence, Performance Profiles & HAR Export
 
-- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings, repeater tabs, scan jobs, scan traffic, intruder results) to a VEXAR project file (default `session.vexar.json`).
+- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings, repeater tabs, organizer, BChecks, cookies, OAST payloads, WebSocket sessions, scan jobs, scan traffic, intruder results) to a compressed `.vexar.gz` (default `session.vexar.gz`) or plain `.json` project file.
+- **Performance & Hardware Profiles (`Settings → Performance`)**: Switch between `Low-End / Low RAM (4–8 GB)`, `Balanced (16 GB / i5 12th Gen)`, and `Heavy Automation (250k+)` presets, toggle disk spooling (`~/.vexar/spool`) for cold compressed flow payloads, tune Scanner/Intruder/WebSocket retention limits, or enable **Reduced Effects** under **Settings → Appearance** for zero-lag low-end rendering.
 - **Import / Export HAR**: Fully compliant with HTTP Archive (HAR 1.2) standards for interoperability with external tools.
-- **Batch Export**: Select specific flows in Proxy History and export as cURL commands, raw requests, or HAR files.
+- **Batch Export**: Select specific flows in Proxy History and export as cURL commands, CSV spreadsheets, raw HTTP, JSON, or HAR archives, and switch table page sizes (`200 / 500 / 1,000 / 2,000` rows/page).
 
 ---
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, Rule, RulePart, RulePhase, RulePreview } from "../lib/api";
 import EmptyState from "./EmptyState";
+import SelectMenu from "./SelectMenu";
 
 const emptyRule = (): Rule => ({
   id: 0,
@@ -12,6 +13,25 @@ const emptyRule = (): Rule => ({
   replace: "",
   host: "",
 });
+
+const RULE_PRESETS: { label: string; rule: Omit<Rule, "id"> }[] = [
+  {
+    label: "Strip Accept-Encoding (force uncompressed)",
+    rule: { name: "Strip Accept-Encoding", enabled: true, phase: "request", part: "headers", match: "^Accept-Encoding:.*(?:\\r\\n|\\n)?", replace: "" },
+  },
+  {
+    label: "Bypass Cache Headers (Pragma / Cache-Control)",
+    rule: { name: "No-Cache Request", enabled: true, phase: "request", part: "headers", match: "^Cache-Control:.*$", replace: "Cache-Control: no-cache, no-store" },
+  },
+  {
+    label: "Spoof X-Forwarded-For Localhost",
+    rule: { name: "XFF 127.0.0.1", enabled: true, phase: "request", part: "headers", match: "^User-Agent:.*$", replace: "$0\r\nX-Forwarded-For: 127.0.0.1" },
+  },
+  {
+    label: "Strip Content-Security-Policy on Responses",
+    rule: { name: "Strip CSP Header", enabled: true, phase: "response", part: "headers", match: "^Content-Security-Policy:.*(?:\\r\\n|\\n)?", replace: "" },
+  },
+];
 
 export default function RulesView() {
   const [rules, setRules] = useState<Rule[]>([]);
@@ -58,6 +78,16 @@ export default function RulesView() {
           regex substitutions applied on the wire (request out, response in)
         </span>
         <span className="grow" />
+        <SelectMenu
+          ariaLabel="Add built-in rule preset"
+          value=""
+          placeholder="Load Built-in Preset..."
+          options={RULE_PRESETS.map((p) => ({ value: p.label, label: p.label }))}
+          onChange={(val) => {
+            const p = RULE_PRESETS.find((x) => x.label === val);
+            if (p) setRules((prev) => [...prev, { id: 0, ...p.rule }]);
+          }}
+        />
         <button onClick={() => setRules((p) => [...p, emptyRule()])}>+ Rule</button>
         <button className="primary" onClick={save}>
           {saved ? "Saved!" : "Save rules"}
@@ -102,27 +132,27 @@ export default function RulesView() {
                   />
                 </td>
                 <td>
-                  <select
+                  <SelectMenu
+                    ariaLabel="Rule phase"
                     value={r.phase}
-                    onChange={(e) =>
-                      patch(i, { phase: e.target.value as RulePhase })
-                    }
-                  >
-                    <option value="request">request</option>
-                    <option value="response">response</option>
-                  </select>
+                    options={[
+                      { value: "request", label: "request" },
+                      { value: "response", label: "response" },
+                    ]}
+                    onChange={(val) => patch(i, { phase: val as RulePhase })}
+                  />
                 </td>
                 <td>
-                  <select
+                  <SelectMenu
+                    ariaLabel="Rule part"
                     value={r.part}
-                    onChange={(e) =>
-                      patch(i, { part: e.target.value as RulePart })
-                    }
-                  >
-                    <option value="first_line">first line</option>
-                    <option value="headers">headers</option>
-                    <option value="body">body</option>
-                  </select>
+                    options={[
+                      { value: "first_line", label: "first line" },
+                      { value: "headers", label: "headers" },
+                      { value: "body", label: "body" },
+                    ]}
+                    onChange={(val) => patch(i, { part: val as RulePart })}
+                  />
                 </td>
                 <td>
                   <input
@@ -174,7 +204,10 @@ export default function RulesView() {
       </div>
       <section className="scan-work-panel">
         <div className="row wrap"><b>Dry Run</b><span className="dim">Apply the unsaved rule order to a sample message.</span><span className="grow" />
-          <select aria-label="Preview phase" value={previewPhase} onChange={(e) => setPreviewPhase(e.target.value as RulePhase)}><option value="request">Request</option><option value="response">Response</option></select>
+          <div className="seg-control" role="group" aria-label="Preview phase">
+            <button type="button" className={previewPhase === "request" ? "active" : ""} onClick={() => setPreviewPhase("request")}>Request</button>
+            <button type="button" className={previewPhase === "response" ? "active" : ""} onClick={() => setPreviewPhase("response")}>Response</button>
+          </div>
           <input aria-label="Preview host" placeholder="Host" value={previewHost} onChange={(e) => setPreviewHost(e.target.value)} />
           <button onClick={() => api.previewRules(previewPhase, previewHost, sample, rules).then((result) => { setPreview(result); setError(""); }).catch((e) => { setPreview(null); setError(String(e?.message ?? e)); })}>Preview</button>
         </div>

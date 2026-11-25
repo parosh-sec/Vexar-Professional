@@ -26,6 +26,8 @@ import (
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/organizer"
+	"github.com/vexar/vexar/internal/pool"
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
@@ -33,6 +35,7 @@ import (
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/session"
 	"github.com/vexar/vexar/internal/sitemap"
 	"github.com/vexar/vexar/internal/tamper"
 	"github.com/vexar/vexar/internal/trust"
@@ -40,22 +43,32 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "1.0.6"
+const appVersion = "2.0.0"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
 type App struct {
 	ctx context.Context
 
-	ca    *cert.Authority
-	store *history.Store
-	rep   *repeater.Repeater
+	ca      *cert.Authority
+	store   *history.Store
+	siteMap *sitemap.Index
+	rep     *repeater.Repeater
 
 	mu               sync.Mutex
+	perfMu           sync.Mutex
+	perfSettings     PerformanceSettings
 	proxy            *proxy.Proxy
 	running          bool
 	addr             string
 	insecureUpstream bool
+	upstreamProxy    string
+	enableHTTP2      bool
+	invisibleProxy   bool
+	sslPassThrough   []string
+	clientCerts      []proxy.ClientCertConfig
+	extraListeners   map[string]*proxy.Proxy
+	poolMgr          *pool.Manager
 
 	attackMu     sync.Mutex
 	attackCancel context.CancelFunc
@@ -65,6 +78,7 @@ type App struct {
 	intruderResultMu   sync.Mutex
 	intruderFlows      map[int]*FlowView
 	intruderOrder      []int
+	intruderFlowLimit  int
 	intruderResults    []intruder.Result
 	intruderConfig     IntruderConfig
 	intruderStatus     string
@@ -94,14 +108,19 @@ type App struct {
 	scanActivitySeq  int64
 	scanTraffic      []ScanTraffic
 	scanTrafficSeq   int64
-	scanDefaults     SingleScanOptions
-	scanProfiles     []ScanProfile
-	scanRetention    int
-	scanGeneration   int64
+	scanDefaults      SingleScanOptions
+	scanProfiles      []ScanProfile
+	scanRetention     int
+	scanActivityLimit int
+	scanGeneration    int64
 
 	rules   *rules.Set
 	scanner *scanner.Scanner
 	ws      *wsStore
+	org     *organizer.Store
+
+	interceptRulesMu sync.RWMutex
+	interceptRules   []proxy.InterceptRule
 
 	// Repeater in-flight cancellation
 	repCancels  map[int64]context.CancelFunc
@@ -115,10 +134,12 @@ type App struct {
 
 	// Enterprise subsystems
 	oastClient            *oast.Client
+	oastLocal             *oast.LocalListener
 	oastActivePayload     string
 	oastActiveCorrelation string
 	raceEngine            *race.Engine
 	tamperEngine          *tamper.Engine
+	sessionEngine         *session.Engine
 }
 
 // activeScanHandle identifies one single-flow scan so a stale completion
@@ -140,25 +161,55 @@ func NewApp() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	oastStore := oast.NewStore(1000)
+	oastStore := oast.NewStore(2500)
 	oastClient, _ := oast.NewClient(oast.DefaultConfig(), oastStore)
-	return &App{
-		ca:               ca,
-		store:            history.New(0),
-		rep:              repeater.New(network.InsecureUpstream),
-		addr:             network.ListenerAddr,
-		insecureUpstream: network.InsecureUpstream,
-		rules:            rules.NewSet(),
-		scanner:          scanner.New(),
-		ws:               newWSStore(),
-		scopeHosts:       []string{},
-		activeScanCancel: map[int64]*activeScanHandle{},
-		activeScanJobs:   map[int64]*ActiveScanJob{},
-		repCancels:       map[int64]context.CancelFunc{},
-		oastClient:       oastClient,
-		raceEngine:       race.NewEngine(network.InsecureUpstream),
-		tamperEngine:     tamper.NewEngine(),
-	}, nil
+	rep := repeater.New(network.InsecureUpstream)
+	if network.UpstreamProxy != "" {
+		rep.SetUpstreamProxy(network.UpstreamProxy)
+	}
+	perf := loadPerformanceSettings(performanceSettingsPath())
+	app := &App{
+		ca:                ca,
+		store:             history.New(perf.MaxHistoryFlows),
+		siteMap:           sitemap.NewIndex(),
+		rep:               rep,
+		perfSettings:      perf,
+		intruderFlowLimit: perf.IntruderFlowLimit,
+		scanRetention:     perf.ScanRetention,
+		scanActivityLimit: perf.ScanActivityLimit,
+		addr:              network.ListenerAddr,
+		insecureUpstream:  network.InsecureUpstream,
+		upstreamProxy:     network.UpstreamProxy,
+		enableHTTP2:       network.EnableHTTP2,
+		invisibleProxy:    network.InvisibleProxy,
+		sslPassThrough:    network.SSLPassThrough,
+		clientCerts:       network.ClientCerts,
+		extraListeners:    make(map[string]*proxy.Proxy),
+		poolMgr:           pool.NewManager(),
+		rules:             rules.NewSet(),
+		scanner:           scanner.New(),
+		ws:                newWSStore(),
+		org:               organizer.New(),
+		interceptRules:    proxy.DefaultInterceptRules(),
+		scopeHosts:        []string{},
+		activeScanCancel:  map[int64]*activeScanHandle{},
+		activeScanJobs:    map[int64]*ActiveScanJob{},
+		repCancels:        map[int64]context.CancelFunc{},
+		oastClient:        oastClient,
+		raceEngine:        race.NewEngine(network.InsecureUpstream),
+		tamperEngine:      tamper.NewEngine(),
+		sessionEngine:     session.NewEngine(network.InsecureUpstream, network.UpstreamProxy),
+	}
+	app.applyPerformanceSettings(perf)
+	app.rep.SetMiddleware(app.outboundMiddleware())
+	return app, nil
+}
+
+// shutdown cleans up temporary disk spool resources when the app exits.
+func (a *App) shutdown(ctx context.Context) {
+	if a.store != nil {
+		a.store.Close()
+	}
 }
 
 // startup is invoked by Wails once the frontend is ready.
@@ -166,6 +217,9 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.store.Subscribe(func(id int64) {
 		if f, ok := a.store.Get(id); ok {
+			if a.siteMap != nil {
+				a.siteMap.Add(f)
+			}
 			wruntime.EventsEmit(a.ctx, "proxy:flow", toEntryView(f))
 			a.scanner.Inspect(f)
 		}
@@ -215,10 +269,19 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	if addr == "" {
 		addr = a.addr
 	}
-	if err := validateNetworkSettings(NetworkSettings{ListenerAddr: addr}); err != nil {
+	if err := validateNetworkSettings(NetworkSettings{ListenerAddr: addr, UpstreamProxy: a.upstreamProxy}); err != nil {
 		return ProxyStatus{}, err
 	}
-	p, err := proxy.New(proxy.Config{Addr: addr, CA: a.ca, InsecureUpstream: a.insecureUpstream})
+	p, err := proxy.New(proxy.Config{
+		Addr:             addr,
+		CA:               a.ca,
+		InsecureUpstream: a.insecureUpstream,
+		UpstreamProxy:    a.upstreamProxy,
+		EnableHTTP2:      a.enableHTTP2,
+		InvisibleProxy:   a.invisibleProxy,
+		SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
+		ClientCerts:      append([]proxy.ClientCertConfig(nil), a.clientCerts...),
+	})
 	if err != nil {
 		return ProxyStatus{}, err
 	}
@@ -226,12 +289,21 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	p.OnHold(func(h *proxy.Held) {
 		wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))
 	})
+	p.WSInterceptor().SetOnHold(func(h *proxy.HeldWSFrame) {
+		if a.ctx != nil {
+			wruntime.EventsEmit(a.ctx, "ws:hold", toHeldWSView(h))
+		}
+	})
 	p.SetScope(a.recordMatcher())
 	p.SetURLScope(a.recordURLMatcher())
 	p.SetRewriter(a.rulesRewriter())
 	if a.tamperEngine != nil {
 		p.SetTamperHooks(a.tamperEngine.AsHooks())
 	}
+	a.interceptRulesMu.RLock()
+	rulesSnapshot := append([]proxy.InterceptRule(nil), a.interceptRules...)
+	a.interceptRulesMu.RUnlock()
+	_ = p.Interceptor().SetRules(rulesSnapshot)
 	p.OnWSOpen(a.ws.onOpen)
 	p.OnWSFrame(a.ws.onFrame)
 	p.OnWSClose(a.ws.onClose)
@@ -242,7 +314,7 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	a.running = true
 	a.addr = p.Addr()
 	if addr != "" {
-		_ = saveNetworkSettings(networkSettingsPath(), NetworkSettings{ListenerAddr: addr, InsecureUpstream: a.insecureUpstream})
+		_ = saveNetworkSettings(networkSettingsPath(), NetworkSettings{ListenerAddr: addr, InsecureUpstream: a.insecureUpstream, UpstreamProxy: a.upstreamProxy})
 	}
 	return ProxyStatus{Running: true, Addr: a.addr}, nil
 }
@@ -398,7 +470,7 @@ func (a *App) trustChanged() TrustStatus {
 // ---- Scope -----------------------------------------------------------------
 
 // ScopeConfig is the frontend-facing target scope configuration supporting
-// Burp-style Include/Exclude rules and legacy Hosts target lists.
+// Include/Exclude rules and legacy Hosts target lists.
 type ScopeConfig struct {
 	Enabled  bool         `json:"enabled"`
 	Advanced bool         `json:"advanced,omitempty"`
@@ -744,12 +816,15 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	ctx, cancel := context.WithCancel(context.Background())
 	gate := &scanGate{}
 	var generation int64
+	netCfg := a.GetNetworkSettings()
 	cfg := activescan.Config{
 		FlowID:           flowID,
 		Scheme:           f.Scheme,
 		Host:             f.Host,
 		Raw:              f.Request.Raw,
-		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
+		InsecureUpstream: netCfg.InsecureUpstream,
+		UpstreamProxy:    netCfg.UpstreamProxy,
+		Middleware:       a.outboundMiddleware(),
 		Aggressive:       opts.Aggressive,
 		Plus:             opts.Plus,
 		MaxParams:        opts.MaxParams,
@@ -957,6 +1032,123 @@ func (a *App) SendWSFrame(sessionID int64, opcode, dataBase64 string) error {
 // ClearWSSessions discards all captured WebSocket sessions and frames.
 func (a *App) ClearWSSessions() { a.ws.Clear() }
 
+// HeldWSView is a live paused WebSocket frame exposed to the UI.
+type HeldWSView struct {
+	ID         int64  `json:"id"`
+	SessionID  int64  `json:"sessionId"`
+	Direction  string `json:"direction"`
+	Host       string `json:"host"`
+	URL        string `json:"url"`
+	Opcode     string `json:"opcode"`
+	Text       string `json:"text"`
+	DataBase64 string `json:"dataBase64"`
+}
+
+func toHeldWSView(h *proxy.HeldWSFrame) HeldWSView {
+	return HeldWSView{
+		ID:         h.ID,
+		SessionID:  h.SessionID,
+		Direction:  h.Direction,
+		Host:       h.Host,
+		URL:        h.URL,
+		Opcode:     h.Opcode,
+		Text:       string(h.Payload),
+		DataBase64: base64.StdEncoding.EncodeToString(h.Payload),
+	}
+}
+
+func (a *App) SetWSIntercept(enabled bool) {
+	a.withProxy(func(p *proxy.Proxy) { p.WSInterceptor().SetEnabled(enabled) })
+}
+
+func (a *App) GetWSIntercept() bool {
+	enabled := false
+	a.withProxy(func(p *proxy.Proxy) { enabled = p.WSInterceptor().Enabled() })
+	return enabled
+}
+
+func (a *App) GetPendingWSFrames() []HeldWSView {
+	out := make([]HeldWSView, 0)
+	a.withProxy(func(p *proxy.Proxy) {
+		for _, h := range p.WSInterceptor().Pending() {
+			out = append(out, toHeldWSView(h))
+		}
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (a *App) ForwardHeldWSFrame(id int64, opcode, dataBase64 string) error {
+	var payload []byte
+	if dataBase64 != "" {
+		dec, err := base64.StdEncoding.DecodeString(dataBase64)
+		if err != nil {
+			return fmt.Errorf("decode WS frame: %w", err)
+		}
+		payload = dec
+	}
+	var op proxy.WSOpcode
+	switch opcode {
+	case "text":
+		op = proxy.WSOpText
+	case "binary":
+		op = proxy.WSOpBinary
+	}
+	a.withProxy(func(p *proxy.Proxy) { p.WSInterceptor().Resolve(id, true, op, payload) })
+	return nil
+}
+
+func (a *App) DropHeldWSFrame(id int64) {
+	a.withProxy(func(p *proxy.Proxy) { p.WSInterceptor().Resolve(id, false, 0, nil) })
+}
+
+// SendWSBatch sequentially fuzzes an open WebSocket session with multiple text or base64 binary payloads.
+func (a *App) SendWSBatch(sessionID int64, opcode string, payloads []string, delayMs int) (int, error) {
+	host, open, found := a.ws.Info(sessionID)
+	if !found || !open {
+		return 0, errors.New("WebSocket session is no longer open")
+	}
+	if err := a.checkTarget(host); err != nil {
+		return 0, err
+	}
+	var op proxy.WSOpcode
+	switch opcode {
+	case "text":
+		op = proxy.WSOpText
+	case "binary":
+		op = proxy.WSOpBinary
+	default:
+		return 0, errors.New("choose text or binary frame")
+	}
+	a.mu.Lock()
+	p := a.proxy
+	a.mu.Unlock()
+	if p == nil {
+		return 0, errors.New("proxy is not running")
+	}
+	sent := 0
+	for i, item := range payloads {
+		var data []byte
+		if op == proxy.WSOpBinary {
+			dec, err := base64.StdEncoding.DecodeString(item)
+			if err != nil {
+				return sent, fmt.Errorf("payload %d invalid base64: %w", i+1, err)
+			}
+			data = dec
+		} else {
+			data = []byte(item)
+		}
+		if err := p.SendWebSocketFrame(sessionID, op, data); err != nil {
+			return sent, err
+		}
+		sent++
+		if delayMs > 0 && i+1 < len(payloads) {
+			time.Sleep(time.Duration(delayMs) * time.Millisecond)
+		}
+	}
+	return sent, nil
+}
+
 // ---- Export & project ------------------------------------------------------
 
 // ExportHAR prompts for a location and writes the captured history as a HAR
@@ -982,8 +1174,11 @@ func (a *App) ExportHAR() error {
 func (a *App) SaveProject() error {
 	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
 		Title:           "Save VEXAR project",
-		DefaultFilename: "session.vexar.json",
-		Filters:         []wruntime.FileFilter{{DisplayName: "VEXAR project (*.json)", Pattern: "*.json"}},
+		DefaultFilename: "session.vexar.gz",
+		Filters: []wruntime.FileFilter{
+			{DisplayName: "Compressed VEXAR project (*.vexar.gz)", Pattern: "*.vexar.gz"},
+			{DisplayName: "VEXAR JSON project (*.json)", Pattern: "*.json"},
+		},
 	})
 	if err != nil || path == "" {
 		return err
@@ -998,6 +1193,7 @@ func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
 		tabs = append(tabs, &repeater.Tab{
 			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
 			Raw: []byte(t.Raw), Group: t.Group,
+			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
 		})
 	}
 	a.rep.Sync(tabs)
@@ -1018,6 +1214,7 @@ func (a *App) saveProjectTo(path string) error {
 		d := project.RepeaterDTO{
 			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
 			Raw: t.Raw, Group: t.Group,
+			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
 		}
 		for _, sent := range t.History {
 			d.History = append(d.History, project.FromFlow(sent))
@@ -1028,18 +1225,65 @@ func (a *App) saveProjectTo(path string) error {
 	if err != nil {
 		return err
 	}
+	a.interceptRulesMu.RLock()
+	iRules := append([]proxy.InterceptRule(nil), a.interceptRules...)
+	a.interceptRulesMu.RUnlock()
+	var tamperLib []tamper.ScriptItem
+	var tamperScript string
+	var tamperEnabled bool
+	if a.tamperEngine != nil {
+		tamperLib = a.tamperEngine.Library()
+		tamperScript, tamperEnabled = a.tamperEngine.GetScript()
+	}
+	var oastPayloads []oast.PayloadRecord
+	if a.oastClient != nil {
+		oastPayloads = a.oastClient.Payloads()
+	}
+	var wsDTOs []project.WSSessionDTO
+	if a.ws != nil {
+		wsList := a.ws.List()
+		wsDTOs = make([]project.WSSessionDTO, 0, len(wsList))
+		for _, sess := range wsList {
+			sd := project.WSSessionDTO{
+				ID: sess.ID, Host: sess.Host, URL: sess.URL, Open: sess.Open,
+				OpenedAt: sess.OpenedAt, ClosedAt: sess.ClosedAt,
+				Frames: make([]project.WSFrameDTO, 0, len(sess.Frames)),
+			}
+			for _, fr := range sess.Frames {
+				sd.Frames = append(sd.Frames, project.WSFrameDTO{
+					Direction: fr.Direction, Opcode: fr.Opcode, Final: fr.Final, Masked: fr.Masked,
+					Length: fr.Length, Text: fr.Text, IsText: fr.IsText, DataBase64: fr.DataBase64,
+					Truncated: fr.Truncated, At: fr.At,
+				})
+			}
+			wsDTOs = append(wsDTOs, sd)
+		}
+	}
+	sessEng := a.ensureSession()
 	return project.Save(path, project.File{
-		Version:    appVersion,
-		Flows:      dtos,
-		Rules:      a.rules.List(),
-		Findings:   a.scanner.Findings(),
-		Repeater:   repDTOs,
-		ScanState:     scanState,
-		ScopeOn:       sc.Enabled,
-		ScopeAdvanced: sc.Advanced,
-		ScopeHosts:    sc.Hosts,
-		ScopeInclude:  sc.Include,
-		ScopeExclude:  sc.Exclude,
+		Version:          appVersion,
+		Flows:            dtos,
+		Rules:            a.rules.List(),
+		Findings:         a.scanner.Findings(),
+		Repeater:         repDTOs,
+		ScanState:        scanState,
+		ScopeOn:          sc.Enabled,
+		ScopeAdvanced:    sc.Advanced,
+		ScopeHosts:       sc.Hosts,
+		ScopeInclude:     sc.Include,
+		ScopeExclude:     sc.Exclude,
+		Organizer:        a.ensureOrg().Snapshot(),
+		InterceptRules:   iRules,
+		CustomScanRules:  a.scanner.CustomRules(),
+		BChecks:          activescan.GetBChecks(),
+		TamperLibrary:    tamperLib,
+		TamperScript:     tamperScript,
+		TamperEnabled:    tamperEnabled,
+		SessionRules:     sessEng.Rules(),
+		Cookies:          sessEng.Jar().Cookies(),
+		CookieJarEnabled: sessEng.Jar().Enabled(),
+		OASTPayloads:     oastPayloads,
+		WSSessions:       wsDTOs,
 	})
 }
 
@@ -1049,7 +1293,7 @@ func (a *App) saveProjectTo(path string) error {
 func (a *App) LoadProject() (bool, error) {
 	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
 		Title:   "Open VEXAR project",
-		Filters: []wruntime.FileFilter{{DisplayName: "VEXAR project (*.json)", Pattern: "*.json"}},
+		Filters: []wruntime.FileFilter{{DisplayName: "VEXAR project (*.vexar.gz, *.json)", Pattern: "*.vexar.gz;*.vexar;*.json"}},
 	})
 	if err != nil || path == "" {
 		return false, err
@@ -1073,17 +1317,25 @@ func (a *App) loadProjectFrom(path string) error {
 		return err
 	}
 	a.store.Clear()
+	if a.siteMap != nil {
+		a.siteMap.Clear()
+	}
 	a.scanner.Clear()
 	// Re-inspecting each loaded flow regenerates findings deterministically.
 	for _, fl := range f.FlowList() {
 		a.store.Add(fl)
+		if a.siteMap != nil {
+			a.siteMap.Add(fl)
+		}
 	}
 	a.scanner.Restore(f.Findings)
+	a.ensureOrg().Restore(f.Organizer)
 	repTabs := make([]*repeater.Tab, 0, len(f.Repeater))
 	for _, d := range f.Repeater {
 		t := &repeater.Tab{
 			ID: d.ID, Name: d.Name, Scheme: d.Scheme, Host: d.Host,
 			Raw: d.Raw, Group: d.Group,
+			Notes: d.Notes, Protocol: d.Protocol, FollowRedirects: d.FollowRedirects, PreserveCL: d.PreserveCL,
 		}
 		for _, sent := range d.History {
 			t.History = append(t.History, sent.ToFlow())
@@ -1101,6 +1353,50 @@ func (a *App) loadProjectFrom(path string) error {
 		Include:  f.ScopeInclude,
 		Exclude:  f.ScopeExclude,
 	})
+	if len(f.InterceptRules) > 0 {
+		_ = a.SetInterceptRules(f.InterceptRules)
+	}
+	if len(f.CustomScanRules) > 0 {
+		_ = a.scanner.SetCustomRules(f.CustomScanRules)
+	}
+	if len(f.BChecks) > 0 {
+		_ = activescan.SetBChecks(f.BChecks)
+	}
+	if a.tamperEngine != nil {
+		if f.TamperScript != "" {
+			_ = a.tamperEngine.SetScript(f.TamperScript)
+		}
+		if len(f.TamperLibrary) > 0 {
+			_ = a.tamperEngine.SetLibrary(f.TamperLibrary)
+		}
+		a.tamperEngine.SetEnabled(f.TamperEnabled)
+	}
+	sessEng := a.ensureSession()
+	_ = sessEng.SetRules(f.SessionRules)
+	sessEng.Jar().SetCookies(f.Cookies)
+	sessEng.Jar().SetEnabled(f.CookieJarEnabled)
+	if a.oastClient != nil && len(f.OASTPayloads) > 0 {
+		a.oastClient.RestorePayloads(f.OASTPayloads)
+	}
+	if a.ws != nil && len(f.WSSessions) > 0 {
+		restoredWS := make([]WSSession, 0, len(f.WSSessions))
+		for _, sd := range f.WSSessions {
+			s := WSSession{
+				ID: sd.ID, Host: sd.Host, URL: sd.URL, Open: sd.Open,
+				OpenedAt: sd.OpenedAt, ClosedAt: sd.ClosedAt,
+				Frames: make([]WSFrameView, 0, len(sd.Frames)),
+			}
+			for _, fr := range sd.Frames {
+				s.Frames = append(s.Frames, WSFrameView{
+					Direction: fr.Direction, Opcode: fr.Opcode, Final: fr.Final, Masked: fr.Masked,
+					Length: fr.Length, Text: fr.Text, IsText: fr.IsText, DataBase64: fr.DataBase64,
+					Truncated: fr.Truncated, At: fr.At,
+				})
+			}
+			restoredWS = append(restoredWS, s)
+		}
+		a.ws.Restore(restoredWS)
+	}
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(f.Flows))
 	}
@@ -1127,10 +1423,16 @@ func (a *App) ImportHAR() error {
 		return err
 	}
 	a.store.Clear()
+	if a.siteMap != nil {
+		a.siteMap.Clear()
+	}
 	a.scanner.Clear()
 	a.rep.Restore(nil)
 	for _, fl := range flows {
 		a.store.Add(fl)
+		if a.siteMap != nil {
+			a.siteMap.Add(fl)
+		}
 	}
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
@@ -1140,9 +1442,17 @@ func (a *App) ImportHAR() error {
 
 // ---- Site map ---------------------------------------------------------------
 
+func (a *App) ensureSiteMap() *sitemap.Index {
+	if a.siteMap == nil {
+		a.siteMap = sitemap.NewIndex()
+		a.siteMap.Rebuild(a.store.Snapshot())
+	}
+	return a.siteMap
+}
+
 // GetSiteMap returns the captured traffic arranged as a per-host path tree.
 func (a *App) GetSiteMap() []*sitemap.Node {
-	return sitemap.Build(a.store.Snapshot())
+	return a.ensureSiteMap().Roots(nil)
 }
 
 // GetSiteMapInScope returns a path tree restricted to in-scope Include/Exclude URL rules.
@@ -1151,14 +1461,7 @@ func (a *App) GetSiteMapInScope() []*sitemap.Node {
 	if um == nil {
 		return []*sitemap.Node{}
 	}
-	all := a.store.Snapshot()
-	filtered := make([]*proxy.Flow, 0, len(all))
-	for _, fl := range all {
-		if um(fl.Scheme, fl.Host, fl.Path) {
-			filtered = append(filtered, fl)
-		}
-	}
-	return sitemap.Build(filtered)
+	return a.ensureSiteMap().Roots(um)
 }
 
 // GetSiteMapEntries pages the captured exchanges for a selected tree node.
@@ -1178,6 +1481,15 @@ func (a *App) DiffText(before, after string) diff.Result {
 	return diff.Lines(
 		diff.CapInput(before, maxDiffInputBytes),
 		diff.CapInput(after, maxDiffInputBytes),
+	)
+}
+
+// DiffTextMode returns a line-, word-, or byte-oriented diff of two texts.
+func (a *App) DiffTextMode(before, after, mode string) diff.Result {
+	return diff.Compare(
+		diff.CapInput(before, maxDiffInputBytes),
+		diff.CapInput(after, maxDiffInputBytes),
+		mode,
 	)
 }
 
@@ -1216,8 +1528,20 @@ type HistoryQuery struct {
 	Annotated      bool     `json:"annotated"`
 	Edited         bool     `json:"edited"`
 	Listener       string   `json:"listener"`
+	Query          string   `json:"query,omitempty"`
+	Bambda         string   `json:"bambda,omitempty"`
+	CustomColScript string  `json:"customColScript,omitempty"`
+	Deduplicate    bool     `json:"deduplicate,omitempty"`
 	Offset         int      `json:"offset"`
 	Limit          int      `json:"limit"`
+}
+
+// ValidateHistoryQuery validates an HTTPQL expression and returns an error message or "".
+func (a *App) ValidateHistoryQuery(query string) string {
+	if _, err := history.ParseQuery(query); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 func (a *App) ListHistoryPage(q HistoryQuery) history.Page {
@@ -1252,14 +1576,20 @@ func historyFilter(q HistoryQuery) history.Filter {
 		MinLength: q.MinLength, MaxLength: q.MaxLength, MaxLengthSet: q.MaxLengthSet,
 		MinDuration: q.MinDuration, MaxDuration: q.MaxDuration, MaxDurationSet: q.MaxDurationSet, MIME: q.MIME,
 		Extension: q.Extension, HasParameters: q.HasParameters, Annotated: q.Annotated,
-		Edited: q.Edited, Listener: q.Listener,
+		Edited: q.Edited, Listener: q.Listener, Query: q.Query,
+		Bambda: q.Bambda, CustomColScript: q.CustomColScript, Deduplicate: q.Deduplicate,
 	}
 }
 
 func (a *App) HistoryEntriesByID(ids []int64) []history.Entry { return a.store.EntriesByID(ids) }
 
 // ClearHistory discards all captured flows.
-func (a *App) ClearHistory() { a.store.Clear() }
+func (a *App) ClearHistory() {
+	a.store.Clear()
+	if a.siteMap != nil {
+		a.siteMap.Clear()
+	}
+}
 
 // AnnotateFlow sets a flow's user comment and highlight colour (empty clears).
 func (a *App) AnnotateFlow(id int64, comment, highlight string) error {
@@ -1374,21 +1704,105 @@ func (a *App) ForwardAll() {
 	a.withProxy(func(p *proxy.Proxy) { p.Interceptor().ForwardAll() })
 }
 
+// GetInterceptRules returns conditional interception match/pass rules.
+func (a *App) GetInterceptRules() []proxy.InterceptRule {
+	a.interceptRulesMu.RLock()
+	defer a.interceptRulesMu.RUnlock()
+	out := make([]proxy.InterceptRule, len(a.interceptRules))
+	copy(out, a.interceptRules)
+	return out
+}
+
+// SetInterceptRules validates and updates conditional interception rules.
+func (a *App) SetInterceptRules(rules []proxy.InterceptRule) error {
+	a.interceptRulesMu.Lock()
+	defer a.interceptRulesMu.Unlock()
+	var applyErr error
+	a.withProxy(func(p *proxy.Proxy) {
+		applyErr = p.Interceptor().SetRules(rules)
+	})
+	if applyErr != nil {
+		return applyErr
+	}
+	a.interceptRules = append([]proxy.InterceptRule(nil), rules...)
+	return nil
+}
+
+// ---- Organizer -------------------------------------------------------------
+
+func (a *App) ensureOrg() *organizer.Store {
+	if a.org == nil {
+		a.org = organizer.New()
+	}
+	return a.org
+}
+
+func (a *App) OrganizerList() []organizer.Item {
+	return a.ensureOrg().List()
+}
+
+func (a *App) OrganizerAdd(item organizer.Item) organizer.Item {
+	return a.ensureOrg().Add(item)
+}
+
+func (a *App) OrganizerAddFlow(flowID int64, title, priority string) (organizer.Item, error) {
+	f, ok := a.store.Get(flowID)
+	if !ok {
+		return organizer.Item{}, fmt.Errorf("flow %d not found", flowID)
+	}
+	if title == "" {
+		title = fmt.Sprintf("%s %s", f.Method, f.Path)
+	}
+	return a.ensureOrg().Add(organizer.Item{
+		FlowID:     f.ID,
+		Method:     f.Method,
+		URL:        f.URL,
+		StatusCode: f.StatusCode,
+		Title:      title,
+		Notes:      f.Comment,
+		Priority:   priority,
+		Status:     "todo",
+	}), nil
+}
+
+func (a *App) OrganizerUpdate(item organizer.Item) (organizer.Item, error) {
+	updated, ok := a.ensureOrg().Update(item)
+	if !ok {
+		return organizer.Item{}, fmt.Errorf("organizer item %d not found", item.ID)
+	}
+	return updated, nil
+}
+
+func (a *App) OrganizerDelete(id int64) bool {
+	return a.ensureOrg().Delete(id)
+}
+
+func (a *App) OrganizerClear() {
+	a.ensureOrg().Clear()
+}
+
 // ---- Repeater --------------------------------------------------------------
 
 // RepeaterTabView is a repeater tab as the frontend sees it. Raw must be a
 // string: encoding/json would serialise repeater.Tab's []byte as base64.
 type RepeaterTabView struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Scheme string `json:"scheme"`
-	Host   string `json:"host"`
-	Raw    string `json:"raw"`
-	Group  string `json:"group"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Scheme          string `json:"scheme"`
+	Host            string `json:"host"`
+	Raw             string `json:"raw"`
+	Group           string `json:"group"`
+	Notes           string `json:"notes,omitempty"`
+	Protocol        string `json:"protocol,omitempty"`
+	FollowRedirects bool   `json:"followRedirects,omitempty"`
+	PreserveCL      bool   `json:"preserveCL,omitempty"`
 }
 
 func toRepeaterTabView(t *repeater.Tab) *RepeaterTabView {
-	return &RepeaterTabView{ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host, Raw: string(t.Raw), Group: t.Group}
+	return &RepeaterTabView{
+		ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host, Raw: string(t.Raw), Group: t.Group,
+		Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
+	}
 }
 
 // RepeaterWorkspaceTabView includes the latest two responses for the editor.
@@ -1496,8 +1910,18 @@ func (a *App) RepeaterUpdate(id int64, scheme, host, raw string) bool {
 	return a.rep.Update(id, scheme, host, []byte(raw))
 }
 
+// RepeaterUpdateMeta updates tab notes and transport options.
+func (a *App) RepeaterUpdateMeta(id int64, name, group, notes, protocol string, followRedirects, preserveCL bool) bool {
+	return a.rep.UpdateMeta(id, name, group, notes, protocol, followRedirects, preserveCL)
+}
+
 // RepeaterSend dispatches a tab's request and returns the resulting flow view.
 func (a *App) RepeaterSend(id int64) (*FlowView, error) {
+	return a.RepeaterSendWithOptions(id, "", false, false)
+}
+
+// RepeaterSendWithOptions dispatches a tab's request using explicit send options.
+func (a *App) RepeaterSendWithOptions(id int64, protocol string, followRedirects, preserveCL bool) (*FlowView, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.repCancelMu.Lock()
 	a.repCancels[id] = cancel
@@ -1508,7 +1932,17 @@ func (a *App) RepeaterSend(id int64) (*FlowView, error) {
 		a.repCancelMu.Unlock()
 	}()
 
-	f, ok := a.rep.Send(ctx, id)
+	var f *proxy.Flow
+	var ok bool
+	if protocol == "" && !followRedirects && !preserveCL {
+		f, ok = a.rep.Send(ctx, id)
+	} else {
+		f, ok = a.rep.SendWithOptions(ctx, id, proxy.SendOptions{
+			Protocol:        protocol,
+			FollowRedirects: followRedirects,
+			PreserveCL:      preserveCL,
+		})
+	}
 	if !ok {
 		return nil, fmt.Errorf("repeater tab %d not found", id)
 	}
@@ -1638,7 +2072,13 @@ type IntruderConfig struct {
 	Chaining     *intruder.RecursiveChain `json:"chaining,omitempty"`
 	Threads      int                    `json:"threads"`
 	// DelayMs waits this long between dispatches (WAF/rate-limit courtesy).
-	DelayMs int `json:"delayMs"`
+	DelayMs          int    `json:"delayMs"`
+	FollowRedirects  bool   `json:"followRedirects,omitempty"`
+	RetryOnRateLimit bool   `json:"retryOnRateLimit,omitempty"`
+	Protocol         string `json:"protocol,omitempty"`
+	IncludeBaseline  bool   `json:"includeBaseline,omitempty"`
+	MaxRequests      int    `json:"maxRequests,omitempty"`
+	PoolID           string `json:"poolId,omitempty"`
 }
 
 // resolvePayloads expands Specs when present, otherwise returns the literal
@@ -1713,7 +2153,11 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 			a.intruderResults = append(a.intruderResults, res)
 			a.intruderFlows[res.Index] = inspection
 			a.intruderOrder = append(a.intruderOrder, res.Index)
-			if len(a.intruderOrder) > 100 {
+			flowCap := a.intruderFlowLimit
+			if flowCap <= 0 {
+				flowCap = 1000
+			}
+			for len(a.intruderOrder) > flowCap {
 				oldest := a.intruderOrder[0]
 				a.intruderOrder = a.intruderOrder[1:]
 				delete(a.intruderFlows, oldest)
@@ -1813,19 +2257,33 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 	if err != nil {
 		return nil, nil, err
 	}
+	netCfg := a.GetNetworkSettings()
+	var poolSpec *pool.Spec
+	if cfg.PoolID != "" {
+		s := a.ensurePools().Get(cfg.PoolID)
+		poolSpec = &s
+	}
 	att, err := intruder.NewAttack(tmpl, intruder.Config{
 		Type:             intruder.AttackType(cfg.Type),
 		Scheme:           cfg.Scheme,
 		Host:             cfg.Host,
 		Payloads:         cfg.resolvePayloads(),
 		Concurrency:      cfg.Threads,
+		Pool:             poolSpec,
 		GrepMatch:        cfg.GrepMatch,
 		ExtractGrep:      cfg.ExtractGrep,
 		ExtractGreps:     cfg.ExtractGreps,
 		ExtractRules:     cfg.ExtractRules,
 		Chaining:         cfg.Chaining,
 		DelayMs:          cfg.DelayMs,
-		InsecureUpstream: a.GetNetworkSettings().InsecureUpstream,
+		InsecureUpstream: netCfg.InsecureUpstream,
+		UpstreamProxy:    netCfg.UpstreamProxy,
+		FollowRedirects:  cfg.FollowRedirects,
+		RetryOnRateLimit: cfg.RetryOnRateLimit,
+		Protocol:         cfg.Protocol,
+		IncludeBaseline:  cfg.IncludeBaseline,
+		MaxRequests:      cfg.MaxRequests,
+		Middleware:       a.outboundMiddleware(),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -2030,4 +2488,48 @@ func (a *App) TamperTestRun() ([]tamper.LogEntry, error) {
 		return nil, errors.New("tamper engine not initialized")
 	}
 	return a.tamperEngine.TestRun()
+}
+
+// TamperGetLibrary returns the multi-script library.
+func (a *App) TamperGetLibrary() []tamper.ScriptItem {
+	if a.tamperEngine == nil {
+		return []tamper.ScriptItem{}
+	}
+	return a.tamperEngine.Library()
+}
+
+// TamperSetLibrary compiles and stores the multi-script tamper library.
+func (a *App) TamperSetLibrary(items []tamper.ScriptItem) error {
+	if a.tamperEngine == nil {
+		return errors.New("tamper engine not initialized")
+	}
+	return a.tamperEngine.SetLibrary(items)
+}
+
+// OASTGetPayloads returns recently generated OAST callback domains.
+func (a *App) OASTGetPayloads() []oast.PayloadRecord {
+	if a.oastClient == nil {
+		return []oast.PayloadRecord{}
+	}
+	return a.oastClient.Payloads()
+}
+
+// ExtractTargetDiscovery mines endpoints, tokens, and comments across captured flows.
+func (a *App) ExtractTargetDiscovery() []scanner.DiscoveryItem {
+	return scanner.ExtractDiscovery(a.store.Snapshot())
+}
+
+// GetCustomScanRules returns user-defined passive scanner rules.
+func (a *App) GetCustomScanRules() []scanner.CustomRule {
+	return a.scanner.CustomRules()
+}
+
+// SetCustomScanRules validates and installs user-defined passive scanner rules.
+func (a *App) SetCustomScanRules(rules []scanner.CustomRule) error {
+	return a.scanner.SetCustomRules(rules)
+}
+
+// ExportScanReport formats all scanner findings as "html", "markdown", or "sarif".
+func (a *App) ExportScanReport(format string) (string, error) {
+	return scanner.ExportReport(a.scanner.Findings(), format)
 }

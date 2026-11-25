@@ -7,7 +7,8 @@ import (
 	"github.com/vexar/vexar/internal/proxy"
 )
 
-const scanTrafficLimit = 500
+const scanTrafficLimit = 2500
+const scanTrafficMaxLimit = 25000
 const scanMessageLimit = 128 << 10
 
 // ScanTrafficSummary is cheap to send to the UI for every probe.

@@ -20,8 +20,15 @@ type Config struct {
 	Enabled bool   `json:"enabled"`
 	Level   string `json:"level"`
 	Mask    bool   `json:"mask"`
-	Addr    string `json:"addr"`
-	Token   string `json:"token"`
+	// FullRaw disables credential masking and raises response truncation limits
+	// so automated MCP bug-hunting clients inspect complete unfiltered wire data.
+	FullRaw         bool   `json:"fullRaw,omitempty"`
+	Budget          int    `json:"budget,omitempty"`
+	UnlimitedBudget bool   `json:"unlimitedBudget,omitempty"`
+	MaxBodyBytes    int    `json:"maxBodyBytes,omitempty"`
+	AllowAllScope   bool   `json:"allowAllScope,omitempty"`
+	Addr            string `json:"addr"`
+	Token           string `json:"token"`
 	// AllowDelete lets assistants send DELETE requests (and active-scan a
 	// captured DELETE). It is off by default because each probe repeats the
 	// deletion.

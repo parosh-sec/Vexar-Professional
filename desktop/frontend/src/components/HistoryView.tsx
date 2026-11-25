@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import SelectMenu from "./SelectMenu";
 import {
   api,
   copyText,
   downloadFile,
   exportFlowsToCSV,
-  exportFlowsToCurl,
   exportFlowsToHAR,
   exportFlowsToJSON,
   exportFlowsToRawHTTP,
@@ -18,6 +18,7 @@ import {
   HistoryQuery,
   ScopeConfig,
 } from "../lib/api";
+import { exportFlowsToCurl } from "../lib/httpMessage";
 import RawMessage from "./RawMessage";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import EmptyState from "./EmptyState";
@@ -35,7 +36,17 @@ function statusClass(code: number): string {
 }
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-const PAGE_SIZE = 200;
+const DEFAULT_PAGE_SIZE = 500;
+const PAGE_SIZE_OPTIONS = [200, 500, 1000, 2000];
+const PAGE_SIZE_KEY = "vexar.history.pageSize";
+
+function loadPageSize(): number {
+  try {
+    const raw = Number(localStorage.getItem(PAGE_SIZE_KEY));
+    if (PAGE_SIZE_OPTIONS.includes(raw)) return raw;
+  } catch {}
+  return DEFAULT_PAGE_SIZE;
+}
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
 
@@ -119,6 +130,7 @@ interface Props {
   onConfigureScan: (flowId: number) => void;
   focusFlow?: number | null;
   clearFocus?: () => void;
+  isVisible?: boolean;
 }
 
 export default function HistoryView({
@@ -128,6 +140,7 @@ export default function HistoryView({
   onConfigureScan,
   focusFlow,
   clearFocus,
+  isVisible = true,
 }: Props) {
   const [rows, setRows] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
@@ -147,6 +160,14 @@ export default function HistoryView({
   const [annotated, setAnnotated] = useState(false);
   const [edited, setEdited] = useState(false);
   const [listener, setListener] = useState("");
+  const [httpql, setHttpql] = useState("");
+  const [httpqlErr, setHttpqlErr] = useState("");
+  const [httpqlOpen, setHttpqlOpen] = useState(false);
+  const [bambda, setBambda] = useState("");
+  const [customColScript, setCustomColScript] = useState("");
+  const [bambdaErr, setBambdaErr] = useState("");
+  const [deduplicate, setDeduplicate] = useState(false);
+  const [bambdaOpen, setBambdaOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [presets, setPresets] = useState<FilterPreset[]>(loadPresets);
   const [scanning, setScanning] = useState<Set<number>>(new Set());
@@ -210,10 +231,14 @@ export default function HistoryView({
     }
   });
 
-  // Multi-selection state
+  // Multi-selection & paging state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
+  const [pageSize, setPageSize] = useState<number>(loadPageSize);
   const [page, setPage] = useState(0);
+  const dirtyRef = useRef(false);
+  const visibleRef = useRef(isVisible);
+  visibleRef.current = isVisible;
 
   // Export menus & busy state
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -222,6 +247,8 @@ export default function HistoryView({
 
   const filterInput = useRef<HTMLInputElement>(null);
   const filterPopover = useRef<HTMLDivElement>(null);
+  const filterPopoverPanel = useRef<HTMLDivElement>(null);
+  const [filterPos, setFilterPos] = useState<{ top: number; left: number; maxHeight: number }>({ top: 90, left: 16, maxHeight: 560 });
   const queryRef = useRef<HistoryQuery>({} as HistoryQuery);
 
   const parseHideStatus = (s: string): number[] =>
@@ -235,7 +262,7 @@ export default function HistoryView({
     setRows(result.entries || []);
     setTotal(result.total);
     if (result.entries.length === 0 && result.total > 0 && queryRef.current.offset > 0) {
-      setPage(Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1));
+      setPage(Math.max(0, Math.ceil(result.total / pageSize) - 1));
     }
   });
 
@@ -256,14 +283,19 @@ export default function HistoryView({
     maxLengthSet: hasNonnegativeBound(lengthMax),
     minDuration: numeric(durationMin), maxDuration: numeric(durationMax),
     maxDurationSet: hasNonnegativeBound(durationMax),
-    mime, extension, hasParameters, annotated, edited, listener, offset: page * PAGE_SIZE, limit: PAGE_SIZE,
+    mime, extension, hasParameters, annotated, edited, listener,
+    query: httpqlErr ? "" : httpql,
+    bambda: bambdaErr ? "" : bambda,
+    customColScript: bambdaErr ? "" : customColScript,
+    deduplicate,
+    offset: page * pageSize, limit: pageSize,
   };
   const visibleRows = rows;
-  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = rows;
 
-  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
+  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [pageSize, filter, httpql, bambda, customColScript, deduplicate, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
   useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
 
   const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
@@ -370,10 +402,13 @@ export default function HistoryView({
 
   useEffect(() => {
     refresh();
-    // Live-append on each new captured flow, and after a project load.
-    const offFlow = on("proxy:flow", () => refresh());
-    const offChanged = on("history:changed", () => refresh());
-    const offProj = on("project:loaded", () => refresh());
+    const markOrRefresh = () => {
+      if (visibleRef.current) refresh();
+      else dirtyRef.current = true;
+    };
+    const offFlow = on("proxy:flow", markOrRefresh);
+    const offChanged = on("history:changed", markOrRefresh);
+    const offProj = on("project:loaded", markOrRefresh);
     const offScan = on("activescan:done", (d: { flowId?: number; message?: string }) => {
       setScanning((prev) => {
         const next = new Set(prev);
@@ -392,14 +427,65 @@ export default function HistoryView({
   }, []);
 
   useEffect(() => {
+    if (!httpql.trim()) {
+      setHttpqlErr("");
+      return;
+    }
+    let live = true;
+    const t = window.setTimeout(() => {
+      api.validateHistoryQuery(httpql).then((err) => {
+        if (live) setHttpqlErr(err || "");
+      }).catch(() => {});
+    }, 150);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [httpql]);
+
+  useEffect(() => {
+    if (!bambda.trim() && !customColScript.trim()) { setBambdaErr(""); return; }
+    let live = true;
+    const t = window.setTimeout(() => {
+      api.validateBambda(bambda, customColScript).then((err) => {
+        if (live) setBambdaErr(err || "");
+      }).catch(() => {});
+    }, 180);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [bambda, customColScript]);
+
+  useEffect(() => {
+    if (isVisible && dirtyRef.current) {
+      dirtyRef.current = false;
+      refresh();
+    }
+  }, [isVisible]);
+
+  useEffect(() => {
     const timer = window.setTimeout(refresh, 180);
     return () => window.clearTimeout(timer);
-  }, [page, filter, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
+  }, [page, pageSize, filter, httpql, httpqlErr, bambda, customColScript, bambdaErr, deduplicate, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
+
+  useLayoutEffect(() => {
+    if (!filtersOpen) return;
+    const place = () => {
+      const rect = filterPopover.current?.getBoundingClientRect();
+      if (!rect) return;
+      const panelW = Math.min(440, window.innerWidth - 24);
+      const left = Math.max(12, Math.min(rect.right - panelW, window.innerWidth - panelW - 12));
+      const top = rect.bottom + 7;
+      const maxHeight = Math.max(260, Math.min(680, window.innerHeight - top - 16));
+      setFilterPos({ top, left, maxHeight });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [filtersOpen]);
 
   useEffect(() => {
     if (!filtersOpen) return;
     const closeOutside = (event: PointerEvent) => {
-      if (!filterPopover.current?.contains(event.target as Node)) setFiltersOpen(false);
+      const target = event.target as Node;
+      if (!filterPopover.current?.contains(target) && !filterPopoverPanel.current?.contains(target)) {
+        setFiltersOpen(false);
+      }
     };
     const closeEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setFiltersOpen(false);
@@ -780,6 +866,18 @@ export default function HistoryView({
         hint: "Ctrl+I",
         onClick: () => void sendFlowToIntruder(ctx.id),
       },
+      {
+        label: "Send to Organizer",
+        icon: "check",
+        onClick: async () => {
+          try {
+            await api.organizerAddFlow(ctx.id, "", "medium");
+            notify(`Added flow #${ctx.id} to Organizer.`, "ok");
+          } catch (e: any) {
+            notify(`Organizer failed: ${e?.message ?? e}`, "error");
+          }
+        },
+      },
       { separator: true },
       { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
       { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
@@ -885,7 +983,7 @@ export default function HistoryView({
     ]
     : [];
 
-  const activeFilterCount = [filter, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
+  const activeFilterCount = [filter, httpql, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
 
   return (
     <div className="split-v">
@@ -901,17 +999,51 @@ export default function HistoryView({
           />
           {filter && <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setFilter("")}>×</button>}
         </div>
+        <button
+          className={`history-action ${httpqlOpen || httpql ? "active" : ""}`}
+          onClick={() => setHttpqlOpen((v) => !v)}
+          title="Toggle HTTPQL boolean query bar (e.g. req.method:POST AND resp.code>=400)"
+        >
+          <Icon name="code" size={13} /> HTTPQL{httpql ? " *" : ""}
+        </button>
+        <button
+          className={`history-action ${bambdaOpen || bambda || customColScript ? "active" : ""}`}
+          onClick={() => setBambdaOpen((v) => !v)}
+          title="Toggle JS Bambda filter & custom column evaluator"
+        >
+          Bambda{(bambda || customColScript) ? " *" : ""}
+        </button>
+        <button
+          className={`history-action ${deduplicate ? "active" : ""}`}
+          onClick={() => setDeduplicate((v) => !v)}
+          title="Group identical method+host+path endpoints"
+        >
+          Dedup
+        </button>
         <div className="history-filter-anchor" ref={filterPopover}>
           <button
             className={`history-action ${filtersOpen || activeFilterCount > 0 ? "active" : ""}`}
             aria-expanded={filtersOpen}
             aria-controls="history-filters"
+            style={{ fontVariantNumeric: "tabular-nums" }}
             onClick={() => setFiltersOpen((open) => !open)}
           >
-            <Icon name="filter" size={14} /> Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""} ▾
+            <Icon name="filter" size={14} />
+            <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+            <span>▾</span>
           </button>
-          {filtersOpen && (
-            <div id="history-filters" className="history-filter-popover" role="dialog" aria-label="Proxy History filters">
+          {filtersOpen &&
+            createPortal(
+              <>
+                <div className="popover-scrim" aria-hidden="true" onClick={() => setFiltersOpen(false)} />
+                <div
+                  ref={filterPopoverPanel}
+                  id="history-filters"
+                  className="history-filter-popover"
+                  role="dialog"
+                  aria-label="Proxy History filters"
+                  style={{ top: filterPos.top, left: filterPos.left, maxHeight: filterPos.maxHeight }}
+                >
               <div className="history-filter-heading">
                 <div><strong>Filter History</strong><span>Results update as you change options.</span></div>
                 <button type="button" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>×</button>
@@ -995,13 +1127,16 @@ export default function HistoryView({
                 <section className="history-filter-section">
                   <h4>Saved Filters</h4>
                   <div className="history-filter-presets">
-                    <select aria-label="Apply saved filter" value="" onChange={(e) => {
-                      const preset = presets.find((p) => p.name === e.target.value);
-                      if (preset) applyPreset(preset);
-                    }}>
-                      <option value="">Select a saved filter…</option>
-                      {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                    </select>
+                    <SelectMenu
+                      ariaLabel="Apply saved filter"
+                      value=""
+                      placeholder="Select a saved filter…"
+                      options={presets.map((p) => ({ value: p.name, label: p.name }))}
+                      onChange={(val) => {
+                        const preset = presets.find((p) => p.name === val);
+                        if (preset) applyPreset(preset);
+                      }}
+                    />
                     <button type="button" onClick={savePreset}>Save Current</button>
                   </div>
                   {presets.length > 0 && <div className="history-saved-filter-list">
@@ -1017,17 +1152,88 @@ export default function HistoryView({
                 }}>Reset Filters</button>
                 <button type="button" className="primary" onClick={() => setFiltersOpen(false)}>Done</button>
               </div>
-            </div>
+              </div>
+            </>,
+            document.body
           )}
         </div>
         <span className="history-result-count">{total.toLocaleString()} Flows</span>
-        {total > PAGE_SIZE && (
-          <div className="row history-page-controls" style={{ gap: 4 }}>
-            <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
-            <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
-            <button title="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>›</button>
+        {httpqlOpen && (
+          <div className="row wrap" style={{ width: "100%", gap: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+            <input
+              className="mono grow"
+              placeholder='HTTPQL query, e.g. req.method:POST AND resp.code>=400 AND -req.ext:.js'
+              value={httpql}
+              onChange={(e) => setHttpql(e.target.value)}
+              style={{ fontSize: 12, padding: "4px 8px" }}
+            />
+            {httpqlErr && <span className="err-text" style={{ fontSize: 11 }}>{httpqlErr}</span>}
+            <button style={{ fontSize: 11 }} onClick={() => setHttpql("-req.ext:.css -req.ext:.js -req.ext:.png -req.ext:.svg -req.ext:.woff2")}>
+              Hide Assets
+            </button>
+            <button style={{ fontSize: 11 }} onClick={() => setHttpql("resp.mime:json")}>
+              JSON
+            </button>
+            <button style={{ fontSize: 11 }} onClick={() => setHttpql("resp.code>=400")}>
+              Errors
+            </button>
+            <button style={{ fontSize: 11 }} onClick={() => setHttpql("(req.method:POST OR req.method:PUT OR req.method:PATCH)")}>
+              Mutating
+            </button>
+            {httpql && <button style={{ fontSize: 11 }} onClick={() => setHttpql("")}>Clear</button>}
           </div>
         )}
+        {bambdaOpen && (
+          <div className="history-bambda-bar row wrap">
+            <label className="field" style={{ flex: "2 1 320px" }}>
+              <span style={{ fontWeight: 600, fontSize: 12 }}>Bambda Filter JS</span>
+              <input
+                className="mono"
+                style={{ borderColor: bambdaErr ? "var(--err)" : undefined }}
+                placeholder='e.statusCode >= 500 || e.path.includes("admin")'
+                spellCheck={false}
+                value={bambda}
+                onChange={(e) => setBambda(e.target.value)}
+              />
+            </label>
+            <label className="field" style={{ flex: "1 1 240px" }}>
+              <span style={{ fontWeight: 600, fontSize: 12 }}>Custom Column JS</span>
+              <input
+                className="mono"
+                style={{ borderColor: bambdaErr ? "var(--err)" : undefined }}
+                placeholder='e.reqHeader("X-Request-Id")'
+                spellCheck={false}
+                value={customColScript}
+                onChange={(e) => setCustomColScript(e.target.value)}
+              />
+            </label>
+            {bambdaErr && <span className="err-text" style={{ fontSize: 11.5, alignSelf: "flex-end", paddingBottom: 6 }}>{bambdaErr}</span>}
+            {(bambda || customColScript) && (
+              <button style={{ alignSelf: "flex-end" }} onClick={() => { setBambda(""); setCustomColScript(""); }}>Clear</button>
+            )}
+          </div>
+        )}
+        <div className="row history-page-controls" style={{ gap: 6 }}>
+          <SelectMenu
+            ariaLabel="Rows per page"
+            value={String(pageSize)}
+            options={PAGE_SIZE_OPTIONS.map((sz) => ({ value: String(sz), label: `${sz}/pg` }))}
+            onChange={(val) => {
+              const next = Number(val);
+              if (PAGE_SIZE_OPTIONS.includes(next)) {
+                setPageSize(next);
+                try { localStorage.setItem(PAGE_SIZE_KEY, String(next)); } catch {}
+              }
+            }}
+          />
+          {total > pageSize && (
+            <>
+              <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
+              <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
+              <button title="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>›</button>
+            </>
+          )}
+        </div>
         <span className="history-toolbar-divider" aria-hidden="true" />
         <button
           className="history-action"
@@ -1214,6 +1420,7 @@ export default function HistoryView({
                   <th style={{ width: 68 }}>Status</th>
                   <th style={{ width: 75 }}>Length</th>
                   <th style={{ width: 68 }}>Time</th>
+                  {customColScript && <th style={{ width: 120 }}>Custom</th>}
                 </tr>
               </thead>
               <tbody>
@@ -1269,11 +1476,12 @@ export default function HistoryView({
                     </td>
                     <td className="dim">{r.length}</td>
                     <td className="dim">{r.durationMs}ms</td>
+                    {customColScript && <td className="mono dim" title={r.customCol || ""}>{r.customCol || "—"}</td>}
                   </tr>
                 ))}
                 {total === 0 && (
                   <tr>
-                    <td colSpan={8}>
+                    <td colSpan={customColScript ? 9 : 8}>
                       <EmptyState icon="globe" title="No traffic matches filter">
                         {inScopeOnly
                           ? "No traffic captured matches the current in-scope targets. Try unchecking 'In-scope only' or adding more target domains in Settings."

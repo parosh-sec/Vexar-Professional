@@ -43,6 +43,7 @@ export interface Entry {
   comment?: string;
   highlight?: string;
   error?: string;
+  customCol?: string;
 }
 
 export interface HistoryQuery {
@@ -66,11 +67,23 @@ export interface HistoryQuery {
   annotated: boolean;
   edited: boolean;
   listener: string;
+  query?: string;
+  bambda?: string;
+  customColScript?: string;
+  deduplicate?: boolean;
   offset: number;
   limit: number;
 }
 
 export interface HistoryPage { entries: Entry[]; total: number; }
+
+export interface FlowTimings {
+  dnsMs: number;
+  connectMs: number;
+  tlsMs: number;
+  ttfbMs: number;
+  totalMs: number;
+}
 
 export interface FlowView {
   id: number;
@@ -81,6 +94,7 @@ export interface FlowView {
   url: string;
   statusCode: number;
   durationMs: number;
+  timings?: FlowTimings;
   listener?: string;
   edited?: boolean;
   error?: string;
@@ -106,6 +120,31 @@ export interface HeldView {
 
 export interface ArmedIntercept { host: string; path: string; count: number; }
 
+export interface InterceptRule {
+  id: string;
+  name?: string;
+  enabled: boolean;
+  direction: "request" | "response" | "both";
+  field: "host" | "path" | "method" | "url" | "ext" | "header" | "body" | "status" | "mime";
+  operator: "contains" | "not_contains" | "equals" | "regex" | "static_assets";
+  value: string;
+  action: "intercept" | "pass";
+}
+
+export interface OrganizerItem {
+  id: number;
+  flowId?: number;
+  method: string;
+  url: string;
+  statusCode: number;
+  title: string;
+  notes: string;
+  tags?: string[];
+  priority: "info" | "low" | "medium" | "high" | "critical";
+  status: "todo" | "in-progress" | "done";
+  createdAt: string;
+}
+
 export interface RepeaterTab {
   id: number;
   name: string;
@@ -113,6 +152,10 @@ export interface RepeaterTab {
   host: string;
   raw: string;
   group: string;
+  notes?: string;
+  protocol?: string;
+  followRedirects?: boolean;
+  preserveCL?: boolean;
 }
 
 export interface RepeaterWorkspaceTab extends RepeaterTab {
@@ -131,9 +174,132 @@ export interface RepeaterSendSummary {
 }
 export interface RepeaterSendPage { summaries: RepeaterSendSummary[]; total: number; offset: number; }
 
+export interface ClientCertConfig {
+  hostPattern: string;
+  certPem: string;
+  keyPem: string;
+}
+
 export interface NetworkSettings {
   listenerAddr: string;
   insecureUpstream: boolean;
+  upstreamProxy?: string;
+  enableHttp2?: boolean;
+  invisibleProxy?: boolean;
+  sslPassThrough?: string[];
+  clientCerts?: ClientCertConfig[];
+}
+
+export interface ExtraListenerView {
+  addr: string;
+  invisibleProxy?: boolean;
+  enableHttp2?: boolean;
+}
+
+export interface ResourcePoolSpec {
+  id: string;
+  name: string;
+  concurrency: number;
+  requestsPerSec: number;
+}
+
+export interface StoredCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  expires?: string;
+}
+
+export interface MacroStep {
+  name: string;
+  scheme: string;
+  host: string;
+  raw: string;
+  extractType?: "regex" | "json" | "header" | "cookie" | "";
+  extractExpr?: string;
+  targetType?: "header" | "cookie" | "query" | "body" | "";
+  targetKey?: string;
+}
+
+export interface SessionRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  tools?: string[];
+  scopeHost?: string;
+  trigger: "before_send" | "on_status";
+  matchStatuses?: number[];
+  matchRegex?: string;
+  macro: { steps: MacroStep[] };
+}
+
+export interface CrawlConfig {
+  seedUrl: string;
+  maxDepth: number;
+  maxPages: number;
+  concurrency: number;
+  useBrowser: boolean;
+}
+
+export interface CrawlProgress {
+  visited: number;
+  queued: number;
+  found: number;
+  current: string;
+  status: string;
+  mode: string;
+  error?: string;
+}
+
+export interface DiscoveryConfig {
+  baseUrl: string;
+  preset: string;
+  customPaths?: string[];
+  concurrency: number;
+}
+
+export interface DiscoveryHit {
+  path: string;
+  url: string;
+  statusCode: number;
+  length: number;
+  durationMs: number;
+  contentType: string;
+}
+
+export interface BCheck {
+  id: string;
+  name: string;
+  enabled: boolean;
+  severity: Severity;
+  detail: string;
+  method?: string;
+  pathSuffix?: string;
+  addHeaders?: Record<string, string>;
+  queryParam?: string;
+  queryValue?: string;
+  body?: string;
+  matchStatus?: number;
+  matchRegex?: string;
+  matchTimeMs?: number;
+}
+
+export interface OASTResponderConfig {
+  enabled: boolean;
+  httpAddr: string;
+  dnsAddr?: string;
+  statusCode: number;
+  headers?: Record<string, string>;
+  body: string;
+}
+
+export interface OASTLocalStatus {
+  running: boolean;
+  httpAddr: string;
+  dnsAddr?: string;
 }
 
 export type AttackType =
@@ -163,10 +329,30 @@ export interface NumberRange {
   pad: number;
 }
 
+export interface ProcessorStep {
+  op: string;
+  arg1?: string;
+  arg2?: string;
+}
+
+export interface CustomIteratorSpec {
+  separator: string;
+  sets: string[][];
+}
+
+export interface UsernameGenSpec {
+  first: string;
+  last: string;
+}
+
 export interface PayloadSpec {
   list: string[];
   numbers?: NumberRange | null;
+  iterator?: CustomIteratorSpec;
+  frobberSource?: string;
+  usernameGen?: UsernameGenSpec;
   processors?: Processor[];
+  processorSteps?: ProcessorStep[];
 }
 
 export interface ExtractRule {
@@ -199,6 +385,12 @@ export interface IntruderConfig {
   chaining?: RecursiveChain;
   threads: number;
   delayMs: number;
+  followRedirects?: boolean;
+  retryOnRateLimit?: boolean;
+  protocol?: string;
+  includeBaseline?: boolean;
+  maxRequests?: number;
+  poolId?: string;
 }
 
 export interface IntruderPreview {
@@ -217,6 +409,18 @@ export interface JwtToken {
   payloadJson: string;
   alg: string;
   unsigned: boolean;
+}
+
+export interface JwtAttackVariant {
+  name: string;
+  alg: string;
+  description: string;
+  token: string;
+}
+
+export interface JwtCrackResult {
+  found: boolean;
+  secret?: string;
 }
 
 export interface ScopeRule {
@@ -402,11 +606,15 @@ export interface MCPStatus {
   running: boolean;
   level: MCPLevel;
   mask: boolean;
+  fullRaw?: boolean;
   allowDelete: boolean;
+  allowAllScope?: boolean;
+  unlimitedBudget?: boolean;
   url: string;
   error?: string;
   sent: number;
   budget: number;
+  maxBodyBytes?: number;
   claudeCode: string;
   codexCLI?: string;
   stdioCommand?: string;
@@ -416,6 +624,27 @@ export interface MCPStatus {
   opencodeLocal?: string;
   opencodeExport?: string;
   opencodeExportWin?: string;
+}
+
+export interface PerformanceSettings {
+  preset: "low-end" | "balanced" | "heavy" | "custom";
+  maxHistoryFlows: number;
+  hotHistoryFlows: number;
+  maxCaptureMb: number;
+  diskSpool: boolean;
+  scanRetention: number;
+  scanActivityLimit: number;
+  intruderFlowLimit: number;
+  wsFrameLimit: number;
+}
+
+export interface HistoryStats {
+  total: number;
+  maxFlows: number;
+  hotFlows: number;
+  compressed: number;
+  spooled: number;
+  spoolBytes: number;
 }
 
 export interface IntruderResult {
@@ -428,6 +657,9 @@ export interface IntruderResult {
   extracted?: string;
   extractedValues?: string[];
   extractedMap?: Record<string, string>;
+  lengthDelta?: number;
+  statusChanged?: boolean;
+  isBaseline?: boolean;
   error?: string;
 }
 
@@ -455,6 +687,17 @@ export interface WSSession {
   openedAt: string;
   closedAt?: string;
   frames: WSFrameView[] | null;
+}
+
+export interface HeldWSView {
+  id: number;
+  sessionId: number;
+  direction: "client->server" | "server->client";
+  host: string;
+  url: string;
+  opcode: string;
+  text: string;
+  dataBase64: string;
 }
 
 export interface DiffLine {
@@ -489,6 +732,10 @@ interface WailsBackend {
   StopProxy(): Promise<void>;
   GetNetworkSettings(): Promise<NetworkSettings>;
   SetNetworkSettings(settings: NetworkSettings): Promise<NetworkSettings>;
+  GetPerformanceSettings(): Promise<PerformanceSettings>;
+  ApplyPerformancePreset(preset: string): Promise<PerformanceSettings>;
+  SetPerformanceSettings(settings: PerformanceSettings): Promise<PerformanceSettings>;
+  GetHistoryStats(): Promise<HistoryStats>;
   GetRootCAPEM(): Promise<string>;
   GetCAInfo(): Promise<CAInfo>;
   RegenerateCA(): Promise<CAInfo>;
@@ -518,6 +765,7 @@ interface WailsBackend {
     hideStatus: number[]
   ): Promise<Entry[]>;
   ListHistoryPage(query: HistoryQuery): Promise<HistoryPage>;
+  ValidateHistoryQuery(query: string): Promise<string>;
   ListHistorySnapshot(query: HistoryQuery): Promise<Entry[]>;
   HistoryEntriesByID(ids: number[]): Promise<Entry[]>;
   ClearHistory(): Promise<void>;
@@ -550,11 +798,18 @@ interface WailsBackend {
   LoadProject(): Promise<boolean>;
   GetWSSessions(): Promise<WSSession[]>;
   SendWSFrame(sessionId: number, opcode: string, dataBase64: string): Promise<void>;
+  SendWSBatch(sessionId: number, opcode: string, payloads: string[], delayMs: number): Promise<number>;
+  SetWSIntercept(enabled: boolean): Promise<void>;
+  GetWSIntercept(): Promise<boolean>;
+  GetPendingWSFrames(): Promise<HeldWSView[]>;
+  ForwardHeldWSFrame(id: number, opcode: string, dataBase64: string): Promise<void>;
+  DropHeldWSFrame(id: number): Promise<void>;
   ClearWSSessions(): Promise<void>;
   ImportHAR(): Promise<void>;
   GetSiteMap(): Promise<SiteMapNode[]>;
   GetSiteMapEntries(scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number): Promise<HistoryPage>;
   DiffText(before: string, after: string): Promise<DiffResult>;
+  DiffTextMode(before: string, after: string, mode: string): Promise<DiffResult>;
   SetIntercept(enabled: boolean): Promise<void>;
   SetInterceptResponses(enabled: boolean): Promise<void>;
   GetInterceptResponses(): Promise<boolean>;
@@ -566,10 +821,33 @@ interface WailsBackend {
   ForwardHeldWithResponseIntercept(id: number, raw: string): Promise<void>;
   DropHeld(id: number): Promise<void>;
   ForwardAll(): Promise<void>;
+  GetInterceptRules(): Promise<InterceptRule[]>;
+  SetInterceptRules(rules: InterceptRule[]): Promise<void>;
+  OrganizerList(): Promise<OrganizerItem[]>;
+  OrganizerAdd(item: OrganizerItem): Promise<OrganizerItem>;
+  OrganizerAddFlow(flowId: number, title: string, priority: string): Promise<OrganizerItem>;
+  OrganizerUpdate(item: OrganizerItem): Promise<OrganizerItem>;
+  OrganizerDelete(id: number): Promise<boolean>;
+  OrganizerClear(): Promise<void>;
   RepeaterFromFlow(id: number): Promise<RepeaterTab>;
   RepeaterNewTab(scheme: string, host: string, raw: string): Promise<RepeaterTab>;
   RepeaterUpdate(id: number, scheme: string, host: string, raw: string): Promise<boolean>;
+  RepeaterUpdateMeta(
+    id: number,
+    name: string,
+    group: string,
+    notes: string,
+    protocol: string,
+    followRedirects: boolean,
+    preserveCL: boolean
+  ): Promise<boolean>;
   RepeaterSend(id: number): Promise<FlowView>;
+  RepeaterSendWithOptions(
+    id: number,
+    protocol: string,
+    followRedirects: boolean,
+    preserveCL: boolean
+  ): Promise<FlowView>;
   RepeaterSendGroup(ids: number[], inParallel: boolean): Promise<FlowView[]>;
   RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence" | "single_packet"): Promise<FlowView[]>;
   RepeaterAbort(id: number): Promise<void>;
@@ -596,6 +874,8 @@ interface WailsBackend {
     secret: string
   ): Promise<string>;
   VerifyJWT(token: string, secret: string): Promise<boolean>;
+  JWTAttackVariants(token: string, publicPEM: string): Promise<JwtAttackVariant[]>;
+  JWTCrackHMAC(token: string, candidates: string[]): Promise<JwtCrackResult>;
   GetMCPStatus(): Promise<MCPStatus>;
   SetMCPSettings(
     enabled: boolean,
@@ -603,11 +883,19 @@ interface WailsBackend {
     mask: boolean,
     allowDelete: boolean
   ): Promise<MCPStatus>;
+  SetMCPAutomationSettings(
+    fullRaw: boolean,
+    budget: number,
+    unlimitedBudget: boolean,
+    maxBodyBytes: number,
+    allowAllScope: boolean
+  ): Promise<MCPStatus>;
   RegenerateMCPToken(): Promise<MCPStatus>;
   GetMCPActivity(): Promise<MCPActivity[]>;
   AddToClaudeDesktop(): Promise<string>;
   OASTGetInteractions(): Promise<OASTInteraction[]>;
   OASTGeneratePayload(ruleId: string): Promise<OASTPayloadView>;
+  OASTGetPayloads(): Promise<OASTPayloadRecord[]>;
   OASTClear(): Promise<void>;
   OASTGetStatus(): Promise<OASTStatusView>;
   OASTPoll(): Promise<number>;
@@ -618,6 +906,43 @@ interface WailsBackend {
   TamperGetLogs(): Promise<TamperLogEntry[]>;
   TamperClearLogs(): Promise<void>;
   TamperTestRun(): Promise<TamperLogEntry[]>;
+  TamperGetLibrary(): Promise<TamperScriptItem[]>;
+  TamperSetLibrary(items: TamperScriptItem[]): Promise<void>;
+  ExtractTargetDiscovery(): Promise<DiscoveryItem[]>;
+  ImportOpenAPIToRepeater(specJSON: string): Promise<RepeaterTab[]>;
+  RunAuthCompare(roles: AuthRoleSpec[], flowIDs: number[]): Promise<AuthCompareRow[]>;
+  GetCustomScanRules(): Promise<CustomScanRule[]>;
+  SetCustomScanRules(rules: CustomScanRule[]): Promise<void>;
+  ExportScanReport(format: "html" | "markdown" | "sarif"): Promise<string>;
+  GetSessionRules(): Promise<SessionRule[]>;
+  SetSessionRules(rules: SessionRule[]): Promise<void>;
+  RunSessionMacro(macro: { steps: MacroStep[] }, targetRaw: string): Promise<{ variables: Record<string, string>; updatedRaw: string }>;
+  GetCookieJarEnabled(): Promise<boolean>;
+  SetCookieJarEnabled(enabled: boolean): Promise<void>;
+  GetCookieJar(): Promise<StoredCookie[]>;
+  SetCookieJar(cookies: StoredCookie[]): Promise<void>;
+  ClearCookieJar(): Promise<void>;
+  StartCrawl(cfg: CrawlConfig): Promise<void>;
+  StopCrawl(): Promise<void>;
+  GetCrawlProgress(): Promise<CrawlProgress>;
+  RunContentDiscovery(cfg: DiscoveryConfig): Promise<DiscoveryHit[]>;
+  GetDiscoveryPresets(): Promise<Record<string, string[]>>;
+  GetBChecks(): Promise<BCheck[]>;
+  SetBChecks(rules: BCheck[]): Promise<void>;
+  ParseBCheckYAML(yamlSource: string): Promise<BCheck[]>;
+  ImportGraphQLToRepeater(schemaJSON: string, endpointURL: string): Promise<RepeaterTab[]>;
+  GetResourcePools(): Promise<ResourcePoolSpec[]>;
+  SetResourcePools(specs: ResourcePoolSpec[]): Promise<void>;
+  ValidateBambda(filterExpr: string, colExpr: string): Promise<string>;
+  GetExtraListeners(): Promise<ExtraListenerView[]>;
+  StartExtraListener(addr: string, invisible: boolean, enableHTTP2: boolean): Promise<void>;
+  StopExtraListener(addr: string): Promise<void>;
+  StartOASTLocal(cfg: OASTResponderConfig): Promise<OASTLocalStatus>;
+  StopOASTLocal(): Promise<void>;
+  GetOASTLocalStatus(): Promise<OASTLocalStatus>;
+  SetOASTResponder(cfg: OASTResponderConfig): Promise<void>;
+  GetOASTResponder(): Promise<OASTResponderConfig>;
+  ParseJWKSToPEM(input: string): Promise<string[]>;
 }
 
 interface WailsRuntime {
@@ -659,6 +984,10 @@ export const api = {
   stopProxy: () => backend().StopProxy(),
   getNetworkSettings: () => backend().GetNetworkSettings(),
   setNetworkSettings: (settings: NetworkSettings) => backend().SetNetworkSettings(settings),
+  getPerformanceSettings: () => backend().GetPerformanceSettings(),
+  applyPerformancePreset: (preset: string) => backend().ApplyPerformancePreset(preset),
+  setPerformanceSettings: (settings: PerformanceSettings) => backend().SetPerformanceSettings(settings),
+  getHistoryStats: () => backend().GetHistoryStats(),
   getRootCA: () => backend().GetRootCAPEM(),
   getCAInfo: () => backend().GetCAInfo(),
   regenerateCA: () => backend().RegenerateCA(),
@@ -685,6 +1014,7 @@ export const api = {
   listHistory: (text: string, methods: string[], searchBodies: boolean, hideStatus: number[]) =>
     backend().ListHistory(text, methods, searchBodies, hideStatus).then(asList),
   listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query).then(asHistoryPage),
+  validateHistoryQuery: (query: string) => backend().ValidateHistoryQuery(query),
   listHistorySnapshot: (query: HistoryQuery) => backend().ListHistorySnapshot(query).then(asList),
   historyEntriesByID: (ids: number[]) => backend().HistoryEntriesByID(ids).then(asList),
   clearHistory: () => backend().ClearHistory(),
@@ -720,12 +1050,21 @@ export const api = {
   loadProject: () => backend().LoadProject(),
   getWSSessions: () => backend().GetWSSessions().then(asList),
   sendWSFrame: (sessionId: number, opcode: string, dataBase64: string) => backend().SendWSFrame(sessionId, opcode, dataBase64),
+  sendWSBatch: (sessionId: number, opcode: string, payloads: string[], delayMs: number) =>
+    backend().SendWSBatch(sessionId, opcode, payloads, delayMs),
+  setWSIntercept: (enabled: boolean) => backend().SetWSIntercept(enabled),
+  getWSIntercept: () => backend().GetWSIntercept(),
+  getPendingWSFrames: () => backend().GetPendingWSFrames().then(asList),
+  forwardHeldWSFrame: (id: number, opcode: string, dataBase64: string) =>
+    backend().ForwardHeldWSFrame(id, opcode, dataBase64),
+  dropHeldWSFrame: (id: number) => backend().DropHeldWSFrame(id),
   clearWSSessions: () => backend().ClearWSSessions(),
   importHAR: () => backend().ImportHAR(),
   getSiteMap: () => backend().GetSiteMap().then(asList),
   getSiteMapInScope: () => backend().GetSiteMapInScope().then(asList),
   getSiteMapEntries: (scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number) => backend().GetSiteMapEntries(scheme, host, path, descendants, offset, limit).then(asHistoryPage),
   diffText: (before: string, after: string) => backend().DiffText(before, after),
+  diffTextMode: (before: string, after: string, mode: string) => backend().DiffTextMode(before, after, mode),
   setIntercept: (on: boolean) => backend().SetIntercept(on),
   setInterceptResponses: (on: boolean) => backend().SetInterceptResponses(on),
   getInterceptResponses: () => backend().GetInterceptResponses(),
@@ -737,12 +1076,36 @@ export const api = {
   forwardHeldWithResponseIntercept: (id: number, raw: string) => backend().ForwardHeldWithResponseIntercept(id, raw),
   dropHeld: (id: number) => backend().DropHeld(id),
   forwardAll: () => backend().ForwardAll(),
+  getInterceptRules: () => backend().GetInterceptRules().then(asList),
+  setInterceptRules: (rules: InterceptRule[]) => backend().SetInterceptRules(rules),
+  organizerList: () => backend().OrganizerList().then(asList),
+  organizerAdd: (item: OrganizerItem) => backend().OrganizerAdd(item),
+  organizerAddFlow: (flowId: number, title: string, priority = "medium") =>
+    backend().OrganizerAddFlow(flowId, title, priority),
+  organizerUpdate: (item: OrganizerItem) => backend().OrganizerUpdate(item),
+  organizerDelete: (id: number) => backend().OrganizerDelete(id),
+  organizerClear: () => backend().OrganizerClear(),
   repeaterFromFlow: (id: number) => backend().RepeaterFromFlow(id),
   repeaterNewTab: (scheme: string, host: string, raw: string) =>
     backend().RepeaterNewTab(scheme, host, raw),
   repeaterUpdate: (id: number, scheme: string, host: string, raw: string) =>
     backend().RepeaterUpdate(id, scheme, host, raw),
+  repeaterUpdateMeta: (
+    id: number,
+    name: string,
+    group: string,
+    notes: string,
+    protocol: string,
+    followRedirects: boolean,
+    preserveCL: boolean
+  ) => backend().RepeaterUpdateMeta(id, name, group, notes, protocol, followRedirects, preserveCL),
   repeaterSend: (id: number) => backend().RepeaterSend(id),
+  repeaterSendWithOptions: (
+    id: number,
+    protocol: string,
+    followRedirects: boolean,
+    preserveCL: boolean
+  ) => backend().RepeaterSendWithOptions(id, protocol, followRedirects, preserveCL),
   repeaterSendGroup: (ids: number[], inParallel: boolean) =>
     backend().RepeaterSendGroup(ids, inParallel),
   repeaterSendGroupMode: (ids: number[], mode: "parallel" | "sequence" | "single_packet") =>
@@ -767,6 +1130,9 @@ export const api = {
   signJWT: (header: string, payload: string, alg: string, secret: string) =>
     backend().SignJWT(header, payload, alg, secret),
   verifyJWT: (token: string, secret: string) => backend().VerifyJWT(token, secret),
+  jwtAttackVariants: (token: string, publicPEM: string) =>
+    backend().JWTAttackVariants(token, publicPEM).then(asList),
+  jwtCrackHMAC: (token: string, candidates: string[]) => backend().JWTCrackHMAC(token, candidates),
   getMCPStatus: () => backend().GetMCPStatus(),
   setMCPSettings: (
     enabled: boolean,
@@ -774,11 +1140,19 @@ export const api = {
     mask: boolean,
     allowDelete: boolean
   ) => backend().SetMCPSettings(enabled, level, mask, allowDelete),
+  setMCPAutomationSettings: (
+    fullRaw: boolean,
+    budget: number,
+    unlimitedBudget: boolean,
+    maxBodyBytes: number,
+    allowAllScope: boolean
+  ) => backend().SetMCPAutomationSettings(fullRaw, budget, unlimitedBudget, maxBodyBytes, allowAllScope),
   regenerateMCPToken: () => backend().RegenerateMCPToken(),
   getMCPActivity: () => backend().GetMCPActivity().then(asList),
   addToClaudeDesktop: () => backend().AddToClaudeDesktop(),
   oastGetInteractions: () => backend().OASTGetInteractions().then(asList),
   oastGeneratePayload: (ruleId = "manual") => backend().OASTGeneratePayload(ruleId),
+  oastGetPayloads: () => backend().OASTGetPayloads().then(asList),
   oastClear: () => backend().OASTClear(),
   oastGetStatus: () => backend().OASTGetStatus(),
   oastPoll: () => backend().OASTPoll(),
@@ -789,6 +1163,45 @@ export const api = {
   tamperGetLogs: () => backend().TamperGetLogs().then(asList),
   tamperClearLogs: () => backend().TamperClearLogs(),
   tamperTestRun: () => backend().TamperTestRun().then(asList),
+  tamperGetLibrary: () => backend().TamperGetLibrary().then(asList),
+  tamperSetLibrary: (items: TamperScriptItem[]) => backend().TamperSetLibrary(items),
+  extractTargetDiscovery: () => backend().ExtractTargetDiscovery().then(asList),
+  importOpenAPIToRepeater: (specJSON: string) => backend().ImportOpenAPIToRepeater(specJSON).then(asList),
+  runAuthCompare: (roles: AuthRoleSpec[], flowIDs: number[]) => backend().RunAuthCompare(roles, flowIDs).then(asList),
+  getCustomScanRules: () => backend().GetCustomScanRules().then(asList),
+  setCustomScanRules: (rules: CustomScanRule[]) => backend().SetCustomScanRules(rules),
+  exportScanReport: (format: "html" | "markdown" | "sarif") => backend().ExportScanReport(format),
+  getSessionRules: () => backend().GetSessionRules().then(asList),
+  setSessionRules: (rules: SessionRule[]) => backend().SetSessionRules(rules),
+  runSessionMacro: (macro: { steps: MacroStep[] }, targetRaw: string) => backend().RunSessionMacro(macro, targetRaw),
+  getCookieJarEnabled: () => backend().GetCookieJarEnabled(),
+  setCookieJarEnabled: (enabled: boolean) => backend().SetCookieJarEnabled(enabled),
+  getCookieJar: () => backend().GetCookieJar().then(asList),
+  setCookieJar: (cookies: StoredCookie[]) => backend().SetCookieJar(cookies),
+  clearCookieJar: () => backend().ClearCookieJar(),
+  startCrawl: (cfg: CrawlConfig) => backend().StartCrawl(cfg),
+  stopCrawl: () => backend().StopCrawl(),
+  getCrawlProgress: () => backend().GetCrawlProgress(),
+  runContentDiscovery: (cfg: DiscoveryConfig) => backend().RunContentDiscovery(cfg).then(asList),
+  getDiscoveryPresets: () => backend().GetDiscoveryPresets(),
+  getBChecks: () => backend().GetBChecks().then(asList),
+  setBChecks: (rules: BCheck[]) => backend().SetBChecks(rules),
+  parseBCheckYAML: (yamlSource: string) => backend().ParseBCheckYAML(yamlSource).then(asList),
+  importGraphQLToRepeater: (schemaJSON: string, endpointURL: string) =>
+    backend().ImportGraphQLToRepeater(schemaJSON, endpointURL).then(asList),
+  getResourcePools: () => backend().GetResourcePools().then(asList),
+  setResourcePools: (specs: ResourcePoolSpec[]) => backend().SetResourcePools(specs),
+  validateBambda: (filterExpr: string, colExpr: string) => backend().ValidateBambda(filterExpr, colExpr),
+  getExtraListeners: () => backend().GetExtraListeners().then(asList),
+  startExtraListener: (addr: string, invisible: boolean, enableHTTP2: boolean) =>
+    backend().StartExtraListener(addr, invisible, enableHTTP2),
+  stopExtraListener: (addr: string) => backend().StopExtraListener(addr),
+  startOASTLocal: (cfg: OASTResponderConfig) => backend().StartOASTLocal(cfg),
+  stopOASTLocal: () => backend().StopOASTLocal(),
+  getOASTLocalStatus: () => backend().GetOASTLocalStatus(),
+  setOASTResponder: (cfg: OASTResponderConfig) => backend().SetOASTResponder(cfg),
+  getOASTResponder: () => backend().GetOASTResponder(),
+  parseJWKSToPEM: (input: string) => backend().ParseJWKSToPEM(input).then(asList),
 };
 
 /** on subscribes to a Wails runtime event and returns an unsubscribe fn. */
@@ -877,30 +1290,6 @@ export function exportFlowsToCSV(entries: Entry[]): string {
   return [headers.join(","), ...rows].join("\r\n");
 }
 
-export function exportFlowsToCurl(flows: FlowView[]): string {
-  const sh = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
-  return flows
-    .map((f) => {
-      const sep = f.requestRaw.indexOf("\r\n\r\n");
-      const head = sep >= 0 ? f.requestRaw.slice(0, sep) : f.requestRaw;
-      const body = sep >= 0 ? f.requestRaw.slice(sep + 4) : "";
-      const lines = head.split("\r\n");
-      const method = (lines[0]?.split(" ")[0] || f.method).toUpperCase();
-      const parts = [`curl -i -sS -X ${method} ${sh(f.url)}`];
-      for (const line of lines.slice(1)) {
-        if (!line) continue;
-        const i = line.indexOf(":");
-        if (i < 0) continue;
-        const name = line.slice(0, i).trim();
-        if (/^(content-length|connection|accept-encoding|proxy-connection)$/i.test(name)) continue;
-        parts.push(`  -H ${sh(line.trim())}`);
-      }
-      if (body) parts.push(`  --data-raw ${sh(body)}`);
-      return `# Request #${f.id} (${f.method} ${f.url})\n` + parts.join(" \\\n");
-    })
-    .join("\n\n");
-}
-
 export function exportFlowsToRawHTTP(flows: FlowView[]): string {
   return flows
     .map((f) => {
@@ -963,7 +1352,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "1.0.6" },
+        creator: { name: "VEXAR Professional", version: "2.0.0" },
         entries,
       },
     },
@@ -1000,14 +1389,72 @@ export interface OASTInteraction {
   qType?: string;
   rawQuery?: string;
   qName?: string;
+  decodedData?: string;
   rawRequest?: string;
   rawResponse?: string;
   smtpFrom?: string;
+}
+
+export interface OASTPayloadRecord {
+  domain: string;
+  ruleId: string;
+  flowId?: number;
+  createdAt: string;
 }
 
 export interface TamperLogEntry {
   timestamp: string;
   level: "INFO" | "WARN" | "ERROR";
   message: string;
+}
+
+export interface TamperScriptItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  code: string;
+  tools?: string[];
+}
+
+export interface DiscoveryItem {
+  kind: "endpoint" | "secret" | "comment";
+  label: string;
+  value: string;
+  host: string;
+  flowId: number;
+}
+
+export interface AuthRoleSpec {
+  name: string;
+  cookie?: string;
+  authorization?: string;
+}
+
+export interface RoleOutcome {
+  roleName: string;
+  statusCode: number;
+  length: number;
+  deltaLen: number;
+  verdict: "SAME_ACCESS" | "DENIED" | "DIFF" | "ERROR";
+  error?: string;
+}
+
+export interface AuthCompareRow {
+  flowId: number;
+  method: string;
+  url: string;
+  baselineStatus: number;
+  baselineLen: number;
+  outcomes: RoleOutcome[];
+}
+
+export interface CustomScanRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  severity: Severity;
+  bodyRegex: string;
+  headerName?: string;
+  detail?: string;
 }
 

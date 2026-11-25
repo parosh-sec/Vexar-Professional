@@ -1,12 +1,33 @@
 import { useEffect, useState } from "react";
-import { api, CAInfo, copyText, NetworkSettings, on, SingleScanOptions, TrustStatus } from "../lib/api";
+import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, SingleScanOptions, StoredCookie, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
 import { ThemePicker } from "./ThemeToggle";
-import { applyFontSize, FONT_SIZES, FontSize, getFontSize } from "../lib/theme";
+import {
+  ACCENT_PRESETS,
+  AccentKey,
+  AppearanceSettings,
+  applyAppearanceSettings,
+  applyFontSize,
+  DEFAULT_APPEARANCE,
+  DENSITY_MODES,
+  DensityKey,
+  FONT_SIZES,
+  FontSize,
+  getAppearanceSettings,
+  getFontSize,
+  RADIUS_MODES,
+  RadiusKey,
+  SURFACE_MODES,
+  SurfaceKey,
+  UI_FONTS,
+  UIFontKey,
+} from "../lib/theme";
 import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { applyEditorSettings, EDITOR_FONTS, EditorSettings, getEditorSettings } from "../lib/editorSettings";
 import ScopeEditor from "./ScopeEditor";
+import SelectMenu from "./SelectMenu";
+import NumberStepper from "./NumberStepper";
 
 function platformName(p?: string): string {
   if (p === "darwin") return "macOS";
@@ -15,7 +36,7 @@ function platformName(p?: string): string {
   return "this computer";
 }
 
-type SettingsCategory = "cert" | "proxy" | "scope" | "scan" | "appearance" | "shortcuts" | "browser";
+type SettingsCategory = "cert" | "proxy" | "scope" | "session" | "scan" | "performance" | "appearance" | "shortcuts" | "browser";
 
 interface CategoryDef {
   key: SettingsCategory;
@@ -27,7 +48,9 @@ const CATEGORIES: CategoryDef[] = [
   { key: "cert", label: "Certificates", icon: "shield" },
   { key: "proxy", label: "Proxy", icon: "globe" },
   { key: "scope", label: "Scope", icon: "filter" },
+  { key: "session", label: "Session & Cookies", icon: "key" },
   { key: "scan", label: "Scanning", icon: "search" },
+  { key: "performance", label: "Performance", icon: "zap" },
   { key: "appearance", label: "Appearance", icon: "sun" },
   { key: "shortcuts", label: "Shortcuts", icon: "zap" },
   { key: "browser", label: "Browser", icon: "terminal" },
@@ -43,9 +66,12 @@ export default function SettingsView() {
   const [extErr, setExtErr] = useState("");
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
+  const [appearance, setAppearance] = useState<AppearanceSettings>(getAppearanceSettings());
   const [editor, setEditor] = useState<EditorSettings>(getEditorSettings());
   const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
-  const [scanRetention, setScanRetention] = useState(500);
+  const [scanRetention, setScanRetention] = useState(2500);
+  const [perf, setPerf] = useState<PerformanceSettings | null>(null);
+  const [histStats, setHistStats] = useState<HistoryStats | null>(null);
 
   const [network, setNetwork] = useState<NetworkSettings>({ listenerAddr: "127.0.0.1:8080", insecureUpstream: false });
   const [proxyRunning, setProxyRunning] = useState(false);
@@ -56,22 +82,44 @@ export default function SettingsView() {
   const [trustBusy, setTrustBusy] = useState(false);
   const [caMsg, setCaMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const [extraListeners, setExtraListeners] = useState<ExtraListenerView[]>([]);
+  const [extraAddr, setExtraAddr] = useState("127.0.0.1:8081");
+  const [extraInvisible, setExtraInvisible] = useState(false);
+  const [extraH2, setExtraH2] = useState(true);
+  const [pools, setPools] = useState<ResourcePoolSpec[]>([]);
+  const [cookieJarEnabled, setCookieJarEnabled] = useState(false);
+  const [cookies, setCookies] = useState<StoredCookie[]>([]);
+  const [sessionRules, setSessionRules] = useState<SessionRule[]>([]);
+  const [macroTestOut, setMacroTestOut] = useState("");
+
   const platform = platformName(trust?.platform);
+
+  const loadSessionAndNetworkExtras = () => {
+    api.getExtraListeners().then(setExtraListeners).catch(() => { });
+    api.getResourcePools().then(setPools).catch(() => { });
+    api.getCookieJarEnabled().then(setCookieJarEnabled).catch(() => { });
+    api.getCookieJar().then(setCookies).catch(() => { });
+    api.getSessionRules().then(setSessionRules).catch(() => { });
+  };
 
   useEffect(() => {
     api.getTrustStatus().then(setTrust).catch(() => setTrust(null));
     api.getRootCA().then(setCa).catch(() => setCa(""));
     api.getCAInfo().then(setInfo).catch(() => setInfo(null));
-    api.getNetworkSettings().then(setNetwork).catch(() => {});
-    api.getScanDefaults().then(setScanDefaults).catch(() => {});
-    api.getScanRetention().then(setScanRetention).catch(() => {});
-    api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => {});
+    api.getNetworkSettings().then(setNetwork).catch(() => { });
+    api.getScanDefaults().then(setScanDefaults).catch(() => { });
+    api.getScanRetention().then(setScanRetention).catch(() => { });
+    api.getPerformanceSettings().then(setPerf).catch(() => { });
+    api.getHistoryStats().then(setHistStats).catch(() => { });
+    api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => { });
+    loadSessionAndNetworkExtras();
 
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
     const offProxy = on("proxy:status", (s: { running: boolean }) => setProxyRunning(s.running));
     const offProject = on("project:loaded", () => {
-      api.getScanDefaults().then(setScanDefaults).catch(() => {});
-      api.getScanRetention().then(setScanRetention).catch(() => {});
+      api.getScanDefaults().then(setScanDefaults).catch(() => { });
+      api.getScanRetention().then(setScanRetention).catch(() => { });
+      loadSessionAndNetworkExtras();
     });
     return () => {
       offTrust();
@@ -94,7 +142,7 @@ export default function SettingsView() {
       const text = String(e?.message ?? e);
       setCaMsg({ ok: false, text });
       notify(text, "error");
-      api.getTrustStatus().then(setTrust).catch(() => {});
+      api.getTrustStatus().then(setTrust).catch(() => { });
     } finally {
       setTrustBusy(false);
     }
@@ -332,10 +380,20 @@ export default function SettingsView() {
                 </div>
                 <textarea
                   className="payloads mono grow"
-                  style={{ minHeight: 280, width: "100%", resize: "none", padding: 12, background: "var(--editor-bg)" }}
+                  style={{ minHeight: 220, width: "100%", resize: "none", padding: 12, background: "var(--editor-bg)" }}
                   readOnly
                   value={ca}
                 />
+                <div className="ca-grid" style={{ marginTop: 4 }}>
+                  <div className="ca-field ca-field-wide">
+                    <span className="dim">CLI / cURL Trust Verification</span>
+                    <span className="mono">curl -x http://{network.listenerAddr} --cacert ~/.vexar/root-ca.pem https://example.com</span>
+                  </div>
+                  <div className="ca-field ca-field-wide">
+                    <span className="dim">Manual Browser Import</span>
+                    <span>Import exported PEM into Firefox Settings → Privacy &amp; Security → Certificates → Authorities, or launch the built-in sandboxed Browser.</span>
+                  </div>
+                </div>
               </section>
             </div>
           )}
@@ -357,7 +415,17 @@ export default function SettingsView() {
                   />
                 </label>
 
-                <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+                <label className="field" style={{ maxWidth: 360 }}>
+                  Upstream Proxy (Optional)
+                  <input
+                    value={network.upstreamProxy || ""}
+                    placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:1080"
+                    onChange={(e) => setNetwork((prev) => ({ ...prev, upstreamProxy: e.target.value }))}
+                    className="mono"
+                  />
+                </label>
+
+                <label className={`check-pill ${network.insecureUpstream ? "checked" : ""}`}>
                   <input
                     type="checkbox"
                     checked={network.insecureUpstream}
@@ -365,8 +433,38 @@ export default function SettingsView() {
                   />
                   <span>Allow invalid or self-signed upstream TLS certificates</span>
                 </label>
+                <label className={`check-pill ${network.enableHttp2 ? "checked" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={network.enableHttp2 ?? false}
+                    onChange={(e) => setNetwork((prev) => ({ ...prev, enableHttp2: e.target.checked }))}
+                  />
+                  <span>Enable client/upstream HTTP/2 MITM (ALPN h2)</span>
+                </label>
+                <label className={`check-pill ${network.invisibleProxy ? "checked" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={network.invisibleProxy ?? false}
+                    onChange={(e) => setNetwork((prev) => ({ ...prev, invisibleProxy: e.target.checked }))}
+                  />
+                  <span>Invisible Proxy Mode (route non-proxy requests via Host / TLS SNI)</span>
+                </label>
+                <label className="field" style={{ maxWidth: 420 }}>
+                  SSL Pass-Through Hosts (comma-separated)
+                  <input
+                    value={(network.sslPassThrough || []).join(", ")}
+                    placeholder="auth.example.com, *.pinned.internal"
+                    onChange={(e) =>
+                      setNetwork((prev) => ({
+                        ...prev,
+                        sslPassThrough: e.target.value.split(",").map((x) => x.trim()).filter(Boolean),
+                      }))
+                    }
+                    className="mono"
+                  />
+                </label>
                 <p className="dim" style={{ fontSize: 12 }}>
-                  Applies across Proxy, Repeater, Intruder, and Active Scanner. Keep disabled to verify target certificates.
+                  Applies across Proxy, Repeater, Intruder, and Active Scanner. Keep insecure TLS disabled unless testing self-signed targets.
                 </p>
 
                 <div className="row" style={{ gap: 10 }}>
@@ -379,9 +477,9 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section">
-                <h3>Client Proxy Routing</h3>
+                <h3>Client Proxy Routing &amp; Additional Listeners</h3>
                 <p className="dim">
-                  Point external HTTP clients, mobile devices, or command-line tools at the active listener.
+                  Point external HTTP clients, mobile devices, or secondary interfaces at bound listeners.
                 </p>
                 <div className="ca-grid">
                   <div className="ca-field">
@@ -397,71 +495,436 @@ export default function SettingsView() {
                     <span className="mono">curl -x http://{network.listenerAddr} https://example.com</span>
                   </div>
                 </div>
+                <div className="row wrap" style={{ gap: 8, marginTop: 12 }}>
+                  <input
+                    className="mono"
+                    style={{ width: 170 }}
+                    placeholder="127.0.0.1:8081"
+                    value={extraAddr}
+                    onChange={(e) => setExtraAddr(e.target.value)}
+                  />
+                  <label className={`check-pill ${extraInvisible ? "checked" : ""}`}>
+                    <input type="checkbox" checked={extraInvisible} onChange={(e) => setExtraInvisible(e.target.checked)} />
+                    <span>Invisible</span>
+                  </label>
+                  <label className={`check-pill ${extraH2 ? "checked" : ""}`}>
+                    <input type="checkbox" checked={extraH2} onChange={(e) => setExtraH2(e.target.checked)} />
+                    <span>HTTP/2</span>
+                  </label>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await api.startExtraListener(extraAddr, extraInvisible, extraH2);
+                        setExtraListeners(await api.getExtraListeners());
+                        notify(`Listener started on ${extraAddr}`, "ok");
+                      } catch (e: any) {
+                        notify(String(e?.message ?? e), "error");
+                      }
+                    }}
+                  >
+                    + Start Listener
+                  </button>
+                </div>
+                {extraListeners.length > 0 && (
+                  <div className="split-v" style={{ gap: 6, marginTop: 8 }}>
+                    {extraListeners.map((l) => (
+                      <div key={l.addr} className="row" style={{ justifyContent: "space-between", background: "var(--bg-elev-2)", padding: "6px 10px", borderRadius: "var(--radius)" }}>
+                        <span className="mono">{l.addr} {l.invisibleProxy ? "[Invisible]" : ""} {l.enableHttp2 ? "[H2]" : ""}</span>
+                        <button className="danger" onClick={async () => { await api.stopExtraListener(l.addr); setExtraListeners(await api.getExtraListeners()); }}>
+                          Stop
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {category === "session" && (
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Cross-Tool Cookie Jar</h3>
+                <p className="dim">
+                  Captures Set-Cookie headers across Proxy, Repeater, Intruder, and Scanner and injects matching cookies into outbound requests.
+                </p>
+                <div className="row wrap" style={{ gap: 10 }}>
+                  <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={cookieJarEnabled}
+                      onChange={async (e) => {
+                        await api.setCookieJarEnabled(e.target.checked);
+                        setCookieJarEnabled(e.target.checked);
+                        notify(`Cookie Jar ${e.target.checked ? "enabled" : "disabled"}.`, "ok");
+                      }}
+                    />
+                    <span>Enable Cross-Tool Cookie Jar</span>
+                  </label>
+                  <button onClick={() => api.getCookieJar().then(setCookies).catch(() => { })}>Refresh</button>
+                  <button className="danger" disabled={cookies.length === 0} onClick={async () => { await api.clearCookieJar(); setCookies([]); }}>Clear All</button>
+                </div>
+                <div style={{ maxHeight: 240, overflow: "auto", marginTop: 8, border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
+                  <table className="results-table">
+                    <thead><tr><th>Domain</th><th>Name</th><th>Value</th><th>Path</th></tr></thead>
+                    <tbody>
+                      {cookies.map((c, idx) => (
+                        <tr key={`${c.domain}-${c.name}-${idx}`}>
+                          <td className="mono">{c.domain}</td>
+                          <td className="mono">{c.name}</td>
+                          <td className="mono dim" style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis" }}>{c.value}</td>
+                          <td className="mono dim">{c.path || "/"}</td>
+                        </tr>
+                      ))}
+                      {cookies.length === 0 && <tr><td colSpan={4} className="dim">No cookies stored in the session jar yet.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <h3>Session Handling Rules &amp; Macros</h3>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      onClick={() =>
+                        setSessionRules((prev) => [
+                          ...prev,
+                          {
+                            id: `rule-${Date.now()}`,
+                            name: "Refresh Auth Token",
+                            enabled: true,
+                            tools: ["repeater", "intruder", "scanner"],
+                            scopeHost: "",
+                            trigger: "on_status",
+                            matchStatuses: [401, 403],
+                            macro: {
+                              steps: [
+                                {
+                                  name: "Fetch Token",
+                                  scheme: "https",
+                                  host: "api.example.com",
+                                  raw: "POST /auth/refresh HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+                                  extractType: "json",
+                                  extractExpr: "access_token",
+                                  targetType: "header",
+                                  targetKey: "Authorization",
+                                },
+                              ],
+                            },
+                          },
+                        ])
+                      }
+                    >
+                      + Add Rule
+                    </button>
+                    <button
+                      className="primary"
+                      onClick={async () => {
+                        try {
+                          await api.setSessionRules(sessionRules);
+                          notify("Session rules saved with project.", "ok");
+                        } catch (e: any) {
+                          notify(String(e?.message ?? e), "error");
+                        }
+                      }}
+                    >
+                      Save Rules
+                    </button>
+                  </div>
+                </div>
+                <p className="dim">Automatically run multi-step macros before sending or upon HTTP 401/403 token expiration.</p>
+                {sessionRules.map((rule, idx) => (
+                  <div key={rule.id} className={`rule-card ${!rule.enabled ? "disabled-rule" : ""}`} style={{ flexDirection: "column", alignItems: "stretch" }}>
+                    <div className="row wrap" style={{ gap: 8 }}>
+                      <input type="checkbox" checked={rule.enabled} onChange={(e) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))} />
+                      <input value={rule.name} placeholder="Rule name" onChange={(e) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} />
+                      <SelectMenu
+                        ariaLabel="Session rule trigger"
+                        value={rule.trigger}
+                        options={[
+                          { value: "before_send", label: "Before Send" },
+                          { value: "on_status", label: "On Status (e.g. 401/403)" },
+                        ]}
+                        onChange={(val) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, trigger: val as "before_send" | "on_status" } : x)))}
+                      />
+                      <input className="mono" style={{ width: 140 }} placeholder="Host scope (blank=all)" value={rule.scopeHost || ""} onChange={(e) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, scopeHost: e.target.value } : x)))} />
+                      <button
+                        onClick={async () => {
+                          try {
+                            const updated = await api.runSessionMacro(rule.macro, "GET / HTTP/1.1\r\nHost: " + (rule.macro.steps[0]?.host || "example.com") + "\r\n\r\n");
+                            setMacroTestOut(updated.updatedRaw || JSON.stringify(updated, null, 2));
+                          } catch (e: any) {
+                            notify(String(e?.message ?? e), "error");
+                          }
+                        }}
+                      >
+                        Test Macro
+                      </button>
+                      <button className="danger" onClick={() => setSessionRules((p) => p.filter((_, i) => i !== idx))}>Remove</button>
+                    </div>
+                    {rule.macro.steps.map((st, sIdx) => (
+                      <div key={sIdx} className="row wrap" style={{ gap: 6 }}>
+                        <SelectMenu
+                          ariaLabel="Macro step scheme"
+                          value={st.scheme}
+                          options={[
+                            { value: "https", label: "https" },
+                            { value: "http", label: "http" },
+                          ]}
+                          onChange={(val) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, scheme: val } : m) } } : x))}
+                        />
+                        <input className="mono" style={{ width: 150 }} placeholder="Macro host" value={st.host} onChange={(e) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, host: e.target.value } : m) } } : x))} />
+                        <SelectMenu
+                          ariaLabel="Macro extract source"
+                          value={st.extractType || "json"}
+                          options={[
+                            { value: "json", label: "Extract JSON" },
+                            { value: "regex", label: "Extract Regex" },
+                            { value: "header", label: "Extract Header" },
+                            { value: "cookie", label: "Extract Cookie" },
+                          ]}
+                          onChange={(val) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, extractType: val as any } : m) } } : x))}
+                        />
+                        <input className="mono" style={{ width: 130 }} placeholder="Expr / key" value={st.extractExpr || ""} onChange={(e) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, extractExpr: e.target.value } : m) } } : x))} />
+                        <SelectMenu
+                          ariaLabel="Macro target injection"
+                          value={st.targetType || "header"}
+                          options={[
+                            { value: "header", label: "Inject Header" },
+                            { value: "cookie", label: "Inject Cookie" },
+                            { value: "query", label: "Inject Query" },
+                            { value: "body", label: "Inject Body" },
+                          ]}
+                          onChange={(val) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, targetType: val as any } : m) } } : x))}
+                        />
+                        <input className="mono grow" placeholder="Target header/param" value={st.targetKey || ""} onChange={(e) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, targetKey: e.target.value } : m) } } : x))} />
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {macroTestOut && (
+                  <pre className="mono" style={{ fontSize: 11.5, padding: 8, background: "var(--editor-bg)", borderRadius: "var(--radius)", border: "1px solid var(--border)", maxHeight: 140, overflow: "auto" }}>{macroTestOut}</pre>
+                )}
               </section>
             </div>
           )}
 
           {category === "scan" && (
-            <section className="settings-section">
-              <h3>Project Scan Defaults</h3>
-              <p className="dim">These defaults pre-fill new Active Scan jobs and persist inside saved projects.</p>
-              {scanDefaults ? (
-                <div className="settings-form-grid">
-                  <label className="field">
-                    Request budget
-                    <input type="number" min="1" max="1000" value={scanDefaults.maxRequests} onChange={(e) => setScanDefaults({ ...scanDefaults, maxRequests: Number(e.target.value) })} />
-                  </label>
-                  <label className="field">
-                    Max parameters
-                    <input type="number" min="1" max="100" value={scanDefaults.maxParams} onChange={(e) => setScanDefaults({ ...scanDefaults, maxParams: Number(e.target.value) })} />
-                  </label>
-                  <label className="field">
-                    Request delay (ms)
-                    <input type="number" min="0" max="5000" value={scanDefaults.rateLimitMs} onChange={(e) => setScanDefaults({ ...scanDefaults, rateLimitMs: Number(e.target.value) })} />
-                  </label>
-                  <label className="field">
-                    Timing probe delay (ms)
-                    <input type="number" min="500" max="10000" value={scanDefaults.timeDelayMs} onChange={(e) => setScanDefaults({ ...scanDefaults, timeDelayMs: Number(e.target.value) })} />
-                  </label>
-                  <label className="field">
-                    Retained scan exchanges
-                    <input type="number" min="50" max="500" value={scanRetention} onChange={(e) => setScanRetention(Number(e.target.value))} />
-                  </label>
-                </div>
-              ) : (
-                <span className="dim">Loading scan settings…</span>
-              )}
-              {scanDefaults && (
-                <>
-                  <div className="row wrap" style={{ gap: 18 }}>
-                    <label className="row" style={{ cursor: "pointer" }}>
-                      <input type="checkbox" checked={scanDefaults.aggressive} onChange={(e) => setScanDefaults({ ...scanDefaults, aggressive: e.target.checked })} />
-                      <span>Aggressive checks by default</span>
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Project Scan Defaults</h3>
+                <p className="dim">These defaults pre-fill new Active Scan jobs and persist inside saved projects.</p>
+                {scanDefaults ? (
+                  <div className="settings-form-grid">
+                    <label className="field">
+                      Request budget
+                      <NumberStepper ariaLabel="Request budget" min={1} max={1000} value={scanDefaults.maxRequests} onChange={(v) => setScanDefaults({ ...scanDefaults, maxRequests: v })} />
                     </label>
-                    <label className="row" style={{ cursor: "pointer" }}>
-                      <input type="checkbox" checked={scanDefaults.plus} onChange={(e) => setScanDefaults({ ...scanDefaults, plus: e.target.checked })} />
-                      <span>Extended checks (ActiveScan++)</span>
+                    <label className="field">
+                      Max parameters
+                      <NumberStepper ariaLabel="Max parameters" min={1} max={100} value={scanDefaults.maxParams} onChange={(v) => setScanDefaults({ ...scanDefaults, maxParams: v })} />
+                    </label>
+                    <label className="field">
+                      Request delay (ms)
+                      <NumberStepper ariaLabel="Request delay ms" min={0} max={5000} step={50} value={scanDefaults.rateLimitMs} onChange={(v) => setScanDefaults({ ...scanDefaults, rateLimitMs: v })} />
+                    </label>
+                    <label className="field">
+                      Timing probe delay (ms)
+                      <NumberStepper ariaLabel="Timing probe delay ms" min={500} max={10000} step={250} value={scanDefaults.timeDelayMs} onChange={(v) => setScanDefaults({ ...scanDefaults, timeDelayMs: v })} />
+                    </label>
+                    <label className="field">
+                      Retained scan exchanges
+                      <NumberStepper ariaLabel="Retained scan exchanges" min={50} max={25000} step={250} value={scanRetention} onChange={setScanRetention} />
                     </label>
                   </div>
-                  <div className="row">
-                    <button
-                      className="primary"
-                      onClick={() =>
-                        Promise.all([api.setScanDefaults(scanDefaults), api.setScanRetention(scanRetention)])
-                          .then(([next, retention]) => {
-                            setScanDefaults(next);
-                            setScanRetention(retention);
-                            notify("Scan settings saved with this project.", "ok");
-                          })
-                          .catch((e) => notify(String(e?.message ?? e), "error"))
+                ) : (
+                  <span className="dim">Loading scan settings…</span>
+                )}
+                {scanDefaults && (
+                  <>
+                    <div className="row wrap" style={{ gap: 10 }}>
+                      <label className={`check-pill ${scanDefaults.aggressive ? "checked" : ""}`}>
+                        <input type="checkbox" checked={scanDefaults.aggressive} onChange={(e) => setScanDefaults({ ...scanDefaults, aggressive: e.target.checked })} />
+                        <span>Aggressive checks by default</span>
+                      </label>
+                      <label className={`check-pill ${scanDefaults.plus ? "checked" : ""}`}>
+                        <input type="checkbox" checked={scanDefaults.plus} onChange={(e) => setScanDefaults({ ...scanDefaults, plus: e.target.checked })} />
+                        <span>Extended checks (ActiveScan++)</span>
+                      </label>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="primary"
+                        onClick={() =>
+                          Promise.all([api.setScanDefaults(scanDefaults), api.setScanRetention(scanRetention)])
+                            .then(([next, retention]) => {
+                              setScanDefaults(next);
+                              setScanRetention(retention);
+                              notify("Scan settings saved with this project.", "ok");
+                            })
+                            .catch((e) => notify(String(e?.message ?? e), "error"))
+                        }
+                      >
+                        Save Defaults
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+              <section className="settings-section">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <h3>Resource Pools (Throttling &amp; Concurrency)</h3>
+                  <button
+                    className="primary"
+                    onClick={async () => {
+                      try {
+                        await api.setResourcePools(pools);
+                        notify("Resource pools saved.", "ok");
+                      } catch (e: any) {
+                        notify(String(e?.message ?? e), "error");
                       }
+                    }}
+                  >
+                    Save Pools
+                  </button>
+                </div>
+                <p className="dim">Configure reusable request concurrency and RPS rate limits for Intruder and Scanner.</p>
+                <div className="split-v" style={{ gap: 8 }}>
+                  {pools.map((pool, idx) => (
+                    <div key={pool.id} className="rule-card" style={{ gap: 12 }}>
+                      <span className="mono" style={{ width: 90, fontWeight: 600 }}>{pool.name}</span>
+                      <label className="row" style={{ gap: 6, fontSize: 12 }}>
+                        <span className="dim">Concurrency</span>
+                        <NumberStepper ariaLabel={`${pool.name} concurrency`} min={1} max={100} value={pool.concurrency} onChange={(v) => setPools((p) => p.map((x, i) => (i === idx ? { ...x, concurrency: v } : x)))} />
+                      </label>
+                      <label className="row" style={{ gap: 6, fontSize: 12 }}>
+                        <span className="dim">Max RPS (0=∞)</span>
+                        <NumberStepper ariaLabel={`${pool.name} RPS`} min={0} max={5000} step={5} value={pool.requestsPerSec} onChange={(v) => setPools((p) => p.map((x, i) => (i === idx ? { ...x, requestsPerSec: v } : x)))} />
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {category === "performance" && (
+            <div className="settings-grid-two">
+              <section className="settings-section">
+                <h3>Hardware &amp; Traffic Scaling Profiles</h3>
+                <p className="dim">
+                  Tune how VEXAR retains HTTP traffic, compresses older bodies to disk, and caches Scanner, Intruder, and WebSocket payloads.
+                </p>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {[
+                    { id: "low-end", label: "Low-End / Low RAM (4–8 GB)" },
+                    { id: "balanced", label: "Balanced (16 GB / i5 12th Gen)" },
+                    { id: "heavy", label: "Heavy Automation / MCP (250k+)" },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={perf?.preset === p.id ? "primary" : ""}
+                      onClick={async () => {
+                        try {
+                          const next = await api.applyPerformancePreset(p.id);
+                          setPerf(next);
+                          setScanRetention(next.scanRetention);
+                          if (p.id === "low-end") {
+                            setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: true }));
+                          } else if (appearance.reducedEffects) {
+                            setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: false }));
+                          }
+                          api.getHistoryStats().then(setHistStats).catch(() => { });
+                          notify(`Applied ${p.label} profile.`, "ok");
+                        } catch (e: any) {
+                          notify(String(e?.message ?? e), "error");
+                        }
+                      }}
                     >
-                      Save Defaults
+                      {p.label}
                     </button>
+                  ))}
+                </div>
+                {perf && (
+                  <>
+                    <div className="settings-form-grid" style={{ marginTop: 8 }}>
+                      <label className="field">
+                        Max Proxy History flows
+                        <NumberStepper ariaLabel="Max Proxy History flows" min={10000} max={500000} step={10000} value={perf.maxHistoryFlows} onChange={(v) => setPerf({ ...perf, preset: "custom", maxHistoryFlows: v })} />
+                      </label>
+                      <label className="field">
+                        Hot uncompressed RAM flows
+                        <NumberStepper ariaLabel="Hot RAM flows" min={200} max={20000} step={500} value={perf.hotHistoryFlows} onChange={(v) => setPerf({ ...perf, preset: "custom", hotHistoryFlows: v })} />
+                      </label>
+                      <label className="field">
+                        Per-message capture cap (MiB)
+                        <NumberStepper ariaLabel="Capture limit MiB" min={1} max={64} step={2} value={perf.maxCaptureMb} onChange={(v) => setPerf({ ...perf, preset: "custom", maxCaptureMb: v })} />
+                      </label>
+                      <label className="field">
+                        Scanner probe retention
+                        <NumberStepper ariaLabel="Scanner probe retention" min={50} max={25000} step={250} value={perf.scanRetention} onChange={(v) => setPerf({ ...perf, preset: "custom", scanRetention: v })} />
+                      </label>
+                      <label className="field">
+                        Scanner activity log cap
+                        <NumberStepper ariaLabel="Scanner activity log cap" min={200} max={5000} step={200} value={perf.scanActivityLimit} onChange={(v) => setPerf({ ...perf, preset: "custom", scanActivityLimit: v })} />
+                      </label>
+                      <label className="field">
+                        Intruder raw inspection cache
+                        <NumberStepper ariaLabel="Intruder raw cache" min={100} max={5000} step={100} value={perf.intruderFlowLimit} onChange={(v) => setPerf({ ...perf, preset: "custom", intruderFlowLimit: v })} />
+                      </label>
+                      <label className="field">
+                        WebSocket frames / session
+                        <NumberStepper ariaLabel="WebSocket frames limit" min={500} max={20000} step={500} value={perf.wsFrameLimit} onChange={(v) => setPerf({ ...perf, preset: "custom", wsFrameLimit: v })} />
+                      </label>
+                    </div>
+                    <div className="row wrap" style={{ gap: 10, marginTop: 8 }}>
+                      <label className={`check-pill ${perf.diskSpool ? "checked" : ""}`}>
+                        <input type="checkbox" checked={perf.diskSpool} onChange={(e) => setPerf({ ...perf, preset: "custom", diskSpool: e.target.checked })} />
+                        <span>Spool cold flow bodies to disk (recommended)</span>
+                      </label>
+                    </div>
+                    <div className="row" style={{ marginTop: 10 }}>
+                      <button
+                        className="primary"
+                        onClick={async () => {
+                          try {
+                            const saved = await api.setPerformanceSettings(perf);
+                            setPerf(saved);
+                            setScanRetention(saved.scanRetention);
+                            api.getHistoryStats().then(setHistStats).catch(() => { });
+                            notify("Performance & retention settings saved.", "ok");
+                          } catch (e: any) {
+                            notify(String(e?.message ?? e), "error");
+                          }
+                        }}
+                      >
+                        Apply &amp; Save Limits
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              <section className="settings-section">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <h3>Live Engine Footprint</h3>
+                  <button type="button" onClick={() => api.getHistoryStats().then(setHistStats).catch(() => { })}>Refresh</button>
+                </div>
+                <p className="dim">
+                  Recent requests stay uncompressed in RAM for instant inspection. Older bodies are automatically gzip-compressed and spooled cleanly to disk while remaining searchable.
+                </p>
+                {histStats && (
+                  <div className="settings-form-grid">
+                    <div className="stat-box"><span className="dim">Captured Flows</span><b className="mono">{histStats.total.toLocaleString()} / {histStats.maxFlows.toLocaleString()}</b></div>
+                    <div className="stat-box"><span className="dim">Hot RAM Flows</span><b className="mono">{histStats.hotFlows.toLocaleString()}</b></div>
+                    <div className="stat-box"><span className="dim">Compressed in RAM</span><b className="mono">{histStats.compressed.toLocaleString()}</b></div>
+                    <div className="stat-box"><span className="dim">Disk Spooled</span><b className="mono">{histStats.spooled.toLocaleString()} ({(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)</b></div>
                   </div>
-                </>
-              )}
-            </section>
+                )}
+              </section>
+            </div>
           )}
 
           {category === "appearance" && (
@@ -487,35 +950,133 @@ export default function SettingsView() {
                 <span className="dim" style={{ fontSize: 12 }}>
                   Shortcuts: <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd>
                 </span>
+                <div className="split-v" style={{ gap: 10, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <h4>Interface Customization</h4>
+                    <button
+                      onClick={() => {
+                        const next = applyAppearanceSettings(DEFAULT_APPEARANCE);
+                        setAppearance(next);
+                        notify("Reset interface customization to defaults.", "ok");
+                      }}
+                    >
+                      Reset Defaults
+                    </button>
+                  </div>
+                  <div className="field" style={{ gap: 6 }}>
+                    <span className="dim" style={{ fontSize: 12 }}>Accent Color</span>
+                    <div className="appearance-accent-grid">
+                      {(Object.keys(ACCENT_PRESETS) as AccentKey[]).map((key) => {
+                        const p = ACCENT_PRESETS[key];
+                        const active = appearance.accent === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`appearance-accent-btn ${active ? "primary" : ""}`}
+                            onClick={() => setAppearance(applyAppearanceSettings({ ...appearance, accent: key }))}
+                          >
+                            <span style={{ width: 10, height: 10, borderRadius: "50%", background: p.swatch, display: "inline-block", flexShrink: 0, border: "1px solid rgba(255,255,255,0.4)" }} />
+                            <span>{p.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="appearance-options-grid">
+                    <label className="field">Interface Font
+                      <SelectMenu
+                        ariaLabel="Interface font"
+                        value={appearance.uiFont}
+                        options={(Object.keys(UI_FONTS) as UIFontKey[]).map((k) => ({ value: k, label: UI_FONTS[k].label }))}
+                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, uiFont: val as UIFontKey }))}
+                      />
+                    </label>
+                    <label className="field">UI Density
+                      <SelectMenu
+                        ariaLabel="UI density"
+                        value={appearance.density}
+                        options={(Object.keys(DENSITY_MODES) as DensityKey[]).map((k) => ({ value: k, label: DENSITY_MODES[k].label }))}
+                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, density: val as DensityKey }))}
+                      />
+                    </label>
+                    <label className="field">Overlay Surface
+                      <SelectMenu
+                        ariaLabel="Overlay surface blur"
+                        value={appearance.surface}
+                        options={(Object.keys(SURFACE_MODES) as SurfaceKey[]).map((k) => ({ value: k, label: SURFACE_MODES[k].label }))}
+                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, surface: val as SurfaceKey }))}
+                      />
+                    </label>
+                    <label className="field">Corner Style
+                      <SelectMenu
+                        ariaLabel="Corner style"
+                        value={appearance.radius}
+                        options={(Object.keys(RADIUS_MODES) as RadiusKey[]).map((k) => ({ value: k, label: RADIUS_MODES[k].label }))}
+                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, radius: val as RadiusKey }))}
+                      />
+                    </label>
+                  </div>
+                  <label className={`check-pill ${appearance.reducedEffects ? "checked" : ""}`} style={{ alignSelf: "flex-start" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(appearance.reducedEffects)}
+                      onChange={(e) => setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: e.target.checked }))}
+                    />
+                    <span>Reduced Effects (Low-End Performance Mode — disables blur &amp; UI animations)</span>
+                  </label>
+                </div>
               </section>
 
               <section className="settings-section">
                 <h3>HTTP Message Editor</h3>
                 <div className="row wrap" style={{ gap: 12 }}>
                   <label className="field">Font
-                    <select value={editor.fontFamily} onChange={(e) => updateEditor({ ...editor, fontFamily: e.target.value })}>
-                      {EDITOR_FONTS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                    </select>
+                    <SelectMenu
+                      ariaLabel="Editor font"
+                      value={editor.fontFamily}
+                      options={EDITOR_FONTS.map((f) => ({ value: f.value, label: f.label }))}
+                      onChange={(val) => updateEditor({ ...editor, fontFamily: val })}
+                    />
                   </label>
                   <label className="field">Size
-                    <input type="number" min={10} max={22} style={{ width: 72 }} value={editor.fontSize}
-                      onChange={(e) => updateEditor({ ...editor, fontSize: Math.min(22, Math.max(10, Number(e.target.value) || 12)) })} />
+                    <NumberStepper
+                      ariaLabel="Editor font size"
+                      min={10}
+                      max={22}
+                      value={editor.fontSize}
+                      onChange={(n) => updateEditor({ ...editor, fontSize: n })}
+                    />
                   </label>
                   <label className="field">Line spacing
-                    <select value={editor.lineHeight} onChange={(e) => updateEditor({ ...editor, lineHeight: Number(e.target.value) })}>
-                      <option value={1.3}>Compact</option><option value={1.5}>Standard</option><option value={1.75}>Spacious</option>
-                    </select>
+                    <SelectMenu
+                      ariaLabel="Editor line spacing"
+                      value={String(editor.lineHeight)}
+                      options={[
+                        { value: "1.3", label: "Compact" },
+                        { value: "1.5", label: "Standard" },
+                        { value: "1.75", label: "Spacious" },
+                      ]}
+                      onChange={(val) => updateEditor({ ...editor, lineHeight: Number(val) })}
+                    />
                   </label>
                   <label className="field">Tab width
-                    <select value={editor.tabSize} onChange={(e) => updateEditor({ ...editor, tabSize: Number(e.target.value) })}>
-                      <option value={2}>2</option><option value={4}>4</option><option value={8}>8</option>
-                    </select>
+                    <SelectMenu
+                      ariaLabel="Editor tab width"
+                      value={String(editor.tabSize)}
+                      options={[
+                        { value: "2", label: "2 spaces" },
+                        { value: "4", label: "4 spaces" },
+                        { value: "8", label: "8 spaces" },
+                      ]}
+                      onChange={(val) => updateEditor({ ...editor, tabSize: Number(val) })}
+                    />
                   </label>
                 </div>
-                <div className="row wrap" style={{ gap: 18 }}>
-                  <label className="row"><input type="checkbox" checked={editor.wrap}
+                <div className="row wrap" style={{ gap: 10 }}>
+                  <label className={`check-pill ${editor.wrap ? "checked" : ""}`}><input type="checkbox" checked={editor.wrap}
                     onChange={(e) => updateEditor({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
-                  <label className="row"><input type="checkbox" checked={editor.syntaxColors}
+                  <label className={`check-pill ${editor.syntaxColors ? "checked" : ""}`}><input type="checkbox" checked={editor.syntaxColors}
                     onChange={(e) => updateEditor({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
                 </div>
                 <pre className="editor-settings-preview">GET /api/items?id=7 HTTP/1.1{"\n"}Host: example.com{"\n"}Accept: application/json</pre>

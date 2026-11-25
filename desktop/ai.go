@@ -11,24 +11,33 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
+	"github.com/vexar/vexar/internal/rules"
+	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/session"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // MCPStatus describes the AI assistant endpoint for the settings screen.
 type MCPStatus struct {
-	Enabled     bool   `json:"enabled"`
-	Running     bool   `json:"running"`
-	Level       string `json:"level"`
-	Mask        bool   `json:"mask"`
-	AllowDelete bool   `json:"allowDelete"`
-	URL         string `json:"url"`
-	Error       string `json:"error,omitempty"`
-	Sent        int    `json:"sent"`
-	Budget      int    `json:"budget"`
+	Enabled         bool   `json:"enabled"`
+	Running         bool   `json:"running"`
+	Level           string `json:"level"`
+	Mask            bool   `json:"mask"`
+	FullRaw         bool   `json:"fullRaw"`
+	AllowDelete     bool   `json:"allowDelete"`
+	AllowAllScope   bool   `json:"allowAllScope"`
+	UnlimitedBudget bool   `json:"unlimitedBudget"`
+	MaxBodyBytes    int    `json:"maxBodyBytes"`
+	URL             string `json:"url"`
+	Error           string `json:"error,omitempty"`
+	Sent            int    `json:"sent"`
+	Budget          int    `json:"budget"`
 	// ClaudeCode is the command that registers VEXAR with Claude Code.
 	ClaudeCode string `json:"claudeCode"`
 	// CodexCLI registers the local stdio bridge without storing a token.
@@ -152,8 +161,121 @@ func (a *App) newMCPServer() *mcp.Server {
 			}
 			return a.tamperEngine.SetScript(code)
 		},
+		GetScopeConfig: func() scope.Config {
+			cfg := a.GetScope()
+			return scope.Config{
+				Enabled:  cfg.Enabled,
+				Advanced: cfg.Advanced,
+				Hosts:    cfg.Hosts,
+				Include:  cfg.Include,
+				Exclude:  cfg.Exclude,
+			}
+		},
+		AddScopeRule: func(exclude bool, pattern string) error {
+			parsed := scope.ParseInput(pattern)
+			if parsed.Host == "" && parsed.File == "" {
+				return errors.New("invalid or empty scope pattern")
+			}
+			a.AddScopeRule(exclude, pattern)
+			return nil
+		},
+		StartIntruder: func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error) {
+			cfg := IntruderConfig{
+				Type:     attackType,
+				Scheme:   scheme,
+				Host:     host,
+				Template: template,
+				Marker:   "§",
+				Payloads: payloads,
+				Threads:  threads,
+				DelayMs:  delayMs,
+			}
+			prev, err := a.PreviewIntruder(cfg)
+			if err != nil {
+				return 0, err
+			}
+			if err := a.StartIntruder(cfg); err != nil {
+				return 0, err
+			}
+			return prev.Requests, nil
+		},
+		GetIntruderResults: func(offset, limit int) (string, int, []mcp.IntruderResultSummary) {
+			sess := a.GetIntruderSession()
+			page := a.GetIntruderResultsPage(offset, limit)
+			out := make([]mcp.IntruderResultSummary, 0, len(page.Results))
+			for _, r := range page.Results {
+				out = append(out, mcp.IntruderResultSummary{
+					Index:      r.Index,
+					Payloads:   r.Payloads,
+					StatusCode: r.StatusCode,
+					Length:     r.Length,
+					DurationMs: r.DurationMs,
+					Matched:    r.Matched,
+					Error:      r.Error,
+				})
+			}
+			return sess.Status, page.Total, out
+		},
+		StartLocalOAST: func(httpAddr, dnsAddr string, statusCode int, body string) (string, error) {
+			st, err := a.StartOASTLocal(oast.ResponderConfig{
+				Enabled:    true,
+				HTTPAddr:   httpAddr,
+				DNSAddr:    dnsAddr,
+				StatusCode: statusCode,
+				Body:       body,
+			})
+			return st.HTTPAddr, err
+		},
 		ScopeHosts:        func() []string { return a.GetScope().Hosts },
+		URLScope:          a.targetURLMatcher(),
 		InsecureUpstream:  func() bool { return a.GetNetworkSettings().InsecureUpstream },
+		UpstreamProxy:     func() string { return a.GetNetworkSettings().UpstreamProxy },
+		Send: func(raw []byte, scheme, host string) *proxy.Flow {
+			netCfg := a.GetNetworkSettings()
+			sender := proxy.NewSender(proxy.SenderConfig{
+				InsecureUpstream: netCfg.InsecureUpstream,
+				UpstreamProxy:    netCfg.UpstreamProxy,
+				Middleware:       a.outboundMiddleware(),
+			})
+			return sender.Send(context.Background(), raw, scheme, host)
+		},
+		RecordScanExchange:  a.recordScanTraffic,
+		GetBChecks:          activescan.GetBChecks,
+		NotifyTamperChanged: func() { a.emit("tamper:changed", true) },
+		SendWSFrame:         a.SendWSFrame,
+		ListOrganizer:       a.OrganizerList,
+		AddOrganizer: func(flowID int64, title, priority, notes string) (organizer.Item, error) {
+			item, err := a.OrganizerAddFlow(flowID, title, priority)
+			if err != nil {
+				return item, err
+			}
+			if notes != "" {
+				item.Notes = notes
+				if updated, uerr := a.OrganizerUpdate(item); uerr == nil {
+					item = updated
+				}
+			}
+			a.emit("organizer:changed", item.ID)
+			return item, nil
+		},
+		ListRules: a.GetRules,
+		AddRule: func(rule rules.Rule) error {
+			existing := a.GetRules()
+			existing = append(existing, rule)
+			if err := a.SetRules(existing); err != nil {
+				return err
+			}
+			a.emit("rules:changed", true)
+			return nil
+		},
+		GetSessionState: func() (bool, []session.StoredCookie, []session.Rule) {
+			eng := a.ensureSession()
+			return eng.Jar().Enabled(), eng.Jar().Cookies(), eng.Rules()
+		},
+		SetCookieJarEnabled: func(enabled bool) {
+			a.SetCookieJarEnabled(enabled)
+			a.emit("session:changed", enabled)
+		},
 		Version:           appVersion,
 		OnActivity:        func(act mcp.Activity) { wruntime.EventsEmit(a.ctx, "mcp:activity", act) },
 		OnFlowChanged:     func(id int64) { wruntime.EventsEmit(a.ctx, "history:changed", id) },
@@ -163,8 +285,14 @@ func (a *App) newMCPServer() *mcp.Server {
 		a.mcpMu.Lock()
 		defer a.mcpMu.Unlock()
 		return mcp.Options{
-			Level: a.mcpCfg.Level, Mask: a.mcpCfg.Mask,
-			AllowDelete: a.mcpCfg.AllowDelete,
+			Level:           a.mcpCfg.Level,
+			Mask:            a.mcpCfg.Mask,
+			FullRaw:         a.mcpCfg.FullRaw,
+			Budget:          a.mcpCfg.Budget,
+			UnlimitedBudget: a.mcpCfg.UnlimitedBudget,
+			MaxBodyBytes:    a.mcpCfg.MaxBodyBytes,
+			AllowDelete:     a.mcpCfg.AllowDelete,
+			AllowAllScope:   a.mcpCfg.AllowAllScope,
 		}
 	})
 }
@@ -212,10 +340,16 @@ func (a *App) GetMCPStatus() MCPStatus {
 	a.mcpMu.Lock()
 	cfg, svc, errText := a.mcpCfg, a.mcpSvc, a.mcpErr
 	a.mcpMu.Unlock()
+	budget := cfg.Budget
+	if budget <= 0 {
+		budget = mcp.DefaultBudget
+	}
 	st := MCPStatus{
 		Enabled: cfg.Enabled, Level: cfg.Level, Mask: cfg.Mask,
-		AllowDelete: cfg.AllowDelete, URL: cfg.URL(),
-		Error: errText, Budget: mcp.DefaultBudget,
+		FullRaw: cfg.FullRaw, UnlimitedBudget: cfg.UnlimitedBudget,
+		MaxBodyBytes: cfg.MaxBodyBytes, AllowDelete: cfg.AllowDelete,
+		AllowAllScope: cfg.AllowAllScope, URL: cfg.URL(),
+		Error: errText, Budget: budget,
 		ClaudeCode:        fmt.Sprintf(`claude mcp add --transport http vexar %s --header "Authorization: Bearer %s"`, cfg.URL(), cfg.Token),
 		CodexCLI:          codexCommand(),
 		StdioCommand:      stdioCommand(),
@@ -296,6 +430,37 @@ func (a *App) SetMCPSettings(enabled bool, level string, mask, allowDelete bool)
 	if toggled {
 		a.restartMCP()
 	}
+	return a.GetMCPStatus(), nil
+}
+
+// SetMCPAutomationSettings configures Full Raw unfiltered inspection, session request budget,
+// response body truncation ceiling, and optional unrestricted target scope for automation.
+func (a *App) SetMCPAutomationSettings(fullRaw bool, budget int, unlimitedBudget bool, maxBodyBytes int, allowAllScope bool) (MCPStatus, error) {
+	if budget < 0 {
+		budget = 0
+	}
+	if maxBodyBytes < 0 {
+		maxBodyBytes = 0
+	}
+	if maxBodyBytes > 4<<20 {
+		maxBodyBytes = 4 << 20
+	}
+	a.mcpMu.Lock()
+	cfg := a.mcpCfg
+	cfg.FullRaw = fullRaw
+	if fullRaw {
+		cfg.Mask = false
+	}
+	cfg.Budget = budget
+	cfg.UnlimitedBudget = unlimitedBudget
+	cfg.MaxBodyBytes = maxBodyBytes
+	cfg.AllowAllScope = allowAllScope
+	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
+		a.mcpMu.Unlock()
+		return a.GetMCPStatus(), err
+	}
+	a.mcpCfg = cfg
+	a.mcpMu.Unlock()
 	return a.GetMCPStatus(), nil
 }
 

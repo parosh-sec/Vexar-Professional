@@ -3,6 +3,7 @@ import { api, copyText, on, MCPActivity, MCPLevel, MCPStatus, ScopeConfig } from
 import { hideToken, resolveOpencodeExport, resolveOpencodeRemote } from "../lib/opencode";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
 
 const PROMPTS = [
   "Use VEXAR to review the traffic I captured and list the most interesting endpoints to test.",
@@ -64,6 +65,25 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
       apply(s);
       if (enabled !== st?.enabled) setActivity([]);
     } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeAutomation = async (
+    fullRaw: boolean,
+    budget: number,
+    unlimitedBudget: boolean,
+    maxBodyBytes: number,
+    allowAllScope: boolean
+  ) => {
+    setMsg(null);
+    setBusy(true);
+    try {
+      const s = await api.setMCPAutomationSettings(fullRaw, budget, unlimitedBudget, maxBodyBytes, allowAllScope);
+      apply(s);
+    } catch (e: any) {
       setMsg({ ok: false, text: errText(e) });
     } finally {
       setBusy(false);
@@ -166,7 +186,9 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
 
           {st.running && canTest && (
             <p className="dim" style={{ margin: 0, fontSize: 12 }}>
-              Requests sent by assistant this session: <b>{st.sent}</b> of {st.budget}.
+              Requests sent by assistant this session: <b>{st.sent}</b>{" "}
+              {st.unlimitedBudget ? "(Unlimited budget)" : `of ${st.budget}`}
+              {st.fullRaw ? " • Full Raw Mode active" : ""}.
             </p>
           )}
           {msg && <p className={msg.ok ? "ok-text" : "err-text"}>{msg.text}</p>}
@@ -252,6 +274,88 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <span className="dim">
                 {" "}
                 Off by default to prevent unintentional remote resource destruction during automated testing.
+              </span>
+            </span>
+          </label>
+
+          <h4 style={{ margin: "10px 0 4px" }}>Automation &amp; Full-Raw Mode</h4>
+          <label className="ai-option">
+            <input
+              type="checkbox"
+              checked={Boolean(st.fullRaw)}
+              disabled={busy}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                void changeAutomation(
+                  enabled,
+                  st.budget || 500,
+                  Boolean(st.unlimitedBudget),
+                  enabled ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0),
+                  Boolean(st.allowAllScope)
+                );
+              }}
+            />
+            <span>
+              <b>Full Raw Unfiltered Mode (Automated Bug Hunting)</b>
+              <span className="dim">
+                {" "}
+                Returns complete unmasked requests, cookies, tokens, OAST captures, and WebSocket payloads with expanded body limits and no 500-char clipping.
+              </span>
+            </span>
+          </label>
+
+          <div className="row wrap" style={{ gap: 10, marginTop: 4 }}>
+            <label className="field" style={{ minWidth: 185 }}>
+              Session Request Budget
+              <SelectMenu
+                ariaLabel="MCP request budget"
+                value={st.unlimitedBudget ? "unlimited" : String(st.budget || 500)}
+                options={[
+                  { value: "500", label: "500 requests (Default)" },
+                  { value: "2500", label: "2,500 requests (Standard)" },
+                  { value: "10000", label: "10,000 requests (Heavy)" },
+                  { value: "unlimited", label: "Unlimited (Automation)" },
+                ]}
+                onChange={(val) => {
+                  const unlim = val === "unlimited";
+                  const num = unlim ? (st.budget || 500) : Number(val);
+                  void changeAutomation(Boolean(st.fullRaw), num, unlim, st.maxBodyBytes || 0, Boolean(st.allowAllScope));
+                }}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 195 }}>
+              Default Body Inspection Limit
+              <SelectMenu
+                ariaLabel="MCP default body limit"
+                value={String(st.maxBodyBytes || 0)}
+                options={[
+                  { value: "0", label: st.fullRaw ? "512 KiB (Full Raw default)" : "20 KiB (Compact default)" },
+                  { value: "102400", label: "100 KiB" },
+                  { value: "524288", label: "512 KiB" },
+                  { value: "1048576", label: "1 MiB" },
+                  { value: "4194304", label: "4 MiB (Complete Raw)" },
+                ]}
+                onChange={(val) =>
+                  void changeAutomation(Boolean(st.fullRaw), st.budget || 500, Boolean(st.unlimitedBudget), Number(val), Boolean(st.allowAllScope))
+                }
+              />
+            </label>
+          </div>
+
+          <label className="ai-option" style={{ marginTop: 4 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(st.allowAllScope)}
+              disabled={busy}
+              onChange={(e) =>
+                void changeAutomation(Boolean(st.fullRaw), st.budget || 500, Boolean(st.unlimitedBudget), st.maxBodyBytes || 0, e.target.checked)
+              }
+            />
+            <span>
+              <b>Allow testing any host without explicit scope (Authorized Labs Only)</b>
+              <span className="dim">
+                {" "}
+                Bypasses per-host Target Scope checks for full-scope automated hunting. Keep off when testing shared networks.
               </span>
             </span>
           </label>

@@ -1,7 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject, TextareaHTMLAttributes } from "react";
 import Icon from "./Icon";
-import { copyText, downloadFile } from "../lib/api";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import { api, copyText, downloadFile } from "../lib/api";
+import { applySyncTransform, SELECTION_TRANSFORMS } from "../lib/codec";
+import {
+  convertBodyFormat,
+  convertHttpMethod,
+  requestToCurl,
+  requestToFetch,
+  requestToGo,
+  requestToPython,
+  updateRawContentLength,
+} from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
 import { findMessageMatches, MessageMatch } from "../lib/messageFind.js";
@@ -309,6 +320,7 @@ export default function RawMessage({
   const [prettyJson, setPrettyJson] = useState(true);
   const [formatted, setFormatted] = useState(true);
   const [editorSettings, setEditorSettings] = useState<EditorSettings>(getEditorSettings);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   useEffect(() => {
     const changed = (event: Event) => setEditorSettings((event as CustomEvent<EditorSettings>).detail);
@@ -474,6 +486,124 @@ export default function RawMessage({
     const filename = `vexar-${safeTitle}-${Date.now()}.http`;
     downloadFile(filename, value, "text/plain");
     notify(`Saved to ${filename}`, "ok");
+  };
+
+  const replaceRange = (start: number, end: number, inserted: string) => {
+    const src = editorValue;
+    const nextLF = src.slice(0, start) + inserted + src.slice(end);
+    onChange?.(editLineEndings === "lf" ? nextLF : nextLF.replace(/\r\n?|\n/g, "\r\n"));
+  };
+
+  const buildContextItems = (): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [];
+    const ta = textareaRef.current;
+    const selStart = ta?.selectionStart ?? 0;
+    const selEnd = ta?.selectionEnd ?? 0;
+    const selectedText = editable && ta && selEnd > selStart
+      ? editorValue.slice(selStart, selEnd)
+      : window.getSelection()?.toString() || "";
+
+    if (selectedText) {
+      items.push({
+        label: "Copy Selection",
+        icon: "copy",
+        onClick: () => void copyText(selectedText).then((ok) => ok && notify("Selection copied.", "ok")),
+      });
+    }
+
+    if (editable && ta && onChange) {
+      if (selEnd > selStart) {
+        items.push({
+          label: "Convert Selection",
+          icon: "code",
+          submenu: SELECTION_TRANSFORMS.map((t) => ({
+            label: t.label,
+            onClick: () => {
+              try {
+                const converted = applySyncTransform(t.id, editorValue.slice(selStart, selEnd));
+                replaceRange(selStart, selEnd, converted);
+              } catch (err: any) {
+                notify(`Transform failed: ${err?.message ?? err}`, "error");
+              }
+            },
+          })),
+        });
+      }
+
+      items.push({
+        label: "Insert OAST Callback Domain",
+        icon: "zap",
+        onClick: async () => {
+          try {
+            const p = await api.oastGeneratePayload("raw-editor");
+            replaceRange(selStart, selEnd, p.domain);
+            notify(`Inserted OAST domain: ${p.domain}`, "ok");
+          } catch (err: any) {
+            notify(`OAST error: ${err?.message ?? err}`, "error");
+          }
+        },
+      });
+    }
+
+    const isHttpRequest = /^[A-Za-z]+\s+\S+/.test(value.trimStart());
+    if (editable && onChange && isHttpRequest) {
+      items.push({ separator: true });
+      items.push({
+        label: "Change Method (GET <-> POST)",
+        onClick: () => onChange(convertHttpMethod(value)),
+      });
+      items.push({
+        label: "Convert Body (Form <-> JSON)",
+        onClick: () => onChange(convertBodyFormat(value)),
+      });
+      items.push({
+        label: "Recalculate Content-Length",
+        onClick: () => onChange(updateRawContentLength(value)),
+      });
+    }
+
+    if (isHttpRequest) {
+      items.push({ separator: true });
+      items.push({
+        label: "Copy as Code",
+        icon: "code",
+        submenu: [
+          {
+            label: "cURL",
+            onClick: () => void copyText(requestToCurl(value)).then((ok) => ok && notify("Copied cURL command.", "ok")),
+          },
+          {
+            label: "Python (requests)",
+            onClick: () => void copyText(requestToPython(value)).then((ok) => ok && notify("Copied Python snippet.", "ok")),
+          },
+          {
+            label: "JavaScript (fetch)",
+            onClick: () => void copyText(requestToFetch(value)).then((ok) => ok && notify("Copied fetch snippet.", "ok")),
+          },
+          {
+            label: "Go (net/http)",
+            onClick: () => void copyText(requestToGo(value)).then((ok) => ok && notify("Copied Go snippet.", "ok")),
+          },
+        ],
+      });
+    }
+
+    if (value) {
+      items.push({
+        label: "Copy Full Message",
+        icon: "copy",
+        onClick: () => void handleCopy(),
+      });
+    }
+    return items;
+  };
+
+  const openEditorContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented) return;
+    const items = buildContextItems();
+    if (items.length === 0) return;
+    e.preventDefault();
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
 
   const renderHighlightedContent = () => (
@@ -765,6 +895,10 @@ export default function RawMessage({
             value={editorValue}
             placeholder={placeholder}
             {...editorAttributes}
+            onContextMenu={(e) => {
+              editorAttributes?.onContextMenu?.(e);
+              openEditorContextMenu(e);
+            }}
             onChange={(e) => onChange?.(editLineEndings === "lf" ? e.target.value : e.target.value.replace(/\r\n?|\n/g, "\r\n"))}
             onScroll={(e) => {
               if (backdropRef.current) {
@@ -775,21 +909,24 @@ export default function RawMessage({
           />
         </div>
       ) : finding ? (
-        <pre className="http-highlight-view http-exact-view" ref={contentRef} style={{ flex: 1, margin: 0, padding: 12 }}>
+        <pre className="http-highlight-view http-exact-view" ref={contentRef} style={{ flex: 1, margin: 0, padding: 12 }} onContextMenu={openEditorContextMenu}>
           {renderFindContent()}
         </pre>
       ) : alwaysColor && !formatted ? (
-        <pre className="http-highlight-view http-exact-view">
+        <pre className="http-highlight-view http-exact-view" onContextMenu={openEditorContextMenu}>
           {value ? editableTokens(value) : <span className="dim">{placeholder ?? ""}</span>}
         </pre>
       ) : mode === "raw" ? (
-        <pre className="http-highlight-view" style={{ flex: 1, margin: 0, padding: 12 }}>
+        <pre className="http-highlight-view" style={{ flex: 1, margin: 0, padding: 12 }} onContextMenu={openEditorContextMenu}>
           {value ? <SearchableText text={value} query={searchQuery} /> : <span className="dim">{placeholder ?? ""}</span>}
         </pre>
       ) : (
-        <div className="http-highlight-view" style={{ flex: 1, overflow: "auto", margin: 0, padding: 12 }}>
+        <div className="http-highlight-view" style={{ flex: 1, overflow: "auto", margin: 0, padding: 12 }} onContextMenu={openEditorContextMenu}>
           {renderHighlightedContent()}
         </div>
+      )}
+      {ctxMenu && (
+        <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />
       )}
     </div>
   );

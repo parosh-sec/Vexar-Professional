@@ -78,11 +78,17 @@ type Config struct {
 	FlowID int64
 	// OASTGenerator, when non-nil, generates correlated out-of-band test domains.
 	OASTGenerator func(flowID int64, ruleID string) string
+	// UpstreamProxy, when set, routes scanner traffic through an HTTP/SOCKS5 upstream proxy.
+	UpstreamProxy string
+	// Middleware intercepts scanner requests/responses (Cookie Jar, Session Rules, Tamper, Match & Replace).
+	Middleware *proxy.SenderMiddleware
+	// BChecks supplies custom declarative active checks for this scan (defaults to global registry).
+	BChecks []BCheck
 }
 
 var checkModes = map[string]string{
-	"reflection": "standard", "sql_error": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard",
-	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive",
+	"reflection": "standard", "sql_error": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "graphql": "standard",
+	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive", "oast_blind": "aggressive", "smuggling": "aggressive",
 	"plus_host": "plus", "plus_request": "plus", "plus_param": "plus",
 }
 
@@ -206,6 +212,9 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	points := filterPoints(collectPoints(baseReq, baseBody, cfg.MaxParams), cfg.SkipQuery, cfg.SkipBody, cfg.SkipJSON)
 	if cfg.Plus {
 		points = append(points, basicAuthPoints(baseReq, baseBody)...)
+		if rem := cfg.MaxParams - len(points); rem > 0 {
+			points = append(points, collectExtendedPoints(baseReq, baseBody, rem)...)
+		}
 	}
 	perPoint := 0
 	for _, key := range []string{"reflection", "sql_error", "traversal", "redirect", "ssti", "crlf"} {
@@ -214,7 +223,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		}
 	}
 	if cfg.Aggressive {
-		for _, key := range []string{"boolean_sql", "timing", "ssrf"} {
+		for _, key := range []string{"boolean_sql", "timing", "ssrf", "oast_blind"} {
 			if enabled(key) {
 				perPoint++
 			}
@@ -224,6 +233,21 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		perPoint++
 	}
 	total := 1 + len(points)*perPoint
+	if enabled("cors") {
+		total++
+	}
+	if enabled("jwt") {
+		total++
+	}
+	if enabled("cache_poison") {
+		total++
+	}
+	if enabled("graphql") {
+		total++
+	}
+	if cfg.Aggressive && enabled("smuggling") {
+		total++
+	}
 	if cfg.Plus {
 		if enabled("plus_host") {
 			total++
@@ -246,7 +270,12 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.OnProgress != nil {
 		cfg.OnProgress(0, total, "Sending baseline request")
 	}
-	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: cfg.InsecureUpstream})
+	sender := proxy.NewSender(proxy.SenderConfig{
+		InsecureUpstream: cfg.InsecureUpstream,
+		UpstreamProxy:    cfg.UpstreamProxy,
+		Tool:             "scanner",
+		Middleware:       cfg.Middleware,
+	})
 
 	// Baseline response, used to avoid reporting signals that are always present
 	// regardless of input, and as the reference for timing/differential checks.
@@ -274,6 +303,27 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	r.baseLower = strings.ToLower(r.baseBody)
 	progress("Baseline response received")
 
+	if enabled("cors") {
+		progress("Checking CORS origin reflection")
+		r.checkCORS()
+	}
+	if enabled("jwt") {
+		progress("Checking JWT alg=none handling")
+		r.checkJWT()
+	}
+	if enabled("cache_poison") {
+		progress("Checking unkeyed header cache reflection")
+		r.checkCachePoisoning()
+	}
+	if enabled("graphql") {
+		progress("Checking GraphQL schema introspection")
+		r.checkGraphQL()
+	}
+	if cfg.Aggressive && enabled("smuggling") {
+		progress("Checking HTTP request smuggling desync behavior")
+		r.checkSmuggling()
+	}
+	r.runBChecks()
 	if cfg.Plus && enabled("plus_host") {
 		progress("Checking host-level ActiveScan++ rules")
 		r.plusHost()
@@ -322,6 +372,10 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 			if enabled("ssrf") {
 				progress("Checking SSRF behavior: " + ip.where + " " + ip.label)
 				r.checkSSRF(ip)
+			}
+			if enabled("oast_blind") && cfg.OASTGenerator != nil {
+				progress("Probing blind out-of-band interaction: " + ip.where + " " + ip.label)
+				r.checkBlindOAST(ip)
 			}
 		}
 		if cfg.Plus && enabled("plus_param") {

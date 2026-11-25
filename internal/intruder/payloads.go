@@ -2,6 +2,7 @@ package intruder
 
 import (
 	"bufio"
+	"crypto/hmac"
 	"crypto/md5"  //nolint:gosec // offered as a payload transform, not for security
 	"crypto/sha1" //nolint:gosec // offered as a payload transform, not for security
 	"crypto/sha256"
@@ -11,19 +12,46 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 )
 
+// ProcessorStep represents an ordered, parameterized payload transformation or skip rule.
+type ProcessorStep struct {
+	Op   string `json:"op"`
+	Arg1 string `json:"arg1,omitempty"`
+	Arg2 string `json:"arg2,omitempty"`
+}
+
+// CustomIteratorSpec joins items across up to 4 position lists using Separator.
+type CustomIteratorSpec struct {
+	Separator string     `json:"separator"`
+	Sets      [][]string `json:"sets"`
+}
+
+// UsernameGenSpec generates common enterprise username permutations from first + last name.
+type UsernameGenSpec struct {
+	First string `json:"first"`
+	Last  string `json:"last"`
+}
+
 // PayloadSpec describes how to produce one payload set, either from an explicit
-// list or by generating a numeric range. Exactly one mode is used: if Numbers
-// is non-nil it takes precedence, otherwise List is used.
+// list or by generating a numeric range.
 type PayloadSpec struct {
 	// List is an explicit set of payloads (one per line in the UI).
 	List []string `json:"list"`
 	// Numbers, when set, generates a numeric sequence.
 	Numbers *NumberRange `json:"numbers,omitempty"`
+	// Iterator generates combinations joined by a separator.
+	Iterator *CustomIteratorSpec `json:"iterator,omitempty"`
+	// FrobberSource replaces one character at a time in the source string across printable shifts.
+	FrobberSource string `json:"frobberSource,omitempty"`
+	// UsernameGen builds permutations from first + last names.
+	UsernameGen *UsernameGenSpec `json:"usernameGen,omitempty"`
 	// Processors are applied in order to every generated payload.
 	Processors []Processor `json:"processors,omitempty"`
+	// ProcessorSteps are ordered parameterized transformations or skip rules.
+	ProcessorSteps []ProcessorStep `json:"processorSteps,omitempty"`
 }
 
 // NumberRange generates From, From+Step, … up to and including To (when the
@@ -57,22 +85,154 @@ const (
 	ProcSHA256       Processor = "sha256"
 )
 
-// Generate expands a spec into concrete payloads, with processors applied.
+// Generate expands a spec into concrete payloads, with processors and ordered rules applied.
 func (s PayloadSpec) Generate() []string {
 	var base []string
-	if s.Numbers != nil {
+	switch {
+	case s.Numbers != nil:
 		base = s.Numbers.expand()
-	} else {
+	case s.Iterator != nil:
+		base = expandCustomIterator(*s.Iterator)
+	case s.FrobberSource != "":
+		base = expandFrobber(s.FrobberSource)
+	case s.UsernameGen != nil:
+		base = expandUsernames(*s.UsernameGen)
+	default:
 		base = append(base, s.List...)
 	}
-	if len(s.Processors) == 0 {
+	if len(s.Processors) == 0 && len(s.ProcessorSteps) == 0 {
 		return base
 	}
-	out := make([]string, len(base))
-	for i, v := range base {
-		out[i] = ApplyProcessors(v, s.Processors)
+	out := make([]string, 0, len(base))
+	for _, v := range base {
+		cur := ApplyProcessors(v, s.Processors)
+		var skip bool
+		cur, skip = ApplyProcessorSteps(cur, s.ProcessorSteps)
+		if !skip {
+			out = append(out, cur)
+		}
 	}
 	return out
+}
+
+func expandCustomIterator(spec CustomIteratorSpec) []string {
+	nonEmpty := make([][]string, 0, len(spec.Sets))
+	for _, set := range spec.Sets {
+		if len(set) > 0 {
+			nonEmpty = append(nonEmpty, set)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return nil
+	}
+	combos, _ := cartesianCapped(nonEmpty, 50000)
+	out := make([]string, 0, len(combos))
+	for _, parts := range combos {
+		out = append(out, strings.Join(parts, spec.Separator))
+	}
+	return out
+}
+
+func expandFrobber(src string) []string {
+	b := []byte(src)
+	if len(b) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(b))
+	for i := range b {
+		dup := append([]byte(nil), b...)
+		if dup[i] == 'z' || dup[i] == 'Z' || dup[i] == '9' {
+			dup[i]--
+		} else {
+			dup[i]++
+		}
+		out = append(out, string(dup))
+	}
+	return out
+}
+
+func expandUsernames(u UsernameGenSpec) []string {
+	first := strings.ToLower(strings.TrimSpace(u.First))
+	last := strings.ToLower(strings.TrimSpace(u.Last))
+	if first == "" && last == "" {
+		return nil
+	}
+	if first == "" {
+		return []string{last}
+	}
+	if last == "" {
+		return []string{first}
+	}
+	fi := first[:1]
+	li := last[:1]
+	candidates := []string{
+		first + "." + last,
+		first + last,
+		fi + last,
+		first + "_" + last,
+		first + "-" + last,
+		last + "." + first,
+		first + li,
+		first,
+		last,
+	}
+	seen := make(map[string]bool, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ApplyProcessorSteps applies ordered parameterized transforms and returns skip=true
+// if a skip_regex rule matches.
+func ApplyProcessorSteps(value string, steps []ProcessorStep) (string, bool) {
+	for _, st := range steps {
+		switch st.Op {
+		case "prefix":
+			value = st.Arg1 + value
+		case "suffix":
+			value = value + st.Arg1
+		case "replace":
+			value = strings.ReplaceAll(value, st.Arg1, st.Arg2)
+		case "regex_replace":
+			if re, err := regexp.Compile(st.Arg1); err == nil {
+				value = re.ReplaceAllString(value, st.Arg2)
+			}
+		case "hmac_sha256":
+			mac := hmac.New(sha256.New, []byte(st.Arg1))
+			mac.Write([]byte(value))
+			value = hex.EncodeToString(mac.Sum(nil))
+		case "skip_regex":
+			if st.Arg1 != "" {
+				if re, err := regexp.Compile(st.Arg1); err == nil && re.MatchString(value) {
+					return "", true
+				}
+			}
+		case "url_key":
+			var b strings.Builder
+			for _, c := range []byte(value) {
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+					b.WriteByte(c)
+				} else {
+					fmt.Fprintf(&b, "%%%02X", c)
+				}
+			}
+			value = b.String()
+		case "url_all":
+			var b strings.Builder
+			for _, c := range []byte(value) {
+				fmt.Fprintf(&b, "%%%02X", c)
+			}
+			value = b.String()
+		default:
+			value = applyOne(value, Processor(st.Op))
+		}
+	}
+	return value, false
 }
 
 func (r NumberRange) expand() []string {

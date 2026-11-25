@@ -51,9 +51,32 @@ const truncatedMarker = "[... diff truncated: input exceeds safe comparison size
 func Lines(a, b string) Result {
 	a = cutToLineBoundary(a, maxDiffBytes)
 	b = cutToLineBoundary(b, maxDiffBytes)
-	as := splitLines(a)
-	bs := splitLines(b)
+	return diffTokens(splitLines(a), splitLines(b))
+}
 
+// Words computes a whitespace-delimited word diff between a and b.
+func Words(a, b string) Result {
+	return diffTokens(splitWords(CapInput(a, maxDiffBytes)), splitWords(CapInput(b, maxDiffBytes)))
+}
+
+// Bytes computes a byte-level hex token diff between a and b.
+func Bytes(a, b string) Result {
+	return diffTokens(splitByteTokens(CapInput(a, 64<<10)), splitByteTokens(CapInput(b, 64<<10)))
+}
+
+// Compare dispatches to Lines, Words, or Bytes based on mode.
+func Compare(a, b, mode string) Result {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "words", "word":
+		return Words(a, b)
+	case "bytes", "byte":
+		return Bytes(a, b)
+	default:
+		return Lines(a, b)
+	}
+}
+
+func diffTokens(as, bs []string) Result {
 	if clipped := clipToCells(&as, &bs); clipped {
 		as = append(as, truncatedMarker)
 		bs = append(bs, truncatedMarker)
@@ -116,6 +139,30 @@ func splitLines(s string) []string {
 		parts[i] = strings.TrimSuffix(p, "\r")
 	}
 	return parts
+}
+
+func splitWords(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Fields(s)
+}
+
+func splitByteTokens(s string) []string {
+	if s == "" {
+		return nil
+	}
+	const hexDigits = "0123456789abcdef"
+	out := make([]string, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		ch := "."
+		if b >= 32 && b <= 126 {
+			ch = string(b)
+		}
+		out[i] = "0x" + string([]byte{hexDigits[b>>4], hexDigits[b&0x0f]}) + " (" + ch + ")"
+	}
+	return out
 }
 
 // CapInput truncates s to max bytes at a line boundary, so UI callers can

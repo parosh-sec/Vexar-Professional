@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Protocol identifies the network service that captured an out-of-band interaction.
@@ -42,11 +44,20 @@ type Interaction struct {
 	Timestamp     time.Time `json:"timestamp"`
 	QueryType     string    `json:"queryType,omitempty"`
 	QType         string    `json:"qType,omitempty"`
-	RawQuery      string    `json:"rawQuery,omitempty"`
-	QName         string    `json:"qName,omitempty"`
-	RawRequest    string    `json:"rawRequest,omitempty"`
-	RawResponse   string    `json:"rawResponse,omitempty"`
-	SMTPFrom      string    `json:"smtpFrom,omitempty"`
+	RawQuery    string    `json:"rawQuery,omitempty"`
+	QName       string    `json:"qName,omitempty"`
+	DecodedData string    `json:"decodedData,omitempty"`
+	RawRequest  string    `json:"rawRequest,omitempty"`
+	RawResponse string    `json:"rawResponse,omitempty"`
+	SMTPFrom    string    `json:"smtpFrom,omitempty"`
+}
+
+// PayloadRecord remembers a generated OAST callback domain for operator reuse.
+type PayloadRecord struct {
+	Domain    string    `json:"domain"`
+	RuleID    string    `json:"ruleId"`
+	FlowID    int64     `json:"flowId,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // Config configures connection to an OAST / Interactsh server.
@@ -85,6 +96,7 @@ type Client struct {
 
 	// correlations maps token suffix -> correlation metadata
 	correlations map[string]probeMeta
+	payloads     []PayloadRecord
 }
 
 type probeMeta struct {
@@ -279,7 +291,60 @@ func (c *Client) GeneratePayload(flowID int64, ruleID string) string {
 		host = "oast.live"
 	}
 
-	return fmt.Sprintf("%s%s.%s", c.sessionID, marker, host)
+	domain := fmt.Sprintf("%s%s.%s", c.sessionID, marker, host)
+	c.payloads = append(c.payloads, PayloadRecord{
+		Domain:    domain,
+		RuleID:    ruleID,
+		FlowID:    flowID,
+		CreatedAt: time.Now(),
+	})
+	if len(c.payloads) > 200 {
+		c.payloads = c.payloads[len(c.payloads)-200:]
+	}
+	return domain
+}
+
+// Payloads returns recently generated OAST callback domains, newest first.
+func (c *Client) Payloads() []PayloadRecord {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]PayloadRecord, len(c.payloads))
+	for i, p := range c.payloads {
+		out[len(c.payloads)-1-i] = p
+	}
+	return out
+}
+
+// RestorePayloads replaces stored payload history (newest-last internal order).
+func (c *Client) RestorePayloads(records []PayloadRecord) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.payloads = append([]PayloadRecord(nil), records...)
+}
+
+// DecodeDNSExfil extracts and decodes printable hex or base64url subdomains from a DNS QName.
+func DecodeDNSExfil(qname string) string {
+	labels := strings.Split(strings.TrimSuffix(qname, "."), ".")
+	if len(labels) < 3 {
+		return ""
+	}
+	// Prefix labels before session+server domain often carry exfiltrated hex/base64 data.
+	for _, lbl := range labels[:len(labels)-2] {
+		if len(lbl) >= 4 && len(lbl)%2 == 0 {
+			if raw, err := hex.DecodeString(lbl); err == nil && utf8.Valid(raw) {
+				return "hex: " + string(raw)
+			}
+		}
+		if len(lbl) >= 4 {
+			if raw, err := base64.RawURLEncoding.DecodeString(lbl); err == nil && utf8.Valid(raw) {
+				s := strings.TrimSpace(string(raw))
+				if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r < 32 }) {
+					return "b64: " + s
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // Correlate inspects a domain or payload string and returns associated flow and rule IDs.
@@ -422,6 +487,7 @@ func (c *Client) PollOnce() error {
 			QType:         item.QType,
 			RawQuery:      item.RawReq,
 			QName:         item.FullId,
+			DecodedData:   DecodeDNSExfil(item.FullId),
 			RawRequest:    item.RawReq,
 			RawResponse:   item.RawResp,
 		}

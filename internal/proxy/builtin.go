@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// builtinHost is the hostname the proxy answers itself, like Burp's http://burp:
-// browsing to http://vexar/ through the proxy shows a status page and offers the
-// root CA for download. Such requests are neither forwarded nor recorded.
+// builtinHost is the hostname the proxy answers itself: browsing to
+// http://vexar/ through the proxy shows a status page and offers the root CA
+// for download. Such requests are neither forwarded nor recorded.
 const builtinHost = "vexar"
 
 // serveBuiltinIfTargeted answers requests addressed to the proxy itself and

@@ -15,17 +15,24 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/launcher"
 	"github.com/vexar/vexar/internal/mcp"
+	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
+	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/session"
+	"github.com/vexar/vexar/internal/tamper"
 )
 
 func main() {
@@ -44,12 +51,19 @@ func main() {
 		caDir    = flag.String("cadir", defaultCADir(), "directory holding the root CA")
 		exportCA = flag.String("export-ca", "", "write the root CA certificate to this path and exit")
 		insecure = flag.Bool("insecure-upstream", true, "skip verification of upstream TLS certificates")
+		upstream = flag.String("upstream", "", "optional upstream HTTP/HTTPS/SOCKS5 proxy URL")
+		tamperJS = flag.String("tamper", "", "path to JavaScript tamper script executed across proxy/tools")
+		jarOn    = flag.Bool("cookies", false, "enable shared Cookie Jar capture/injection for outbound tools")
 		maxFlows = flag.Int("max-flows", 100000, "maximum retained transactions")
 		browser  = flag.Bool("browser", false, "open Chrome/Edge/Brave in a dedicated profile already routed through the proxy")
 		scopeArg = flag.String("scope", "", "comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test")
 		aiFlag   = flag.Bool("mcp", false, "let AI assistants use VEXAR over MCP on 127.0.0.1:8765")
 		aiRead   = flag.Bool("mcp-readonly", false, "with -mcp: the assistant may read traffic but not send requests")
 		aiMask   = flag.Bool("mcp-mask", false, "with -mcp: mask recognized credentials in tool responses")
+		aiFull   = flag.Bool("mcp-full-raw", false, "with -mcp: enable Full Raw unfiltered automation mode (unmasked, 4 MiB body limit)")
+		aiBudget = flag.Int("mcp-budget", 0, "with -mcp: max requests per session (0 = Unlimited when -mcp-full-raw, else 500)")
+		aiUnlim  = flag.Bool("mcp-unlimited", false, "with -mcp: remove per-session request budget cap")
+		aiAll    = flag.Bool("mcp-allow-all-scope", false, "with -mcp: allow testing any host without pre-listed -scope (authorized labs only)")
 		aiRaw    = flag.Bool("mcp-no-mask", false, "deprecated alias: raw MCP responses are already the default")
 	)
 	flag.Parse()
@@ -69,7 +83,38 @@ func main() {
 
 	store := history.New(*maxFlows)
 	findings := scanner.New()
+	ruleSet := rules.NewSet()
+	tamperEng := tamper.NewEngine()
+	if *tamperJS != "" {
+		src, err := os.ReadFile(*tamperJS)
+		if err != nil {
+			fatal("reading tamper script: %v", err)
+		}
+		if err := tamperEng.SetScript(string(src)); err != nil {
+			fatal("compiling tamper script: %v", err)
+		}
+		tamperEng.SetEnabled(true)
+	}
+	sessEng := session.NewEngine(*insecure, *upstream)
+	sessEng.Jar().SetEnabled(*jarOn)
+	cliMW := &proxy.SenderMiddleware{
+		PrepareRequest: func(tool, scheme, host string, raw []byte) ([]byte, bool, error) {
+			cur := sessEng.PrepareRequest(tool, scheme, host, raw)
+			cur = ruleSet.Apply(rules.PhaseRequest, host, cur)
+			return tamperEng.ToolProcessRequest(tool, cur, scheme, host)
+		},
+		OnResponse: func(tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
+			return sessEng.ProcessResponse(tool, scheme, host, reqRaw, f, retryFn)
+		},
+	}
 	rep := repeater.New(*insecure)
+	if *upstream != "" {
+		rep.SetUpstreamProxy(*upstream)
+	}
+	rep.SetMiddleware(cliMW)
+	oastStore := oast.NewStore(1000)
+	oastClient, _ := oast.NewClient(oast.DefaultConfig(), oastStore)
+	raceEng := race.NewEngine(*insecure)
 	ws := newWebSocketCapture()
 	store.Subscribe(func(id int64) {
 		if f, ok := store.Get(id); ok {
@@ -77,12 +122,24 @@ func main() {
 		}
 	})
 	scopeHosts := scope.Normalize(strings.Split(*scopeArg, ","))
+	var scopeMu sync.RWMutex
+	scopeCfg := scope.Config{Enabled: len(scopeHosts) > 0, Hosts: scopeHosts}
+	for i, h := range scopeHosts {
+		scopeCfg.Include = append(scopeCfg.Include, scope.Rule{ID: fmt.Sprintf("inc-%d", i+1), Enabled: true, Host: h})
+	}
 
-	p, err := proxy.New(proxy.Config{Addr: *addr, CA: ca, InsecureUpstream: *insecure})
+	p, err := proxy.New(proxy.Config{Addr: *addr, CA: ca, InsecureUpstream: *insecure, UpstreamProxy: *upstream})
 	if err != nil {
 		fatal("creating proxy: %v", err)
 	}
-	p.SetScope(scope.Matcher(scopeHosts))
+	p.SetRewriter(func(phase, host string, raw []byte) []byte { return ruleSet.Apply(rules.Phase(phase), host, raw) })
+	p.SetTamperHooks(tamperEng.AsHooks())
+	p.SetScope(func(host string) bool {
+		scopeMu.RLock()
+		cfg := scopeCfg
+		scopeMu.RUnlock()
+		return scope.Matcher(cfg.Hosts)(host)
+	})
 	p.OnFlow(func(f *proxy.Flow) {
 		store.Add(f)
 		printFlow(f)
@@ -108,7 +165,7 @@ func main() {
 	}
 
 	if *aiFlag {
-		startMCP(*caDir, store, findings, rep, ws, scopeHosts, *insecure, *aiRead, *aiMask && !*aiRaw)
+		startMCP(*caDir, store, findings, rep, ruleSet, sessEng, ws, &scopeMu, &scopeCfg, oastClient, raceEng, tamperEng, cliMW, *upstream, *insecure, *aiRead, *aiMask && !*aiRaw && !*aiFull, *aiFull, *aiBudget, *aiUnlim || *aiFull, *aiAll)
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -123,34 +180,214 @@ func main() {
 
 // startMCP serves the AI assistant endpoint for this session and prints how
 // to connect Claude Code/Desktop and Opencode (remote HTTP + local stdio).
-func startMCP(dir string, store *history.Store, findings *scanner.Scanner, rep *repeater.Repeater, ws *webSocketCapture, hosts []string, insecure, readOnly, mask bool) {
+func startMCP(
+	dir string, store *history.Store, findings *scanner.Scanner, rep *repeater.Repeater,
+	ruleSet *rules.Set, sessEng *session.Engine,
+	ws *webSocketCapture, scopeMu *sync.RWMutex, scopeCfg *scope.Config,
+	oastClient *oast.Client, raceEng *race.Engine, tamperEng *tamper.Engine,
+	mw *proxy.SenderMiddleware, upstream string, insecure, readOnly, mask, fullRaw bool,
+	budget int, unlimited, allowAllScope bool,
+) {
 	cfg, err := mcp.LoadConfig(dir)
 	if err != nil {
 		fatal("loading AI settings: %v", err)
 	}
-	// Persist only the token (so the stdio bridge can find it); this session's
-	// level and masking come from the flags and don't change the desktop app's.
 	if err := mcp.SaveConfig(dir, cfg); err != nil {
 		fatal("saving AI settings: %v", err)
 	}
 	cfg.Mask, cfg.Level = mask, mcp.LevelReadWrite
+	cfg.FullRaw = fullRaw
+	if budget > 0 {
+		cfg.Budget = budget
+	}
+	cfg.UnlimitedBudget = unlimited
+	cfg.AllowAllScope = allowAllScope
 	if readOnly {
 		cfg.Level = mcp.LevelRead
 	}
+	var intrMu sync.Mutex
+	var intrStatus = "idle"
+	var intrResults []mcp.IntruderResultSummary
+
 	srv := mcp.NewServer(mcp.Deps{
 		Store:            store,
 		Scanner:          findings,
 		Repeater:         rep,
 		WebSockets:       ws.list,
-		Scope:            func() func(string) bool { return scope.Matcher(hosts) },
-		ScopeHosts:       func() []string { return hosts },
+		Scope: func() func(string) bool {
+			scopeMu.RLock()
+			hosts := append([]string(nil), scopeCfg.Hosts...)
+			scopeMu.RUnlock()
+			return scope.Matcher(hosts)
+		},
+		ScopeHosts: func() []string {
+			scopeMu.RLock()
+			hosts := append([]string(nil), scopeCfg.Hosts...)
+			scopeMu.RUnlock()
+			return hosts
+		},
 		InsecureUpstream: func() bool { return insecure },
-		Version:          "cli",
+		UpstreamProxy:    func() string { return upstream },
+		Send: func(raw []byte, scheme, host string) *proxy.Flow {
+			sender := proxy.NewSender(proxy.SenderConfig{
+				InsecureUpstream: insecure,
+				UpstreamProxy:    upstream,
+				Middleware:       mw,
+			})
+			return sender.Send(context.Background(), raw, scheme, host)
+		},
+		ListRules: ruleSet.List,
+		AddRule: func(rule rules.Rule) error {
+			all := append(ruleSet.List(), rule)
+			return ruleSet.Replace(all)
+		},
+		GetSessionState: func() (bool, []session.StoredCookie, []session.Rule) {
+			return sessEng.Jar().Enabled(), sessEng.Jar().Cookies(), sessEng.Rules()
+		},
+		SetCookieJarEnabled: func(enabled bool) { sessEng.Jar().SetEnabled(enabled) },
+		Version:             "cli",
+		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
+			if oastClient == nil {
+				return "", fmt.Errorf("oast client unavailable")
+			}
+			_ = oastClient.Start()
+			return oastClient.GeneratePayload(flowID, ruleID), nil
+		},
+		OASTGetInteractions: func(corr string) []oast.Interaction {
+			if oastClient == nil {
+				return nil
+			}
+			all := oastClient.Store().List()
+			if corr == "" {
+				return all
+			}
+			var out []oast.Interaction
+			for _, inter := range all {
+				if inter.CorrelationID == corr || inter.RuleID == corr {
+					out = append(out, inter)
+				}
+			}
+			return out
+		},
+		OASTClear: func() {
+			if oastClient != nil {
+				oastClient.Store().Clear()
+			}
+		},
+		SendRaceGroup: func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error) {
+			return raceEng.SendRace(ctx, targets, mode)
+		},
+		TamperGetScript: func() string {
+			s, _ := tamperEng.GetScript()
+			return s
+		},
+		TamperSetScript: func(code string) error {
+			return tamperEng.SetScript(code)
+		},
+		GetScopeConfig: func() scope.Config {
+			scopeMu.RLock()
+			defer scopeMu.RUnlock()
+			cp := *scopeCfg
+			cp.Hosts = append([]string(nil), scopeCfg.Hosts...)
+			cp.Include = append([]scope.Rule(nil), scopeCfg.Include...)
+			cp.Exclude = append([]scope.Rule(nil), scopeCfg.Exclude...)
+			return cp
+		},
+		AddScopeRule: func(exclude bool, pattern string) error {
+			rule := scope.ParseInput(pattern)
+			if rule.Host == "" && rule.File == "" {
+				return fmt.Errorf("invalid scope pattern")
+			}
+			scopeMu.Lock()
+			defer scopeMu.Unlock()
+			if exclude {
+				rule.ID = fmt.Sprintf("exc-%d", len(scopeCfg.Exclude)+1)
+				scopeCfg.Exclude = append(scopeCfg.Exclude, rule)
+			} else {
+				rule.ID = fmt.Sprintf("inc-%d", len(scopeCfg.Include)+1)
+				scopeCfg.Include = append(scopeCfg.Include, rule)
+				if rule.Host != "" {
+					scopeCfg.Hosts = scope.Normalize(append(scopeCfg.Hosts, rule.Host))
+				}
+			}
+			return nil
+		},
+		StartIntruder: func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error) {
+			tmpl, err := intruder.Parse([]byte(template), "§")
+			if err != nil {
+				return 0, err
+			}
+			att, err := intruder.NewAttack(tmpl, intruder.Config{
+				Type: intruder.AttackType(attackType), Scheme: scheme, Host: host,
+				Payloads: payloads, Concurrency: threads, DelayMs: delayMs,
+				InsecureUpstream: insecure, UpstreamProxy: upstream, Middleware: mw,
+			})
+			if err != nil {
+				return 0, err
+			}
+			intrMu.Lock()
+			intrStatus = "running"
+			intrResults = nil
+			intrMu.Unlock()
+			go func() {
+				for res := range att.Run(context.Background()) {
+					intrMu.Lock()
+					intrResults = append(intrResults, mcp.IntruderResultSummary{
+						Index: res.Index, Payloads: res.Payloads, StatusCode: res.StatusCode,
+						Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched, Error: res.Error,
+					})
+					intrMu.Unlock()
+				}
+				intrMu.Lock()
+				intrStatus = "completed"
+				intrMu.Unlock()
+			}()
+			return att.Count(), nil
+		},
+		GetIntruderResults: func(offset, limit int) (string, int, []mcp.IntruderResultSummary) {
+			intrMu.Lock()
+			defer intrMu.Unlock()
+			total := len(intrResults)
+			if offset < 0 {
+				offset = 0
+			}
+			if offset > total {
+				offset = total
+			}
+			if limit <= 0 {
+				limit = 50
+			}
+			end := offset + limit
+			if end > total {
+				end = total
+			}
+			return intrStatus, total, append([]mcp.IntruderResultSummary(nil), intrResults[offset:end]...)
+		},
+		StartLocalOAST: func(httpAddr, dnsAddr string, statusCode int, body string) (string, error) {
+			if oastClient == nil {
+				return "", fmt.Errorf("oast unavailable")
+			}
+			ll := oast.NewLocalListener(oastClient.Store())
+			st, err := ll.Start(oast.ResponderConfig{
+				Enabled: true, HTTPAddr: httpAddr, DNSAddr: dnsAddr,
+				StatusCode: statusCode, Body: body,
+			})
+			return st.HTTPAddr, err
+		},
 	}, func() mcp.Options {
 		// AllowDelete is a persisted user setting, not a session flag: the
 		// desktop app (or a hand-edited mcp.json) decides whether assistants
 		// may send DELETE.
-		return mcp.Options{Level: cfg.Level, Mask: cfg.Mask, AllowDelete: cfg.AllowDelete}
+		return mcp.Options{
+			Level:           cfg.Level,
+			Mask:            cfg.Mask,
+			FullRaw:         cfg.FullRaw,
+			Budget:          cfg.Budget,
+			UnlimitedBudget: cfg.UnlimitedBudget,
+			MaxBodyBytes:    cfg.MaxBodyBytes,
+			AllowDelete:     cfg.AllowDelete,
+			AllowAllScope:   cfg.AllowAllScope,
+		}
 	})
 	if err := (&mcp.Service{Server: srv}).Start(cfg.Addr, cfg.Token); err != nil {
 		fatal("starting AI endpoint: %v", err)
@@ -160,7 +397,10 @@ func startMCP(dir string, store *history.Store, findings *scanner.Scanner, rep *
 		fmt.Print(", secrets masked")
 	}
 	fmt.Println(")")
-	if len(hosts) == 0 {
+	scopeMu.RLock()
+	hasScope := len(scopeCfg.Hosts) > 0
+	scopeMu.RUnlock()
+	if !hasScope {
 		fmt.Println("  No -scope given: the assistant can read traffic but not send requests.")
 	}
 	fmt.Printf("  Claude Code:    claude mcp add --transport http vexar %s --header \"Authorization: Bearer %s\"\n", cfg.URL(), cfg.Token)

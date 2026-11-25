@@ -1,19 +1,10 @@
-// Theme handling for VEXAR.
-//
-// Three modes are supported:
-//   "system" – follow the operating system's light/dark preference
-//   "light"  – always light
-//   "dark"   – always dark
-//
-// The resolved theme is written to <html data-theme="…"> so CSS can switch
-// variables without re-rendering React. The choice is persisted under "vexar.theme".
+// Theme and UI appearance customization handling for VEXAR.
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "vexar.theme";
 
-/** The OS-level preference query. Guarded for non-browser/test environments. */
 function systemQuery(): MediaQueryList | null {
   if (typeof window === "undefined" || !window.matchMedia) return null;
   return window.matchMedia("(prefers-color-scheme: light)");
@@ -32,20 +23,9 @@ export function getThemeMode(): ThemeMode {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === "light" || saved === "dark" || saved === "system") return saved;
   } catch {
-    /* storage unavailable: fall through to the system preference */
+    /* storage unavailable */
   }
   return "system";
-}
-
-/** applyTheme writes the resolved theme to the document root. */
-export function applyTheme(mode: ThemeMode): ResolvedTheme {
-  const resolved = resolveTheme(mode);
-  if (typeof document !== "undefined") {
-    document.documentElement.setAttribute("data-theme", resolved);
-    // Lets native widgets (scrollbars, form controls) match the theme.
-    document.documentElement.style.colorScheme = resolved;
-  }
-  return resolved;
 }
 
 export type FontSize = "small" | "medium" | "large" | "xlarge";
@@ -78,20 +58,188 @@ export function applyFontSize(size: FontSize): FontSize {
   return size;
 }
 
+export type AccentKey = "orange" | "blue" | "emerald" | "amber" | "crimson" | "slate";
+export type UIFontKey = "modern" | "classic" | "humanist" | "mono";
+export type DensityKey = "compact" | "standard" | "comfortable";
+export type SurfaceKey = "solid" | "frosted" | "deep";
+export type RadiusKey = "sharp" | "balanced" | "rounded";
+
+export interface AppearanceSettings {
+  accent: AccentKey;
+  uiFont: UIFontKey;
+  density: DensityKey;
+  surface: SurfaceKey;
+  radius: RadiusKey;
+  reducedEffects?: boolean;
+}
+
+export const DEFAULT_APPEARANCE: AppearanceSettings = {
+  accent: "orange",
+  uiFont: "modern",
+  density: "standard",
+  surface: "frosted",
+  radius: "balanced",
+  reducedEffects: false,
+};
+
+export const ACCENT_PRESETS: Record<
+  AccentKey,
+  { label: string; swatch: string; dark: [string, string, string, string]; light: [string, string, string, string] }
+> = {
+  orange: {
+    label: "Ember Orange",
+    swatch: "#e05d26",
+    dark: ["#e05d26", "#c54c1b", "rgba(224, 93, 26, 0.16)", "#ff7733"],
+    light: ["#d45017", "#b63f0e", "rgba(212, 80, 23, 0.12)", "#e86429"],
+  },
+  blue: {
+    label: "Cobalt Blue",
+    swatch: "#2563eb",
+    dark: ["#3b82f6", "#2563eb", "rgba(59, 130, 246, 0.17)", "#60a5fa"],
+    light: ["#1d4ed8", "#1e40af", "rgba(29, 78, 216, 0.12)", "#2563eb"],
+  },
+  emerald: {
+    label: "Emerald",
+    swatch: "#16a34a",
+    dark: ["#22c55e", "#16a34a", "rgba(34, 197, 94, 0.16)", "#4ade80"],
+    light: ["#15803d", "#166534", "rgba(21, 128, 61, 0.12)", "#16a34a"],
+  },
+  amber: {
+    label: "Amber Gold",
+    swatch: "#d97706",
+    dark: ["#f59e0b", "#d97706", "rgba(245, 158, 11, 0.17)", "#fbbf24"],
+    light: ["#b45309", "#92400e", "rgba(180, 83, 9, 0.12)", "#d97706"],
+  },
+  crimson: {
+    label: "Crimson Red",
+    swatch: "#dc2626",
+    dark: ["#ef4444", "#dc2626", "rgba(239, 68, 68, 0.17)", "#f87171"],
+    light: ["#b91c1c", "#991b1b", "rgba(185, 28, 28, 0.12)", "#dc2626"],
+  },
+  slate: {
+    label: "Graphite Steel",
+    swatch: "#64748b",
+    dark: ["#94a3b8", "#64748b", "rgba(148, 163, 184, 0.18)", "#cbd5e1"],
+    light: ["#475569", "#334155", "rgba(71, 85, 105, 0.12)", "#64748b"],
+  },
+};
+
+export const UI_FONTS: Record<UIFontKey, { label: string; stack: string }> = {
+  modern: {
+    label: "Cantarell / Inter (Modern Sans)",
+    stack: '"Inter", "Cantarell", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif',
+  },
+  classic: {
+    label: "Liberation Sans (Classic UI)",
+    stack: '"Liberation Sans", "Noto Sans", Arial, Helvetica, sans-serif',
+  },
+  humanist: {
+    label: "DejaVu Sans (Wide Legibility)",
+    stack: '"DejaVu Sans", Verdana, Geneva, sans-serif',
+  },
+  mono: {
+    label: "JetBrains Mono (Technical UI)",
+    stack: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
+  },
+};
+
+export const DENSITY_MODES: Record<DensityKey, { label: string; controlH: string; cellY: string }> = {
+  compact: { label: "Compact", controlH: "26px", cellY: "3px" },
+  standard: { label: "Standard", controlH: "30px", cellY: "5px" },
+  comfortable: { label: "Comfortable", controlH: "34px", cellY: "7px" },
+};
+
+export const SURFACE_MODES: Record<SurfaceKey, { label: string; blur: string }> = {
+  solid: { label: "Solid Crisp", blur: "0px" },
+  frosted: { label: "Frosted Glass", blur: "26px" },
+  deep: { label: "Deep Blur", blur: "36px" },
+};
+
+export const RADIUS_MODES: Record<RadiusKey, { label: string; sm: string; base: string; lg: string }> = {
+  sharp: { label: "Sharp", sm: "3px", base: "4px", lg: "6px" },
+  balanced: { label: "Balanced", sm: "5px", base: "7px", lg: "10px" },
+  rounded: { label: "Rounded", sm: "7px", base: "10px", lg: "14px" },
+};
+
+const APPEARANCE_KEY = "vexar.appearance";
+
+export function getAppearanceSettings(): AppearanceSettings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "null");
+    if (!raw || typeof raw !== "object") return { ...DEFAULT_APPEARANCE };
+    return {
+      accent: ACCENT_PRESETS[raw.accent as AccentKey] ? raw.accent : DEFAULT_APPEARANCE.accent,
+      uiFont: UI_FONTS[raw.uiFont as UIFontKey] ? raw.uiFont : DEFAULT_APPEARANCE.uiFont,
+      density: DENSITY_MODES[raw.density as DensityKey] ? raw.density : DEFAULT_APPEARANCE.density,
+      surface: SURFACE_MODES[raw.surface as SurfaceKey] ? raw.surface : DEFAULT_APPEARANCE.surface,
+      radius: RADIUS_MODES[raw.radius as RadiusKey] ? raw.radius : DEFAULT_APPEARANCE.radius,
+      reducedEffects: Boolean(raw.reducedEffects),
+    };
+  } catch {
+    return { ...DEFAULT_APPEARANCE };
+  }
+}
+
+export function applyAppearanceSettings(settings: AppearanceSettings): AppearanceSettings {
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    const isLight = root.getAttribute("data-theme") === "light";
+    const acc = ACCENT_PRESETS[settings.accent] || ACCENT_PRESETS.orange;
+    const [aMain, aDim, aSub, a2] = isLight ? acc.light : acc.dark;
+    root.style.setProperty("--accent", aMain);
+    root.style.setProperty("--accent-dim", aDim);
+    root.style.setProperty("--accent-subtle", aSub);
+    root.style.setProperty("--accent-2", a2);
+
+    const f = UI_FONTS[settings.uiFont] || UI_FONTS.modern;
+    root.style.setProperty("--sans", f.stack);
+
+    const d = DENSITY_MODES[settings.density] || DENSITY_MODES.standard;
+    root.style.setProperty("--ui-control-h", d.controlH);
+    root.style.setProperty("--ui-cell-y", d.cellY);
+
+    const reduced = Boolean(settings.reducedEffects);
+    const s = reduced ? SURFACE_MODES.solid : (SURFACE_MODES[settings.surface] || SURFACE_MODES.frosted);
+    root.style.setProperty("--glass-blur", s.blur);
+    root.setAttribute("data-surface", reduced ? "solid" : settings.surface);
+    if (reduced) {
+      root.setAttribute("data-reduced-effects", "1");
+    } else {
+      root.removeAttribute("data-reduced-effects");
+    }
+
+    const r = RADIUS_MODES[settings.radius] || RADIUS_MODES.balanced;
+    root.style.setProperty("--radius-sm", r.sm);
+    root.style.setProperty("--radius", r.base);
+    root.style.setProperty("--radius-lg", r.lg);
+
+    try {
+      localStorage.setItem(APPEARANCE_KEY, JSON.stringify(settings));
+    } catch {}
+  }
+  return settings;
+}
+
+/** applyTheme writes the resolved theme to the document root and re-syncs accent contrast. */
+export function applyTheme(mode: ThemeMode): ResolvedTheme {
+  const resolved = resolveTheme(mode);
+  if (typeof document !== "undefined") {
+    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.style.colorScheme = resolved;
+    applyAppearanceSettings(getAppearanceSettings());
+  }
+  return resolved;
+}
+
 export function setThemeMode(mode: ThemeMode): ResolvedTheme {
   try {
     localStorage.setItem(STORAGE_KEY, mode);
   } catch {
-    /* storage unavailable: the choice lasts until reload */
+    /* storage unavailable */
   }
   return applyTheme(mode);
 }
 
-/**
- * watchSystemTheme invokes cb when the OS preference changes. The listener is
- * only useful in "system" mode, but subscribing unconditionally keeps the
- * toggle in sync if the user switches back to "system".
- */
 export function watchSystemTheme(cb: (theme: ResolvedTheme) => void): () => void {
   const query = systemQuery();
   if (!query) return () => {};

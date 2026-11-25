@@ -378,6 +378,8 @@ func runChecks(f *proxy.Flow) []candidate {
 		}
 	}
 	out = append(out, domXSS(f)...)
+	out = append(out, checkCSRF(f)...)
+	out = append(out, evaluateCustomRules(f)...)
 	return out
 }
 

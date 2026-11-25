@@ -4,18 +4,22 @@ import EmptyState from "./EmptyState";
 import RawMessage from "./RawMessage";
 import Icon from "./Icon";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import SelectMenu from "./SelectMenu";
+import NumberStepper from "./NumberStepper";
 import { resolveIntruderRequest } from "../lib/intruderRequest.js";
 import { notify } from "../lib/toast";
 import {
   api,
   on,
   AttackType,
+  ResourcePoolSpec,
   ExtractRule,
   FlowView,
   IntruderConfig,
   IntruderResult,
   PayloadSpec,
   Processor,
+  ProcessorStep,
   downloadFile,
   copyText,
 } from "../lib/api";
@@ -29,7 +33,16 @@ interface Props {
 // PSet is the editor state for one payload set: either a literal list or a
 // generated numeric range, plus optional processors applied to each value.
 interface PSet {
-  mode: "list" | "numbers" | "null_payloads" | "char_blocks" | "bruteforce" | "dates";
+  mode:
+    | "list"
+    | "numbers"
+    | "null_payloads"
+    | "char_blocks"
+    | "bruteforce"
+    | "dates"
+    | "custom_iterator"
+    | "char_frobber"
+    | "username_gen";
   list: string;
   from: number;
   to: number;
@@ -47,7 +60,14 @@ interface PSet {
   dateTo: string;
   dateFormat: string;
   dateStepDays: number;
+  iterSeparator: string;
+  iterSet1: string;
+  iterSet2: string;
+  frobberSource: string;
+  userFirst: string;
+  userLast: string;
   processors: Processor[];
+  processorSteps: ProcessorStep[];
 }
 
 const newPSet = (list = ""): PSet => ({
@@ -69,7 +89,14 @@ const newPSet = (list = ""): PSet => ({
   dateTo: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
   dateFormat: "YYYY-MM-DD",
   dateStepDays: 1,
+  iterSeparator: ":",
+  iterSet1: "admin\nuser",
+  iterSet2: "123\n456",
+  frobberSource: "session_token",
+  userFirst: "Jane",
+  userLast: "Doe",
   processors: [],
+  processorSteps: [],
 });
 
 const ALL_PROCESSORS: Processor[] = [
@@ -89,12 +116,33 @@ const ALL_PROCESSORS: Processor[] = [
 
 function toSpec(p: PSet): PayloadSpec {
   const processors = p.processors.length ? p.processors : undefined;
+  const processorSteps = p.processorSteps.length ? p.processorSteps : undefined;
   if (p.mode === "numbers") {
-    return { list: [], numbers: { from: p.from, to: p.to, step: p.step, pad: p.pad }, processors };
+    return { list: [], numbers: { from: p.from, to: p.to, step: p.step, pad: p.pad }, processors, processorSteps };
+  }
+  if (p.mode === "custom_iterator") {
+    return {
+      list: [],
+      iterator: {
+        separator: p.iterSeparator,
+        sets: [
+          p.iterSet1.split("\n").filter((x) => x.length > 0),
+          p.iterSet2.split("\n").filter((x) => x.length > 0),
+        ],
+      },
+      processors,
+      processorSteps,
+    };
+  }
+  if (p.mode === "char_frobber") {
+    return { list: [], frobberSource: p.frobberSource, processors, processorSteps };
+  }
+  if (p.mode === "username_gen") {
+    return { list: [], usernameGen: { first: p.userFirst, last: p.userLast }, processors, processorSteps };
   }
   if (p.mode === "null_payloads") {
     const list = Array.from({ length: Math.max(1, Math.min(10000, p.nullCount || 50)) }, () => "");
-    return { list, processors };
+    return { list, processors, processorSteps };
   }
   if (p.mode === "char_blocks") {
     const base = p.charBase || "A";
@@ -103,7 +151,7 @@ function toSpec(p: PSet): PayloadSpec {
     for (let len = p.charFrom; len <= p.charTo && list.length < 50000; len += step) {
       list.push(base.repeat(Math.max(1, len)));
     }
-    return { list, processors };
+    return { list, processors, processorSteps };
   }
   if (p.mode === "bruteforce") {
     const chars = p.bruteCharset || "abcdefghijklmnopqrstuvwxyz";
@@ -119,7 +167,7 @@ function toSpec(p: PSet): PayloadSpec {
       }
     };
     generate("");
-    return { list, processors };
+    return { list, processors, processorSteps };
   }
   if (p.mode === "dates") {
     const list: string[] = [];
@@ -136,11 +184,12 @@ function toSpec(p: PSet): PayloadSpec {
       else list.push(`${yyyy}-${mm}-${dd}`);
       cur.setDate(cur.getDate() + stepDays);
     }
-    return { list, processors };
+    return { list, processors, processorSteps };
   }
   return {
     list: p.list.split("\n").filter((x) => x.length > 0),
     processors,
+    processorSteps,
   };
 }
 
@@ -208,6 +257,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [type, setType] = useState<AttackType>("sniper");
   const [threads, setThreads] = useState(10);
   const [delayMs, setDelayMs] = useState(0);
+  const [protocol, setProtocol] = useState("auto");
+  const [followRedirects, setFollowRedirects] = useState(false);
+  const [retryRateLimit, setRetryRateLimit] = useState(false);
+  const [includeBaseline, setIncludeBaseline] = useState(true);
+  const [maxRequests, setMaxRequests] = useState(0);
+  const [pools, setPools] = useState<ResourcePoolSpec[]>([]);
+  const [poolId, setPoolId] = useState("");
   const [grep, setGrep] = useState("");
   const [extract, setExtract] = useState("");
   const [chainEnabled, setChainEnabled] = useState(false);
@@ -373,6 +429,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       } catch (e) { if (live && request === hydration) setError(String((e as any)?.message ?? e)); }
     };
     hydrate(!seed);
+    api.getResourcePools().then(setPools).catch(() => {});
     const off = on("project:loaded", () => {
       bufRef.current = [];
       setPayloadSetIndex(0);
@@ -454,6 +511,12 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       } : undefined,
       threads: chainEnabled ? 1 : threads,
       delayMs,
+      protocol,
+      followRedirects,
+      retryOnRateLimit: retryRateLimit,
+      includeBaseline,
+      maxRequests,
+      poolId: poolId || undefined,
       payloads: [],
       specs: sets.map(toSpec),
     };
@@ -753,19 +816,29 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       </div>
       {resultFiltersOpen && <div className="intruder-result-filter-panel">
         <label>Show
-          <select value={resultFilter} onChange={(e) => setResultFilter(e.target.value as typeof resultFilter)}>
-            <option value="all">All Results</option>
-            <option value="matched">Grep Matches</option>
-            <option value="errors">Errors and 4xx/5xx</option>
-            <option value="changed">Different from First Result</option>
-          </select>
+          <SelectMenu
+            ariaLabel="Filter results"
+            value={resultFilter}
+            options={[
+              { value: "all", label: "All Results" },
+              { value: "matched", label: "Grep Matches" },
+              { value: "errors", label: "Errors and 4xx/5xx" },
+              { value: "changed", label: "Different from First Result" },
+            ]}
+            onChange={(val) => setResultFilter(val as typeof resultFilter)}
+          />
         </label>
         <label>Response Group
-          <select value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
-            <option value="all">All Groups</option>
-            <option value="rare">Rare Results ({rareResults})</option>
-            {displayedGroups.map(([key, count]) => <option key={key} value={`group:${key}`}>{key.replace(":", ", ")} bytes ({count})</option>)}
-          </select>
+          <SelectMenu
+            ariaLabel="Filter response group"
+            value={clusterFilter}
+            options={[
+              { value: "all", label: "All Groups" },
+              { value: "rare", label: `Rare Results (${rareResults})` },
+              ...displayedGroups.map(([key, count]) => ({ value: `group:${key}`, label: `${key.replace(":", ", ")} bytes (${count})` })),
+            ]}
+            onChange={setClusterFilter}
+          />
         </label>
         <label>Minimum Status
           <input type="number" min="100" max="599" placeholder="Any" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
@@ -809,6 +882,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                     <th scope="col">Payload</th>
                     {sortHeader("statusCode", "Status")}
                     {sortHeader("length", "Bytes")}
+                    {includeBaseline && <th scope="col">Delta</th>}
                     {sortHeader("durationMs", "Time (ms)")}
                     <th scope="col">Match</th>
                     {showExtract && <th scope="col">Extract</th>}
@@ -823,8 +897,17 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                         aria-label={`Inspect result ${r.index}`} onClick={(e) => { e.stopPropagation(); void inspectResult(r.index); }}>
                         {r.payloads.join(", ") || "—"}
                       </button></td>
-                      <td title={r.error || undefined}>{r.error ? "Error" : r.statusCode || "—"}</td>
+                      <td title={r.error || undefined}>
+                        {r.error ? "Error" : r.statusCode || "—"}
+                        {r.isBaseline && <span className="pill" style={{ marginLeft: 4, fontSize: 9 }}>BASE</span>}
+                        {r.statusChanged && !r.isBaseline && <span className="pill" style={{ marginLeft: 4, fontSize: 9, color: "var(--accent)" }}>DIFF</span>}
+                      </td>
                       <td className="dim">{r.length.toLocaleString()}</td>
+                      {includeBaseline && (
+                        <td className="dim mono" style={{ fontSize: 11 }}>
+                          {r.isBaseline ? "—" : r.lengthDelta ? `${r.lengthDelta > 0 ? "+" : ""}${r.lengthDelta}` : "0"}
+                        </td>
+                      )}
                       <td className="dim">{r.durationMs.toLocaleString()}</td>
                       <td className={r.matched ? "matched" : "dim"}>
                         {r.matched ? "✓" : ""}
@@ -884,33 +967,32 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         <div className="row workbench-bar">
           <label className="field grow">
             Attack Type
-            <select
+            <SelectMenu
+              ariaLabel="Attack type"
               value={type}
-              onChange={(e) => setType(e.target.value as AttackType)}
-            >
-              {ATTACKS.map((a) => (
-                <option key={a.value} value={a.value}>
-                  {a.label} — {a.hint}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field" style={{ width: 80 }}>
-            Threads
-            <input
-              type="number"
-              min={1}
-              value={threads}
-              onChange={(e) => setThreads(Number(e.target.value) || 1)}
+              options={ATTACKS.map((a) => ({ value: a.value, label: `${a.label} — ${a.hint}` }))}
+              onChange={(val) => setType(val as AttackType)}
             />
           </label>
-          <label className="field" style={{ width: 90 }} title="Milliseconds between requests">
+          <label className="field">
+            Threads
+            <NumberStepper
+              ariaLabel="Threads"
+              min={1}
+              max={100}
+              value={threads}
+              onChange={setThreads}
+            />
+          </label>
+          <label className="field" title="Milliseconds between requests">
             Delay (ms)
-            <input
-              type="number"
+            <NumberStepper
+              ariaLabel="Delay ms"
               min={0}
+              max={60000}
+              step={25}
               value={delayMs}
-              onChange={(e) => setDelayMs(Math.max(0, Number(e.target.value) || 0))}
+              onChange={setDelayMs}
             />
           </label>
         </div>
@@ -919,6 +1001,62 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           <input value={marker} onChange={(e) => setMarker(e.target.value)}
             onBlur={() => { if (!marker) setMarker("§"); }} spellCheck={false} />
         </label>
+        <div className="row wrap" style={{ gap: 10 }}>
+          <label className="field" style={{ minWidth: 165 }}>
+            Wire Protocol
+            <SelectMenu
+              ariaLabel="Wire protocol"
+              value={protocol}
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "http1", label: "HTTP/1.1" },
+                { value: "http2", label: "HTTP/2" },
+                { value: "raw", label: "Raw Wire" },
+                { value: "single_packet", label: "H2 Single-Packet Attack" },
+              ]}
+              onChange={setProtocol}
+            />
+          </label>
+          <label className="field" style={{ minWidth: 175 }}>
+            Resource Pool
+            <SelectMenu
+              ariaLabel="Resource pool"
+              value={poolId}
+              options={[
+                { value: "", label: "Manual Threads/Delay" },
+                ...pools.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+              onChange={setPoolId}
+            />
+          </label>
+          <label className="field" style={{ minWidth: 150 }}>
+            Request Cap
+            <SelectMenu
+              ariaLabel="Request cap"
+              value={String(maxRequests)}
+              options={[
+                { value: "0", label: "Default (20,000)" },
+                { value: "100000", label: "100,000" },
+                { value: "-1", label: "Unlimited Streaming" },
+              ]}
+              onChange={(val) => setMaxRequests(Number(val))}
+            />
+          </label>
+        </div>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <label className={`check-pill ${includeBaseline ? "checked" : ""}`}>
+            <input type="checkbox" checked={includeBaseline} onChange={(e) => setIncludeBaseline(e.target.checked)} />
+            <span>Baseline #0 Delta</span>
+          </label>
+          <label className={`check-pill ${followRedirects ? "checked" : ""}`}>
+            <input type="checkbox" checked={followRedirects} onChange={(e) => setFollowRedirects(e.target.checked)} />
+            <span>Follow Redirects</span>
+          </label>
+          <label className={`check-pill ${retryRateLimit ? "checked" : ""}`}>
+            <input type="checkbox" checked={retryRateLimit} onChange={(e) => setRetryRateLimit(e.target.checked)} />
+            <span>Retry on 429 / 503</span>
+          </label>
+        </div>
       </section>
       <section className="intruder-section col" aria-label="Response analysis">
         <h3>Response Analysis</h3>
@@ -1008,6 +1146,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               <option value="char_blocks">Character Blocks (Fuzz / Overflow)</option>
               <option value="bruteforce">Brute Forcer (Permutations)</option>
               <option value="dates">Dates Sequence</option>
+              <option value="custom_iterator">Custom Iterator</option>
+              <option value="char_frobber">Character Frobber</option>
+              <option value="username_gen">Username Generator</option>
             </select>
             <span className="grow" />
             {multiSet && payloadSets.length > 1 && (
@@ -1074,34 +1215,34 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               />
             </>
           ) : activeSet.mode === "numbers" ? (
-            <div className="row workbench-bar">
-              <label className="field" style={{ width: 70 }}>
+            <div className="row workbench-bar wrap" style={{ gap: 10 }}>
+              <label className="field">
                 From
-                <input type="number" value={activeSet.from} onChange={(e) => patchSet(activeSetIndex, { from: Number(e.target.value) })} />
+                <NumberStepper ariaLabel="Range from" value={activeSet.from} onChange={(v) => patchSet(activeSetIndex, { from: v })} />
               </label>
-              <label className="field" style={{ width: 70 }}>
+              <label className="field">
                 To
-                <input type="number" value={activeSet.to} onChange={(e) => patchSet(activeSetIndex, { to: Number(e.target.value) })} />
+                <NumberStepper ariaLabel="Range to" value={activeSet.to} onChange={(v) => patchSet(activeSetIndex, { to: v })} />
               </label>
-              <label className="field" style={{ width: 60 }}>
+              <label className="field">
                 Step
-                <input type="number" value={activeSet.step} onChange={(e) => patchSet(activeSetIndex, { step: Number(e.target.value) })} />
+                <NumberStepper ariaLabel="Range step" min={1} value={activeSet.step} onChange={(v) => patchSet(activeSetIndex, { step: v })} />
               </label>
-              <label className="field" style={{ width: 60 }}>
+              <label className="field">
                 Pad
-                <input type="number" value={activeSet.pad} onChange={(e) => patchSet(activeSetIndex, { pad: Number(e.target.value) })} />
+                <NumberStepper ariaLabel="Zero pad width" min={0} max={20} value={activeSet.pad} onChange={(v) => patchSet(activeSetIndex, { pad: v })} />
               </label>
             </div>
           ) : activeSet.mode === "null_payloads" ? (
-            <div className="row workbench-bar" style={{ alignItems: "center", gap: 10 }}>
-              <label className="field" style={{ width: 140 }}>
+            <div className="row workbench-bar" style={{ alignItems: "center", gap: 12 }}>
+              <label className="field">
                 Generation Count
-                <input
-                  type="number"
+                <NumberStepper
+                  ariaLabel="Null payloads count"
                   min={1}
                   max={10000}
                   value={activeSet.nullCount}
-                  onChange={(e) => patchSet(activeSetIndex, { nullCount: Number(e.target.value) })}
+                  onChange={(v) => patchSet(activeSetIndex, { nullCount: v })}
                 />
               </label>
               <span className="dim" style={{ fontSize: 11.5 }}>
@@ -1109,8 +1250,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               </span>
             </div>
           ) : activeSet.mode === "char_blocks" ? (
-            <div className="row workbench-bar" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <label className="field" style={{ width: 90 }}>
+            <div className="row workbench-bar" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <label className="field" style={{ width: 95 }}>
                 Base String
                 <input
                   type="text"
@@ -1118,33 +1259,21 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   onChange={(e) => patchSet(activeSetIndex, { charBase: e.target.value })}
                 />
               </label>
-              <label className="field" style={{ width: 80 }}>
+              <label className="field">
                 From Length
-                <input
-                  type="number"
-                  value={activeSet.charFrom}
-                  onChange={(e) => patchSet(activeSetIndex, { charFrom: Number(e.target.value) })}
-                />
+                <NumberStepper ariaLabel="Block min length" min={1} value={activeSet.charFrom} onChange={(v) => patchSet(activeSetIndex, { charFrom: v })} />
               </label>
-              <label className="field" style={{ width: 80 }}>
+              <label className="field">
                 To Length
-                <input
-                  type="number"
-                  value={activeSet.charTo}
-                  onChange={(e) => patchSet(activeSetIndex, { charTo: Number(e.target.value) })}
-                />
+                <NumberStepper ariaLabel="Block max length" min={1} value={activeSet.charTo} onChange={(v) => patchSet(activeSetIndex, { charTo: v })} />
               </label>
-              <label className="field" style={{ width: 70 }}>
+              <label className="field">
                 Step
-                <input
-                  type="number"
-                  value={activeSet.charStep}
-                  onChange={(e) => patchSet(activeSetIndex, { charStep: Number(e.target.value) })}
-                />
+                <NumberStepper ariaLabel="Block step" min={1} value={activeSet.charStep} onChange={(v) => patchSet(activeSetIndex, { charStep: v })} />
               </label>
             </div>
           ) : activeSet.mode === "bruteforce" ? (
-            <div className="row workbench-bar" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div className="row workbench-bar" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <label className="field" style={{ flex: 1, minWidth: 200 }}>
                 Character Set
                 <input
@@ -1154,25 +1283,48 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   onChange={(e) => patchSet(activeSetIndex, { bruteCharset: e.target.value })}
                 />
               </label>
-              <label className="field" style={{ width: 80 }}>
+              <label className="field">
                 Min Length
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={activeSet.bruteMin}
-                  onChange={(e) => patchSet(activeSetIndex, { bruteMin: Number(e.target.value) })}
-                />
+                <NumberStepper ariaLabel="Min length" min={1} max={5} value={activeSet.bruteMin} onChange={(v) => patchSet(activeSetIndex, { bruteMin: v })} />
               </label>
-              <label className="field" style={{ width: 80 }}>
+              <label className="field">
                 Max Length
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={activeSet.bruteMax}
-                  onChange={(e) => patchSet(activeSetIndex, { bruteMax: Number(e.target.value) })}
-                />
+                <NumberStepper ariaLabel="Max length" min={1} max={5} value={activeSet.bruteMax} onChange={(v) => patchSet(activeSetIndex, { bruteMax: v })} />
+              </label>
+            </div>
+          ) : activeSet.mode === "custom_iterator" ? (
+            <div className="split-v" style={{ gap: 6 }}>
+              <label className="field" style={{ width: 120 }}>
+                Separator
+                <input className="mono" value={activeSet.iterSeparator} onChange={(e) => patchSet(activeSetIndex, { iterSeparator: e.target.value })} />
+              </label>
+              <div className="row" style={{ gap: 8 }}>
+                <label className="field grow">
+                  Position A
+                  <textarea rows={3} className="mono pane" value={activeSet.iterSet1} onChange={(e) => patchSet(activeSetIndex, { iterSet1: e.target.value })} />
+                </label>
+                <label className="field grow">
+                  Position B
+                  <textarea rows={3} className="mono pane" value={activeSet.iterSet2} onChange={(e) => patchSet(activeSetIndex, { iterSet2: e.target.value })} />
+                </label>
+              </div>
+            </div>
+          ) : activeSet.mode === "char_frobber" ? (
+            <div className="row workbench-bar">
+              <label className="field grow">
+                Base Value to Mutate Byte-by-Byte
+                <input className="mono" value={activeSet.frobberSource} onChange={(e) => patchSet(activeSetIndex, { frobberSource: e.target.value })} />
+              </label>
+            </div>
+          ) : activeSet.mode === "username_gen" ? (
+            <div className="row workbench-bar" style={{ gap: 8 }}>
+              <label className="field grow">
+                First Name
+                <input value={activeSet.userFirst} onChange={(e) => patchSet(activeSetIndex, { userFirst: e.target.value })} />
+              </label>
+              <label className="field grow">
+                Last Name
+                <input value={activeSet.userLast} onChange={(e) => patchSet(activeSetIndex, { userLast: e.target.value })} />
               </label>
             </div>
           ) : (
@@ -1226,6 +1378,99 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 />
                 <span className="dim">{proc}</span>
               </label>
+            ))}
+          </div>
+
+          <div className="split-v" style={{ gap: 6, marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <span className="dim" style={{ fontSize: 11.5 }}>Ordered Processing Rules ({activeSet.processorSteps.length})</span>
+              <button
+                type="button"
+                onClick={() =>
+                  patchSet(activeSetIndex, {
+                    processorSteps: [...activeSet.processorSteps, { op: "prefix", arg1: "", arg2: "" }],
+                  })
+                }
+              >
+                + Add Rule
+              </button>
+            </div>
+            {activeSet.processorSteps.map((st, sIdx) => (
+              <div key={sIdx} className="row wrap" style={{ gap: 4 }}>
+                <select
+                  value={st.op}
+                  onChange={(e) => {
+                    const next = activeSet.processorSteps.map((x, i) => (i === sIdx ? { ...x, op: e.target.value } : x));
+                    patchSet(activeSetIndex, { processorSteps: next });
+                  }}
+                >
+                  <option value="prefix">Add Prefix</option>
+                  <option value="suffix">Add Suffix</option>
+                  <option value="replace">Match &amp; Replace</option>
+                  <option value="regex_replace">Regex Replace</option>
+                  <option value="hmac_sha256">HMAC-SHA256</option>
+                  <option value="skip_regex">Skip if Regex Matches</option>
+                  <option value="url_key">URL Encode Key Chars</option>
+                  <option value="url_all">URL Encode All Bytes</option>
+                  <option value="base64">Base64 Encode</option>
+                  <option value="sha256">SHA-256</option>
+                </select>
+                {["prefix", "suffix", "replace", "regex_replace", "hmac_sha256", "skip_regex"].includes(st.op) && (
+                  <input
+                    className="mono grow"
+                    placeholder={st.op === "hmac_sha256" ? "HMAC secret" : st.op === "skip_regex" ? "Regex" : "Pattern / text"}
+                    value={st.arg1 || ""}
+                    onChange={(e) => {
+                      const next = activeSet.processorSteps.map((x, i) => (i === sIdx ? { ...x, arg1: e.target.value } : x));
+                      patchSet(activeSetIndex, { processorSteps: next });
+                    }}
+                  />
+                )}
+                {["replace", "regex_replace"].includes(st.op) && (
+                  <input
+                    className="mono grow"
+                    placeholder="Replacement"
+                    value={st.arg2 || ""}
+                    onChange={(e) => {
+                      const next = activeSet.processorSteps.map((x, i) => (i === sIdx ? { ...x, arg2: e.target.value } : x));
+                      patchSet(activeSetIndex, { processorSteps: next });
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={sIdx === 0}
+                  onClick={() => {
+                    const copy = [...activeSet.processorSteps];
+                    [copy[sIdx - 1], copy[sIdx]] = [copy[sIdx], copy[sIdx - 1]];
+                    patchSet(activeSetIndex, { processorSteps: copy });
+                  }}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  disabled={sIdx === activeSet.processorSteps.length - 1}
+                  onClick={() => {
+                    const copy = [...activeSet.processorSteps];
+                    [copy[sIdx + 1], copy[sIdx]] = [copy[sIdx], copy[sIdx + 1]];
+                    patchSet(activeSetIndex, { processorSteps: copy });
+                  }}
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() =>
+                    patchSet(activeSetIndex, {
+                      processorSteps: activeSet.processorSteps.filter((_, i) => i !== sIdx),
+                    })
+                  }
+                >
+                  ✕
+                </button>
+              </div>
             ))}
           </div>
         </div>

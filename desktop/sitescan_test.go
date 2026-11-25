@@ -126,10 +126,10 @@ func TestScanSiteUnsafeSubmitsOnce(t *testing.T) {
 	}
 	// One form field x N probes: submitted more than zero, but each probe
 	// submits exactly once. A single non-aggressive field takes baseline +
-	// 10 probes = 11 requests; the count pins "each unsafe flow is planned
-	// exactly once" (a duplicated plan would submit 22). If activescan gains
-	// or loses a check, update this number deliberately.
-	if n := posts.Load() - before; n != 11 {
-		t.Fatalf("unsafe submissions = %d, want 11 (one plan, one pass)", n)
+	// 10 parameter probes + 1 CORS reflection + 1 cache-buster probe = 13
+	// requests; the count pins "each unsafe flow is planned exactly once".
+	// If activescan gains or loses a check, update this number deliberately.
+	if n := posts.Load() - before; n != 13 {
+		t.Fatalf("unsafe submissions = %d, want 13 (one plan, one pass)", n)
 	}
 }

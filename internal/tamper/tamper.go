@@ -106,12 +106,23 @@ func (r *ResponseWrapper) Drop() {
 	r.Dropped = true
 }
 
+// ScriptItem is one entry in the user's multi-script Tamper library.
+type ScriptItem struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Enabled bool     `json:"enabled"`
+	Code    string   `json:"code"`
+	Tools   []string `json:"tools,omitempty"` // e.g. ["proxy", "repeater", "intruder"]
+	program *goja.Program
+}
+
 // Engine compiles and runs tamper scripts on proxy transactions.
 type Engine struct {
 	mu      sync.RWMutex
 	enabled bool
 	source  string
 	program *goja.Program
+	library []ScriptItem
 	logs    []LogEntry
 	maxLogs int
 	onLog   func(LogEntry)
@@ -140,11 +151,82 @@ func (e *Engine) SetEnabled(enabled bool) {
 	e.enabled = enabled
 }
 
-// IsEnabled reports whether the engine is active.
+// IsEnabled reports whether the engine is active (either active single script or enabled library script).
 func (e *Engine) IsEnabled() bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.enabled && e.program != nil
+	if !e.enabled {
+		return false
+	}
+	if e.program != nil {
+		return true
+	}
+	for _, s := range e.library {
+		if s.Enabled && s.program != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// SetLibrary compiles and stores a collection of tamper scripts executed sequentially when enabled.
+func (e *Engine) SetLibrary(items []ScriptItem) error {
+	compiled := make([]ScriptItem, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.Code) != "" {
+			prog, err := goja.Compile("tamper-"+it.ID+".js", it.Code, false)
+			if err != nil {
+				return fmt.Errorf("script %q compilation error: %w", it.Name, err)
+			}
+			it.program = prog
+		}
+		compiled = append(compiled, it)
+	}
+	e.mu.Lock()
+	e.library = compiled
+	e.mu.Unlock()
+	return nil
+}
+
+// Library returns a snapshot of the configured tamper script library.
+func (e *Engine) Library() []ScriptItem {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]ScriptItem, len(e.library))
+	for i, it := range e.library {
+		it.program = nil
+		it.Tools = append([]string(nil), it.Tools...)
+		out[i] = it
+	}
+	return out
+}
+
+func (e *Engine) programsForTool(tool string) []*goja.Program {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if !e.enabled {
+		return nil
+	}
+	var progs []*goja.Program
+	for _, s := range e.library {
+		if !s.Enabled || s.program == nil {
+			continue
+		}
+		if len(s.Tools) == 0 || tool == "" {
+			progs = append(progs, s.program)
+			continue
+		}
+		for _, t := range s.Tools {
+			if strings.EqualFold(t, tool) {
+				progs = append(progs, s.program)
+				break
+			}
+		}
+	}
+	if len(e.library) == 0 && e.program != nil {
+		progs = append(progs, e.program)
+	}
+	return progs
 }
 
 // SetScript compiles and loads the provided JavaScript code.
@@ -388,6 +470,39 @@ func (e *Engine) newRuntime() *goja.Runtime {
 	_ = vexarObj.Set("crypto", cryptoObj)
 	_ = vexarObj.Set("base64", b64Obj)
 	_ = vexarObj.Set("uuid", uuidObj)
+	_ = vexarObj.Set("http", func(call goja.FunctionCall) goja.Value {
+		method := call.Argument(0).String()
+		targetURL := call.Argument(1).String()
+		if method == "" {
+			method = http.MethodGet
+		}
+		var bodyReader io.Reader
+		if len(call.Arguments) >= 4 && !goja.IsUndefined(call.Argument(3)) && !goja.IsNull(call.Argument(3)) {
+			bodyReader = strings.NewReader(call.Argument(3).String())
+		}
+		req, err := http.NewRequest(strings.ToUpper(method), targetURL, bodyReader)
+		if err != nil {
+			return vm.ToValue(map[string]any{"statusCode": 0, "error": err.Error()})
+		}
+		if len(call.Arguments) >= 3 {
+			if hdrMap, ok := call.Argument(2).Export().(map[string]any); ok {
+				for k, v := range hdrMap {
+					req.Header.Set(k, fmt.Sprint(v))
+				}
+			}
+		}
+		client := &http.Client{Timeout: 3 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return vm.ToValue(map[string]any{"statusCode": 0, "error": err.Error()})
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return vm.ToValue(map[string]any{
+			"statusCode": resp.StatusCode,
+			"body":       string(b),
+		})
+	})
 	_ = vm.Set("vexar", vexarObj)
 
 	return vm
@@ -401,15 +516,35 @@ func formatArgs(args []goja.Value) string {
 	return strings.Join(parts, " ")
 }
 
-// ProcessRequest executes onRequest(req) if defined in the script.
+// ProcessRequest executes onRequest(req) across active tamper scripts for proxy traffic.
 func (e *Engine) ProcessRequest(raw []byte, scheme, host string) ([]byte, bool, error) {
-	e.mu.RLock()
-	if !e.enabled || e.program == nil {
-		e.mu.RUnlock()
+	return e.ToolProcessRequest("proxy", raw, scheme, host)
+}
+
+// ToolProcessRequest executes onRequest(req) across active tamper scripts targeting tool.
+func (e *Engine) ToolProcessRequest(tool string, raw []byte, scheme, host string) ([]byte, bool, error) {
+	progs := e.programsForTool(tool)
+	if len(progs) == 0 {
 		return raw, false, nil
 	}
-	prog := e.program
-	e.mu.RUnlock()
+	cur := raw
+	for _, prog := range progs {
+		next, drop, err := e.runRequestProg(prog, cur, scheme, host)
+		if err != nil {
+			return cur, false, err
+		}
+		if drop {
+			return nil, true, nil
+		}
+		cur = next
+	}
+	return cur, false, nil
+}
+
+func (e *Engine) runRequestProg(prog *goja.Program, raw []byte, scheme, host string) ([]byte, bool, error) {
+	if prog == nil {
+		return raw, false, nil
+	}
 
 	req, err := proxy.ParseRawRequest(raw, scheme, host)
 	if err != nil {
@@ -521,15 +656,35 @@ func (e *Engine) ProcessRequest(raw []byte, scheme, host string) ([]byte, bool, 
 	return raw, false, nil
 }
 
-// ProcessResponse executes onResponse(res) if defined in the script.
+// ProcessResponse executes onResponse(res) across active tamper scripts for proxy traffic.
 func (e *Engine) ProcessResponse(raw []byte, status int, headers http.Header, body []byte) ([]byte, int, http.Header, []byte, bool, error) {
-	e.mu.RLock()
-	if !e.enabled || e.program == nil {
-		e.mu.RUnlock()
+	return e.ToolProcessResponse("proxy", raw, status, headers, body)
+}
+
+// ToolProcessResponse executes onResponse(res) across active tamper scripts targeting tool.
+func (e *Engine) ToolProcessResponse(tool string, raw []byte, status int, headers http.Header, body []byte) ([]byte, int, http.Header, []byte, bool, error) {
+	progs := e.programsForTool(tool)
+	if len(progs) == 0 {
 		return raw, status, headers, body, false, nil
 	}
-	prog := e.program
-	e.mu.RUnlock()
+	curRaw, curStatus, curHdr, curBody := raw, status, headers, body
+	for _, prog := range progs {
+		nRaw, nStatus, nHdr, nBody, drop, err := e.runResponseProg(prog, curRaw, curStatus, curHdr, curBody)
+		if err != nil {
+			return curRaw, curStatus, curHdr, curBody, false, err
+		}
+		if drop {
+			return nil, curStatus, curHdr, curBody, true, nil
+		}
+		curRaw, curStatus, curHdr, curBody = nRaw, nStatus, nHdr, nBody
+	}
+	return curRaw, curStatus, curHdr, curBody, false, nil
+}
+
+func (e *Engine) runResponseProg(prog *goja.Program, raw []byte, status int, headers http.Header, body []byte) ([]byte, int, http.Header, []byte, bool, error) {
+	if prog == nil {
+		return raw, status, headers, body, false, nil
+	}
 
 	wrap := &ResponseWrapper{
 		StatusCode: status,

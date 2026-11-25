@@ -35,25 +35,29 @@ The MCP screen provides a local `opencode.json` entry and an optional remote HTT
 
 ChatGPT cannot connect directly to a local loopback MCP server. A supported ChatGPT workspace can use [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) with the VEXAR stdio command shown in the MCP screen, then add that tunnel as a custom MCP server. Tunnel setup and the ChatGPT workspace connection happen outside VEXAR. This repository does not provision a tunnel or publish a ChatGPT plugin automatically.
 
-## Permissions and data
+## Permissions, Budgets & Full Raw Automation
 
-- **Read only:** Clients can read captured traffic, findings, scope, Repeater tabs, and WebSocket frames. They cannot send requests or change project data.
-- **Read and test:** Clients can send requests and active scans to configured target hosts. Each outbound request counts against the session budget (500 by default). `DELETE` is disabled separately by default.
-- **Masking:** Off by default, so MCP clients receive real captured credentials and bodies within the tool's documented size limits. If enabled, VEXAR replaces recognized credential fields with stable `[[VEXAR_SECRET_n]]` placeholders in tool output and restores those placeholders when a client sends a request. Existing saved settings keep their selected value.
-- **Captured traffic:** Read tools can see all retained captures, including hosts outside target scope. Scope restricts outbound testing, not read access.
-- **Activity:** The MCP screen shows a bounded log of tool calls. Restarting the MCP endpoint resets the request budget and activity log.
+- **Read only:** Clients can read captured traffic, findings, scope, Repeater tabs, Organizer bookmarks, Match & Replace rules, Session/Cookie Jar state, and WebSocket frames. They cannot mutate state, open network listeners, or send requests.
+- **Read and test:** Clients can send requests and active scans against in-scope targets. Session request budgets default to `500` and can be raised (`2,500`, `10,000`) or set to **Unlimited** in **MCP Settings** (or via `-mcp-budget` / `-mcp-unlimited`). `DELETE` is disabled separately by default.
+- **Full Raw Automation Mode:** Optional toggle in **MCP Settings** (or `--mcp-full-raw` in CLI) that keeps credential masking **off**, raises default/maximum body inspection limits up to **4 MiB**, and disables silent clipping on `oast_get_interactions`, `get_websocket_frames`, and `export_scan_report` for full-context automated testing.
+- **Masking:** Off by default. If enabled (`--mcp-mask`), VEXAR replaces recognized credentials with stable `[[VEXAR_SECRET_n]]` placeholders across flow renders, diffs (`compare_flows`), OAST previews (`oast_get_interactions`), Session state (`get_session_state`), WebSocket frames, and scan exchanges, and substitutes them back cleanly on outbound sends.
+- **Allow All Scope (Labs Only):** Off by default (`AllowAllScope` toggle or `--mcp-allow-all-scope`), allowing outbound testing without pre-registering hosts in Target Scope during isolated lab assessments.
+- **Middleware Parity:** Outbound MCP requests honor VEXAR's active Cookie Jar, Session Handling Rules, Match & Replace rules, JS Tamper script, and Upstream Proxy configuration.
+- **Activity:** The MCP screen shows a bounded log of tool calls. Restarting the MCP endpoint resets the request counter and activity log.
 
-## Tools
+## Tools (50 Total)
 
-| Read and inspect | Edit or test |
-| --- | --- |
-| `list_flows`, `search_history`, `get_flow`, `get_flow_bytes`, `get_sitemap` | `send_request`, `active_scan` |
-| `list_findings`, `get_scope` | `add_finding`, `set_finding_status`, `annotate_flow` |
-| `list_repeater_tabs`, `get_repeater_tab` | `create_repeater_tab`, `update_repeater_request`, `send_repeater_tab` |
-| `list_websocket_sessions`, `get_websocket_frames`, `get_websocket_frame_bytes` | — |
-| `list_scan_jobs`, `list_scan_activity`, `list_scan_exchanges`, `get_scan_exchange` | `pause_scan_job`, `cancel_scan_job` |
+| Category | Read and Inspect | Edit or Test (`ReadWrite`) |
+| --- | --- | --- |
+| **Proxy History & Diff** | `list_flows`, `search_history` (HTTPQL, JS Bambda, Dedup, Scope), `get_flow`, `get_flow_bytes`, `compare_flows`, `get_sitemap` | `annotate_flow` |
+| **Target Scope & Recon** | `get_scope`, `list_scope` | `add_scope_rule`, `crawl_target`, `run_content_discovery` |
+| **Manual Replay & Race** | `list_repeater_tabs`, `get_repeater_tab` | `send_request`, `create_repeater_tab`, `update_repeater_request`, `send_repeater_tab`, `send_race_group` |
+| **Intruder & WebSocket** | `get_intruder_results`, `list_websocket_sessions`, `get_websocket_frames`, `get_websocket_frame_bytes` | `start_intruder_attack`, `send_websocket_frame` |
+| **Scanner & BChecks** | `list_findings`, `list_scan_jobs`, `list_scan_activity`, `list_scan_exchanges`, `get_scan_exchange`, `export_scan_report` | `active_scan`, `run_bcheck`, `pause_scan_job`, `cancel_scan_job`, `add_finding`, `set_finding_status` |
+| **OAST Callbacks** | `oast_get_interactions` | `oast_generate_payload`, `oast_clear_interactions`, `configure_oast_responder` |
+| **Session, Rules & Organizer** | `get_tamper_script`, `list_rules`, `list_organizer_items`, `get_session_state`, `decode_jwt` | `set_tamper_script`, `add_rule`, `add_to_organizer`, `set_cookie_jar` |
 
-All edit and network tools require **Read and test**. Scan job and scan traffic access depends on the desktop backend. `send_repeater_tab` writes the exchange to the tab's history and Proxy History. The UI refreshes when MCP changes history annotations, finding status, or Repeater tabs.
+All edit and network tools require **Read and test**. Scan job and live WS send availability depends on active Desktop/proxy sessions. `send_repeater_tab` and `send_request` log exchanges into Proxy History tagged `MCP`.
 
 `get_flow` provides readable display text and can truncate or decode bodies. `get_flow_bytes` returns bounded base64 chunks of the exact captured request or response for binary data and longer messages. It is disabled when credential masking is on, so masking cannot be bypassed. `list_findings` returns tested issues by default; request `kind: "all"`, `"observation"`, or `"lead"` to include passive results. It supports `limit` and `offset`, and provides structured output alongside readable text.
 

@@ -1,0 +1,173 @@
+package mcp
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/vexar/vexar/internal/history"
+	kjwt "github.com/vexar/vexar/internal/jwt"
+	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/organizer"
+	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/repeater"
+	"github.com/vexar/vexar/internal/rules"
+	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/session"
+)
+
+func TestProMCPTools(t *testing.T) {
+	store := history.New(50)
+	store.Add(&proxy.Flow{
+		ID:         1,
+		Method:     "GET",
+		Scheme:     "https",
+		Host:       "api.example.com",
+		Path:       "/v1/a",
+		URL:        "https://api.example.com/v1/a",
+		StatusCode: 200,
+		Response:   proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nhello world")},
+	})
+	store.Add(&proxy.Flow{
+		ID:         2,
+		Method:     "GET",
+		Scheme:     "https",
+		Host:       "api.example.com",
+		Path:       "/v1/b",
+		URL:        "https://api.example.com/v1/b",
+		StatusCode: 200,
+		Response:   proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nhello vexar")},
+	})
+	sc := scanner.New()
+	sc.Inspect(&proxy.Flow{
+		ID:         1,
+		Scheme:     "https",
+		Host:       "api.example.com",
+		URL:        "https://api.example.com/v1/a",
+		StatusCode: 200,
+		Response:   proxy.Message{Headers: http.Header{"Content-Type": []string{"text/html"}}},
+	})
+
+	var addedPattern string
+	srv := NewServer(Deps{
+		Store:    store,
+		Scanner:  sc,
+		Repeater: repeater.New(true),
+		GetScopeConfig: func() scope.Config {
+			return scope.Config{Enabled: true, Hosts: []string{"api.example.com"}}
+		},
+		AddScopeRule: func(exclude bool, pattern string) error {
+			addedPattern = pattern
+			return nil
+		},
+	}, func() Options { return Options{Level: LevelReadWrite} })
+
+	// 1. list_scope + add_scope_rule
+	if res, ok := srv.callTool("list_scope", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "api.example.com") {
+		t.Fatalf("list_scope failed: %+v", res)
+	}
+	if res, ok := srv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"cdn.example.com"}`)); !ok || res.IsError || addedPattern != "cdn.example.com" {
+		t.Fatalf("add_scope_rule failed: %+v", res)
+	}
+
+	// 2. compare_flows
+	if res, ok := srv.callTool("compare_flows", json.RawMessage(`{"flow_a":1,"flow_b":2,"mode":"words"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "vexar") {
+		t.Fatalf("compare_flows failed: %+v", res)
+	}
+
+	// 3. decode_jwt
+	tok, _ := kjwt.Sign([]byte(`{"alg":"HS256"}`), []byte(`{"role":"analyst"}`), "HS256", []byte("s"))
+	if res, ok := srv.callTool("decode_jwt", json.RawMessage(`{"token":"`+tok+`"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "analyst") {
+		t.Fatalf("decode_jwt failed: %+v", res)
+	}
+
+	// 4. export_scan_report
+	if res, ok := srv.callTool("export_scan_report", json.RawMessage(`{"format":"sarif"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "2.1.0") {
+		t.Fatalf("export_scan_report failed: %+v", res)
+	}
+}
+
+func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
+	store := history.New(50)
+	store.Add(&proxy.Flow{
+		ID: 1, Method: "GET", Scheme: "https", Host: "api.example.com", Path: "/a", StatusCode: 200,
+		Request:  proxy.Message{Raw: []byte("GET /a HTTP/1.1\r\nAuthorization: Bearer topsecret1\r\n\r\n")},
+		Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nok")},
+	})
+	store.Add(&proxy.Flow{
+		ID: 2, Method: "GET", Scheme: "https", Host: "api.example.com", Path: "/b", StatusCode: 200,
+		Request:  proxy.Message{Raw: []byte("GET /b HTTP/1.1\r\nAuthorization: Bearer topsecret2\r\n\r\n")},
+		Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nok")},
+	})
+
+	opts := Options{Level: LevelRead, Mask: true}
+	var sentCount int
+	srv := NewServer(Deps{
+		Store:   store,
+		Scanner: scanner.New(),
+		Scope:   func() func(string) bool { return nil },
+		ScopeHosts: func() []string {
+			return nil
+		},
+		Send: func(raw []byte, scheme, host string) *proxy.Flow {
+			sentCount++
+			return &proxy.Flow{ID: int64(10 + sentCount), Method: "GET", Scheme: scheme, Host: host, StatusCode: 200}
+		},
+		TamperSetScript:     func(string) error { return nil },
+		OASTClear:           func() {},
+		OASTGeneratePayload: func(int64, string) (string, error) { return "x.oast", nil },
+		StartLocalOAST:      func(string, string, int, string) (string, error) { return "127.0.0.1:8888", nil },
+		OASTGetInteractions: func(string) []oast.Interaction {
+			return []oast.Interaction{{CorrelationID: "c1", Protocol: "HTTP", RawRequest: "GET / HTTP/1.1\r\nAuthorization: Bearer oastsecret\r\n\r\n"}}
+		},
+		ListOrganizer:       func() []organizer.Item { return []organizer.Item{{ID: 1, Title: "check"}} },
+		AddOrganizer:        func(flowID int64, title, prio, notes string) (organizer.Item, error) { return organizer.Item{ID: 2, FlowID: flowID, Title: title}, nil },
+		ListRules:           func() []rules.Rule { return nil },
+		AddRule:             func(rules.Rule) error { return nil },
+		GetSessionState:     func() (bool, []session.StoredCookie, []session.Rule) { return true, []session.StoredCookie{{Name: "sid", Value: "cookie-secret"}}, nil },
+		SetCookieJarEnabled: func(bool) {},
+	}, func() Options { return opts })
+
+	// Read-only must reject mutating/network setup tools
+	for _, tc := range []struct {
+		tool string
+		args string
+	}{
+		{"set_tamper_script", `{"script":"function onRequest(){}"}`},
+		{"oast_clear_interactions", `{}`},
+		{"oast_generate_payload", `{}`},
+		{"configure_oast_responder", `{}`},
+		{"add_to_organizer", `{"flow_id":1}`},
+		{"add_rule", `{"name":"r","phase":"request","part":"headers","match":"a"}`},
+		{"set_cookie_jar", `{"enabled":true}`},
+	} {
+		if res, ok := srv.callTool(tc.tool, json.RawMessage(tc.args)); !ok || !res.IsError {
+			t.Fatalf("read-only %s succeeded unexpectedly: %+v", tc.tool, res)
+		}
+	}
+
+	// Masking must redact compare_flows, oast_get_interactions, and get_session_state
+	if res, _ := srv.callTool("compare_flows", json.RawMessage(`{"flow_a":1,"flow_b":2,"part":"request"}`)); strings.Contains(res.Content[0]["text"], "topsecret") {
+		t.Fatalf("compare_flows leaked secret while Mask=true:\n%s", res.Content[0]["text"])
+	}
+	if res, _ := srv.callTool("oast_get_interactions", json.RawMessage(`{}`)); strings.Contains(res.Content[0]["text"], "oastsecret") {
+		t.Fatalf("oast_get_interactions leaked secret while Mask=true:\n%s", res.Content[0]["text"])
+	}
+	if res, _ := srv.callTool("get_session_state", json.RawMessage(`{}`)); strings.Contains(res.Content[0]["text"], "cookie-secret") {
+		t.Fatalf("get_session_state leaked cookie while Mask=true:\n%s", res.Content[0]["text"])
+	}
+
+	// FullRaw + UnlimitedBudget + AllowAllScope mode lets automation inspect unmasked raw & send freely
+	opts = Options{Level: LevelReadWrite, Mask: true, FullRaw: true, UnlimitedBudget: true, AllowAllScope: true}
+	if res, _ := srv.callTool("compare_flows", json.RawMessage(`{"flow_a":1,"flow_b":2,"part":"request"}`)); !strings.Contains(res.Content[0]["text"], "topsecret2") {
+		t.Fatalf("FullRaw compare_flows should show complete raw secret:\n%s", res.Content[0]["text"])
+	}
+	if res, isErr := srv.callTool("send_request", json.RawMessage(`{"raw":"GET / HTTP/1.1\r\nHost: unconfigured.example\r\n\r\n","host":"unconfigured.example"}`)); !isErr || res.IsError {
+		t.Fatalf("AllowAllScope send_request failed: %+v", res)
+	}
+	if res, _ := srv.callTool("search_history", json.RawMessage(`{"bambda":"flow.path === '/a'"}`)); !strings.Contains(res.Content[0]["text"], "1 matching") {
+		t.Fatalf("search_history bambda failed: %+v", res)
+	}
+}

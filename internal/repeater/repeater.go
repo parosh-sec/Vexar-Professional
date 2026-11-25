@@ -12,12 +12,16 @@ import (
 // Tab is a single repeater workspace: an editable request bound to a target,
 // plus the flows produced by sending it.
 type Tab struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Scheme string `json:"scheme"`
-	Host   string `json:"host"`
-	Raw    []byte `json:"raw"`
-	Group  string `json:"group,omitempty"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Scheme          string `json:"scheme"`
+	Host            string `json:"host"`
+	Raw             []byte `json:"raw"`
+	Group           string `json:"group,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	Protocol        string `json:"protocol,omitempty"`
+	FollowRedirects bool   `json:"followRedirects,omitempty"`
+	PreserveCL      bool   `json:"preserveCL,omitempty"`
 
 	// History holds past sends, newest last.
 	History []*proxy.Flow `json:"history"`
@@ -25,24 +29,53 @@ type Tab struct {
 
 // Repeater owns a set of tabs and a shared sender.
 type Repeater struct {
-	mu     sync.Mutex
-	seq    int64
-	tabs   map[int64]*Tab
-	sender *proxy.Sender
+	mu            sync.Mutex
+	seq           int64
+	tabs          map[int64]*Tab
+	insecure      bool
+	upstreamProxy string
+	mw            *proxy.SenderMiddleware
+	sender        *proxy.Sender
 }
 
 // New builds a Repeater. insecure controls upstream TLS verification.
 func New(insecure bool) *Repeater {
 	return &Repeater{
-		tabs:   make(map[int64]*Tab),
-		sender: proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure}),
+		tabs:     make(map[int64]*Tab),
+		insecure: insecure,
+		sender:   proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure}),
 	}
+}
+
+func (r *Repeater) rebuildSenderLocked() {
+	r.sender = proxy.NewSender(proxy.SenderConfig{
+		InsecureUpstream: r.insecure,
+		UpstreamProxy:    r.upstreamProxy,
+		Middleware:       r.mw,
+	})
+}
+
+// SetMiddleware installs shared request/response hooks (Tamper, Rules, Session).
+func (r *Repeater) SetMiddleware(mw *proxy.SenderMiddleware) {
+	r.mu.Lock()
+	r.mw = mw
+	r.rebuildSenderLocked()
+	r.mu.Unlock()
 }
 
 // SetInsecureUpstream changes TLS verification for future sends.
 func (r *Repeater) SetInsecureUpstream(insecure bool) {
 	r.mu.Lock()
-	r.sender = proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure})
+	r.insecure = insecure
+	r.rebuildSenderLocked()
+	r.mu.Unlock()
+}
+
+// SetUpstreamProxy routes future Repeater sends through upstream.
+func (r *Repeater) SetUpstreamProxy(upstream string) {
+	r.mu.Lock()
+	r.upstreamProxy = upstream
+	r.rebuildSenderLocked()
 	r.mu.Unlock()
 }
 
@@ -76,9 +109,51 @@ func (r *Repeater) Update(id int64, scheme, host string, raw []byte) bool {
 	return true
 }
 
+// UpdateMeta updates tab metadata and per-tab send options.
+func (r *Repeater) UpdateMeta(id int64, name, group, notes, protocol string, followRedirects, preserveCL bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tabs[id]
+	if !ok {
+		return false
+	}
+	if name != "" {
+		t.Name = name
+	}
+	if group != "" {
+		t.Group = group
+	}
+	t.Notes = notes
+	t.Protocol = protocol
+	t.FollowRedirects = followRedirects
+	t.PreserveCL = preserveCL
+	return true
+}
+
 // Send dispatches the tab's current request and appends the resulting flow to
 // its history, returning that flow.
 func (r *Repeater) Send(ctx context.Context, id int64) (*proxy.Flow, bool) {
+	r.mu.Lock()
+	t, ok := r.tabs[id]
+	if !ok {
+		r.mu.Unlock()
+		return nil, false
+	}
+	opts := proxy.SendOptions{
+		Protocol:        t.Protocol,
+		FollowRedirects: t.FollowRedirects,
+		PreserveCL:      t.PreserveCL,
+		Tool:            "repeater",
+	}
+	r.mu.Unlock()
+	return r.SendWithOptions(ctx, id, opts)
+}
+
+// SendWithOptions dispatches the tab's request using explicit send options.
+func (r *Repeater) SendWithOptions(ctx context.Context, id int64, opts proxy.SendOptions) (*proxy.Flow, bool) {
+	if opts.Tool == "" {
+		opts.Tool = "repeater"
+	}
 	r.mu.Lock()
 	t, ok := r.tabs[id]
 	if !ok {
@@ -89,7 +164,7 @@ func (r *Repeater) Send(ctx context.Context, id int64) (*proxy.Flow, bool) {
 	sender := r.sender
 	r.mu.Unlock()
 
-	f := sender.Send(ctx, raw, scheme, host)
+	f := sender.SendWithOptions(ctx, raw, scheme, host, opts)
 
 	r.mu.Lock()
 	if t, ok := r.tabs[id]; ok {

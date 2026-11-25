@@ -4,18 +4,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
+	"github.com/vexar/vexar/internal/proxy"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // NetworkSettings are user defaults for the desktop listener and outbound TLS.
 // Changing them while the listener is active requires stopping it first.
 type NetworkSettings struct {
-	ListenerAddr     string `json:"listenerAddr"`
-	InsecureUpstream bool   `json:"insecureUpstream"`
+	ListenerAddr     string                   `json:"listenerAddr"`
+	InsecureUpstream bool                     `json:"insecureUpstream"`
+	UpstreamProxy    string                   `json:"upstreamProxy,omitempty"`
+	EnableHTTP2      bool                     `json:"enableHttp2,omitempty"`
+	InvisibleProxy   bool                     `json:"invisibleProxy,omitempty"`
+	SSLPassThrough   []string                 `json:"sslPassThrough,omitempty"`
+	ClientCerts      []proxy.ClientCertConfig `json:"clientCerts,omitempty"`
 }
 
 func defaultNetworkSettings() NetworkSettings {
@@ -33,6 +41,17 @@ func validateNetworkSettings(s NetworkSettings) error {
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
 		return fmt.Errorf("listener port must be between 1 and 65535")
+	}
+	if up := strings.TrimSpace(s.UpstreamProxy); up != "" {
+		u, err := url.Parse(up)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("invalid upstream proxy URL (expected http://host:port or socks5://host:port)")
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return fmt.Errorf("unsupported upstream proxy scheme %q", u.Scheme)
+		}
 	}
 	return nil
 }
@@ -92,29 +111,63 @@ func saveNetworkSettings(path string, s NetworkSettings) error {
 func (a *App) GetNetworkSettings() NetworkSettings {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return NetworkSettings{ListenerAddr: a.addr, InsecureUpstream: a.insecureUpstream}
+	return NetworkSettings{
+		ListenerAddr:     a.addr,
+		InsecureUpstream: a.insecureUpstream,
+		UpstreamProxy:    a.upstreamProxy,
+		EnableHTTP2:      a.enableHTTP2,
+		InvisibleProxy:   a.invisibleProxy,
+		SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
+		ClientCerts:      append([]proxy.ClientCertConfig(nil), a.clientCerts...),
+	}
 }
 
 // SetNetworkSettings applies defaults after the active listener has stopped.
 func (a *App) SetNetworkSettings(s NetworkSettings) (NetworkSettings, error) {
+	s.UpstreamProxy = strings.TrimSpace(s.UpstreamProxy)
 	if err := validateNetworkSettings(s); err != nil {
 		return a.GetNetworkSettings(), err
 	}
 	a.mu.Lock()
 	if a.running {
-		current := NetworkSettings{ListenerAddr: a.addr, InsecureUpstream: a.insecureUpstream}
+		current := NetworkSettings{
+			ListenerAddr:     a.addr,
+			InsecureUpstream: a.insecureUpstream,
+			UpstreamProxy:    a.upstreamProxy,
+			EnableHTTP2:      a.enableHTTP2,
+			InvisibleProxy:   a.invisibleProxy,
+			SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
+			ClientCerts:      append([]proxy.ClientCertConfig(nil), a.clientCerts...),
+		}
 		a.mu.Unlock()
 		return current,
 			fmt.Errorf("stop the proxy before changing network settings")
 	}
 	if err := saveNetworkSettings(networkSettingsPath(), s); err != nil {
-		current := NetworkSettings{ListenerAddr: a.addr, InsecureUpstream: a.insecureUpstream}
+		current := NetworkSettings{
+			ListenerAddr:     a.addr,
+			InsecureUpstream: a.insecureUpstream,
+			UpstreamProxy:    a.upstreamProxy,
+			EnableHTTP2:      a.enableHTTP2,
+			InvisibleProxy:   a.invisibleProxy,
+			SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
+			ClientCerts:      append([]proxy.ClientCertConfig(nil), a.clientCerts...),
+		}
 		a.mu.Unlock()
 		return current, err
 	}
 	a.addr = s.ListenerAddr
 	a.insecureUpstream = s.InsecureUpstream
+	a.upstreamProxy = s.UpstreamProxy
+	a.enableHTTP2 = s.EnableHTTP2
+	a.invisibleProxy = s.InvisibleProxy
+	a.sslPassThrough = append([]string(nil), s.SSLPassThrough...)
+	a.clientCerts = append([]proxy.ClientCertConfig(nil), s.ClientCerts...)
 	a.rep.SetInsecureUpstream(s.InsecureUpstream)
+	a.rep.SetUpstreamProxy(s.UpstreamProxy)
+	if a.sessionEngine != nil {
+		a.sessionEngine.UpdateNetwork(s.InsecureUpstream, s.UpstreamProxy)
+	}
 	a.mu.Unlock()
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "proxy:status", a.GetStatus())

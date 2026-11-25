@@ -37,7 +37,7 @@ func TestTargetsAreSeparateFromRecording(t *testing.T) {
 	}
 }
 
-func TestBurpStyleScopeIncludeExcludeAndURLTesting(t *testing.T) {
+func TestScopeIncludeExcludeAndURLTesting(t *testing.T) {
 	a := &App{}
 	a.AddScopeRule(false, "https://example.com:8443/api")
 	a.AddScopeRule(true, "https://example.com:8443/api/logout")

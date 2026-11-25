@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { api, on, OASTInteraction, OASTStatusView, copyText } from "../lib/api";
+import { api, on, OASTInteraction, OASTPayloadRecord, OASTStatusView, copyText } from "../lib/api";
 import { notify } from "../lib/toast";
 import ResizableSplit from "./ResizableSplit";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
 
 function parseHttpRequest(raw: string) {
   if (!raw) return { method: "GET", path: "/", proto: "HTTP/1.1", headers: [] as [string, string][], body: "" };
@@ -30,6 +31,7 @@ function parseHttpRequest(raw: string) {
 export default function OASTView() {
   const [interactions, setInteractions] = useState<OASTInteraction[]>([]);
   const [currentPayload, setCurrentPayload] = useState<string>("");
+  const [payloadHistory, setPayloadHistory] = useState<OASTPayloadRecord[]>([]);
   const [generating, setGenerating] = useState(false);
   const [polling, setPolling] = useState(false);
   const [copiedFormat, setCopiedFormat] = useState<string | null>(null);
@@ -43,6 +45,11 @@ export default function OASTView() {
   const [searchFilter, setSearchFilter] = useState("");
   const [protoFilter, setProtoFilter] = useState<"all" | "http" | "dns" | "smtp">("all");
   const [ctx, setCtx] = useState<{ x: number; y: number; item: OASTInteraction } | null>(null);
+  const [localAddr, setLocalAddr] = useState("127.0.0.1:0");
+  const [localDnsAddr, setLocalDnsAddr] = useState("");
+  const [localStatusCode, setLocalStatusCode] = useState(200);
+  const [localBody, setLocalBody] = useState("OK (VEXAR Local OAST)");
+  const [localBound, setLocalBound] = useState("");
 
   const updatePayload = useCallback((domain: string) => {
     setCurrentPayload(domain);
@@ -57,6 +64,7 @@ export default function OASTView() {
     try {
       const list = await api.oastGetInteractions();
       setInteractions(list || []);
+      api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
       const st = await api.oastGetStatus();
       setStatus(st);
       if (st.activePayload) {
@@ -94,6 +102,7 @@ export default function OASTView() {
     try {
       const res = await api.oastGeneratePayload("manual");
       updatePayload(res.domain);
+      api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
       const st = await api.oastGetStatus();
       setStatus(st);
       notify("Generated new OAST callback payload", "ok");
@@ -110,6 +119,7 @@ export default function OASTView() {
       const count = await api.oastPoll();
       const list = await api.oastGetInteractions();
       setInteractions(list || []);
+      api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
       const st = await api.oastGetStatus();
       setStatus(st);
       notify(`Poll complete: ${count} total interaction(s) recorded.`, "ok");
@@ -305,11 +315,65 @@ export default function OASTView() {
                 placeholder="Leave blank for public servers"
               />
             </label>
-            <label className="row" style={{ gap: 6, cursor: "pointer", paddingBottom: 5 }}>
+            <label className={`check-pill ${autoPoll ? "checked" : ""}`} style={{ marginBottom: 1 }}>
               <input type="checkbox" checked={autoPoll} onChange={(e) => setAutoPoll(e.target.checked)} />
               <span>Auto-poll every 5 seconds</span>
             </label>
             <button type="button" className="primary" onClick={handleSaveConfig}>Save &amp; Reconnect</button>
+          </div>
+          <div className="row wrap" style={{ gap: 10, alignItems: "flex-end", borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+            <label className="field">
+              <span>Local HTTP Listener (Air-gap)</span>
+              <input type="text" className="mono" value={localAddr} onChange={(e) => setLocalAddr(e.target.value)} placeholder="127.0.0.1:0" />
+            </label>
+            <label className="field">
+              <span>Local DNS UDP (Optional)</span>
+              <input type="text" className="mono" value={localDnsAddr} onChange={(e) => setLocalDnsAddr(e.target.value)} placeholder="127.0.0.1:5353" />
+            </label>
+            <label className="field" style={{ width: 95 }}>
+              <span>HTTP Status</span>
+              <input type="number" value={localStatusCode} onChange={(e) => setLocalStatusCode(Number(e.target.value) || 200)} />
+            </label>
+            <label className="field grow">
+              <span>Custom Responder Body</span>
+              <input type="text" className="mono" value={localBody} onChange={(e) => setLocalBody(e.target.value)} />
+            </label>
+            {localBound ? (
+              <button
+                type="button"
+                className="danger"
+                onClick={async () => {
+                  await api.stopOASTLocal();
+                  setLocalBound("");
+                  notify("Local OAST listener stopped.", "info");
+                }}
+              >
+                Stop Local ({localBound})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const st = await api.startOASTLocal({
+                      enabled: true,
+                      httpAddr: localAddr,
+                      dnsAddr: localDnsAddr,
+                      statusCode: localStatusCode,
+                      headers: { "Content-Type": "text/plain", "Access-Control-Allow-Origin": "*" },
+                      body: localBody,
+                    });
+                    setLocalBound(st.httpAddr);
+                    updatePayload(st.httpAddr);
+                    notify(`Local OAST listener running on http://${st.httpAddr}/`, "ok");
+                  } catch (e: any) {
+                    notify(String(e?.message ?? e), "error");
+                  }
+                }}
+              >
+                Start Local Listener
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -600,6 +664,27 @@ export default function OASTView() {
                       <div className="ca-field ca-field-wide">
                         <span className="dim">Queried Domain FQDN</span>
                         <span className="mono">{selected.qName}</span>
+                      </div>
+                    )}
+                    {selected.decodedData && (
+                      <div className="ca-field ca-field-wide">
+                        <span className="dim">Decoded DNS Subdomain Data</span>
+                        <span className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>{selected.decodedData}</span>
+                      </div>
+                    )}
+                    {payloadHistory.length > 0 && (
+                      <div className="ca-field ca-field-wide">
+                        <span className="dim">Recent Generated Callback Domains ({payloadHistory.length})</span>
+                        <SelectMenu
+                          ariaLabel="Recent OAST payloads"
+                          value={currentPayload}
+                          className="mono"
+                          options={payloadHistory.map((p) => ({
+                            value: p.domain,
+                            label: `${p.domain} (${p.ruleId})`,
+                          }))}
+                          onChange={updatePayload}
+                        />
                       </div>
                     )}
                   </div>

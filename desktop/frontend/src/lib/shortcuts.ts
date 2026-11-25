@@ -15,7 +15,7 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: ["Ctrl", "D"], label: "Duplicate active tab in Repeater" },
   { keys: ["Ctrl", "W"], label: "Close active tab in Repeater" },
   { keys: ["Ctrl", "1–9"], label: "Switch to tool tab 1–9" },
-  { keys: ["Ctrl", "K"], label: "Focus search / filter", hint: "⌘K on macOS" },
+  { keys: ["Ctrl", "K"], label: "Focus search / filter in active view", hint: "⌘K or /" },
   { keys: ["Ctrl", "F"], label: "Find in focused message", hint: "⌘F on macOS" },
   { keys: ["Ctrl", "+ / -"], label: "Zoom / Scale font size", hint: "Ctrl+0 to reset" },
   { keys: ["Ctrl", "Shift", "L"], label: "Cycle theme" },

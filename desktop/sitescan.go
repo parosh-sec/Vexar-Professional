@@ -220,9 +220,12 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found,
 			})
 			a.logScan("site", f.ID, "Probing "+f.Method+" "+f.URL)
+			netCfg := a.GetNetworkSettings()
 			res, runErr := activescan.Run(ctx, activescan.Config{
 				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
-				InsecureUpstream: a.GetNetworkSettings().InsecureUpstream, Aggressive: opts.Aggressive,
+				InsecureUpstream: netCfg.InsecureUpstream, UpstreamProxy: netCfg.UpstreamProxy,
+				Middleware: a.outboundMiddleware(),
+				Aggressive: opts.Aggressive,
 				Plus: opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 				EnabledChecks: opts.EnabledChecks,

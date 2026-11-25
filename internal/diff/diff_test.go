@@ -82,3 +82,14 @@ func TestHugeInputsAreClipped(t *testing.T) {
 		t.Fatalf("last line = %q, want truncation marker", last.Text)
 	}
 }
+
+func TestWordsAndBytesCompare(t *testing.T) {
+	rw := Compare("hello world foo", "hello mars foo", "words")
+	if rw.Stats.Added != 1 || rw.Stats.Removed != 1 {
+		t.Fatalf("words diff stats = %+v, want 1/1", rw.Stats)
+	}
+	rb := Compare("AB", "AC", "bytes")
+	if rb.Stats.Added != 1 || rb.Stats.Removed != 1 {
+		t.Fatalf("bytes diff stats = %+v, want 1/1", rb.Stats)
+	}
+}

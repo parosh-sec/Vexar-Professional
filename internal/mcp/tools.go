@@ -30,6 +30,8 @@ const (
 const (
 	defaultMaxBody = 20000
 	maxToolBody    = 100000
+	fullRawDefBody = 512 << 10
+	fullRawMaxBody = 4 << 20
 )
 
 type tool struct {
@@ -55,21 +57,27 @@ var (
 	prober   = map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
 )
 
-var maxBodyProp = map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolBody, "description": "Truncate each body to this many bytes (default 20000, maximum 100000)."}
+var maxBodyProp = map[string]any{"type": "integer", "minimum": 0, "maximum": fullRawMaxBody, "description": "Truncate each body to this many bytes (default 20000, up to 100000 standard or 4 MiB in Full Raw mode)."}
 
 var toolDefs = []tool{
 	{
 		Name: "search_history", Title: "Search structured HTTP history",
-		Description: "Page captured exchanges using method, text, status, length, duration, MIME, extension, parameter, and annotation filters. Returns structured entries with stable flow IDs.",
+		Description: "Page captured exchanges using method, HTTPQL query, JavaScript Bambda expression, custom columns, deduplication, scope, text, status, length, duration, MIME, extension, parameter, and annotation filters. Returns structured entries with stable flow IDs.",
 		InputSchema: obj(map[string]any{
-			"text": map[string]any{"type": "string"}, "methods": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"query":             map[string]any{"type": "string", "description": "Optional HTTPQL boolean query (e.g. req.method:POST AND resp.code>=400)."},
+			"bambda":            map[string]any{"type": "string", "description": "Optional JS filter predicate receiving (flow, e)."},
+			"custom_col_script": map[string]any{"type": "string", "description": "Optional JS expression computing custom column output per row."},
+			"deduplicate":       map[string]any{"type": "boolean"},
+			"in_scope_only":     map[string]any{"type": "boolean"},
+			"hide_status":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+			"text":              map[string]any{"type": "string"}, "methods": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"search_bodies": map[string]any{"type": "boolean"}, "min_status": map[string]any{"type": "integer"}, "max_status": map[string]any{"type": "integer"},
 			"min_length": map[string]any{"type": "integer"}, "max_length": map[string]any{"type": "integer"},
 			"min_duration_ms": map[string]any{"type": "integer"}, "max_duration_ms": map[string]any{"type": "integer"},
 			"mime": map[string]any{"type": "string"}, "extension": map[string]any{"type": "string"},
 			"has_parameters": map[string]any{"type": "boolean"}, "annotated": map[string]any{"type": "boolean"},
 			"edited": map[string]any{"type": "boolean"}, "listener": map[string]any{"type": "string"},
-			"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+			"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
 		}), Annotations: readOnly,
 	},
 	{
@@ -175,7 +183,7 @@ var toolDefs = []tool{
 	},
 	{
 		Name: "send_request", Title: "Send a request",
-		Description: "Send a raw HTTP/1.1 request to one of the user's targets, like Burp Repeater, and return the response. It is recorded in VEXAR's history marked as sent by AI. Start from a captured flow (get_flow) and change one thing at a time. Content-Length is recomputed. Keep [[VEXAR_SECRET_n]] placeholders as they are. DELETE is refused unless the user has allowed it in VEXAR's AI settings.",
+		Description: "Send a raw HTTP/1.1 request to one of the user's targets (like VEXAR Repeater) and return the response. It is recorded in VEXAR's history marked as sent by AI. Start from a captured flow (get_flow) and change one thing at a time. Content-Length is recomputed. Keep [[VEXAR_SECRET_n]] placeholders as they are. DELETE is refused unless the user has allowed it in VEXAR's AI settings.",
 		InputSchema: obj(map[string]any{
 			"raw":            map[string]any{"type": "string", "description": "The full request: request line, headers, blank line, optional body."},
 			"from_flow_id":   map[string]any{"type": "integer", "description": "Use this flow's scheme and host as defaults."},
@@ -341,6 +349,151 @@ var toolDefs = []tool{
 		}, "script"),
 		Annotations: recorder,
 	},
+	{
+		Name: "list_scope", Title: "List configured scope rules",
+		Description: "Return structured include and exclude scope rules plus in-scope host list.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "add_scope_rule", Title: "Add target scope include or exclude rule",
+		Description: "Add a host, domain pattern, or URL prefix to VEXAR's include or exclude scope rules.",
+		InputSchema: obj(map[string]any{
+			"exclude": map[string]any{"type": "boolean"},
+			"pattern": map[string]any{"type": "string"},
+		}, "pattern"), Annotations: prober,
+	},
+	{
+		Name: "start_intruder_attack", Title: "Start an Intruder fuzzing job",
+		Description: "Launch a Sniper, Battering Ram, Pitchfork, or Cluster Bomb attack against an in-scope target.",
+		InputSchema: obj(map[string]any{
+			"type":     map[string]any{"type": "string", "enum": []string{"sniper", "battering_ram", "pitchfork", "cluster_bomb"}},
+			"scheme":   map[string]any{"type": "string", "enum": []string{"http", "https"}},
+			"host":     map[string]any{"type": "string"},
+			"template": map[string]any{"type": "string"},
+			"payloads": map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
+			"threads":  map[string]any{"type": "integer"},
+			"delay_ms": map[string]any{"type": "integer"},
+		}, "host", "template", "payloads"), Annotations: prober,
+	},
+	{
+		Name: "get_intruder_results", Title: "Page Intruder attack results",
+		Description: "Inspect status and responses of the active or most recent Intruder run.",
+		InputSchema: obj(map[string]any{
+			"offset": map[string]any{"type": "integer"},
+			"limit":  map[string]any{"type": "integer"},
+		}), Annotations: readOnly,
+	},
+	{
+		Name: "compare_flows", Title: "Diff two captured HTTP flows",
+		Description: "Compare the request or response bytes between flow_a and flow_b using line, word, or byte granularity.",
+		InputSchema: obj(map[string]any{
+			"flow_a": map[string]any{"type": "integer"},
+			"flow_b": map[string]any{"type": "integer"},
+			"part":   map[string]any{"type": "string", "enum": []string{"response", "request"}},
+			"mode":   map[string]any{"type": "string", "enum": []string{"lines", "words", "bytes"}},
+		}, "flow_a", "flow_b"), Annotations: readOnly,
+	},
+	{
+		Name: "decode_jwt", Title: "Decode a JSON Web Token",
+		Description: "Decode a JWT header, payload claims, algorithm, and signature presence.",
+		InputSchema: obj(map[string]any{"token": map[string]any{"type": "string"}}, "token"), Annotations: readOnly,
+	},
+	{
+		Name: "export_scan_report", Title: "Export scanner findings report",
+		Description: "Export all recorded VEXAR scanner findings in markdown, html, or sarif format.",
+		InputSchema: obj(map[string]any{
+			"format": map[string]any{"type": "string", "enum": []string{"markdown", "html", "sarif"}},
+		}), Annotations: readOnly,
+	},
+	{
+		Name: "crawl_target", Title: "Crawl in-scope target URL",
+		Description: "Spider an in-scope target URL to discover links, scripts, and forms within configured Scope and capture flows into History.",
+		InputSchema: obj(map[string]any{
+			"url":         map[string]any{"type": "string"},
+			"max_depth":   map[string]any{"type": "integer", "minimum": 1, "maximum": 5},
+			"max_pages":   map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+			"use_browser": map[string]any{"type": "boolean"},
+		}, "url"), Annotations: prober,
+	},
+	{
+		Name: "run_content_discovery", Title: "Discover endpoints with soft-404 calibration",
+		Description: "Probe common API, config, and actuator paths under an in-scope base URL after calibrating wildcard soft-404 responses.",
+		InputSchema: obj(map[string]any{
+			"base_url":     map[string]any{"type": "string"},
+			"preset":       map[string]any{"type": "string", "enum": []string{"common", "actuator"}},
+			"custom_paths": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		}, "base_url"), Annotations: prober,
+	},
+	{
+		Name: "run_bcheck", Title: "Run declarative YAML/JSON active check",
+		Description: "Parse a BCheck YAML or JSON template rule and execute it against an in-scope captured Flow.",
+		InputSchema: obj(map[string]any{
+			"flow_id":   map[string]any{"type": "integer"},
+			"yaml_rule": map[string]any{"type": "string"},
+		}, "flow_id", "yaml_rule"), Annotations: prober,
+	},
+	{
+		Name: "configure_oast_responder", Title: "Configure local OAST responder",
+		Description: "Start or update the embedded self-hosted HTTP/DNS OAST callback listener with custom HTTP status and body.",
+		InputSchema: obj(map[string]any{
+			"http_addr":   map[string]any{"type": "string"},
+			"dns_addr":    map[string]any{"type": "string"},
+			"status_code": map[string]any{"type": "integer"},
+			"body":        map[string]any{"type": "string"},
+		}), Annotations: prober,
+	},
+	{
+		Name: "list_organizer_items", Title: "List bookmarked Organizer items",
+		Description: "List flows and endpoints bookmarked into VEXAR's Organizer with status, priority, and tester notes.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "add_to_organizer", Title: "Bookmark a flow into Organizer",
+		Description: "Save a captured HTTP flow into Organizer for manual follow-up or reporting. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"flow_id":  map[string]any{"type": "integer"},
+			"title":    map[string]any{"type": "string"},
+			"priority": map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "critical"}},
+			"notes":    map[string]any{"type": "string"},
+		}, "flow_id"), Annotations: recorder,
+	},
+	{
+		Name: "list_rules", Title: "List Match and Replace rules",
+		Description: "Inspect all active and disabled HTTP Match & Replace rules applied by the proxy and outbound tools.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "add_rule", Title: "Add a Match and Replace rule",
+		Description: "Add a Match & Replace rule for proxy requests or responses. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"name":    map[string]any{"type": "string"},
+			"phase":   map[string]any{"type": "string", "enum": []string{"request", "response"}},
+			"part":    map[string]any{"type": "string", "enum": []string{"headers", "body", "first_line"}},
+			"match":   map[string]any{"type": "string"},
+			"replace": map[string]any{"type": "string"},
+			"enabled": map[string]any{"type": "boolean"},
+		}, "name", "phase", "part", "match"), Annotations: recorder,
+	},
+	{
+		Name: "get_session_state", Title: "Inspect Cookie Jar and session rules",
+		Description: "Read whether VEXAR's automatic Cookie Jar is active along with stored cookies and configured session handling rules.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "set_cookie_jar", Title: "Enable or disable automatic Cookie Jar",
+		Description: "Toggle VEXAR's shared Cookie Jar injection/capture across outbound tools. Requires read-and-test access.",
+		InputSchema: obj(map[string]any{"enabled": map[string]any{"type": "boolean"}}, "enabled"), Annotations: recorder,
+	},
+	{
+		Name: "send_websocket_frame", Title: "Send live WebSocket frame",
+		Description: "Inject a text or binary frame into an open, in-scope WebSocket session. Requires read-and-test access and counts against session budget.",
+		InputSchema: obj(map[string]any{
+			"session_id": map[string]any{"type": "integer"},
+			"opcode":     map[string]any{"type": "string", "enum": []string{"text", "binary"}},
+			"text":       map[string]any{"type": "string"},
+			"data_base64": map[string]any{"type": "string"},
+		}, "session_id"), Annotations: prober,
+	},
 }
 
 type toolResult struct {
@@ -441,6 +594,42 @@ func (s *Server) runTool(name string, args json.RawMessage) (toolResult, bool) {
 		return s.getTamperScript(), true
 	case "set_tamper_script":
 		return s.setTamperScript(args), true
+	case "list_scope":
+		return s.listScope(), true
+	case "add_scope_rule":
+		return s.addScopeRule(args), true
+	case "start_intruder_attack":
+		return s.startIntruderAttack(args), true
+	case "get_intruder_results":
+		return s.getIntruderResults(args), true
+	case "compare_flows":
+		return s.compareFlows(args), true
+	case "decode_jwt":
+		return s.decodeJWT(args), true
+	case "export_scan_report":
+		return s.exportScanReportTool(args), true
+	case "crawl_target":
+		return s.crawlTargetTool(args), true
+	case "run_content_discovery":
+		return s.runContentDiscoveryTool(args), true
+	case "run_bcheck":
+		return s.runBCheckTool(args), true
+	case "configure_oast_responder":
+		return s.configureOASTResponderTool(args), true
+	case "list_organizer_items":
+		return s.listOrganizerItemsTool(), true
+	case "add_to_organizer":
+		return s.addToOrganizerTool(args), true
+	case "list_rules":
+		return s.listRulesTool(), true
+	case "add_rule":
+		return s.addRuleTool(args), true
+	case "get_session_state":
+		return s.getSessionStateTool(), true
+	case "set_cookie_jar":
+		return s.setCookieJarTool(args), true
+	case "send_websocket_frame":
+		return s.sendWSFrameTool(args), true
 	}
 	return toolResult{}, false
 }
@@ -536,6 +725,42 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Read tamper script"
 	case "set_tamper_script":
 		return "Updated tamper script"
+	case "list_scope":
+		return "Listed scope configuration"
+	case "add_scope_rule":
+		return "Added scope rule"
+	case "start_intruder_attack":
+		return "Started Intruder attack"
+	case "get_intruder_results":
+		return "Read Intruder results"
+	case "compare_flows":
+		return "Compared two captured flows"
+	case "decode_jwt":
+		return "Decoded JWT claims"
+	case "export_scan_report":
+		return "Exported scan report"
+	case "crawl_target":
+		return "Crawled target"
+	case "run_content_discovery":
+		return "Ran content discovery"
+	case "run_bcheck":
+		return fmt.Sprintf("Ran BCheck on flow #%d", a.FlowID)
+	case "configure_oast_responder":
+		return "Configured local OAST responder"
+	case "list_organizer_items":
+		return "Listed Organizer items"
+	case "add_to_organizer":
+		return fmt.Sprintf("Added flow #%d to Organizer", a.FlowID)
+	case "list_rules":
+		return "Listed Match & Replace rules"
+	case "add_rule":
+		return "Added Match & Replace rule"
+	case "get_session_state":
+		return "Read session & cookie jar state"
+	case "set_cookie_jar":
+		return "Updated Cookie Jar state"
+	case "send_websocket_frame":
+		return "Sent live WebSocket frame"
 	}
 	return name
 }
@@ -623,7 +848,7 @@ func (s *Server) getFlow(args json.RawMessage) toolResult {
 	if !ok {
 		return errorResult("flow #%d not found (list_flows shows the available IDs)", a.ID)
 	}
-	return textResult("%s", s.describeFlow(f, maxBody(a.MaxBody)))
+	return textResult("%s", s.describeFlow(f, s.maxBody(a.MaxBody)))
 }
 
 func (s *Server) getFlowBytes(args json.RawMessage) toolResult {
@@ -636,7 +861,7 @@ func (s *Server) getFlowBytes(args json.RawMessage) toolResult {
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errorResult("invalid arguments: %v", err)
 	}
-	if s.opts().Mask {
+	if s.maskingEnabled() {
 		return errorResult("Exact bytes are unavailable while credential masking is enabled. The operator can change this in MCP settings.")
 	}
 	if a.Part != "request" && a.Part != "response" {
@@ -674,14 +899,41 @@ func (s *Server) getFlowBytes(args json.RawMessage) toolResult {
 	return result
 }
 
-func maxBody(p *int) int {
-	if p == nil || *p < 0 {
-		return defaultMaxBody
+func (s *Server) maskingEnabled() bool {
+	o := s.opts()
+	return o.Mask && !o.FullRaw
+}
+
+func maxBodyLimitFor(o Options, p *int) int {
+	maxCap := maxToolBody
+	def := defaultMaxBody
+	if o.FullRaw {
+		maxCap = fullRawMaxBody
+		def = fullRawDefBody
 	}
-	if *p > maxToolBody {
-		return maxToolBody
+	if o.MaxBodyBytes > 0 {
+		def = o.MaxBodyBytes
+		if def > maxCap {
+			maxCap = def
+		}
+		if maxCap > fullRawMaxBody {
+			maxCap = fullRawMaxBody
+		}
+		if def > maxCap {
+			def = maxCap
+		}
+	}
+	if p == nil || *p < 0 {
+		return def
+	}
+	if *p > maxCap {
+		return maxCap
 	}
 	return *p
+}
+
+func (s *Server) maxBody(p *int) int {
+	return maxBodyLimitFor(s.opts(), p)
 }
 
 func (s *Server) describeFlow(f *proxy.Flow, limit int) string {
@@ -721,14 +973,14 @@ func (s *Server) render(m proxy.Message, limit int) string {
 		head += fmt.Sprintf("\r\n[body shown decoded from %s]", enc)
 	}
 	out := head + "\r\n\r\n" + bodyText
-	if s.opts().Mask {
+	if s.maskingEnabled() {
 		out = s.secrets.maskMessage(out)
 	}
 	return out
 }
 
 func (s *Server) maskTarget(target string) string {
-	if !s.opts().Mask {
+	if !s.maskingEnabled() {
 		return target
 	}
 	if path, q, ok := strings.Cut(target, "?"); ok {
@@ -857,17 +1109,25 @@ func (s *Server) getScope() toolResult {
 	o := s.opts()
 	var b strings.Builder
 	hosts := s.deps.ScopeHosts()
-	if s.deps.Scope() == nil || len(hosts) == 0 {
+	if o.AllowAllScope {
+		b.WriteString("Target Scope: UNRESTRICTED (AllowAllScope enabled for automated bug hunting).\n")
+	} else if s.deps.Scope() == nil || len(hosts) == 0 {
 		b.WriteString("No targets are set, so no requests may be sent. Ask the user to add the site as a target in VEXAR's Scanner tab.\n")
 	} else {
 		fmt.Fprintf(&b, "Targets (a bare domain also covers its subdomains): %s\n", strings.Join(hosts, ", "))
 	}
 	if o.Level == LevelReadWrite {
-		fmt.Fprintf(&b, "Access: read all captured traffic; send requests and scan targets only. Requests left this session: %d.\n", s.budget(o)-s.Sent())
+		budgetStr := fmt.Sprintf("Requests left this session: %d.", s.budget(o)-s.Sent())
+		if o.UnlimitedBudget {
+			budgetStr = fmt.Sprintf("Request budget: unlimited (sent %d this session).", s.Sent())
+		}
+		fmt.Fprintf(&b, "Access: read all captured traffic; send requests and scan targets. %s\n", budgetStr)
 	} else {
 		b.WriteString("Access: read-only. You can inspect captured state but not change it or send requests.\n")
 	}
-	if o.Mask {
+	if o.FullRaw {
+		b.WriteString("Data mode: FULL RAW (unfiltered, unmasked, expanded body inspection).\n")
+	} else if o.Mask {
 		b.WriteString("Secrets are masked as [[VEXAR_SECRET_n]]; send them back unchanged and VEXAR substitutes the real values.\n")
 	}
 	return textResult("%s", b.String())
@@ -880,10 +1140,46 @@ func (s *Server) budget(o Options) int {
 	return DefaultBudget
 }
 
+func (s *Server) reserveBudget(count int) (string, bool) {
+	if count <= 0 {
+		count = 1
+	}
+	o := s.opts()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o.UnlimitedBudget {
+		s.sent += count
+		return "", true
+	}
+	limit := s.budget(o)
+	if s.sent+count > limit {
+		if count == 1 {
+			return fmt.Sprintf("request budget for this session (%d) is used up; the user can reset it or raise/remove the limit in VEXAR's MCP tab", limit), false
+		}
+		return fmt.Sprintf("operation would exceed remaining request budget (%d of %d left)", limit-s.sent, limit), false
+	}
+	s.sent += count
+	return "", true
+}
+
 // allowed checks that the assistant may send traffic to host.
 func (s *Server) allowed(host string) (string, bool) {
-	if s.opts().Level != LevelReadWrite {
+	return s.allowedURL("", host, "")
+}
+
+func (s *Server) allowedURL(scheme, host, path string) (string, bool) {
+	o := s.opts()
+	if o.Level != LevelReadWrite {
 		return "VEXAR gives you read-only access, so requests can't be sent. The user can allow it in the MCP tab.", false
+	}
+	if o.AllowAllScope {
+		return "", true
+	}
+	if s.deps.URLScope != nil && scheme != "" && path != "" {
+		if !s.deps.URLScope(scheme, host, path) {
+			return fmt.Sprintf("%s://%s%s is excluded or out of scope; only in-scope targets may be tested.", scheme, host, path), false
+		}
+		return "", true
 	}
 	inScope := s.deps.Scope()
 	if inScope == nil {
@@ -936,7 +1232,7 @@ func (s *Server) sendRequest(args json.RawMessage) toolResult {
 		}
 		host = net.JoinHostPort(strings.Trim(host, "[]"), port)
 	}
-	if msg, ok := s.allowed(host); !ok {
+	if msg, ok := s.allowedURL(scheme, host, requestPath(raw)); !ok {
 		return errorResult("%s", msg)
 	}
 	o := s.opts()
@@ -944,13 +1240,9 @@ func (s *Server) sendRequest(args json.RawMessage) toolResult {
 	if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
 		return errorResult("DELETE requests are disabled; the user can allow them in VEXAR's AI settings")
 	}
-	s.mu.Lock()
-	if s.sent >= s.budget(o) {
-		s.mu.Unlock()
-		return errorResult("request budget for this session (%d) is used up; the user can reset it by turning AI access off and on", s.budget(o))
+	if msg, ok := s.reserveBudget(1); !ok {
+		return errorResult("%s", msg)
 	}
-	s.sent++
-	s.mu.Unlock()
 
 	f := s.deps.Send(raw, scheme, host)
 	f.Highlight = aiHighlight
@@ -959,7 +1251,18 @@ func (s *Server) sendRequest(args json.RawMessage) toolResult {
 	if f.Error != "" {
 		return errorResult("request failed (recorded as flow #%d): %s", f.ID, f.Error)
 	}
-	return textResult("Recorded as flow #%d.\n\n--- Response ---\n%s", f.ID, s.render(f.Response, maxBody(a.MaxBody)))
+	return textResult("Recorded as flow #%d.\n\n--- Response ---\n%s", f.ID, s.render(f.Response, s.maxBody(a.MaxBody)))
+}
+
+func requestPath(raw []byte) string {
+	line, _, _ := strings.Cut(string(raw), "\r\n")
+	if _, rest, ok := strings.Cut(line, " "); ok {
+		if path, _, ok := strings.Cut(rest, " "); ok {
+			return path
+		}
+		return rest
+	}
+	return "/"
 }
 
 // normalizeRaw makes a hand-written request parseable: CRLF line endings in
@@ -1007,19 +1310,20 @@ func (s *Server) activeScan(args json.RawMessage) toolResult {
 	if !ok {
 		return errorResult("flow #%d not found", a.FlowID)
 	}
-	if msg, ok := s.allowed(f.Host); !ok {
+	if msg, ok := s.allowedURL(f.Scheme, f.Host, f.Path); !ok {
 		return errorResult("%s", msg)
 	}
 	if strings.EqualFold(f.Method, "DELETE") && !s.opts().AllowDelete {
 		return errorResult("DELETE requests are disabled; the user can allow them in VEXAR's AI settings (each probe repeats the deletion)")
 	}
 	// Every probe counts against the session's request budget.
-	limit := s.budget(s.opts())
+	o := s.opts()
+	limit := s.budget(o)
 	used, stopped := 0, false
 	beforeSend := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.sent >= limit {
+		if !o.UnlimitedBudget && s.sent >= limit {
 			stopped = true
 			return false
 		}
@@ -1030,21 +1334,49 @@ func (s *Server) activeScan(args json.RawMessage) toolResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
+	upstream := ""
+	if s.deps.UpstreamProxy != nil {
+		upstream = s.deps.UpstreamProxy()
+	}
+	var bchecks []activescan.BCheck
+	if s.deps.GetBChecks != nil {
+		bchecks = s.deps.GetBChecks()
+	}
+	var onExchange func(string, []byte, *proxy.Flow) int64
+	if s.deps.RecordScanExchange != nil {
+		onExchange = func(check string, reqRaw []byte, ex *proxy.Flow) int64 {
+			return s.deps.RecordScanExchange("mcp", f.ID, check, reqRaw, ex)
+		}
+	}
+	var oastGen func(int64, string) string
+	if s.deps.OASTGeneratePayload != nil {
+		oastGen = func(fid int64, rid string) string {
+			p, _ := s.deps.OASTGeneratePayload(fid, rid)
+			return p
+		}
+	}
 	found, err := activescan.Run(ctx, activescan.Config{
-		Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
-		InsecureUpstream: insecure, Aggressive: a.Aggressive, Plus: a.Plus, BeforeSend: beforeSend,
-		SkipQuery: a.SkipQuery, SkipBody: a.SkipBody, SkipJSON: a.SkipJSON,
+		FlowID: f.ID, Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
+		InsecureUpstream: insecure, UpstreamProxy: upstream, BChecks: bchecks,
+		Aggressive: a.Aggressive, Plus: a.Plus, BeforeSend: beforeSend, OnExchange: onExchange,
+		OASTGenerator: oastGen,
+		SkipQuery:     a.SkipQuery, SkipBody: a.SkipBody, SkipJSON: a.SkipJSON,
 	})
 	if err != nil {
 		if stopped {
-			return errorResult("request budget for this session (%d) is used up; the user can reset it by turning AI access off and on", limit)
+			return errorResult("request budget for this session (%d) is used up; the user can reset it or raise/remove the limit in VEXAR's MCP tab", limit)
 		}
 		return errorResult("active scan failed: %v", err)
 	}
 	s.mu.Lock()
-	cost := fmt.Sprintf("%d requests; %d left this session", used, limit-s.sent)
-	if stopped {
-		cost += "; stopped early because the request budget ran out"
+	var cost string
+	if o.UnlimitedBudget {
+		cost = fmt.Sprintf("%d requests; unlimited budget", used)
+	} else {
+		cost = fmt.Sprintf("%d requests; %d left this session", used, limit-s.sent)
+		if stopped {
+			cost += "; stopped early because the request budget ran out"
+		}
 	}
 	s.mu.Unlock()
 	if len(found) == 0 {
@@ -1204,15 +1536,16 @@ func (s *Server) getRepeaterTab(args json.RawMessage) toolResult {
 		return errorResult("Repeater tab #%d not found", a.ID)
 	}
 	raw := string(t.Raw)
-	if s.opts().Mask {
+	if s.maskingEnabled() {
 		raw = s.secrets.maskMessage(raw)
 	}
-	raw = clip(raw, maxToolBody)
+	limit := s.maxBody(a.MaxBody)
+	raw = clip(raw, limit)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Tab #%d: %s (%s://%s, group %s)\n\n--- Editable request ---\n%s", t.ID, t.Name, t.Scheme, t.Host, t.Group, raw)
 	if len(t.History) > 0 {
 		b.WriteString("\n\n--- Latest exchange ---\n")
-		b.WriteString(s.describeFlow(t.History[len(t.History)-1], maxBody(a.MaxBody)))
+		b.WriteString(s.describeFlow(t.History[len(t.History)-1], limit))
 	}
 	return textResult("%s", b.String())
 }
@@ -1289,7 +1622,7 @@ func (s *Server) sendRepeaterTab(args json.RawMessage) toolResult {
 	if !ok {
 		return errorResult("Repeater tab #%d not found", a.ID)
 	}
-	if msg, ok := s.allowed(t.Host); !ok {
+	if msg, ok := s.allowedURL(t.Scheme, t.Host, requestPath(t.Raw)); !ok {
 		return errorResult("%s", msg)
 	}
 	method, _, _ := strings.Cut(strings.TrimSpace(string(t.Raw)), " ")
@@ -1297,13 +1630,9 @@ func (s *Server) sendRepeaterTab(args json.RawMessage) toolResult {
 	if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
 		return errorResult("DELETE requests are disabled in MCP settings")
 	}
-	s.mu.Lock()
-	if s.sent >= s.budget(o) {
-		s.mu.Unlock()
-		return errorResult("request budget for this session (%d) is used up", s.budget(o))
+	if msg, ok := s.reserveBudget(1); !ok {
+		return errorResult("%s", msg)
 	}
-	s.sent++
-	s.mu.Unlock()
 	f, ok := s.deps.Repeater.Send(context.Background(), a.ID)
 	if !ok || f == nil {
 		return errorResult("Repeater tab #%d was closed", a.ID)
@@ -1316,7 +1645,7 @@ func (s *Server) sendRepeaterTab(args json.RawMessage) toolResult {
 	if f.Error != "" {
 		return errorResult("request failed (recorded as flow #%d): %s", f.ID, f.Error)
 	}
-	return textResult("Tab #%d sent; recorded as flow #%d.\n\n--- Response ---\n%s", a.ID, f.ID, s.render(f.Response, maxBody(a.MaxBody)))
+	return textResult("Tab #%d sent; recorded as flow #%d.\n\n--- Response ---\n%s", a.ID, f.ID, s.render(f.Response, s.maxBody(a.MaxBody)))
 }
 
 func (s *Server) listWebSocketSessions() toolResult {
@@ -1374,14 +1703,18 @@ func (s *Server) getWebSocketFrames(args json.RawMessage) toolResult {
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Session #%d: %d matching frame(s), showing %d–%d.\n", a.SessionID, len(frames), a.Offset, end)
+		frameLimit := 2000
+		if s.opts().FullRaw {
+			frameLimit = s.maxBody(nil)
+		}
 		for i, frame := range frames[a.Offset:end] {
 			body := fmt.Sprintf("[binary or control frame, %d bytes]", frame.Length)
 			if frame.Text != "" {
 				body = frame.Text
-				if s.opts().Mask {
+				if s.maskingEnabled() {
 					body = s.secrets.maskPayload(body)
 				}
-				body = clip(body, 2000)
+				body = clip(body, frameLimit)
 			}
 			fmt.Fprintf(&b, "#%d %s %s: %s\n", a.Offset+i, frame.Direction, frame.Opcode, body)
 		}
@@ -1402,6 +1735,9 @@ func hostMatches(host, want string) bool {
 }
 
 func (s *Server) oastGeneratePayload(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("oast_generate_payload requires read-and-test access in VEXAR's AI settings")
+	}
 	if s.deps.OASTGeneratePayload == nil {
 		return errorResult("OAST service is not available")
 	}
@@ -1429,22 +1765,37 @@ func (s *Server) oastGetInteractions(args json.RawMessage) toolResult {
 	if len(interactions) == 0 {
 		return textResult("No out-of-band interactions captured yet.")
 	}
+	rawCap := 500
+	if s.opts().FullRaw {
+		rawCap = s.maxBody(nil)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Captured %d out-of-band interaction(s):\n\n", len(interactions))
 	for i, in := range interactions {
 		fmt.Fprintf(&b, "#%d [%s] Time: %s, Protocol: %s, Client IP: %s\n",
 			i+1, in.CorrelationID, in.Timestamp.Format(time.RFC3339), in.Protocol, in.ClientIP)
 		if in.RawQuery != "" {
-			fmt.Fprintf(&b, "  Query: %s (Type: %s)\n", in.RawQuery, in.QueryType)
+			q := in.RawQuery
+			if s.maskingEnabled() {
+				q = s.secrets.maskPayload(q)
+			}
+			fmt.Fprintf(&b, "  Query: %s (Type: %s)\n", q, in.QueryType)
 		}
 		if in.RawRequest != "" {
-			fmt.Fprintf(&b, "  Request Preview:\n%s\n", clip(in.RawRequest, 500))
+			reqText := in.RawRequest
+			if s.maskingEnabled() {
+				reqText = s.secrets.maskMessage(reqText)
+			}
+			fmt.Fprintf(&b, "  Request Preview:\n%s\n", clip(reqText, rawCap))
 		}
 	}
 	return textResult("%s", b.String())
 }
 
 func (s *Server) oastClearInteractions() toolResult {
+	if !s.canEdit() {
+		return errorResult("oast_clear_interactions requires read-and-test access in VEXAR's AI settings")
+	}
 	if s.deps.OASTClear == nil {
 		return errorResult("OAST service is not available")
 	}
@@ -1471,14 +1822,6 @@ func (s *Server) sendRaceGroup(args json.RawMessage) toolResult {
 		a.Mode = "single_packet"
 	}
 	o := s.opts()
-	s.mu.Lock()
-	if s.sent+len(a.Targets) > s.budget(o) {
-		s.mu.Unlock()
-		return errorResult("race group would exceed remaining request budget (%d of %d left)", s.budget(o)-s.sent, s.budget(o))
-	}
-	s.sent += len(a.Targets)
-	s.mu.Unlock()
-
 	raceTargets := make([]race.Target, 0, len(a.Targets))
 	for i, t := range a.Targets {
 		raw := normalizeRaw(s.secrets.unmask(t.Raw))
@@ -1500,7 +1843,11 @@ func (s *Server) sendRaceGroup(args json.RawMessage) toolResult {
 			}
 			host = net.JoinHostPort(strings.Trim(host, "[]"), port)
 		}
-		if msg, ok := s.allowed(host); !ok {
+		method, _, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
+		if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+			return errorResult("target #%d: DELETE requests are disabled in MCP settings", i+1)
+		}
+		if msg, ok := s.allowedURL(scheme, host, requestPath(raw)); !ok {
 			return errorResult("target #%d: %s", i+1, msg)
 		}
 		raceTargets = append(raceTargets, race.Target{
@@ -1509,6 +1856,9 @@ func (s *Server) sendRaceGroup(args json.RawMessage) toolResult {
 			Host:   host,
 			Raw:    raw,
 		})
+	}
+	if msg, ok := s.reserveBudget(len(raceTargets)); !ok {
+		return errorResult("%s", msg)
 	}
 
 	flows, err := s.deps.SendRaceGroup(context.Background(), raceTargets, a.Mode)
@@ -1548,6 +1898,9 @@ func (s *Server) getTamperScript() toolResult {
 }
 
 func (s *Server) setTamperScript(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("set_tamper_script requires read-and-test access in VEXAR's AI settings")
+	}
 	if s.deps.TamperSetScript == nil {
 		return errorResult("tamper engine is not available")
 	}
@@ -1559,6 +1912,9 @@ func (s *Server) setTamperScript(args json.RawMessage) toolResult {
 	}
 	if err := s.deps.TamperSetScript(a.Script); err != nil {
 		return errorResult("failed to set tamper script: %s", err.Error())
+	}
+	if s.deps.NotifyTamperChanged != nil {
+		s.deps.NotifyTamperChanged()
 	}
 	return textResult("Tamper script successfully validated and activated.")
 }

@@ -72,8 +72,12 @@ func (a *App) logScan(source string, flowID int64, message string) {
 	a.scanActivitySeq++
 	entry.ID = a.scanActivitySeq
 	a.scanActivity = append(a.scanActivity, entry)
-	if len(a.scanActivity) > 400 {
-		a.scanActivity = append([]ScanActivity(nil), a.scanActivity[len(a.scanActivity)-400:]...)
+	limit := a.scanActivityLimit
+	if limit <= 0 {
+		limit = 2000
+	}
+	if len(a.scanActivity) > limit {
+		a.scanActivity = append([]ScanActivity(nil), a.scanActivity[len(a.scanActivity)-limit:]...)
 	}
 	a.activeScanMu.Unlock()
 	a.emit("scan:activity", entry)

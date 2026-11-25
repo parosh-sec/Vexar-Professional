@@ -18,14 +18,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DIST = ROOT / "desktop/frontend/dist"
 OUT = ROOT / "docs/screenshots"
 SHOTS = {
-    "oast": "01-oast.png",
+    "history": "09-history.png",
+    "intercept": "10-intercept.png",
     "sitemap": "02-sitemap.png",
-    "tamper": "03-tamper.png",
+    "scope": "08-scope.png",
+    "repeater": "11-repeater.png",
     "intruder": "04-intruder.png",
     "scanner": "05-scanner.png",
-    "settings": "06-ca-settings.png",
+    "tamper": "03-tamper.png",
     "decoder": "07-decoder.png",
-    "scope": "08-scope.png",
+    "settings": "06-ca-settings.png",
+    "oast": "01-oast.png",
 }
 
 # This mock is injected before Vite's module script. The application itself
@@ -73,6 +76,19 @@ const methods = {
   GetTrustStatus: () => ({supported:false,trusted:false,platform:'linux'}),
   GetMCPStatus: () => ({enabled:true,running:true,level:'read',mask:false,allowDelete:false,url:'http://127.0.0.1:8765/mcp',sent:0,budget:500,claudeCode:'',claudeDesktop:'',claudeDesktopPath:''}),
   GetPendingHeld: () => [],
+  GetInterceptRules: () => [{id:'r-static',enabled:true,direction:'request',field:'ext',operator:'static_assets',value:'css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,map',action:'pass'}],
+  GetRepeaterWorkspace: () => [
+    {id:1,name:'Account',group:'Default',scheme:'https',host:'example.test',raw:flow(1).requestRaw,respRaw:flow(1).responseRaw,statusCode:200,durationMs:37,respLength:384,followRedirects:false,preserveCL:false,protocol:'auto'},
+    {id:2,name:'Profile API',group:'Race Test',scheme:'https',host:'example.test',raw:flow(2).requestRaw,respRaw:flow(2).responseRaw,statusCode:200,durationMs:54,respLength:128,followRedirects:false,preserveCL:false,protocol:'auto'}
+  ],
+  GetWSIntercept: () => false,
+  GetPendingWSFrames: () => [],
+  OrganizerList: () => [],
+  TamperGetLibrary: () => [],
+  GetCustomScanRules: () => [],
+  OASTGetPayloads: () => [],
+  ValidateHistoryQuery: () => '',
+  ExtractTargetDiscovery: () => [],
   GetScope: () => ({
     enabled:false,
     hosts:['example.test'],
@@ -130,6 +146,17 @@ const methods = {
   OASTGetInteractions: () => oastInteractions,
   TamperGetScript: () => ['function onRequest(req) {\n  req.setHeader("X-Demo-Trace", "local-sample");\n  console.log("Sample request:", req.method, req.path);\n}\n\nfunction onResponse(res) {\n  console.log("Sample response:", res.statusCode);\n}', true],
   TamperGetLogs: () => [{timestamp:new Date(sampleTime).toISOString(),level:'INFO',message:'Local sample script loaded'}],
+  GetSessionRules: () => [],
+  GetCookieJarEnabled: () => false,
+  GetCookieJar: () => [],
+  GetCrawlProgress: () => null,
+  GetDiscoveryPresets: () => ({common:['admin','api','health','metrics'],actuator:['actuator/env','actuator/health']}),
+  GetBChecks: () => [],
+  GetResourcePools: () => [{id:'standard',name:'Standard',concurrency:10,requestsPerSec:0}],
+  ValidateBambda: () => '',
+  GetExtraListeners: () => [],
+  GetOASTLocalStatus: () => ({running:false,httpAddr:'127.0.0.1:0',dnsAddr:'',count:0}),
+  GetOASTResponder: () => ({statusCode:200,contentType:'text/plain',body:'ok',headers:{}}),
 };
 window.go = {main:{App:new Proxy(methods,{get:(target,key)=>async (...args)=>
   Object.prototype.hasOwnProperty.call(target,key) ? target[key](...args) : []})}};
@@ -139,7 +166,7 @@ function tick() {
   if (document.querySelector('.start-session-option') && !opened) {
     opened = true; document.querySelector('.start-session-option').click();
   }
-  const label = {oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',scanner:'Scanner',settings:'Settings',decoder:'Decoder'}[shot];
+  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',scanner:'Scanner',settings:'Settings',decoder:'Decoder'}[shot];
   if (!selected && label) {
     if (shot === 'decoder' || shot === 'tamper') {
       const toggle = document.querySelector('.sidebar-toggle-btn');
@@ -150,6 +177,14 @@ function tick() {
       const button = [...document.querySelectorAll('.header-tab-pill')].find(x => x.textContent.trim() === label);
       if (button) { selected = true; button.click(); }
     }
+  }
+  if (shot === 'history') {
+    const row = document.querySelector('.hist-table tbody tr');
+    if (row && !row.dataset.sampleSelected) { row.dataset.sampleSelected = '1'; row.click(); }
+  }
+  if (shot === 'intercept') {
+    const btn = [...document.querySelectorAll('.toolbar button')].find(x => x.textContent.trim().startsWith('Rules'));
+    if (btn && !document.querySelector('.rule-drawer')) { btn.click(); }
   }
   if (shot === 'scope') {
     const scopeTab = [...document.querySelectorAll('.workbench-views button')].find(x => x.textContent.trim().startsWith('Scope'));
@@ -178,6 +213,9 @@ function tick() {
     if (encode && input?.value === 'VEXAR sample text' && !encode.dataset.sampleClicked) { encode.dataset.sampleClicked = '1'; encode.click(); }
   }
   const ready = {
+    history: () => document.querySelector('.hist-table tbody tr.sel'),
+    intercept: () => document.querySelector('.rule-drawer .rule-card'),
+    repeater: () => document.querySelector('.repeater-commandbar'),
     oast: () => document.querySelector('.oast-view tbody tr.sel') && document.querySelector('.oast-view')?.textContent.includes('Interaction Details'),
     sitemap: () => document.querySelector('.sitemap-message-meta')?.textContent.includes('384 B'),
     scope: () => document.querySelector('.scope-rules-table')?.textContent.includes('api.example.test'),

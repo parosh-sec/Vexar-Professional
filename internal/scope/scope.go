@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Rule defines one Burp-style target scope criterion supporting both basic host/prefix
+// Rule defines a target scope criterion supporting both basic host/prefix
 // matching and advanced regular-expression matching across protocol, host, port, and file path.
 type Rule struct {
 	ID       string `json:"id"`
@@ -169,7 +169,7 @@ func Matcher(hosts []string) func(host string) bool {
 	}
 }
 
-// NormalizeConfig reconciles legacy Hosts and Burp-style Include/Exclude rules cleanly.
+// NormalizeConfig reconciles legacy Hosts and Include/Exclude scope rules cleanly.
 func NormalizeConfig(cfg Config) Config {
 	out := Config{
 		Enabled:  cfg.Enabled,

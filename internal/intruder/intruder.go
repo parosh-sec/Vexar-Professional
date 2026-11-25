@@ -9,7 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/pool"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/race"
 )
 
 // AttackType selects how payloads are distributed across positions.
@@ -78,6 +80,30 @@ type Config struct {
 
 	// InsecureUpstream disables upstream TLS verification.
 	InsecureUpstream bool
+
+	// UpstreamProxy routes intruder traffic through an HTTP/SOCKS5 upstream proxy.
+	UpstreamProxy string
+
+	// FollowRedirects chases 3xx Location redirects during intruder runs.
+	FollowRedirects bool
+
+	// RetryOnRateLimit retries HTTP 429/503 responses with brief backoff.
+	RetryOnRateLimit bool
+
+	// Protocol selects wire mode: "", "auto", "http1", "http2", "raw", "single_packet".
+	Protocol string
+
+	// Pool applies named shared concurrency + RPS throttling when set.
+	Pool *pool.Spec
+
+	// IncludeBaseline dispatches an unmodified baseline request at index 0 and computes LengthDelta/StatusChanged.
+	IncludeBaseline bool
+
+	// MaxRequests overrides MaxPlannedRequests; < 0 means unlimited streaming. Zero uses MaxPlannedRequests.
+	MaxRequests int
+
+	// Middleware intercepts outbound Intruder requests and responses.
+	Middleware *proxy.SenderMiddleware
 }
 
 // MaxPlannedRequests caps how many requests one attack may plan. Cluster-bomb
@@ -101,6 +127,9 @@ type Result struct {
 	Extracted       string            `json:"extracted,omitempty"`
 	ExtractedValues []string          `json:"extractedValues,omitempty"`
 	ExtractedMap    map[string]string `json:"extractedMap,omitempty"`
+	LengthDelta     int               `json:"lengthDelta,omitempty"`
+	StatusChanged   bool              `json:"statusChanged,omitempty"`
+	IsBaseline      bool              `json:"isBaseline,omitempty"`
 	Error           string            `json:"error,omitempty"`
 }
 
@@ -160,9 +189,14 @@ func NewAttack(tmpl *Template, cfg Config) (*Attack, error) {
 		return nil, errInvalid("delay must not be negative")
 	}
 	a := &Attack{
-		tmpl:     tmpl,
-		cfg:      cfg,
-		sender:   proxy.NewSender(proxy.SenderConfig{InsecureUpstream: cfg.InsecureUpstream}),
+		tmpl: tmpl,
+		cfg:  cfg,
+		sender: proxy.NewSender(proxy.SenderConfig{
+			InsecureUpstream: cfg.InsecureUpstream,
+			UpstreamProxy:    cfg.UpstreamProxy,
+			Tool:             "intruder",
+			Middleware:       cfg.Middleware,
+		}),
 		resumeCh: make(chan struct{}),
 	}
 	if cfg.GrepMatch != "" {
@@ -215,8 +249,19 @@ type job struct {
 	values []string
 }
 
-// plan enumerates every request the attack will make, according to its type.
+func (a *Attack) effectiveCap() int {
+	if a.cfg.MaxRequests < 0 {
+		return 0 // unlimited
+	}
+	if a.cfg.MaxRequests > 0 {
+		return a.cfg.MaxRequests
+	}
+	return MaxPlannedRequests
+}
+
+// plan enumerates every request the attack will make (up to effectiveCap).
 func (a *Attack) plan() []job {
+	capN := a.effectiveCap()
 	positions := a.tmpl.Positions()
 	base := a.tmpl.BaseValues()
 	var jobs []job
@@ -231,6 +276,10 @@ func (a *Attack) plan() []job {
 				vals[pos] = pl
 				jobs = append(jobs, job{index: idx, values: vals})
 				idx++
+				if capN > 0 && len(jobs) >= capN {
+					a.setTruncated(true)
+					return jobs
+				}
 			}
 		}
 	case BatteringRam:
@@ -242,6 +291,10 @@ func (a *Attack) plan() []job {
 			}
 			jobs = append(jobs, job{index: idx, values: vals})
 			idx++
+			if capN > 0 && len(jobs) >= capN {
+				a.setTruncated(true)
+				return jobs
+			}
 		}
 	case Pitchfork:
 		n := minLen(a.cfg.Payloads[:positions])
@@ -252,56 +305,179 @@ func (a *Attack) plan() []job {
 			}
 			jobs = append(jobs, job{index: idx, values: vals})
 			idx++
+			if capN > 0 && len(jobs) >= capN {
+				a.setTruncated(true)
+				return jobs
+			}
 		}
 	case ClusterBomb:
-		combos, cut := cartesianCapped(a.cfg.Payloads[:positions], MaxPlannedRequests)
+		combos, cut := cartesianCapped(a.cfg.Payloads[:positions], capN)
 		if cut {
-			a.mu.Lock()
-			a.truncated = true
-			a.mu.Unlock()
+			a.setTruncated(true)
 		}
 		for _, vals := range combos {
 			jobs = append(jobs, job{index: idx, values: vals})
 			idx++
 		}
 	}
-	if len(jobs) > MaxPlannedRequests {
-		jobs = jobs[:MaxPlannedRequests]
-		a.mu.Lock()
-		a.truncated = true
-		a.mu.Unlock()
+	if capN > 0 && len(jobs) > capN {
+		jobs = jobs[:capN]
+		a.setTruncated(true)
 	}
 	return jobs
+}
+
+func (a *Attack) setTruncated(v bool) {
+	a.mu.Lock()
+	a.truncated = v
+	a.mu.Unlock()
+}
+
+// streamJobs yields planned jobs lazily onto ch so large attacks do not buffer every job upfront.
+func (a *Attack) streamJobs(ctx context.Context, startIdx int) <-chan job {
+	ch := make(chan job, 128)
+	capN := a.effectiveCap()
+	positions := a.tmpl.Positions()
+	base := a.tmpl.BaseValues()
+	go func() {
+		defer close(ch)
+		idx := startIdx
+		emitted := 0
+		emit := func(vals []string) bool {
+			if capN > 0 && emitted >= capN {
+				a.setTruncated(true)
+				return false
+			}
+			select {
+			case ch <- job{index: idx, values: vals}:
+				idx++
+				emitted++
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+
+		switch a.cfg.Type {
+		case Sniper:
+			set := a.cfg.Payloads[0]
+			for pos := 0; pos < positions; pos++ {
+				for _, pl := range set {
+					vals := append([]string(nil), base...)
+					vals[pos] = pl
+					if !emit(vals) {
+						return
+					}
+				}
+			}
+		case BatteringRam:
+			set := a.cfg.Payloads[0]
+			for _, pl := range set {
+				vals := make([]string, positions)
+				for i := range vals {
+					vals[i] = pl
+				}
+				if !emit(vals) {
+					return
+				}
+			}
+		case Pitchfork:
+			n := minLen(a.cfg.Payloads[:positions])
+			for i := 0; i < n; i++ {
+				vals := make([]string, positions)
+				for pos := 0; pos < positions; pos++ {
+					vals[pos] = a.cfg.Payloads[pos][i]
+				}
+				if !emit(vals) {
+					return
+				}
+			}
+		case ClusterBomb:
+			sets := a.cfg.Payloads[:positions]
+			for _, s := range sets {
+				if len(s) == 0 {
+					return
+				}
+			}
+			indices := make([]int, len(sets))
+			for {
+				combo := make([]string, len(sets))
+				for j, s := range sets {
+					combo[j] = s[indices[j]]
+				}
+				if !emit(combo) {
+					return
+				}
+				done := true
+				for j := len(sets) - 1; j >= 0; j-- {
+					indices[j]++
+					if indices[j] < len(sets[j]) {
+						done = false
+						break
+					}
+					indices[j] = 0
+				}
+				if done {
+					return
+				}
+			}
+		}
+	}()
+	return ch
 }
 
 // Run executes the attack, streaming results on the returned channel until all
 // requests finish or ctx is cancelled. The channel is closed when done.
 func (a *Attack) Run(ctx context.Context) <-chan Result {
-	jobs := a.plan()
 	out := make(chan Result)
 
 	go func() {
 		defer close(out)
+
+		var hasBaseline bool
+		var baseStatus, baseLen int
+		startIdx := 0
+		if a.cfg.IncludeBaseline {
+			baseRes := a.dispatch(ctx, job{index: 0, values: a.tmpl.BaseValues()})
+			baseRes.IsBaseline = true
+			hasBaseline = true
+			baseStatus = baseRes.StatusCode
+			baseLen = baseRes.Length
+			startIdx = 1
+			select {
+			case out <- baseRes:
+			case <-ctx.Done():
+				return
+			}
+		}
+
+		jobsCh := a.streamJobs(ctx, startIdx)
+		annotateBaseline := func(res *Result) {
+			if hasBaseline {
+				res.LengthDelta = res.Length - baseLen
+				res.StatusChanged = res.StatusCode != baseStatus
+			}
+		}
 
 		// Recursive chaining requires strictly sequential execution so that the
 		// response from request N can feed into request N+1.
 		if a.cfg.Chaining != nil && a.cfg.Chaining.Enabled {
 			chain := a.cfg.Chaining
 			chainedVal := chain.InitialValue
-			for _, j := range jobs {
+			for j := range jobsCh {
 				if ctx.Err() != nil {
 					return
 				}
 				if !a.sleepDelay(ctx) {
 					return
 				}
-				// Copy values slice so modifications don't mutate planned jobs.
 				vals := append([]string(nil), j.values...)
 				if chainedVal != "" && chain.TargetPos >= 0 && chain.TargetPos < len(vals) {
 					vals[chain.TargetPos] = chainedVal
 				}
 				j.values = vals
 				res := a.dispatch(ctx, j)
+				annotateBaseline(&res)
 
 				if chain.ExtractIndex >= 0 && chain.ExtractIndex < len(res.ExtractedValues) {
 					if extracted := res.ExtractedValues[chain.ExtractIndex]; extracted != "" {
@@ -317,30 +493,80 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 			return
 		}
 
-		tokens := make(chan struct{}, a.cfg.Concurrency)
+		if strings.EqualFold(a.cfg.Protocol, "single_packet") {
+			raceEng := race.NewEngine(a.cfg.InsecureUpstream)
+			batchCap := a.cfg.Concurrency
+			if batchCap <= 0 || batchCap > 25 {
+				batchCap = 15
+			}
+			var batch []job
+			flushBurst := func() {
+				if len(batch) == 0 {
+					return
+				}
+				targets := make([]race.Target, len(batch))
+				for i, bj := range batch {
+					targets[i] = race.Target{
+						Scheme: a.cfg.Scheme,
+						Host:   a.cfg.Host,
+						Raw:    a.tmpl.Render(bj.values),
+					}
+				}
+				flows, _ := raceEng.SendRace(ctx, targets, "single-packet")
+				for i, bj := range batch {
+					var fl *proxy.Flow
+					if i < len(flows) {
+						fl = flows[i]
+					}
+					if fl == nil {
+						fl = &proxy.Flow{Scheme: a.cfg.Scheme, Host: a.cfg.Host, Error: "no response in burst"}
+					}
+					res := a.resultFromFlow(bj, fl)
+					annotateBaseline(&res)
+					select {
+					case out <- res:
+					case <-ctx.Done():
+						return
+					}
+				}
+				batch = batch[:0]
+			}
+			for j := range jobsCh {
+				if ctx.Err() != nil {
+					break
+				}
+				batch = append(batch, j)
+				if len(batch) >= batchCap {
+					flushBurst()
+				}
+			}
+			flushBurst()
+			return
+		}
+
+		poolSpec := pool.Spec{Concurrency: a.cfg.Concurrency}
+		if a.cfg.Pool != nil {
+			poolSpec = *a.cfg.Pool
+		}
+		lim := pool.NewLimiter(poolSpec)
 		var wg sync.WaitGroup
 	loop:
-		for _, j := range jobs {
-			// Fast path: an already-cancelled context must not dispatch even
-			// one job. (The select below would also catch it, but when a
-			// token slot is free both cases are ready and Go picks randomly.)
+		for j := range jobsCh {
 			if ctx.Err() != nil {
 				break loop
 			}
-			// Pause gate + inter-request delay (both honour cancellation).
 			if !a.sleepDelay(ctx) {
 				break loop
 			}
-			select {
-			case <-ctx.Done():
+			if !lim.Acquire(ctx) {
 				break loop
-			case tokens <- struct{}{}:
 			}
 			wg.Add(1)
 			go func(j job) {
 				defer wg.Done()
-				defer func() { <-tokens }()
+				defer lim.Release()
 				res := a.dispatch(ctx, j)
+				annotateBaseline(&res)
 				select {
 				case out <- res:
 				case <-ctx.Done():
@@ -418,8 +644,42 @@ func (a *Attack) sleepDelay(ctx context.Context) bool {
 	}
 }
 
-// Count reports how many requests the attack will issue without running it.
-func (a *Attack) Count() int { return len(a.plan()) }
+// Count reports how many requests the attack will issue without allocating every job.
+func (a *Attack) Count() int {
+	positions := a.tmpl.Positions()
+	capN := a.effectiveCap()
+	total := 0
+	switch a.cfg.Type {
+	case Sniper:
+		total = positions * len(a.cfg.Payloads[0])
+	case BatteringRam:
+		total = len(a.cfg.Payloads[0])
+	case Pitchfork:
+		total = minLen(a.cfg.Payloads[:positions])
+	case ClusterBomb:
+		total = 1
+		for _, s := range a.cfg.Payloads[:positions] {
+			if len(s) == 0 {
+				total = 0
+				break
+			}
+			if capN > 0 && total > capN/len(s) {
+				total = capN + 1
+				break
+			}
+			total *= len(s)
+		}
+	}
+	if a.cfg.IncludeBaseline {
+		total++
+	}
+	if capN > 0 && total > capN {
+		a.setTruncated(true)
+		return capN
+	}
+	a.setTruncated(false)
+	return total
+}
 
 // Truncated reports whether the plan was capped at MaxPlannedRequests.
 // It is valid after the plan has been built (Count, Run, or PreviewIntruder
@@ -432,7 +692,28 @@ func (a *Attack) Truncated() bool {
 
 func (a *Attack) dispatch(ctx context.Context, j job) Result {
 	raw := a.tmpl.Render(j.values)
-	f := a.sender.Send(ctx, raw, a.cfg.Scheme, a.cfg.Host)
+	opts := proxy.SendOptions{
+		Protocol:        a.cfg.Protocol,
+		FollowRedirects: a.cfg.FollowRedirects,
+	}
+	var f *proxy.Flow
+	for attempt := 0; ; attempt++ {
+		f = a.sender.SendWithOptions(ctx, raw, a.cfg.Scheme, a.cfg.Host, opts)
+		if !a.cfg.RetryOnRateLimit || attempt >= 2 || (f.StatusCode != 429 && f.StatusCode != 503) {
+			break
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			break
+		case <-timer.C:
+		}
+	}
+	return a.resultFromFlow(j, f)
+}
+
+func (a *Attack) resultFromFlow(j job, f *proxy.Flow) Result {
 	res := Result{
 		Index:      j.index,
 		Payloads:   j.values,

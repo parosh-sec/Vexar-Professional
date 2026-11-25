@@ -6,6 +6,7 @@ package sitemap
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -121,4 +122,103 @@ func splitPath(p string) []string {
 		return nil
 	}
 	return strings.Split(p, "/")
+}
+
+// Index maintains an incremental, concurrency-safe site map tree updated per
+// flow in O(path depth) rather than rebuilding from the full history store.
+type Index struct {
+	mu    sync.RWMutex
+	roots map[string]*Node
+}
+
+// NewIndex returns an empty incremental site map index.
+func NewIndex() *Index {
+	return &Index{roots: map[string]*Node{}}
+}
+
+// Clear resets all indexed nodes.
+func (idx *Index) Clear() {
+	idx.mu.Lock()
+	idx.roots = map[string]*Node{}
+	idx.mu.Unlock()
+}
+
+// Rebuild replaces the index from a flow snapshot.
+func (idx *Index) Rebuild(flows []*proxy.Flow) {
+	next := map[string]*Node{}
+	for _, f := range flows {
+		if f != nil {
+			insertRoot(next, f)
+		}
+	}
+	idx.mu.Lock()
+	idx.roots = next
+	idx.mu.Unlock()
+}
+
+// Add inserts a single captured flow incrementally.
+func (idx *Index) Add(f *proxy.Flow) {
+	if idx == nil || f == nil {
+		return
+	}
+	idx.mu.Lock()
+	if idx.roots == nil {
+		idx.roots = map[string]*Node{}
+	}
+	insertRoot(idx.roots, f)
+	idx.mu.Unlock()
+}
+
+// Roots returns a sorted snapshot of the tree, optionally filtered by URL scope.
+func (idx *Index) Roots(filter func(scheme, host, path string) bool) []*Node {
+	if idx == nil {
+		return []*Node{}
+	}
+	idx.mu.RLock()
+	out := make([]*Node, 0, len(idx.roots))
+	for _, root := range idx.roots {
+		if cloned := cloneFiltered(root, filter); cloned != nil {
+			out = append(out, cloned)
+		}
+	}
+	idx.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].Scheme < out[j].Scheme
+		}
+		return out[i].Name < out[j].Name
+	})
+	for _, r := range out {
+		sortTree(r)
+	}
+	return out
+}
+
+func insertRoot(roots map[string]*Node, f *proxy.Flow) {
+	hostKey := f.Scheme + "://" + f.Host
+	root, ok := roots[hostKey]
+	if !ok {
+		root = &Node{Name: f.Host, Scheme: f.Scheme, Host: f.Host, Path: "/"}
+		roots[hostKey] = root
+	}
+	insert(root, f, hostKey)
+}
+
+func cloneFiltered(n *Node, filter func(scheme, host, path string) bool) *Node {
+	if n == nil {
+		return nil
+	}
+	var children []*Node
+	for _, c := range n.Children {
+		if cc := cloneFiltered(c, filter); cc != nil {
+			children = append(children, cc)
+		}
+	}
+	selfMatches := filter == nil || (n.Method != "" && filter(n.Scheme, n.Host, n.Path))
+	if !selfMatches && len(children) == 0 {
+		return nil
+	}
+	cp := *n
+	cp.Children = children
+	return &cp
 }

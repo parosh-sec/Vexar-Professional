@@ -10,9 +10,8 @@ import (
 )
 
 // maxWSFramesPerSession bounds how many frames a single connection's log
-// retains in memory; older frames are dropped once the cap is hit so a
-// long-lived, chatty WebSocket connection cannot grow without limit.
-const maxWSFramesPerSession = 2000
+// retains in memory by default; older frames are dropped once the cap is hit.
+const maxWSFramesPerSession = 5000
 const maxWSFrameCaptureBytes = 64 << 10
 
 // WSFrameView is the JSON-friendly projection of a captured WebSocket frame.
@@ -43,14 +42,33 @@ type WSSession struct {
 // wsStore is an in-memory, bounded log of WebSocket sessions and their
 // frames, fed by the proxy's OnWSOpen/OnWSFrame/OnWSClose hooks.
 type wsStore struct {
-	mu       sync.Mutex
-	order    []int64
-	sessions map[int64]*WSSession
-	onEvent  func(kind string, session *WSSession, frame *WSFrameView)
+	mu        sync.Mutex
+	maxFrames int
+	order     []int64
+	sessions  map[int64]*WSSession
+	onEvent   func(kind string, session *WSSession, frame *WSFrameView)
 }
 
 func newWSStore() *wsStore {
-	return &wsStore{sessions: make(map[int64]*WSSession)}
+	return &wsStore{maxFrames: maxWSFramesPerSession, sessions: make(map[int64]*WSSession)}
+}
+
+// SetMaxFrames updates the retained WebSocket frame limit per session.
+func (s *wsStore) SetMaxFrames(limit int) {
+	if limit < 500 {
+		limit = 500
+	}
+	if limit > 20000 {
+		limit = 20000
+	}
+	s.mu.Lock()
+	s.maxFrames = limit
+	for _, sess := range s.sessions {
+		if over := len(sess.Frames) - limit; over > 0 {
+			sess.Frames = append([]WSFrameView(nil), sess.Frames[over:]...)
+		}
+	}
+	s.mu.Unlock()
 }
 
 func (s *wsStore) onOpen(id int64, host, url string) {
@@ -95,7 +113,11 @@ func (s *wsStore) onFrame(id int64, host, url string, f proxy.WSFrame) {
 		s.order = append(s.order, id)
 	}
 	sess.Frames = append(sess.Frames, view)
-	if over := len(sess.Frames) - maxWSFramesPerSession; over > 0 {
+	limit := s.maxFrames
+	if limit <= 0 {
+		limit = maxWSFramesPerSession
+	}
+	if over := len(sess.Frames) - limit; over > 0 {
 		sess.Frames = sess.Frames[over:]
 	}
 	cb := s.onEvent
@@ -151,4 +173,18 @@ func (s *wsStore) Clear() {
 	s.order = nil
 	s.sessions = make(map[int64]*WSSession)
 	s.mu.Unlock()
+}
+
+// Restore replaces captured WebSocket sessions from saved project data.
+func (s *wsStore) Restore(sessions []WSSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.order = make([]int64, 0, len(sessions))
+	s.sessions = make(map[int64]*WSSession, len(sessions))
+	for _, sess := range sessions {
+		cp := sess
+		cp.Frames = append([]WSFrameView(nil), sess.Frames...)
+		s.sessions[cp.ID] = &cp
+		s.order = append(s.order, cp.ID)
+	}
 }

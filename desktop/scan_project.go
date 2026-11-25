@@ -96,10 +96,10 @@ func (a *App) restoreScanState(compressed []byte) error {
 		if state.Version != 1 {
 			return fmt.Errorf("unsupported scan state version %d", state.Version)
 		}
-		if len(state.Jobs) > 1000 || len(state.Activity) > 400 || len(state.Traffic) > scanTrafficLimit || len(state.Profiles) > 30 {
+		if len(state.Jobs) > 2000 || len(state.Activity) > 5000 || len(state.Traffic) > scanTrafficMaxLimit || len(state.Profiles) > 30 {
 			return fmt.Errorf("scan state has too many records")
 		}
-		if len(state.Intruder.Results) > 20000 || len(state.Intruder.Flows) > 100 {
+		if len(state.Intruder.Results) > 50000 || len(state.Intruder.Flows) > 5000 {
 			return fmt.Errorf("intruder state has too many records")
 		}
 		for _, result := range state.Intruder.Results {

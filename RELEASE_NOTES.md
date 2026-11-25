@@ -1,10 +1,53 @@
 # VEXAR Professional — Release Notes
 
-Current version: **1.0.6**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.0.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.0.0
+
+VEXAR Professional v2.0.0 introduces a disk-spooled, compressed traffic engine built for large-scale assessments and low-end hardware smoothness, **Full Raw Automation Mode** across a hardened **50-tool MCP suite**, hardware-tuned Performance Profiles, compressed `.vexar.gz` project archives, and streamlined navigation & UI polish.
+
+---
+
+### Release Artifacts
+
+| Artifact | Type | Target Platform | Description |
+|---|---|---|---|
+| **`vexar_2.0.0_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
+| **`vexar-v2.0.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
+| **`vexar-cli-v2.0.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
+| **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
+| **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
+| **`vexar-extension-v2.0.0.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3, v2.0.0) for 1-click proxy routing |
+
+### What's New in v2.0.0
+
+#### 1. High-Speed Hybrid History Engine & Low-End Device Scaling
+- **Two-Tier Compressed & Disk-Spooled `history.Store`**: Keeps hot flow metadata (`100,000`–`500,000` flows) in RAM for sub-5ms queries while gzip-compressing and transparently spooling aged payloads to disk (`~/.vexar/spool`), preventing OOM spikes on 16 GB and 4–8 GB machines alike.
+- **Incremental Site Map Index (`sitemap.Index`)**: Eliminates per-packet full-tree rebuilds (`Snapshot()` + `sitemap.Build()`), updating tree branches incrementally in O(path depth).
+- **Zero-Allocation `ListPage` & Pooled Bambda VM**: Short-circuits entry projection and JS column evaluation outside the active page window, reuses a single Goja runtime per query, supports both `flow` and `e` (including `e.reqHeader` / `e.respHeader`) in Bambda scripts, and removes per-body UTF-8 string lowercasing overhead.
+- **Tab-Visibility Gating & Configurable History Paging**: Background tabs defer IPC refreshes until active; History supports `200 / 500 / 1,000 / 2,000` rows per page; `.vexar.gz` gzip-compressed project saves raise practical session limits to `512 MiB` raw data with backward-compatible v0/v1/v2 loading.
+- **Higher Scanner, Intruder, WebSocket & OAST Retention**: Raised default limits cleanly (`2,500` scan exchanges / up to `25,000`, `2,000` scan activity logs, `1,000` Intruder raw exchanges, `5,000` WS frames/session, `2,500` OAST interactions).
+
+#### 2. Performance Profiles & Reduced Effects Mode (`Settings → Performance` & `Appearance`)
+- **One-Click Profiles**: `Low-End / Low RAM (4–8 GB)`, `Balanced (16 GB / i5 12th Gen)`, and `Heavy Automation / MCP (250k+)` plus live **History Memory & Spool** telemetry (`Hot RAM`, `Compressed`, `Disk Spooled`).
+- **Reduced Effects Toggle**: Disables backdrop blur and CSS transitions/animations for snappy responsiveness on integrated or low-end GPUs.
+
+#### 3. Hardened 50-Tool MCP Suite & Full Raw Automation Mode
+- **Full Raw Unfiltered Mode & Configurable Budgets**: Disables masking and expands body inspection limits up to `4 MiB` (removing `500`-char OAST and `2,000`-char WebSocket clipping), adds configurable/unlimited session budgets (`500 / 2,500 / 10,000 / Unlimited`) and optional unrestricted target scope for authorized lab automation (GUI + CLI `-mcp-full-raw`, `-mcp-budget`, `-mcp-unlimited`, `-mcp-allow-all-scope`).
+- **Middleware & Security Fixes**: Wired MCP `send_request` and CLI/Desktop outbound senders through Session Rules, Cookie Jar, Match & Replace, Tamper scripts, and Upstream Proxy; enforced `ReadWrite` guards on `set_tamper_script`, `oast_generate_payload`, `oast_clear_interactions`, and `configure_oast_responder`; added secret masking in `compare_flows`, `oast_get_interactions`, and `get_session_state`; moved `send_race_group` budget checks after target/scope validation.
+- **7 New Pro MCP Tools + Upgraded `search_history`**: Added `list_organizer_items`, `add_to_organizer`, `list_rules`, `add_rule`, `get_session_state`, `set_cookie_jar`, and `send_websocket_frame`, plus `bambda`, `custom_col_script`, `deduplicate`, `in_scope_only`, and `hide_status` support in `search_history`.
+
+#### Installation (`v2.0.0`)
+```bash
+sudo apt install ./vexar_2.0.0_amd64.deb
+sha256sum -c checksums.txt
+```
+
+---
 
 ## Version 1.0.6
 
-VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, a JavaScript Tamper scripting engine with an integrated code editor and dry-run execution console, an expanded Intruder payload generator suite, and a streamlined navigation architecture.
+VEXAR Professional v1.0.6 upgrades the proxy core, scanner, intruder, session handling, CLI, and MCP toolset alongside a clean obsidian-slate desktop interface with frosted-glass floating overlays and zero visual clutter.
 
 ---
 
@@ -64,10 +107,17 @@ VEXAR Professional v1.0.6 introduces the Out-of-Band (OAST) interaction engine, 
 #### 4. Navigation Architecture, Target Scope & UI Polish
 - **Hidden-by-Default Navigation Overlay**: Left navigation stays hidden until clicking the menu button (`Ctrl+B`), revealing a grouped overlay drawer with tool names, icons, and shortcuts without shifting workspace panes.
 - **Streamlined Header Controls**: Top header displays `History`, `Intercept`, `WebSocket`, `Target`, `Repeater`, `Intruder`, `Scanner`, `OAST`, and `Settings` cleanly separated from right-side `MCP Active`, `Proxy`, and `Browser` controls (`Tamper` and `MCP` live in the navigation overlay).
-- **Burp-Style Target Scope & Context Menus**: Integrated `Site map` + `Scope` sub-views in **Target** and **Settings → Scope** featuring Include/Exclude rules (`Protocol`, `Host/IP`, `Port`, `File/Path`), Basic prefix & Advanced regex matching, Static Asset presets, a dedicated `Test URL` evaluator, and right-click context menus across Scope tables (rows and empty space), Site Map tree nodes, Proxy History, and Scanner targets.
+- **Target Scope & Context Menus**: Integrated `Site map` + `Scope` sub-views in **Target** and **Settings → Scope** featuring Include/Exclude rules (`Protocol`, `Host/IP`, `Port`, `File/Path`), Basic prefix & Advanced regex matching, Static Asset presets, a dedicated `Test URL` evaluator, and right-click context menus across Scope tables (rows and empty space), Site Map tree nodes, Proxy History, and Scanner targets.
 - **Vertical Settings Navigation**: Left sidebar inside Settings (`Certificates`, `Proxy`, `Scope`, `Scanning`, `Appearance`, `Shortcuts`, `Browser`) paired with crisp outlined forms and balanced contrast across Dark and Light themes.
-- **Enhanced OAST & Tamper Workspaces**: Larger Callback Domain bar, 10 outlined Quick Payload snippet buttons (`HTTP`, `HTTPS`, `cURL`, `nslookup`, `dig`, `XXE`, `Blind XSS`, `JNDI`, `Host Header`, `SVG`), right-click context actions on OAST interactions, and flush edge-to-edge split panes.
-- **Decoder Icon & Brand Identity**: Custom cipher/decode transformation icon and consistent `VEXAR PRO` branding.
+- **OAST & Tamper Enhancements**: Larger Callback Domain bar, 10 outlined Quick Payload snippet buttons (`HTTP`, `HTTPS`, `cURL`, `nslookup`, `dig`, `XXE`, `Blind XSS`, `JNDI`, `Host Header`, `SVG`), DNS hex/base64url subdomain exfiltration decoder (`DecodedData`), recent payload history (`OASTGetPayloads`), multi-script Tamper library (`TamperGetLibrary` / sequential execution), synchronous `vexar.http()` helper, and flush edge-to-edge split panes.
+- **Decoder Icon & Brand Identity**: Custom cipher/decode transformation icon, Gzip compress/decompress, shared codec workbench, and consistent `VEXAR PRO` branding.
+
+#### 5. Pro Workbench Upgrades (Repeater, HTTPQL, Conditional Intercept, Organizer, Scanner v2 & MCP)
+- **Repeater Pro & Message Context Tools**: Collapsible `RequestInspector` side panel (live Query, Body, Cookies, Headers editing and per-tab Notes), protocol selector (`Auto`, `HTTP/1.1`, `HTTP/2`, `Raw Wire`), `Follow Redirects`, `Auto CL`, `GET <-> POST` and `Form <-> JSON` conversions, timing phase breakdown (`DNS`/`TCP`/`TLS`/`TTFB`/`Total`), Upstream Proxy routing (`http://`, `https://`, `socks5://`), inline selection transform context menu, and code export (`cURL`, `Python requests`, `Fetch`, `Go`).
+- **HTTPQL Search, Bambda JS Filter, Conditional Intercept Rules & Organizer**: Boolean HTTPQL query engine (`req.*`, `resp.*`, `flow.*`), Goja JS `Bambda` filter + custom expression column + endpoint deduplication in Proxy History, programmable Intercept Rules bypassing static assets by default, and persistent Investigation Organizer workspaces inside `.vexar` project files.
+- **Intruder Single-Packet Burst, Resource Pools, Processors & Live WebSocket Workbench**: Memory-bounded job streaming, `H2 Single-Packet Attack` synchronized race burst mode, reusable `Resource Pools` (`concurrency` & `requestsPerSec` throttling), baseline response delta column, `Custom Iterator`, `Character Frobber`, and `Username Generator` payload sources, ordered multi-step payload processors, live WebSocket frame interception, and batch WebSocket fuzzing.
+- **Session Engine, Autonomous Crawler, Content Discovery & Scanner v2.5**: Cross-tool Cookie Jar and multi-step Session Handling Rules & Macros across Proxy/Repeater/Intruder/Scanner; headless Chromium CDP crawler with HTTP fallback; soft-404 calibrated Content Discovery (`common`, `actuator`); GraphQL introspection import to Repeater; declarative YAML/JSON active `BChecks`; passive CSRF analyzer; Cache Poisoning, GraphQL, and opt-in Request Smuggling probes; Custom Passive Regex Rules; and `HTML`/`Markdown`/`SARIF v2.1.0` reports.
+- **HTTP/2 MITM, Invisible Proxy, Self-Hosted OAST, Codecs, JWKS & MCP Suite (43 Tools)**: Client/upstream HTTP/2 MITM, Invisible Proxy (Host/SNI routing), SSL Pass-Through, multi-listener management, and client mTLS certificates; embedded air-gap HTTP+DNS OAST listener & responder; JWK/JWKS to PEM conversion; Protobuf/gRPC wire, SSE stream, Timestamp, and SQL/JS CharCode codecs; live Appearance customization (accent colors, UI typography, density, frosted surface depth, corner styles); CLI `-upstream`, `-tamper`, and `-cookies` flags; and 43 MCP tools (`list_scope`, `add_scope_rule`, `start_intruder_attack`, `get_intruder_results`, `compare_flows`, `decode_jwt`, `export_scan_report`, `crawl_target`, `run_content_discovery`, `run_bcheck`, `configure_oast_responder`).
 
 ---
 

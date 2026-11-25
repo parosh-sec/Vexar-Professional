@@ -3,10 +3,14 @@ import { createPortal } from "react-dom";
 import { api, copyText, DiffResult, downloadFile, FlowView, on, RepeaterSendSummary, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import DiffLines from "./DiffLines";
+import RequestInspector from "./RequestInspector";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import ContextMenu from "./ContextMenu";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
+import { toHexDump } from "../lib/codec";
+import { convertBodyFormat, convertHttpMethod, updateRawContentLength } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 
 interface LocalTab {
@@ -19,6 +23,10 @@ interface LocalTab {
   prevResponse: FlowView | null;
   sending: boolean;
   group: string;
+  notes: string;
+  protocol: string;
+  followRedirects: boolean;
+  preserveCL: boolean;
 }
 
 interface RaceResultItem {
@@ -55,27 +63,6 @@ function getGroupColor(group: string): string {
   return GROUP_COLORS[group] || "#e05d26";
 }
 
-function toHexDump(str: string, maxLen = 4096): string {
-  const slice = str.slice(0, maxLen);
-  const bytes = new TextEncoder().encode(slice);
-  const lines: string[] = [];
-  for (let i = 0; i < bytes.length; i += 16) {
-    const chunk = bytes.slice(i, i + 16);
-    const hex = Array.from(chunk)
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join(" ");
-    const ascii = Array.from(chunk)
-      .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : "."))
-      .join("");
-    const offset = i.toString(16).padStart(8, "0");
-    lines.push(`${offset}  ${hex.padEnd(48, " ")}  |${ascii}|`);
-  }
-  if (str.length > maxLen) {
-    lines.push(`... [truncated at ${maxLen} bytes, total ${str.length} bytes]`);
-  }
-  return lines.join("\n");
-}
-
 const RESPONSE_FORMATS = ["raw", "headers", "hex", "preview"] as const;
 
 function requestHost(raw: string): string | null {
@@ -98,6 +85,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   // Response viewing format: "raw" | "headers" | "hex" | "preview"
   const [respFormat, setRespFormat] = useState<"raw" | "headers" | "hex" | "preview">("raw");
   const [showPreviousResponse, setShowPreviousResponse] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [sendSummaries, setSendSummaries] = useState<RepeaterSendSummary[]>([]);
   const [sendPageOffset, setSendPageOffset] = useState(-1);
   const [sendTotal, setSendTotal] = useState(0);
@@ -162,17 +150,42 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   };
 
   useEffect(() => {
-    onWorkspaceChange(tabs.map(({ id, name, scheme, host, raw, group }) => ({ id, name, scheme, host, raw, group })));
+    onWorkspaceChange(
+      tabs.map(({ id, name, scheme, host, raw, group, notes, protocol, followRedirects, preserveCL }) => ({
+        id,
+        name,
+        scheme,
+        host,
+        raw,
+        group,
+        notes,
+        protocol,
+        followRedirects,
+        preserveCL,
+      }))
+    );
   }, [tabs, onWorkspaceChange]);
+
+  const toLocalTab = (t: RepeaterTab & { response?: FlowView | null; prevResponse?: FlowView | null }, fallbackGroup = "Default"): LocalTab => ({
+    id: t.id,
+    name: t.name,
+    scheme: t.scheme,
+    host: t.host,
+    raw: t.raw,
+    group: t.group || fallbackGroup,
+    response: t.response ?? null,
+    prevResponse: t.prevResponse ?? null,
+    sending: false,
+    notes: t.notes || "",
+    protocol: t.protocol || "auto",
+    followRedirects: Boolean(t.followRedirects),
+    preserveCL: Boolean(t.preserveCL),
+  });
 
   useEffect(() => {
     const loadWorkspace = () => {
     api.getRepeaterWorkspace().then((loaded) => {
-      const restored: LocalTab[] = loaded.map((t) => ({
-        id: t.id, name: t.name, scheme: t.scheme, host: t.host, raw: t.raw,
-        group: t.group || "Default", response: t.response ?? null,
-        prevResponse: t.prevResponse ?? null, sending: false,
-      }));
+      const restored: LocalTab[] = loaded.map((t) => toLocalTab(t));
       setTabs(restored);
       setSelectedSendIndex(null);
       setSelectedSend(null);
@@ -194,12 +207,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     api.getRepeaterWorkspace().then((loaded) => {
       const changed = loaded.find((t) => t.id === id);
       if (!changed) return;
-      const next: LocalTab = {
-        id: changed.id, name: changed.name, scheme: changed.scheme,
-        host: changed.host, raw: changed.raw, group: changed.group || "Default",
-        response: changed.response ?? null, prevResponse: changed.prevResponse ?? null,
-        sending: false,
-      };
+      const next = toLocalTab(changed);
       setTabs((prev) => prev.some((t) => t.id === id)
         ? prev.map((t) => t.id === id ? next : t) : [...prev, next]);
       setGroups((prev) => prev.includes(next.group) ? prev : [...prev, next.group]);
@@ -212,17 +220,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       const created: LocalTab[] = [];
       for (const flowId of pending) {
         const t: RepeaterTab = await api.repeaterFromFlow(flowId);
-        created.push({
-          id: t.id,
-          name: t.name,
-          scheme: t.scheme,
-          host: t.host,
-          raw: t.raw,
-          response: null,
-          prevResponse: null,
-          sending: false,
-          group: activeGroup === "All" ? "Default" : activeGroup,
-        });
+        created.push(toLocalTab(t, activeGroup === "All" ? "Default" : activeGroup));
       }
       setTabs((prev) => [...prev, ...created]);
       if (created.length) setActive(created[created.length - 1].id);
@@ -237,17 +235,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       "GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nAccept: */*\r\n\r\n"
     );
     const grp = targetGroup || (activeGroup === "All" ? "Default" : activeGroup);
-    const lt: LocalTab = {
-      id: t.id,
-      name: t.name,
-      scheme: t.scheme,
-      host: t.host,
-      raw: t.raw,
-      response: null,
-      prevResponse: null,
-      sending: false,
-      group: grp,
-    };
+    const lt = toLocalTab(t, grp);
+    lt.group = grp;
     setTabs((prev) => [...prev, lt]);
     setActive(t.id);
   };
@@ -271,10 +260,26 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const send = async (t: LocalTab) => {
     setShowPreviousResponse(false);
     if (active === t.id) { sendSelectionSeq.current++; setSelectedSendIndex(null); setSelectedSend(null); }
+    const outgoingRaw = t.preserveCL ? t.raw : updateRawContentLength(t.raw);
+    if (outgoingRaw !== t.raw) patch(t.id, { raw: outgoingRaw });
     patch(t.id, { sending: true });
     try {
-      await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
-      const resp = await api.repeaterSend(t.id);
+      await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
+      await api.repeaterUpdateMeta(
+        t.id,
+        t.name,
+        t.group,
+        t.notes,
+        t.protocol || "auto",
+        t.followRedirects,
+        t.preserveCL
+      );
+      const resp = await api.repeaterSendWithOptions(
+        t.id,
+        t.protocol || "auto",
+        t.followRedirects,
+        t.preserveCL
+      );
       patch(t.id, { prevResponse: t.response, response: resp, sending: false });
     } catch (e: any) {
       patch(t.id, { sending: false });
@@ -362,17 +367,13 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     const grp = targetGroup || t.group;
     if (count <= 1) {
       const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
-      const created: LocalTab = {
-        id: newT.id,
-        name: `${t.name} (copy)`,
-        scheme: t.scheme,
-        host: t.host,
-        raw: t.raw,
-        response: null,
-        prevResponse: null,
-        sending: false,
-        group: grp,
-      };
+      const created = toLocalTab(newT, grp);
+      created.name = `${t.name} (copy)`;
+      created.group = grp;
+      created.notes = t.notes;
+      created.protocol = t.protocol;
+      created.followRedirects = t.followRedirects;
+      created.preserveCL = t.preserveCL;
       setTabs((prev) => [...prev, created]);
       setActive(created.id);
       notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
@@ -400,17 +401,13 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     const created: LocalTab[] = [];
     for (let i = 1; i <= count; i++) {
       const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
-      created.push({
-        id: newT.id,
-        name: `${t.name} #${i + 1}`,
-        scheme: t.scheme,
-        host: t.host,
-        raw: t.raw,
-        response: null,
-        prevResponse: null,
-        sending: false,
-        group: raceGroup,
-      });
+      const item = toLocalTab(newT, raceGroup);
+      item.name = `${t.name} #${i + 1}`;
+      item.group = raceGroup;
+      item.protocol = t.protocol;
+      item.followRedirects = t.followRedirects;
+      item.preserveCL = t.preserveCL;
+      created.push(item);
     }
     setTabs((prev) => [...prev, ...created]);
     notify(`Created ${count} duplicate tabs in group "${raceGroup}".`, "ok");
@@ -523,8 +520,18 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         </button>
       )}
       {displayedResponse && (
-        <span className="repeater-response-meta mono">
+        <span
+          className="repeater-response-meta mono"
+          title={
+            displayedResponse.timings
+              ? `DNS: ${displayedResponse.timings.dnsMs}ms | TCP: ${displayedResponse.timings.connectMs}ms | TLS: ${displayedResponse.timings.tlsMs}ms | TTFB: ${displayedResponse.timings.ttfbMs}ms | Total: ${displayedResponse.timings.totalMs}ms`
+              : undefined
+          }
+        >
           {displayedResponse.statusCode}, {displayedResponse.respLength} B, {displayedResponse.durationMs} ms
+          {displayedResponse.timings
+            ? ` (TLS ${displayedResponse.timings.tlsMs}ms · TTFB ${displayedResponse.timings.ttfbMs}ms)`
+            : ""}
         </span>
       )}
     </>
@@ -969,11 +976,75 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
             <label className="repeater-group-select" title="Tab group">
               <span>Group</span>
-              <select aria-label="Tab group" value={cur.group}
-                onChange={(e) => patch(cur.id, { group: e.target.value })}>
-                {groups.map((g) => <option key={g} value={g}>{g}</option>)}
-              </select>
+              <SelectMenu
+                ariaLabel="Tab group"
+                value={cur.group}
+                options={groups.map((g) => ({ value: g, label: g }))}
+                onChange={(val) => patch(cur.id, { group: val })}
+              />
             </label>
+
+            <label className="repeater-group-select" title="HTTP wire protocol">
+              <span>Proto</span>
+              <SelectMenu
+                ariaLabel="HTTP wire protocol"
+                value={cur.protocol || "auto"}
+                options={[
+                  { value: "auto", label: "Auto" },
+                  { value: "http1", label: "HTTP/1.1" },
+                  { value: "http2", label: "HTTP/2" },
+                  { value: "raw", label: "Raw Wire" },
+                ]}
+                onChange={(val) => patch(cur.id, { protocol: val })}
+              />
+            </label>
+
+            <label className={`check-pill ${cur.followRedirects ? "checked" : ""}`} title="Follow 3xx HTTP redirects">
+              <input
+                type="checkbox"
+                checked={cur.followRedirects}
+                onChange={(e) => patch(cur.id, { followRedirects: e.target.checked })}
+              />
+              <span>Redirects</span>
+            </label>
+
+            <label className={`check-pill ${!cur.preserveCL ? "checked" : ""}`} title="Automatically recalculate Content-Length before sending (disable to keep manual/smuggling Content-Length)">
+              <input
+                type="checkbox"
+                checked={!cur.preserveCL}
+                onChange={(e) => patch(cur.id, { preserveCL: !e.target.checked })}
+              />
+              <span>Auto CL</span>
+            </label>
+
+            <button
+              className="icon-btn"
+              onClick={() => patch(cur.id, { raw: convertHttpMethod(cur.raw) })}
+              disabled={viewingHistory}
+              title="Toggle request method (GET <-> POST)"
+              style={{ fontSize: 11, padding: "4px 7px" }}
+            >
+              GET↔POST
+            </button>
+
+            <button
+              className="icon-btn"
+              onClick={() => patch(cur.id, { raw: convertBodyFormat(cur.raw) })}
+              disabled={viewingHistory}
+              title="Convert body between form-urlencoded and JSON"
+              style={{ fontSize: 11, padding: "4px 7px" }}
+            >
+              Form↔JSON
+            </button>
+
+            <button
+              className={inspectorOpen ? "primary" : ""}
+              onClick={() => setInspectorOpen((v) => !v)}
+              title="Toggle structured Request Inspector & Notes"
+              style={{ fontSize: 11.5, padding: "4px 8px" }}
+            >
+              Inspector
+            </button>
 
             {cur.response && (
               <span className="pill" style={{ fontFamily: "var(--mono)", fontSize: 11 }}>
@@ -1097,111 +1168,135 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             <div className="split-v">
               <DiffLines diff={diff} caption="previous vs latest response" onClose={() => setShowDiff(false)} />
             </div>
-          ) : (
-            <ResizableSplit
-              direction="horizontal"
-              storageKey="repeater.reqres"
-              initialSize={50}
-              first={
-                <RawMessage
-                  title="Request"
-                  value={viewingHistory && selectedSend ? selectedSend.requestRaw : cur.raw}
-                  editable={!viewingHistory}
-                  onChange={!viewingHistory ? (v) => {
-                    const oldHost = requestHost(cur.raw);
-                    const nextHost = requestHost(v);
-                    patch(cur.id, { raw: v,
-                      host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host });
-                  } : undefined}
-                />
-              }
-              second={
-                <div className="split-v">
-                  {respFormat === "raw" && (
-                    <RawMessage
-                      title="Response"
-                      toolbarPrefix={responseModes}
-                      toolbarSuffix={responseMeta}
-                      value={displayedResponseText}
-                      placeholder="Send the request to see the response."
-                    />
-                  )}
+          ) : (() => {
+            const reqResSplit = (
+              <ResizableSplit
+                direction="horizontal"
+                storageKey="repeater.reqres"
+                initialSize={50}
+                first={
+                  <RawMessage
+                    title="Request"
+                    value={viewingHistory && selectedSend ? selectedSend.requestRaw : cur.raw}
+                    editable={!viewingHistory}
+                    onChange={!viewingHistory ? (v) => {
+                      const oldHost = requestHost(cur.raw);
+                      const nextHost = requestHost(v);
+                      patch(cur.id, { raw: v,
+                        host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host });
+                    } : undefined}
+                  />
+                }
+                second={
+                  <div className="split-v">
+                    {respFormat === "raw" && (
+                      <RawMessage
+                        title="Response"
+                        toolbarPrefix={responseModes}
+                        toolbarSuffix={responseMeta}
+                        value={displayedResponseText}
+                        placeholder="Send the request to see the response."
+                      />
+                    )}
 
-                  {respFormat !== "raw" && (
-                    <div className="msg-head row repeater-response-head">
-                      <strong>Response</strong>
-                      {responseModes}
-                      <span className="grow" />
-                      {responseMeta}
-                      <button className="icon-btn" onClick={copyResponseView} disabled={!displayedResponseText}
-                        title="Copy response"><Icon name="copy" size={12} /></button>
-                      <button className="icon-btn" onClick={saveResponseView} disabled={!displayedResponseText}
-                        title="Save response"><Icon name="download" size={12} /></button>
-                    </div>
-                  )}
+                    {respFormat !== "raw" && (
+                      <div className="msg-head row repeater-response-head">
+                        <strong>Response</strong>
+                        {responseModes}
+                        <span className="grow" />
+                        {responseMeta}
+                        <button className="icon-btn" onClick={copyResponseView} disabled={!displayedResponseText}
+                          title="Copy response"><Icon name="copy" size={12} /></button>
+                        <button className="icon-btn" onClick={saveResponseView} disabled={!displayedResponseText}
+                          title="Save response"><Icon name="download" size={12} /></button>
+                      </div>
+                    )}
 
-                  {respFormat === "headers" && (
-                    <div className="pane pad" style={{ overflowY: "auto" }}>
-                      {displayedResponse && displayedResponse.respHeaders ? (
-                        <table className="race-table">
-                          <thead>
-                            <tr>
-                              <th style={{ width: 180 }}>Header</th>
-                              <th>Value</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {Object.entries(displayedResponse.respHeaders).map(([k, v]) => (
-                              <tr key={k}>
-                                <td className="mono" style={{ fontWeight: 600 }}>{k}</td>
-                                <td className="mono">{v}</td>
+                    {respFormat === "headers" && (
+                      <div className="pane pad" style={{ overflowY: "auto" }}>
+                        {displayedResponse && displayedResponse.respHeaders ? (
+                          <table className="race-table">
+                            <thead>
+                              <tr>
+                                <th style={{ width: 180 }}>Header</th>
+                                <th>Value</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      ) : (
-                        <div className="dim" style={{ textAlign: "center", padding: "20px 0" }}>
-                          No response headers available yet.
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {respFormat === "hex" && (
-                    <div className="pane pad" style={{ overflowY: "auto" }}>
-                      <pre className="mono" style={{ fontSize: 11, margin: 0, lineHeight: 1.4 }}>
-                        {displayedResponse
-                          ? toHexDump(displayedResponse.responseRaw)
-                          : "Send the request to view hex dump."}
-                      </pre>
-                    </div>
-                  )}
-
-                  {respFormat === "preview" && (
-                    <div className="pane" style={{ background: "#ffffff", color: "#000000", overflow: "hidden" }}>
-                      {displayedResponse ? (
-                        displayedResponse.mime?.toLowerCase().includes("html") ? (
-                          <iframe
-                            title="Isolated response preview"
-                            sandbox=""
-                            referrerPolicy="no-referrer"
-                            style={{ width: "100%", height: "100%", border: 0, background: "#fff" }}
-                            srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><meta name="referrer" content="no-referrer">${displayedResponse.responseRaw.includes("\r\n\r\n")
-                              ? displayedResponse.responseRaw.split("\r\n\r\n").slice(1).join("\r\n\r\n")
-                              : displayedResponse.responseRaw}`}
-                          />
+                            </thead>
+                            <tbody>
+                              {Object.entries(displayedResponse.respHeaders).map(([k, v]) => (
+                                <tr key={k}>
+                                  <td className="mono" style={{ fontWeight: 600 }}>{k}</td>
+                                  <td className="mono">{v}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         ) : (
-                          <div className="dim" style={{ padding: 16 }}>Preview is available for HTML responses. Use Raw for this content type.</div>
-                        )
-                      ) : (
-                        <div className="dim" style={{ padding: 16 }}>No response to preview.</div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              }
-            />
-          )}
+                          <div className="dim" style={{ textAlign: "center", padding: "20px 0" }}>
+                            No response headers available yet.
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {respFormat === "hex" && (
+                      <div className="pane pad" style={{ overflowY: "auto" }}>
+                        <pre className="mono" style={{ fontSize: 11, margin: 0, lineHeight: 1.4 }}>
+                          {displayedResponse
+                            ? toHexDump(displayedResponse.responseRaw, 4096)
+                            : "Send the request to view hex dump."}
+                        </pre>
+                      </div>
+                    )}
+
+                    {respFormat === "preview" && (
+                      <div className="pane" style={{ background: "#ffffff", color: "#000000", overflow: "hidden" }}>
+                        {displayedResponse ? (
+                          displayedResponse.mime?.toLowerCase().includes("html") ? (
+                            <iframe
+                              title="Isolated response preview"
+                              sandbox=""
+                              referrerPolicy="no-referrer"
+                              style={{ width: "100%", height: "100%", border: 0, background: "#fff" }}
+                              srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><meta name="referrer" content="no-referrer">${displayedResponse.responseRaw.includes("\r\n\r\n")
+                                ? displayedResponse.responseRaw.split("\r\n\r\n").slice(1).join("\r\n\r\n")
+                                : displayedResponse.responseRaw}`}
+                            />
+                          ) : (
+                            <div className="dim" style={{ padding: 16 }}>Preview is available for HTML responses. Use Raw for this content type.</div>
+                          )
+                        ) : (
+                          <div className="dim" style={{ padding: 16 }}>No response to preview.</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                }
+              />
+            );
+            if (!inspectorOpen) return reqResSplit;
+            return (
+              <ResizableSplit
+                direction="horizontal"
+                storageKey="repeater.inspector"
+                initialSize={74}
+                first={reqResSplit}
+                second={
+                  <RequestInspector
+                    raw={viewingHistory && selectedSend ? selectedSend.requestRaw : cur.raw}
+                    readOnly={viewingHistory}
+                    notes={cur.notes}
+                    onNotesChange={(notes) => patch(cur.id, { notes })}
+                    urlHint={`${cur.scheme}://${cur.host}`}
+                    onChange={(nextRaw) => {
+                      const nextHost = requestHost(nextRaw);
+                      patch(cur.id, { raw: nextRaw, host: nextHost || cur.host });
+                    }}
+                  />
+                }
+              />
+            );
+          })()}
         </div>
       ) : (
         <EmptyState icon="repeat" title="No Repeater Tab Open">

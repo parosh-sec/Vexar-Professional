@@ -35,6 +35,14 @@ type Config struct {
 	// Enabled by default because the operator is deliberately inspecting
 	// traffic and target environments frequently use self-signed certs.
 	InsecureUpstream bool
+	// EnableHTTP2 negotiates HTTP/2 (ALPN "h2") with TLS clients and upstream when true.
+	EnableHTTP2 bool
+	// InvisibleProxy resolves scheme/authority from Host/TLS SNI when origin-form requests arrive directly.
+	InvisibleProxy bool
+	// SSLPassThrough lists host patterns (e.g. "*.pinned.com") bypassed as raw TCP tunnels without MITM.
+	SSLPassThrough []string
+	// ClientCerts configures per-host mTLS client certificates presented upstream.
+	ClientCerts []ClientCertConfig
 }
 
 // RequestTamperer can inspect or rewrite an outbound request, or drop it.
@@ -79,11 +87,12 @@ type Proxy struct {
 	responseTamperer ResponseTamperer
 
 	// wsMu guards the optional WebSocket observability hooks.
-	wsMu      sync.RWMutex
-	onWSOpen  func(id int64, host, url string)
-	onWSFrame func(id int64, host, url string, f WSFrame)
-	onWSClose func(id int64, host, url string)
-	wsWriters map[int64]*wsLiveWriter
+	wsMu          sync.RWMutex
+	onWSOpen      func(id int64, host, url string)
+	onWSFrame     func(id int64, host, url string, f WSFrame)
+	onWSClose     func(id int64, host, url string)
+	wsWriters     map[int64]*wsLiveWriter
+	wsInterceptor *WSInterceptor
 }
 
 // New constructs a Proxy. cfg.CA is required.
@@ -94,9 +103,13 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:8080"
 	}
+	clientCerts, certErr := loadClientCertificates(cfg.ClientCerts)
+	if certErr != nil {
+		return nil, certErr
+	}
 	tr := &http.Transport{
 		Proxy:                 nil,
-		ForceAttemptHTTP2:     false, // we speak HTTP/1.1 to keep flows editable
+		ForceAttemptHTTP2:     cfg.EnableHTTP2,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
@@ -104,19 +117,27 @@ func New(cfg Config) (*Proxy, error) {
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureUpstream, //nolint:gosec // deliberate for interception
 			MinVersion:         tls.VersionTLS10,
+			Certificates:       clientCerts,
 		},
 	}
+	if err := configureUpstreamTransport(tr, cfg.UpstreamProxy); err != nil {
+		return nil, err
+	}
 	p := &Proxy{
-		cfg:         cfg,
-		ca:          cfg.CA,
-		interceptor: newInterceptor(),
-		transport:   tr,
+		cfg:           cfg,
+		ca:            cfg.CA,
+		interceptor:   newInterceptor(),
+		wsInterceptor: newWSInterceptor(),
+		transport:     tr,
 	}
 	return p, nil
 }
 
 // Interceptor exposes the interception controller for the UI layer.
 func (p *Proxy) Interceptor() *Interceptor { return p.interceptor }
+
+// WSInterceptor exposes the live WebSocket frame interception controller.
+func (p *Proxy) WSInterceptor() *WSInterceptor { return p.wsInterceptor }
 
 // SetCA replaces the active certificate authority used for TLS leaf generation.
 func (p *Proxy) SetCA(ca *cert.Authority) {
@@ -235,16 +256,6 @@ func (p *Proxy) SetURLScope(fn func(scheme, authority, path string) bool) {
 	p.scopeMu.Unlock()
 }
 
-func (p *Proxy) hostInScope(host string) bool {
-	p.scopeMu.RLock()
-	fn := p.inScope
-	p.scopeMu.RUnlock()
-	if fn == nil {
-		return true
-	}
-	return fn(host)
-}
-
 func (p *Proxy) requestInScope(scheme, authority, path string) bool {
 	p.scopeMu.RLock()
 	urlFn := p.inScopeURL
@@ -346,9 +357,16 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Scheme == "" {
-		r.URL.Scheme = "http"
+		if p.cfg.InvisibleProxy && r.TLS != nil {
+			r.URL.Scheme = "https"
+		} else {
+			r.URL.Scheme = "http"
+		}
 	}
 	if r.URL.Host == "" {
+		if r.Host == "" && p.cfg.InvisibleProxy && r.TLS != nil && r.TLS.ServerName != "" {
+			r.Host = r.TLS.ServerName
+		}
 		r.URL.Host = r.Host
 	}
 	if isWebSocketUpgrade(r.Header) {
@@ -388,6 +406,10 @@ func (c *peekedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 // tunnels plain ws:// through CONNECT, so a tunnel that doesn't open with a TLS
 // handshake is served as plaintext HTTP.
 func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+	if p.shouldPassThrough(r.Host) {
+		p.tunnelPassThrough(w, r)
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "hijacking unsupported", http.StatusInternalServerError)
@@ -420,8 +442,13 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	var nextProtos []string
+	if p.cfg.EnableHTTP2 {
+		nextProtos = []string{"h2", "http/1.1"}
+	}
 	tlsConn := tls.Server(clientConn, &tls.Config{
 		Certificates: []tls.Certificate{*leaf},
+		NextProtos:   nextProtos,
 		MinVersion:   tls.VersionTLS10,
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			// Honour SNI so wildcard/virtual hosts get the right leaf.
@@ -436,6 +463,10 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tlsConn.Close()
 
+	if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+		p.serveTunnelH2(tlsConn, r.Host)
+		return
+	}
 	p.serveTunnel(tlsConn, r.Host, "https")
 }
 

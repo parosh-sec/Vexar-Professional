@@ -8,24 +8,24 @@ export interface EditorSettings {
 }
 
 export const EDITOR_FONTS = [
+  { label: "JetBrains Mono (Recommended)", value: "jetbrains" },
+  { label: "Fira Code", value: "fira" },
   { label: "System monospace", value: "system" },
-  { label: "JetBrains Mono (if installed)", value: "jetbrains" },
-  { label: "Fira Code (if installed)", value: "fira" },
-  { label: "Source Code Pro (if installed)", value: "source" },
-  { label: "Consolas (if installed)", value: "consolas" },
+  { label: "Source Code Pro", value: "source" },
+  { label: "Consolas", value: "consolas" },
 ] as const;
 
 const FONT_STACKS: Record<string, string> = {
   system: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
-  jetbrains: '"JetBrains Mono", ui-monospace, monospace',
-  fira: '"Fira Code", ui-monospace, monospace',
+  jetbrains: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
+  fira: '"Fira Code", "JetBrains Mono", ui-monospace, monospace',
   source: '"Source Code Pro", ui-monospace, monospace',
   consolas: 'Consolas, ui-monospace, monospace',
 };
 
 const KEY = "vexar.editor.settings";
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
-  fontFamily: "system",
+  fontFamily: "jetbrains",
   fontSize: 12,
   lineHeight: 1.5,
   tabSize: 2,

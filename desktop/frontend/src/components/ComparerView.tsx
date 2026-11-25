@@ -3,6 +3,7 @@ import { api, DiffResult } from "../lib/api";
 import DiffLines from "./DiffLines";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
+import SelectMenu from "./SelectMenu";
 import { ComparisonMode, prepareComparison } from "../lib/comparison";
 
 /** Load a side of the comparison from a history flow's raw response. */
@@ -24,6 +25,7 @@ export default function ComparerView() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<ComparisonMode>("text");
+  const [granularity, setGranularity] = useState<"lines" | "words" | "bytes">("lines");
 
   const loadA = async () => {
     try {
@@ -46,7 +48,9 @@ export default function ComparerView() {
   const runDiff = async () => {
     setBusy(true);
     try {
-      setDiff(await api.diffText(prepareComparison(a, mode), prepareComparison(b, mode)));
+      const prepA = prepareComparison(a, mode);
+      const prepB = prepareComparison(b, mode);
+      setDiff(await api.diffTextMode(prepA, prepB, granularity));
       setErr("");
     } catch (e: any) {
       setErr(e?.message ?? String(e));
@@ -61,9 +65,23 @@ export default function ComparerView() {
         <b>Comparer</b>
         <span className="dim">compare any two texts: responses, requests, payloads</span>
         <span className="grow" />
-        <select aria-label="Comparison mode" value={mode} onChange={(e) => { setMode(e.target.value as ComparisonMode); setDiff(null); }}>
-          <option value="text">Text</option><option value="headers">HTTP headers</option><option value="json">JSON structure</option>
-        </select>
+        <SelectMenu
+          ariaLabel="Comparison mode"
+          value={mode}
+          options={[
+            { value: "text", label: "Text" },
+            { value: "headers", label: "HTTP headers" },
+            { value: "json", label: "JSON structure" },
+          ]}
+          onChange={(val) => { setMode(val as ComparisonMode); setDiff(null); }}
+        />
+        <div className="seg-control" role="group" aria-label="Diff granularity">
+          {(["lines", "words", "bytes"] as const).map((g) => (
+            <button key={g} type="button" className={granularity === g ? "active" : ""} onClick={() => { setGranularity(g); setDiff(null); }}>
+              {g[0].toUpperCase() + g.slice(1)}
+            </button>
+          ))}
+        </div>
         <button onClick={runDiff} disabled={busy || (!a && !b)} className="primary">
           {busy ? "Diffing…" : "Compare A and B"}
         </button>

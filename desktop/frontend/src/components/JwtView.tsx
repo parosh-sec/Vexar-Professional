@@ -1,9 +1,22 @@
 import { useState } from "react";
-import { api, copyText, JwtToken } from "../lib/api";
+import { api, copyText, JwtAttackVariant, JwtToken } from "../lib/api";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import { notify } from "../lib/toast";
+
+const DEFAULT_SECRET_WORDLIST = [
+  "secret",
+  "secret123",
+  "changeme",
+  "password",
+  "123456",
+  "jwt_secret",
+  "supersecret",
+  "dev-secret",
+  "test",
+  "vexar",
+].join("\n");
 
 function parseClaimsInfo(payloadJson: string) {
   try {
@@ -39,6 +52,10 @@ export default function JwtView() {
   const [copied, setCopied] = useState(false);
   const [originalToken, setOriginalToken] = useState("");
   const [sourceFlowId, setSourceFlowId] = useState("");
+  const [publicPEM, setPublicPEM] = useState("");
+  const [variants, setVariants] = useState<JwtAttackVariant[]>([]);
+  const [secretListText, setSecretListText] = useState(DEFAULT_SECRET_WORDLIST);
+  const [crackedSecret, setCrackedSecret] = useState<string | null>(null);
 
   const decode = async (raw?: string) => {
     const input = (raw ?? token).trim();
@@ -118,6 +135,73 @@ export default function JwtView() {
       await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(output));
       notify("Created baseline and modified JWT requests in Repeater. Send both and compare authorization behavior.", "ok");
     } catch (e: any) { setErr(String(e?.message ?? e)); }
+  };
+
+  const generateAttackVariants = async () => {
+    const input = token.trim();
+    if (!input) return;
+    setErr("");
+    setBusy("variants");
+    try {
+      const list = await api.jwtAttackVariants(input, publicPEM.trim());
+      setVariants(list);
+      notify(`Generated ${list.length} JWT security test variants.`, "ok");
+    } catch (e: any) {
+      setErr(e?.message ?? String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const sendVariantsToRepeater = async () => {
+    const id = Number(sourceFlowId);
+    if (!Number.isInteger(id) || id <= 0) {
+      setErr("Enter a captured History flow ID to clone variants into Repeater.");
+      return;
+    }
+    if (!originalToken || variants.length === 0) {
+      setErr("Decode a token and generate test variants first.");
+      return;
+    }
+    try {
+      const flow = await api.getFlow(id);
+      if (!flow.requestRaw.includes(originalToken)) {
+        setErr(`Flow #${id} does not contain the original token.`);
+        return;
+      }
+      await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
+      for (const v of variants) {
+        await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(v.token));
+      }
+      notify(`Created baseline + ${variants.length} variant tabs in Repeater.`, "ok");
+    } catch (e: any) {
+      setErr(String(e?.message ?? e));
+    }
+  };
+
+  const auditSecretWordlist = async () => {
+    const input = token.trim();
+    if (!input) return;
+    const candidates = secretListText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (candidates.length === 0) return;
+    setErr("");
+    setCrackedSecret(null);
+    setBusy("crack");
+    try {
+      const res = await api.jwtCrackHMAC(input, candidates);
+      if (res.found && res.secret !== undefined) {
+        setCrackedSecret(res.secret);
+        setSecret(res.secret);
+        setVerdict(`signature valid for secret "${res.secret}"`);
+        notify(`Weak HMAC secret identified: "${res.secret}"`, "warn");
+      } else {
+        notify(`No match across ${candidates.length} candidate secrets.`, "info");
+      }
+    } catch (e: any) {
+      setErr(e?.message ?? String(e));
+    } finally {
+      setBusy("");
+    }
   };
 
   const claims = decoded ? parseClaimsInfo(decoded.payloadJson) : null;
@@ -234,6 +318,62 @@ export default function JwtView() {
                 <button disabled={!output || !originalToken} onClick={queueTestPair}>Create Test Pair in Repeater</button>
                 <span className="dim" style={{ fontSize: 11 }}>Compare the original and modified token against the same endpoint.</span>
               </div>
+
+              <details style={{ borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                <summary className="dim" style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                  Security Test Generator &amp; Weak Secret Audit
+                </summary>
+                <div className="split-v" style={{ gap: 6, marginTop: 8 }}>
+                  <div className="row wrap" style={{ gap: 6 }}>
+                    <button onClick={generateAttackVariants} disabled={!token.trim() || !!busy}>
+                      {busy === "variants" ? "Generating…" : "Generate Test Variants"}
+                    </button>
+                    <button onClick={sendVariantsToRepeater} disabled={!variants.length || !originalToken}>
+                      Send All Variants to Repeater
+                    </button>
+                    <button onClick={auditSecretWordlist} disabled={!token.trim() || !!busy}>
+                      {busy === "crack" ? "Checking…" : "Audit HMAC Secrets"}
+                    </button>
+                    <button
+                      disabled={!publicPEM.trim()}
+                      onClick={async () => {
+                        try {
+                          const pems = await api.parseJWKSToPEM(publicPEM);
+                          if (pems.length > 0) {
+                            setPublicPEM(pems[0]);
+                            notify(`Converted ${pems.length} JWK(s) to PKIX PEM.`, "ok");
+                          }
+                        } catch (e: any) {
+                          notify(String(e?.message ?? e), "error");
+                        }
+                      }}
+                    >
+                      JWK/JWKS to PEM
+                    </button>
+                  </div>
+                  {crackedSecret !== null && (
+                    <div className="pill" style={{ background: "var(--warn-subtle, var(--err-subtle))", color: "var(--warn, var(--err))", alignSelf: "flex-start" }}>
+                      Matched HMAC secret: <code className="mono">{crackedSecret}</code>
+                    </div>
+                  )}
+                  <textarea
+                    className="pane mono"
+                    rows={3}
+                    placeholder="Optional RSA/ECDSA Public Key PEM or JWK/JWKS JSON (click 'JWK/JWKS to PEM' above)"
+                    value={publicPEM}
+                    onChange={(e) => setPublicPEM(e.target.value)}
+                    style={{ fontSize: 11, padding: 6 }}
+                  />
+                  <textarea
+                    className="pane mono"
+                    rows={3}
+                    placeholder="One candidate HMAC secret per line"
+                    value={secretListText}
+                    onChange={(e) => setSecretListText(e.target.value)}
+                    style={{ fontSize: 11, padding: 6 }}
+                  />
+                </div>
+              </details>
             </div>
           </div>
         }
@@ -280,6 +420,29 @@ export default function JwtView() {
                   <pre style={{ margin: 0, padding: 8, fontSize: 11, wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
                     {output}
                   </pre>
+                </div>
+              )}
+
+              {variants.length > 0 && (
+                <div className="split-v msg" style={{ borderTop: "1px solid var(--border)" }}>
+                  <div className="msg-head row">
+                    <span>JWT Security Test Variants ({variants.length})</span>
+                  </div>
+                  <div className="split-v" style={{ gap: 6, padding: 8 }}>
+                    {variants.map((v, i) => (
+                      <div key={i} className="pane" style={{ padding: 8, border: "1px solid var(--border)", borderRadius: 6 }}>
+                        <div className="row" style={{ gap: 8, marginBottom: 4 }}>
+                          <strong style={{ fontSize: 12 }}>{v.name}</strong>
+                          <span className="pill" style={{ fontSize: 10 }}>{v.alg}</span>
+                          <span className="dim" style={{ fontSize: 11 }}>{v.description}</span>
+                          <span className="grow" />
+                          <button onClick={() => { setOutput(v.token); setToken(v.token); }}>Use</button>
+                          <button onClick={() => void copyText(v.token).then((ok) => ok && notify(`Copied ${v.name}`, "ok"))}>Copy</button>
+                        </div>
+                        <div className="mono dim" style={{ fontSize: 10.5, wordBreak: "break-all" }}>{v.token}</div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

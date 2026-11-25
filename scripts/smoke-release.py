@@ -98,8 +98,14 @@ def main():
                               'list_scan_exchanges', 'get_scan_exchange',
                               'get_websocket_frame_bytes', 'send_request', 'active_scan',
                               'oast_generate_payload', 'oast_get_interactions', 'send_race_group',
-                              'get_tamper_script', 'set_tamper_script'}
-            assert len(tools) == 32, len(tools)
+                              'get_tamper_script', 'set_tamper_script',
+                              'list_scope', 'add_scope_rule', 'start_intruder_attack',
+                              'get_intruder_results', 'compare_flows', 'decode_jwt',
+                              'export_scan_report', 'crawl_target', 'run_content_discovery',
+                              'run_bcheck', 'configure_oast_responder',
+                              'list_organizer_items', 'add_to_organizer', 'list_rules',
+                              'add_rule', 'get_session_state', 'set_cookie_jar', 'send_websocket_frame'}
+            assert len(tools) == 50, len(tools)
             assert required_tools <= {tool['name'] for tool in tools}
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
@@ -109,7 +115,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 32, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 50, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={
@@ -161,7 +167,7 @@ def main():
             assert 'flow #1' in call('annotate_flow', {'id': 1, 'comment': 'smoke', 'highlight': 'blue'}).lower()
             assert 'target received /mcp' in call('send_request', {'scheme': 'http', 'raw': f'GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{target.server_port}\r\n\r\n'})
             assert 'requests;' in call('active_scan', {'flow_id': 1})
-            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 32 listed tools, raw credentials, WebSocket frames, and active scan')
+            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 50 listed tools, raw credentials, WebSocket frames, and active scan')
         finally:
             proc.send_signal(signal.SIGTERM)
             try:

@@ -102,8 +102,8 @@ func normalizeScanRetention(value int) int {
 	if value < 50 {
 		return 50
 	}
-	if value > scanTrafficLimit {
-		return scanTrafficLimit
+	if value > scanTrafficMaxLimit {
+		return scanTrafficMaxLimit
 	}
 	return value
 }

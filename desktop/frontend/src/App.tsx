@@ -17,6 +17,7 @@ import ScannerView from "./components/ScannerView";
 import WebSocketView from "./components/WebSocketView";
 import SiteMapView from "./components/SiteMapView";
 import SettingsView from "./components/SettingsView";
+import OrganizerView from "./components/OrganizerView";
 import AIView from "./components/AIView";
 import Icon, { IconName } from "./components/Icon";
 import Sidebar, { NavItem } from "./components/Sidebar";
@@ -30,6 +31,7 @@ type TabKey =
   | "websocket"
   | "intercept"
   | "sitemap"
+  | "organizer"
   | "repeater"
   | "intruder"
   | "findings"
@@ -59,6 +61,7 @@ const TABS: NavItem<TabKey>[] = [
   { key: "intercept", label: "Intercept", icon: "intercept", group: "traffic", shortcut: "Ctrl+2" },
   { key: "websocket", label: "WebSocket", icon: "radio", group: "traffic", shortcut: "Ctrl+3" },
   { key: "sitemap", label: "Target / Site Map", icon: "sitemap", group: "traffic", shortcut: "Ctrl+4" },
+  { key: "organizer", label: "Organizer", icon: "check", group: "traffic" },
 
   { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "zap", group: "attack", shortcut: "Ctrl+I" },
@@ -104,6 +107,30 @@ export default function App() {
   const [showStart, setShowStart] = useState(true);
   const [startBusy, setStartBusy] = useState(false);
   const projectMenuRef = useRef<HTMLDetailsElement>(null);
+  const quickTabsRef = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
+
+  const updateTabOverflow = useCallback(() => {
+    const el = quickTabsRef.current;
+    if (!el) return;
+    setTabOverflow({
+      left: el.scrollLeft > 4,
+      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = quickTabsRef.current;
+    if (!el) return;
+    updateTabOverflow();
+    const ro = new ResizeObserver(updateTabOverflow);
+    ro.observe(el);
+    el.addEventListener("scroll", updateTabOverflow, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("scroll", updateTabOverflow);
+    };
+  }, [tab, showStart, ai?.running, updateTabOverflow]);
 
   useEffect(() => {
     const closeProjectMenu = (event: MouseEvent) => {
@@ -245,6 +272,11 @@ export default function App() {
         setHelpOpen((v) => !v);
         return;
       }
+      if (e.key === "/" && !mod && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("vexar:focus-filter"));
+        return;
+      }
       if (!mod) return;
       const key = e.key.toLowerCase();
       if (key === "k" && !e.shiftKey) {
@@ -358,7 +390,20 @@ export default function App() {
             <span className="app-header-brand-badge">PRO</span>
           </div>
           <div className="app-header-divider" />
-          <div className="app-header-quick-tabs">
+          {tabOverflow.left && (
+            <button
+              type="button"
+              className="header-scroll-btn"
+              aria-label="Scroll navigation tabs left"
+              title="Scroll tabs left"
+              onClick={() => quickTabsRef.current?.scrollBy({ left: -180, behavior: "smooth" })}
+            >
+              <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
+                <Icon name="chevron-right" size={13} />
+              </span>
+            </button>
+          )}
+          <div className="app-header-quick-tabs" ref={quickTabsRef}>
             {PRIMARY_NAV.map((p) => {
               const isAct = tab === p.key;
               return (
@@ -384,6 +429,17 @@ export default function App() {
               </div>
             )}
           </div>
+          {tabOverflow.right && (
+            <button
+              type="button"
+              className="header-scroll-btn"
+              aria-label="Scroll navigation tabs right"
+              title="Scroll tabs right"
+              onClick={() => quickTabsRef.current?.scrollBy({ left: 180, behavior: "smooth" })}
+            >
+              <Icon name="chevron-right" size={13} />
+            </button>
+          )}
         </div>
 
         <div className="app-header-actions">
@@ -456,6 +512,7 @@ export default function App() {
               onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
               focusFlow={focusFlow}
               clearFocus={() => setFocusFlow(null)}
+              isVisible={tab === "history"}
             />
           </div>
           <div style={{ display: tab === "intercept" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
@@ -492,7 +549,10 @@ export default function App() {
             <WebSocketView />
           </div>
           <div style={{ display: tab === "sitemap" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} />
+            <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} />
+          </div>
+          <div style={{ display: tab === "organizer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+            <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />
           </div>
           <div style={{ display: tab === "comparer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
             <ComparerView />

@@ -19,12 +19,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
+	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/session"
 )
 
 // Access levels.
@@ -47,13 +52,15 @@ type Deps struct {
 	WebSockets func() []WebSocketSession
 	// Scope returns the matcher for the user's targets, or nil when none are set;
 	// actions are refused without one.
-	Scope func() func(host string) bool
+	Scope    func() func(host string) bool
+	URLScope func(scheme, authority, path string) bool
 	// ScopeHosts lists the configured scope entries, for display.
 	ScopeHosts func() []string
 	// Send dispatches a raw request; nil uses a fresh proxy.Sender.
 	Send func(raw []byte, scheme, host string) *proxy.Flow
 	// InsecureUpstream reads the operator's current TLS setting.
 	InsecureUpstream func() bool
+	UpstreamProxy    func() string
 	// Version is reported to clients.
 	Version string
 	// OnActivity, if set, is called after each tool call so the user can
@@ -63,12 +70,14 @@ type Deps struct {
 	OnFindingChanged  func(int64)
 	OnRepeaterChanged func(int64)
 	// ScanJobs and CancelScan expose desktop-managed request scans to agents.
-	ScanJobs      func() []ScanJob
-	CancelScan    func(flowID int64)
-	PauseScan     func(flowID int64, paused bool)
-	ScanActivity  func() []ScanActivity
-	ScanExchanges func() []ScanExchange
-	ScanExchange  func(id int64) (*ScanExchange, error)
+	ScanJobs           func() []ScanJob
+	CancelScan         func(flowID int64)
+	PauseScan          func(flowID int64, paused bool)
+	ScanActivity       func() []ScanActivity
+	ScanExchanges      func() []ScanExchange
+	ScanExchange       func(id int64) (*ScanExchange, error)
+	RecordScanExchange func(source string, flowID int64, check string, raw []byte, exchange *proxy.Flow) int64
+	GetBChecks         func() []activescan.BCheck
 
 	// OAST subsystems for out-of-band correlation
 	OASTGeneratePayload func(flowID int64, ruleID string) (string, error)
@@ -79,8 +88,35 @@ type Deps struct {
 	SendRaceGroup func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error)
 
 	// JavaScript tamper scripting
-	TamperGetScript func() string
-	TamperSetScript func(code string) error
+	TamperGetScript     func() string
+	TamperSetScript     func(code string) error
+	NotifyTamperChanged func()
+
+	// Pro UI parity callbacks (Session, Organizer, Rules, WebSocket live send)
+	SendWSFrame         func(sessionID int64, opcode, dataBase64 string) error
+	ListOrganizer       func() []organizer.Item
+	AddOrganizer        func(flowID int64, title, priority, notes string) (organizer.Item, error)
+	ListRules           func() []rules.Rule
+	AddRule             func(rules.Rule) error
+	GetSessionState     func() (jarEnabled bool, cookies []session.StoredCookie, sessRules []session.Rule)
+	SetCookieJarEnabled func(bool)
+
+	// Enterprise Pro scope, intruder & OAST responder bindings
+	GetScopeConfig     func() scope.Config
+	AddScopeRule       func(exclude bool, pattern string) error
+	StartIntruder      func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error)
+	GetIntruderResults func(offset, limit int) (status string, total int, results []IntruderResultSummary)
+	StartLocalOAST     func(httpAddr, dnsAddr string, statusCode int, body string) (string, error)
+}
+
+type IntruderResultSummary struct {
+	Index      int      `json:"index"`
+	Payloads   []string `json:"payloads"`
+	StatusCode int      `json:"statusCode"`
+	Length     int      `json:"length"`
+	DurationMs int64    `json:"durationMs"`
+	Matched    bool     `json:"matched"`
+	Error      string   `json:"error,omitempty"`
 }
 
 type ScanActivity struct {
@@ -155,10 +191,14 @@ const maxActivity = 200
 // Options are the user-controlled settings, read on every call so changes
 // apply immediately.
 type Options struct {
-	Level       string
-	Mask        bool
-	Budget      int
-	AllowDelete bool
+	Level           string
+	Mask            bool
+	FullRaw         bool
+	Budget          int
+	UnlimitedBudget bool
+	MaxBodyBytes    int
+	AllowDelete     bool
+	AllowAllScope   bool
 }
 
 // Server handles MCP messages. Create it with NewServer.

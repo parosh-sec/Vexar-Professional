@@ -146,3 +146,18 @@ func min(a, b int) int {
 	}
 	return b
 }
+
+func TestAttackVariantsAndCrackHMAC(t *testing.T) {
+	tok := mustSign(t, "HS256", map[string]any{"sub": "42", "role": "user"})
+	variants, err := AttackVariants(tok, "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----")
+	if err != nil {
+		t.Fatalf("AttackVariants: %v", err)
+	}
+	if len(variants) < 5 {
+		t.Fatalf("expected at least 5 attack variants, got %d", len(variants))
+	}
+	secret, found, err := CrackHMAC(tok, []string{"wrong", "secret", testSecret, "admin"})
+	if err != nil || !found || secret != testSecret {
+		t.Fatalf("CrackHMAC = (%q, %v, %v), want (%q, true, nil)", secret, found, err, testSecret)
+	}
+}

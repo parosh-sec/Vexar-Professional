@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -15,7 +16,7 @@ func TestNetworkSettingsRoundTripAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := loadNetworkSettings(path)
-	if err != nil || got != want {
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("settings = %+v, %v", got, err)
 	}
 	for _, invalid := range []string{"", "localhost", ":8080", "127.0.0.1:0", "127.0.0.1:99999"} {

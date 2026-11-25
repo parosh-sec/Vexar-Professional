@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Server) getWebSocketFrameBytes(args json.RawMessage) toolResult {
-	if s.opts().Mask {
+	if s.maskingEnabled() {
 		return errorResult("raw frame bytes are unavailable while credential masking is enabled")
 	}
 	if s.deps.WebSockets == nil {
@@ -158,7 +158,7 @@ func (s *Server) getScanExchange(args json.RawMessage) toolResult {
 		return errorResult("%v", err)
 	}
 	meta := map[string]any{"id": e.ID, "source": e.Source, "flow_id": e.FlowID, "check": e.Check, "method": e.Method, "url": s.maskTarget(e.URL), "status_code": e.StatusCode, "duration_ms": e.DurationMs, "request_bytes": e.RequestBytes, "response_bytes": e.ResponseBytes, "error": e.Error, "request_truncated": e.RequestTruncated, "response_truncated": e.ResponseTruncated}
-	if s.opts().Mask {
+	if s.maskingEnabled() {
 		meta["request"] = s.secrets.maskPayload(e.RequestRaw)
 		meta["response"] = s.secrets.maskPayload(e.ResponseRaw)
 	} else {
@@ -170,23 +170,29 @@ func (s *Server) getScanExchange(args json.RawMessage) toolResult {
 
 func (s *Server) searchHistory(args json.RawMessage) toolResult {
 	var a struct {
-		Text          string   `json:"text"`
-		Methods       []string `json:"methods"`
-		SearchBodies  bool     `json:"search_bodies"`
-		MinStatus     int      `json:"min_status"`
-		MaxStatus     int      `json:"max_status"`
-		MinLength     int      `json:"min_length"`
-		MaxLength     *int     `json:"max_length"`
-		MinDuration   int64    `json:"min_duration_ms"`
-		MaxDuration   *int64   `json:"max_duration_ms"`
-		MIME          string   `json:"mime"`
-		Extension     string   `json:"extension"`
-		HasParameters bool     `json:"has_parameters"`
-		Annotated     bool     `json:"annotated"`
-		Edited        bool     `json:"edited"`
-		Listener      string   `json:"listener"`
-		Offset        int      `json:"offset"`
-		Limit         int      `json:"limit"`
+		Query           string   `json:"query"`
+		Bambda          string   `json:"bambda"`
+		CustomColScript string   `json:"custom_col_script"`
+		Deduplicate     bool     `json:"deduplicate"`
+		InScopeOnly     bool     `json:"in_scope_only"`
+		HideStatus      []int    `json:"hide_status"`
+		Text            string   `json:"text"`
+		Methods         []string `json:"methods"`
+		SearchBodies    bool     `json:"search_bodies"`
+		MinStatus       int      `json:"min_status"`
+		MaxStatus       int      `json:"max_status"`
+		MinLength       int      `json:"min_length"`
+		MaxLength       *int     `json:"max_length"`
+		MinDuration     int64    `json:"min_duration_ms"`
+		MaxDuration     *int64   `json:"max_duration_ms"`
+		MIME            string   `json:"mime"`
+		Extension       string   `json:"extension"`
+		HasParameters   bool     `json:"has_parameters"`
+		Annotated       bool     `json:"annotated"`
+		Edited          bool     `json:"edited"`
+		Listener        string   `json:"listener"`
+		Offset          int      `json:"offset"`
+		Limit           int      `json:"limit"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errorResult("invalid arguments: %v", err)
@@ -194,25 +200,54 @@ func (s *Server) searchHistory(args json.RawMessage) toolResult {
 	if a.Offset < 0 || a.MinLength < 0 || a.MinDuration < 0 || (a.MaxLength != nil && *a.MaxLength < 0) || (a.MaxDuration != nil && *a.MaxDuration < 0) {
 		return errorResult("offset, length and duration must be nonnegative")
 	}
-	if a.Limit <= 0 || a.Limit > 200 {
+	maxLimit := 200
+	if s.opts().FullRaw {
+		maxLimit = 1000
+	}
+	if a.Limit <= 0 || a.Limit > maxLimit {
 		a.Limit = 50
 	}
-	f := history.Filter{Text: a.Text, Methods: a.Methods, SearchBodies: a.SearchBodies, MinStatus: a.MinStatus, MaxStatus: a.MaxStatus, MinLength: a.MinLength, MinDuration: a.MinDuration, MIME: a.MIME, Extension: a.Extension, HasParameters: a.HasParameters, Annotated: a.Annotated, Edited: a.Edited, Listener: a.Listener}
+	f := history.Filter{
+		Query: a.Query, Bambda: a.Bambda, CustomColScript: a.CustomColScript, Deduplicate: a.Deduplicate,
+		Text: a.Text, Methods: a.Methods, SearchBodies: a.SearchBodies,
+		MinStatus: a.MinStatus, MaxStatus: a.MaxStatus, MinLength: a.MinLength, MinDuration: a.MinDuration,
+		MIME: a.MIME, Extension: a.Extension, HasParameters: a.HasParameters, Annotated: a.Annotated, Edited: a.Edited, Listener: a.Listener,
+	}
+	if len(a.HideStatus) > 0 {
+		f.HideStatus = make(map[int]bool, len(a.HideStatus))
+		for _, code := range a.HideStatus {
+			f.HideStatus[code] = true
+		}
+	}
+	if a.InScopeOnly {
+		if s.deps.URLScope != nil {
+			f.URLScope = s.deps.URLScope
+		} else if s.deps.Scope != nil {
+			f.Scope = s.deps.Scope()
+		}
+	}
 	if a.MaxLength != nil {
 		f.MaxLengthSet, f.MaxLength = true, *a.MaxLength
 	}
 	if a.MaxDuration != nil {
 		f.MaxDurationSet, f.MaxDuration = true, *a.MaxDuration
 	}
+	if _, err := f.Compile(); err != nil {
+		return errorResult("%v", err)
+	}
 	page := s.deps.Store.ListPage(f, a.Offset, a.Limit)
 	entries := make([]map[string]any, 0, len(page.Entries))
 	for _, e := range page.Entries {
 		path, comment := e.Path, e.Comment
-		if s.opts().Mask {
+		if s.maskingEnabled() {
 			path = s.maskTarget(path)
 			comment = s.secrets.maskPayload(comment)
 		}
-		entries = append(entries, map[string]any{"id": e.ID, "method": e.Method, "scheme": e.Scheme, "host": e.Host, "path": path, "statusCode": e.StatusCode, "length": e.Length, "durationMs": e.DurationMs, "mime": e.MIME, "comment": comment, "highlight": e.Highlight, "listener": e.Listener, "edited": e.Edited, "error": e.Error})
+		item := map[string]any{"id": e.ID, "method": e.Method, "scheme": e.Scheme, "host": e.Host, "path": path, "statusCode": e.StatusCode, "length": e.Length, "durationMs": e.DurationMs, "mime": e.MIME, "comment": comment, "highlight": e.Highlight, "listener": e.Listener, "edited": e.Edited, "error": e.Error}
+		if e.CustomCol != "" {
+			item["customCol"] = e.CustomCol
+		}
+		entries = append(entries, item)
 	}
 	return toolResult{Content: []map[string]string{{"type": "text", "text": fmt.Sprintf("%d matching flows; showing %d from offset %d. Use get_flow or get_flow_bytes for evidence.", page.Total, len(entries), a.Offset)}}, StructuredContent: map[string]any{"total": page.Total, "offset": a.Offset, "entries": entries}}
 }

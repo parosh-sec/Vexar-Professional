@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, on, HeldView, ArmedIntercept, ProxyStatus, FlowView } from "../lib/api";
+import { api, on, HeldView, ArmedIntercept, InterceptRule, ProxyStatus, FlowView } from "../lib/api";
 import RawMessage from "./RawMessage";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import ContextMenu from "./ContextMenu";
+import SelectMenu from "./SelectMenu";
+import { convertHttpMethod, updateRawContentLength } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 
 interface Props {
@@ -27,6 +29,8 @@ export default function InterceptView({
   const [holdThisResponse, setHoldThisResponse] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [armed, setArmed] = useState<ArmedIntercept[]>([]);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [rules, setRules] = useState<InterceptRule[]>([]);
 
   useEffect(() => {
     const refreshArmed = () => api.getArmedIntercepts().then(setArmed).catch(() => {});
@@ -45,6 +49,7 @@ export default function InterceptView({
       return next;
     })).catch(() => {});
     api.getInterceptResponses().then(setInterceptResponses).catch(() => {});
+    api.getInterceptRules().then(setRules).catch(() => {});
     const offArmed = on("intercept:armed", refreshArmed);
     const offProxy = on("proxy:status", (status: ProxyStatus) => {
       if (!status.running) { setArmed([]); setQueue([]); onQueueChange(0); }
@@ -243,10 +248,20 @@ export default function InterceptView({
           Forward all ({queue.length})
         </button>
 
-        {current?.direction === "request" && <label className="row" title="Pause only this request's response after forwarding">
-          <input type="checkbox" checked={holdThisResponse} onChange={(e) => setHoldThisResponse(e.target.checked)} />
-          <span>Hold this response</span>
-        </label>}
+        <button
+          className={rulesOpen ? "primary" : ""}
+          onClick={() => setRulesOpen((v) => !v)}
+          title="Configure conditional match / bypass rules for interception"
+        >
+          <Icon name="filter" size={13} /> Rules ({rules.filter((r) => r.enabled).length})
+        </button>
+
+        {current?.direction === "request" && (
+          <label className={`check-pill ${holdThisResponse ? "checked" : ""}`} title="Pause only this request's response after forwarding">
+            <input type="checkbox" checked={holdThisResponse} onChange={(e) => setHoldThisResponse(e.target.checked)} />
+            <span>Hold this response</span>
+          </label>
+        )}
 
         {queue.length > 1 && (
           <span className="pill" style={{ background: "var(--accent-subtle)", color: "var(--accent)" }}>
@@ -256,7 +271,7 @@ export default function InterceptView({
 
         <span className="spacer grow" />
 
-        <label className="row" style={{ cursor: "pointer", fontSize: 12 }}>
+        <label className={`check-pill ${interceptResponses ? "checked" : ""}`} title="Pause responses globally matching rules">
           <input
             type="checkbox"
             checked={interceptResponses}
@@ -265,9 +280,191 @@ export default function InterceptView({
               api.setInterceptResponses(e.target.checked);
             }}
           />
-          <span className="dim">Intercept responses</span>
+          <span>Intercept responses</span>
         </label>
       </div>
+
+      {rulesOpen && (
+        <div className="rule-drawer">
+          <div className="rule-drawer-header">
+            <div className="rule-drawer-title">
+              <strong style={{ fontSize: 12.5 }}>Conditional Interception Rules</strong>
+              <span className="pill" style={{ fontSize: 11, color: "var(--text-dim)" }}>Bypass rules take priority</span>
+            </div>
+            <div className="row wrap" style={{ gap: 6 }}>
+              <button
+                onClick={async () => {
+                  const next: InterceptRule[] = [
+                    ...rules,
+                    {
+                      id: `rule-${Date.now()}`,
+                      enabled: true,
+                      direction: "request",
+                      field: "ext",
+                      operator: "static_assets",
+                      value: "css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,map",
+                      action: "pass",
+                    },
+                  ];
+                  try {
+                    await api.setInterceptRules(next);
+                    setRules(next);
+                  } catch (e: any) {
+                    notify(`Failed to save rules: ${e?.message ?? e}`, "error");
+                  }
+                }}
+              >
+                + Bypass Static Assets
+              </button>
+              <button
+                className="primary"
+                onClick={async () => {
+                  const next: InterceptRule[] = [
+                    ...rules,
+                    {
+                      id: `rule-${Date.now()}`,
+                      enabled: true,
+                      direction: "request",
+                      field: "path",
+                      operator: "contains",
+                      value: "/api/",
+                      action: "intercept",
+                    },
+                  ];
+                  try {
+                    await api.setInterceptRules(next);
+                    setRules(next);
+                  } catch (e: any) {
+                    notify(`Failed to save rules: ${e?.message ?? e}`, "error");
+                  }
+                }}
+              >
+                + Add Rule
+              </button>
+              <button onClick={() => setRulesOpen(false)}>Close</button>
+            </div>
+          </div>
+          <div className="rule-list">
+            {rules.map((r, idx) => (
+              <div key={r.id} className={`rule-card ${!r.enabled ? "disabled-rule" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={r.enabled}
+                  aria-label="Enable rule"
+                  onChange={async (e) => {
+                    const next = rules.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x));
+                    await api.setInterceptRules(next);
+                    setRules(next);
+                  }}
+                />
+                <div className="seg-control" role="group" aria-label="Rule action">
+                  <button
+                    type="button"
+                    className={r.action === "intercept" ? "active" : ""}
+                    onClick={async () => {
+                      const next = rules.map((x, i) => (i === idx ? { ...x, action: "intercept" as const } : x));
+                      await api.setInterceptRules(next);
+                      setRules(next);
+                    }}
+                  >
+                    Intercept
+                  </button>
+                  <button
+                    type="button"
+                    className={r.action === "pass" ? "active seg-ok" : ""}
+                    onClick={async () => {
+                      const next = rules.map((x, i) => (i === idx ? { ...x, action: "pass" as const } : x));
+                      await api.setInterceptRules(next);
+                      setRules(next);
+                    }}
+                  >
+                    Do Not Intercept
+                  </button>
+                </div>
+                <div className="seg-control" role="group" aria-label="Message direction">
+                  {([
+                    ["request", "Request"],
+                    ["response", "Response"],
+                    ["both", "Both"],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={r.direction === val ? "active" : ""}
+                      onClick={async () => {
+                        const next = rules.map((x, i) => (i === idx ? { ...x, direction: val } : x));
+                        await api.setInterceptRules(next);
+                        setRules(next);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <SelectMenu
+                  ariaLabel="Rule field"
+                  value={r.field}
+                  options={[
+                    { value: "host", label: "Host" },
+                    { value: "path", label: "Path" },
+                    { value: "method", label: "Method" },
+                    { value: "url", label: "Full URL" },
+                    { value: "ext", label: "Extension" },
+                    { value: "header", label: "Headers" },
+                    { value: "body", label: "Body" },
+                    { value: "status", label: "Response Status" },
+                    { value: "mime", label: "Content-Type" },
+                  ]}
+                  onChange={async (val) => {
+                    const next = rules.map((x, i) => (i === idx ? { ...x, field: val as InterceptRule["field"] } : x));
+                    await api.setInterceptRules(next);
+                    setRules(next);
+                  }}
+                />
+                <SelectMenu
+                  ariaLabel="Rule operator"
+                  value={r.operator}
+                  options={[
+                    { value: "contains", label: "Contains" },
+                    { value: "not_contains", label: "Does not contain" },
+                    { value: "equals", label: "Equals" },
+                    { value: "regex", label: "Regex" },
+                    { value: "static_assets", label: "Static assets list" },
+                  ]}
+                  onChange={async (val) => {
+                    const next = rules.map((x, i) => (i === idx ? { ...x, operator: val as InterceptRule["operator"] } : x));
+                    await api.setInterceptRules(next);
+                    setRules(next);
+                  }}
+                />
+                <input
+                  className="mono grow"
+                  style={{ minWidth: 180 }}
+                  value={r.value}
+                  onChange={(e) => setRules(rules.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))}
+                  onBlur={() => void api.setInterceptRules(rules).catch((e: any) => notify(String(e?.message ?? e), "error"))}
+                  placeholder="Match pattern or comma-separated extensions…"
+                />
+                <button
+                  className="danger"
+                  onClick={async () => {
+                    const next = rules.filter((_, i) => i !== idx);
+                    await api.setInterceptRules(next);
+                    setRules(next);
+                  }}
+                >
+                  <Icon name="trash" size={12} /> Remove
+                </button>
+              </div>
+            ))}
+            {rules.length === 0 && (
+              <div className="dim" style={{ fontSize: 12, padding: "4px 2px" }}>
+                No interception rules configured. Add a rule or click + Bypass Static Assets above.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {armed.length > 0 && <div className="intercept-armed"><b>Waiting for next request</b>{armed.map((item) => <div className="row" key={`${item.host} ${item.path}`}><span className="mono grow" title={`${item.host}${item.path}`}>{item.host}{item.path}</span>{item.count > 1 && <span className="dim">×{item.count}</span>}<button onClick={() => api.cancelArmedIntercept(item.host, item.path).then(() => api.getArmedIntercepts().then(setArmed))}>Cancel</button></div>)}</div>}
 
@@ -281,6 +478,16 @@ export default function InterceptView({
             <span className="mono grow" title={current.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {current.url}
             </span>
+            {current.direction === "request" && (
+              <>
+                <button onClick={() => setDraft(convertHttpMethod(draft))} style={{ fontSize: 11, padding: "3px 7px" }}>
+                  GET↔POST
+                </button>
+                <button onClick={() => setDraft(updateRawContentLength(draft))} style={{ fontSize: 11, padding: "3px 7px" }}>
+                  Auto CL
+                </button>
+              </>
+            )}
             <span className="dim">{draft.length} bytes</span>
           </div>
 
