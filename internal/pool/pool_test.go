@@ -12,7 +12,7 @@ func TestLimiterSpacingAndManager(t *testing.T) {
 	}
 	lim := NewLimiter(Spec{ID: "p", Concurrency: 2, RequestsPerSec: 20}) // 50ms spacing
 	start := time.Now()
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if !lim.Acquire(t.Context()) {
 			t.Fatal("acquire canceled")
 		}

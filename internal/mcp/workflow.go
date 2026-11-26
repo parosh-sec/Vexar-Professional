@@ -43,10 +43,7 @@ func (s *Server) getWebSocketFrameBytes(args json.RawMessage) toolResult {
 		if a.Offset > len(data) {
 			a.Offset = len(data)
 		}
-		end := a.Offset + a.Limit
-		if end > len(data) {
-			end = len(data)
-		}
+		end := min(a.Offset+a.Limit, len(data))
 		return toolResult{Content: []map[string]string{{"type": "text", "text": fmt.Sprintf("Frame %d: %d captured bytes%s.", *a.Index, len(data), map[bool]string{true: " (truncated)", false: ""}[frame.Truncated])}}, StructuredContent: map[string]any{"session_id": a.SessionID, "index": *a.Index, "offset": a.Offset, "captured": len(data), "original_length": frame.Length, "truncated": frame.Truncated, "data_base64": base64.StdEncoding.EncodeToString(data[a.Offset:end])}}
 	}
 	return errorResult("WebSocket session #%d not found", a.SessionID)
@@ -98,10 +95,7 @@ func (s *Server) listScanActivity(args json.RawMessage) toolResult {
 	if a.Offset > total {
 		a.Offset = total
 	}
-	end := a.Offset + a.Limit
-	if end > total {
-		end = total
-	}
+	end := min(a.Offset+a.Limit, total)
 	items := append([]ScanActivity{}, all[a.Offset:end]...)
 	if s.opts().Mask {
 		for i := range items {

@@ -91,10 +91,7 @@ func normalizePerformanceSettings(s PerformanceSettings) PerformanceSettings {
 		s.Preset = "balanced"
 	}
 	s.MaxHistoryFlows = clampInt(s.MaxHistoryFlows, 10000, 500000, def.MaxHistoryFlows)
-	s.HotHistoryFlows = clampInt(s.HotHistoryFlows, 200, 20000, def.HotHistoryFlows)
-	if s.HotHistoryFlows > s.MaxHistoryFlows {
-		s.HotHistoryFlows = s.MaxHistoryFlows
-	}
+	s.HotHistoryFlows = min(clampInt(s.HotHistoryFlows, 200, 20000, def.HotHistoryFlows), s.MaxHistoryFlows)
 	s.MaxCaptureMB = clampInt(s.MaxCaptureMB, 1, 64, def.MaxCaptureMB)
 	s.ScanRetention = clampInt(s.ScanRetention, 50, scanTrafficMaxLimit, def.ScanRetention)
 	s.ScanActivityLimit = clampInt(s.ScanActivityLimit, 200, 5000, def.ScanActivityLimit)

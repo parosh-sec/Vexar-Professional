@@ -54,7 +54,7 @@ func TestRaceBarrierParallel(t *testing.T) {
 	engine := NewEngine(true)
 
 	targets := make([]Target, 5)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		raw := fmt.Sprintf("GET /?id=%d HTTP/1.1\r\nHost: %s\r\n\r\n", i, u.Host)
 		targets[i] = Target{
 			ID:     int64(i + 1),
@@ -102,7 +102,7 @@ func TestRaceSinglePacketH2(t *testing.T) {
 	engine := NewEngine(true)
 
 	targets := make([]Target, 4)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		raw := fmt.Sprintf("GET /?token=tok%d HTTP/1.1\r\nHost: %s\r\n\r\n", i, u.Host)
 		targets[i] = Target{
 			ID:     int64(i + 1),
@@ -157,7 +157,7 @@ func TestRaceSinglePacketH2WithBody(t *testing.T) {
 	engine := NewEngine(true)
 
 	targets := make([]Target, 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		payload := fmt.Sprintf(`{"coupon": "FREEBIE%d"}`, i)
 		raw := fmt.Sprintf("POST /redeem HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", u.Host, len(payload), payload)
 		targets[i] = Target{

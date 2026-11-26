@@ -102,7 +102,7 @@ func (r *runner) checkTransforms(ip insertionPoint) {
 			continue
 		}
 		var payload, hit string
-		for attempt := 0; attempt < 2; attempt++ {
+		for range 2 {
 			p, expect := t.probe()
 			hit = ""
 			f := r.send(ip, p)

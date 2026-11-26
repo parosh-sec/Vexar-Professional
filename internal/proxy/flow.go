@@ -50,18 +50,18 @@ var errBodyTooLarge = errors.New("proxy: message body exceeds 64 MiB, truncated"
 // intruder. A Flow is a plain value container; capturing code fills it and
 // downstream consumers read it.
 type Flow struct {
-	ID       int64     `json:"id"`
-	Scheme   string    `json:"scheme"` // "http" or "https"
-	Method   string    `json:"method"`
-	Host     string    `json:"host"` // authority, e.g. example.com:443
-	Path     string    `json:"path"` // path + raw query
-	URL      string    `json:"url"`  // full reconstructed URL
-	Started  time.Time   `json:"started"`
-	Duration int64       `json:"durationMs"`
+	ID       int64        `json:"id"`
+	Scheme   string       `json:"scheme"` // "http" or "https"
+	Method   string       `json:"method"`
+	Host     string       `json:"host"` // authority, e.g. example.com:443
+	Path     string       `json:"path"` // path + raw query
+	URL      string       `json:"url"`  // full reconstructed URL
+	Started  time.Time    `json:"started"`
+	Duration int64        `json:"durationMs"`
 	Timings  *FlowTimings `json:"timings,omitempty"`
-	Listener string      `json:"listener,omitempty"`
-	Edited   bool        `json:"edited,omitempty"`
-	Proto    string      `json:"proto,omitempty"`
+	Listener string       `json:"listener,omitempty"`
+	Edited   bool         `json:"edited,omitempty"`
+	Proto    string       `json:"proto,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`
@@ -114,10 +114,10 @@ func (m Message) BodyString() string { return string(m.Body) }
 // DecodedBodyString is DecodedBody as a string.
 func (m Message) DecodedBodyString() string { return string(m.DecodedBody()) }
 
-var flowSeq int64
+var flowSeq atomic.Int64
 
 // nextFlowID hands out process-unique, monotonically increasing flow IDs.
-func nextFlowID() int64 { return atomic.AddInt64(&flowSeq, 1) }
+func nextFlowID() int64 { return flowSeq.Add(1) }
 
 // captureBody buffers at most maxBodyBytes for inspection and leaves a reader
 // in place that replays the complete body, so callers can still forward the

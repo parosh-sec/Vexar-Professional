@@ -27,7 +27,7 @@ func TestScanTrafficKeepsRawProbeAndBoundsPreview(t *testing.T) {
 	if !big.RequestTruncated || len(big.RequestRaw) != scanMessageLimit || big.RequestBytes != scanMessageLimit+1 {
 		t.Fatalf("truncation metadata: %+v", big.ScanTrafficSummary)
 	}
-	for i := 0; i < scanTrafficLimit; i++ {
+	for range scanTrafficLimit {
 		a.recordScanTraffic("request", 42, "later", raw, nil)
 	}
 	if len(a.GetScanTraffic()) != scanTrafficLimit {

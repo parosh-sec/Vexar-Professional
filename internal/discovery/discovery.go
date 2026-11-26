@@ -91,7 +91,7 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 	basePath := strings.TrimRight(u.Path, "/")
 	probePath := func(rel string) *proxy.Flow {
 		fullPath := basePath + "/" + rel
-		raw := []byte(fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-Discovery/1.0\r\nAccept: */*\r\n\r\n", fullPath, u.Host))
+		raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-Discovery/1.0\r\nAccept: */*\r\n\r\n", fullPath, u.Host)
 		return sender.Send(ctx, raw, u.Scheme, u.Host)
 	}
 
@@ -112,9 +112,7 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 	jobs := make(chan string)
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for rel := range jobs {
 				if ctx.Err() != nil {
 					return
@@ -132,13 +130,7 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 					if diff < 0 {
 						diff = -diff
 					}
-					tol := softLen / 12
-					if tol < 4 {
-						tol = 4
-					}
-					if tol > 32 {
-						tol = 32
-					}
+					tol := min(max(softLen/12, 4), 32)
 					if diff <= tol {
 						continue
 					}
@@ -162,7 +154,7 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 					onHit(h)
 				}
 			}
-		}()
+		})
 	}
 
 	for _, rel := range candidates {

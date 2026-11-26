@@ -104,8 +104,8 @@ func looksXML(b []byte) bool {
 func stripXMLDecl(doc string) string {
 	t := strings.TrimSpace(doc)
 	if strings.HasPrefix(t, "<?xml") {
-		if i := strings.Index(t, "?>"); i >= 0 {
-			return strings.TrimSpace(t[i+2:])
+		if _, after, ok := strings.Cut(t, "?>"); ok {
+			return strings.TrimSpace(after)
 		}
 	}
 	return t

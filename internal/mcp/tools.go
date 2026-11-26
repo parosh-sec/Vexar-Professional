@@ -315,7 +315,7 @@ var toolDefs = []tool{
 		Description: "Dispatch multiple HTTP requests simultaneously to exploit race conditions, TOCTOU vulnerabilities, or limit overruns. Supports HTTP/2 single-packet attack (multiplexed streams with synchronized final TCP frames) and HTTP/1.1 barrier synchronization. Each target is scope-checked and counts against the request budget.",
 		InputSchema: obj(map[string]any{
 			"targets": map[string]any{
-				"type": "array",
+				"type":        "array",
 				"description": "List of HTTP targets to send in the synchronized race burst.",
 				"items": map[string]any{
 					"type": "object",
@@ -328,8 +328,8 @@ var toolDefs = []tool{
 				},
 			},
 			"mode": map[string]any{
-				"type": "string",
-				"enum": []string{"single_packet", "single_packet_h2", "parallel"},
+				"type":        "string",
+				"enum":        []string{"single_packet", "single_packet_h2", "parallel"},
 				"description": "Race mode: 'single_packet' uses HTTP/2 single-packet attack if supported or falls back to barrier synchronization. 'parallel' uses concurrent barrier sync.",
 			},
 		}, "targets"),
@@ -488,9 +488,9 @@ var toolDefs = []tool{
 		Name: "send_websocket_frame", Title: "Send live WebSocket frame",
 		Description: "Inject a text or binary frame into an open, in-scope WebSocket session. Requires read-and-test access and counts against session budget.",
 		InputSchema: obj(map[string]any{
-			"session_id": map[string]any{"type": "integer"},
-			"opcode":     map[string]any{"type": "string", "enum": []string{"text", "binary"}},
-			"text":       map[string]any{"type": "string"},
+			"session_id":  map[string]any{"type": "integer"},
+			"opcode":      map[string]any{"type": "string", "enum": []string{"text", "binary"}},
+			"text":        map[string]any{"type": "string"},
 			"data_base64": map[string]any{"type": "string"},
 		}, "session_id"), Annotations: prober,
 	},
@@ -888,10 +888,7 @@ func (s *Server) getFlowBytes(args json.RawMessage) toolResult {
 	if a.Offset > total {
 		a.Offset = total
 	}
-	end := a.Offset + a.Limit
-	if end > total {
-		end = total
-	}
+	end := min(a.Offset+a.Limit, total)
 	encoded := base64.StdEncoding.EncodeToString(m.Raw[a.Offset:end])
 	result := textResult("Flow #%d %s bytes %d-%d of %d (base64): %s", a.ID, a.Part, a.Offset, end, total, encoded)
 	result.StructuredContent = map[string]any{"id": a.ID, "part": a.Part, "offset": a.Offset,
@@ -1697,10 +1694,7 @@ func (s *Server) getWebSocketFrames(args json.RawMessage) toolResult {
 		if a.Offset > len(frames) {
 			a.Offset = len(frames)
 		}
-		end := a.Offset + a.Limit
-		if end > len(frames) {
-			end = len(frames)
-		}
+		end := min(a.Offset+a.Limit, len(frames))
 		var b strings.Builder
 		fmt.Fprintf(&b, "Session #%d: %d matching frame(s), showing %d–%d.\n", a.SessionID, len(frames), a.Offset, end)
 		frameLimit := 2000

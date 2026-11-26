@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -78,9 +79,7 @@ func (l *LocalListener) Config() ResponderConfig {
 	defer l.mu.Unlock()
 	cp := l.cfg
 	cp.Headers = make(map[string]string, len(l.cfg.Headers))
-	for k, v := range l.cfg.Headers {
-		cp.Headers[k] = v
-	}
+	maps.Copy(cp.Headers, l.cfg.Headers)
 	return cp
 }
 
@@ -181,7 +180,7 @@ func (l *LocalListener) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	id := fmt.Sprintf("local-http-%d", l.seq)
 	l.mu.Unlock()
 
-	corr := strings.Split(r.Host, ".")[0]
+	corr, _, _ := strings.Cut(r.Host, ".")
 	rawResp := fmt.Sprintf("HTTP/1.1 %d %s\r\n\r\n%s", code, http.StatusText(code), cfg.Body)
 	if l.store != nil {
 		l.store.Add(Interaction{
@@ -216,7 +215,7 @@ func (l *LocalListener) serveDNS(pc net.PacketConn) {
 			l.seq++
 			id := fmt.Sprintf("local-dns-%d", l.seq)
 			l.mu.Unlock()
-			corr := strings.Split(qname, ".")[0]
+			corr, _, _ := strings.Cut(qname, ".")
 			l.store.Add(Interaction{
 				ID:            id,
 				CorrelationID: corr,

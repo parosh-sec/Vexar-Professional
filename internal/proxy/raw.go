@@ -136,7 +136,7 @@ func rawToResponse(raw []byte, req *http.Request) (*http.Response, error) {
 func stripHopByHop(h http.Header) {
 	// Honour any hop-by-hop headers named in the Connection header too.
 	for _, v := range h.Values("Connection") {
-		for _, name := range strings.Split(v, ",") {
+		for name := range strings.SplitSeq(v, ",") {
 			if name = strings.TrimSpace(name); name != "" {
 				h.Del(name)
 			}

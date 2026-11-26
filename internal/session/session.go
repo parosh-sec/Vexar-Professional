@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,7 +29,7 @@ type StoredCookie struct {
 	Path     string    `json:"path"`
 	Secure   bool      `json:"secure,omitempty"`
 	HttpOnly bool      `json:"httpOnly,omitempty"`
-	Expires  time.Time `json:"expires,omitempty"`
+	Expires  time.Time `json:"expires,omitzero"`
 }
 
 // Jar is a thread-safe host/path-scoped cookie store.
@@ -209,7 +210,7 @@ func (j *Jar) InjectIntoRaw(scheme, host, reqPath string, raw []byte) []byte {
 		if strings.HasPrefix(strings.ToLower(lines[i]), "cookie:") {
 			cookieLineIdx = i
 			val := strings.TrimSpace(lines[i][len("cookie:"):])
-			for _, part := range strings.Split(val, ";") {
+			for part := range strings.SplitSeq(val, ";") {
 				part = strings.TrimSpace(part)
 				if k, v, ok := strings.Cut(part, "="); ok {
 					k = strings.TrimSpace(k)
@@ -474,13 +475,7 @@ func containsFold(list []string, target string) bool {
 
 func ruleMatchesResponse(r Rule, f *proxy.Flow) bool {
 	if len(r.MatchStatuses) > 0 {
-		matched := false
-		for _, code := range r.MatchStatuses {
-			if f.StatusCode == code {
-				matched = true
-				break
-			}
-		}
+		matched := slices.Contains(r.MatchStatuses, f.StatusCode)
 		if !matched {
 			return false
 		}
@@ -522,7 +517,7 @@ func extractValueFromFlow(step MacroStep, f *proxy.Flow) string {
 			return ""
 		}
 		cur := doc
-		for _, seg := range strings.Split(strings.TrimSpace(step.ExtractExpr), ".") {
+		for seg := range strings.SplitSeq(strings.TrimSpace(step.ExtractExpr), ".") {
 			if seg == "" {
 				continue
 			}

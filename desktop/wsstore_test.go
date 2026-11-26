@@ -65,7 +65,7 @@ func TestWSStoreReportsPayloadTruncation(t *testing.T) {
 func TestWSStoreFrameCap(t *testing.T) {
 	s := newWSStore()
 	s.onOpen(1, "x", "wss://x/")
-	for i := 0; i < maxWSFramesPerSession+50; i++ {
+	for range maxWSFramesPerSession + 50 {
 		s.onFrame(1, "x", "wss://x/", proxy.WSFrame{Direction: "client->server", Opcode: proxy.WSOpBinary, Payload: []byte{1}})
 	}
 	sess := s.List()[0]

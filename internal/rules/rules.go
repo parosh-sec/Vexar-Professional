@@ -194,11 +194,11 @@ func applyOne(r *Rule, raw []byte) []byte {
 // splitMessage divides a raw message at the first CRLFCRLF.
 func splitMessage(raw []byte) (head, body []byte, ok bool) {
 	sep := []byte("\r\n\r\n")
-	i := bytes.Index(raw, sep)
-	if i < 0 {
+	before, after, ok := bytes.Cut(raw, sep)
+	if !ok {
 		return nil, nil, false
 	}
-	return raw[:i], raw[i+len(sep):], true
+	return before, after, true
 }
 
 func assemble(head, body []byte) []byte {

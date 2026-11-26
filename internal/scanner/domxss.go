@@ -66,14 +66,8 @@ func domXSS(f *proxy.Flow) []candidate {
 		if seen[label] {
 			continue
 		}
-		lo := loc[0] - domWindow
-		if lo < 0 {
-			lo = 0
-		}
-		hi := loc[1] + domWindow
-		if hi > len(body) {
-			hi = len(body)
-		}
+		lo := max(loc[0]-domWindow, 0)
+		hi := min(loc[1]+domWindow, len(body))
 		src := domSource.FindString(body[lo:hi])
 		if src == "" {
 			continue

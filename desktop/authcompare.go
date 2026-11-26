@@ -110,11 +110,11 @@ func absInt(x int) int {
 }
 
 func applyRoleHeaders(raw []byte, role AuthRoleSpec) []byte {
-	sep := bytes.Index(raw, []byte("\r\n\r\n"))
+	before, after, ok := bytes.Cut(raw, []byte("\r\n\r\n"))
 	head, body := string(raw), []byte(nil)
-	if sep >= 0 {
-		head = string(raw[:sep])
-		body = raw[sep+4:]
+	if ok {
+		head = string(before)
+		body = after
 	}
 	lines := strings.Split(head, "\r\n")
 	var out strings.Builder
@@ -133,10 +133,14 @@ func applyRoleHeaders(raw []byte, role AuthRoleSpec) []byte {
 		}
 	}
 	if role.Cookie != "" {
-		out.WriteString("Cookie: " + role.Cookie + "\r\n")
+		out.WriteString("Cookie: ")
+		out.WriteString(role.Cookie)
+		out.WriteString("\r\n")
 	}
 	if role.Authorization != "" {
-		out.WriteString("Authorization: " + role.Authorization + "\r\n")
+		out.WriteString("Authorization: ")
+		out.WriteString(role.Authorization)
+		out.WriteString("\r\n")
 	}
 	out.WriteString("\r\n")
 	b := []byte(out.String())

@@ -3,6 +3,7 @@ package crawler
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/vexar/vexar/internal/proxy"
@@ -29,7 +30,7 @@ func TestCrawlHTTPSpiderDiscoversLinksAndScripts(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	var recorded int
+	var recorded atomic.Int64
 	res, err := Crawl(t.Context(), Config{
 		SeedURL:          srv.URL + "/",
 		MaxDepth:         2,
@@ -39,13 +40,13 @@ func TestCrawlHTTPSpiderDiscoversLinksAndScripts(t *testing.T) {
 		InsecureUpstream: true,
 	}, func(f *proxy.Flow) {
 		if f != nil {
-			recorded++
+			recorded.Add(1)
 		}
 	}, nil)
 	if err != nil {
 		t.Fatalf("Crawl: %v", err)
 	}
-	if res.Visited < 4 || recorded < 4 {
-		t.Fatalf("expected all 4 endpoints discovered, got visited=%d recorded=%d urls=%v", res.Visited, recorded, res.URLs)
+	if res.Visited < 4 || recorded.Load() < 4 {
+		t.Fatalf("expected all 4 endpoints discovered, got visited=%d recorded=%d urls=%v", res.Visited, recorded.Load(), res.URLs)
 	}
 }

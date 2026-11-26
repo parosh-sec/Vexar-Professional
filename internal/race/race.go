@@ -47,7 +47,7 @@ func DetectHTTP3(h http.Header) (bool, string) {
 	if alt == "" {
 		return false, ""
 	}
-	for _, part := range strings.Split(alt, ",") {
+	for part := range strings.SplitSeq(alt, ",") {
 		part = strings.TrimSpace(part)
 		if strings.HasPrefix(part, "h3=") || strings.HasPrefix(part, "h3-29=") {
 			return true, part
@@ -57,10 +57,10 @@ func DetectHTTP3(h http.Header) (bool, string) {
 }
 
 // SendRace dispatches targets according to the specified mode:
-// - "single_packet": HTTP/2 single-packet attack with multiplexed streams and synchronized final frames.
-//                    Falls back gracefully to barrier synchronization if HTTP/2 is not negotiated.
-// - "parallel": microsecond barrier-synchronized multi-connection dispatch.
-// - "sequence": sequential dispatch.
+//   - "single_packet": HTTP/2 single-packet attack with multiplexed streams and synchronized final frames.
+//     Falls back gracefully to barrier synchronization if HTTP/2 is not negotiated.
+//   - "parallel": microsecond barrier-synchronized multi-connection dispatch.
+//   - "sequence": sequential dispatch.
 func (e *Engine) SendRace(ctx context.Context, targets []Target, mode string) ([]*proxy.Flow, error) {
 	if len(targets) == 0 {
 		return []*proxy.Flow{}, nil
@@ -141,7 +141,7 @@ func (e *Engine) sendBarrierParallel(ctx context.Context, targets []Target) ([]*
 	}
 
 	// Wait until all workers are waiting on the barrier
-	for i := 0; i < len(targets); i++ {
+	for range targets {
 		select {
 		case <-ready:
 		case <-ctx.Done():
@@ -473,16 +473,18 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 			f.Error = r.err.Error()
 		} else {
 			f.StatusCode = r.status
-			respRaw := fmt.Sprintf("HTTP/2.0 %d %s\r\n", r.status, http.StatusText(r.status))
+			var respRaw strings.Builder
+			respRaw.WriteString(fmt.Sprintf("HTTP/2.0 %d %s\r\n", r.status, http.StatusText(r.status)))
 			for k, vv := range r.headers {
 				for _, v := range vv {
-					respRaw += fmt.Sprintf("%s: %s\r\n", k, v)
+					respRaw.WriteString(fmt.Sprintf("%s: %s\r\n", k, v))
 				}
 			}
-			respRaw += "\r\n" + string(r.body)
+			respRaw.WriteString("\r\n")
+			respRaw.Write(r.body)
 
 			f.Response = proxy.Message{
-				Raw:           []byte(respRaw),
+				Raw:           []byte(respRaw.String()),
 				Headers:       r.headers.Clone(),
 				Body:          r.body,
 				ContentLength: int64(len(r.body)),

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"time"
 
@@ -49,9 +50,7 @@ func (a *App) snapshotScanState() ([]byte, error) {
 	a.activeScanMu.Unlock()
 	a.intruderResultMu.Lock()
 	state.Intruder = intruderProjectState{Config: a.intruderConfig, Status: a.intruderStatus, Results: append([]intruder.Result{}, a.intruderResults...), Flows: make(map[int]*FlowView, len(a.intruderFlows))}
-	for index, flow := range a.intruderFlows {
-		state.Intruder.Flows[index] = flow
-	}
+	maps.Copy(state.Intruder.Flows, a.intruderFlows)
 	a.intruderResultMu.Unlock()
 	a.siteScanMu.Lock()
 	if a.siteScanJob != nil {

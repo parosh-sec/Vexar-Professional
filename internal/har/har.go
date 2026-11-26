@@ -251,7 +251,7 @@ func sortedKeys(vals url.Values) []string {
 func requestCookies(h http.Header) []nameValue {
 	out := []nameValue{}
 	for _, line := range h.Values("Cookie") {
-		for _, seg := range strings.Split(line, ";") {
+		for seg := range strings.SplitSeq(line, ";") {
 			seg = strings.TrimSpace(seg)
 			if seg == "" {
 				continue

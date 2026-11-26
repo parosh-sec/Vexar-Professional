@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -338,12 +339,7 @@ type rpcResponse struct {
 var supportedVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 func supportsVersion(version string) bool {
-	for _, supported := range supportedVersions {
-		if version == supported {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(supportedVersions, version)
 }
 
 // HandleMessage processes one JSON-RPC message. It returns the encoded

@@ -556,8 +556,8 @@ func (e *Engine) runRequestProg(prog *goja.Program, raw []byte, scheme, host str
 		body, _ = io.ReadAll(req.Body)
 	}
 	if len(body) == 0 {
-		if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx != -1 {
-			body = raw[idx+4:]
+		if _, after, ok := bytes.Cut(raw, []byte("\r\n\r\n")); ok {
+			body = after
 		}
 	}
 

@@ -227,7 +227,7 @@ func TestClusterBombCapped(t *testing.T) {
 	raw := []byte("GET /?a=§1§&b=§1§&c=§1§ HTTP/1.1\r\nHost: x\r\n\r\n")
 	tmpl, _ := Parse(raw, DefaultMarker)
 	big := make([]string, 0, 300)
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		big = append(big, fmt.Sprintf("p%d", i))
 	}
 	a, err := NewAttack(tmpl, Config{Type: ClusterBomb, Payloads: [][]string{big, big, big}, Scheme: "http", Host: "x"})
@@ -258,7 +258,7 @@ func TestRunStopsOnCancel(t *testing.T) {
 	raw := []byte("GET /?id=§1§ HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
 	tmpl, _ := Parse(raw, DefaultMarker)
 	payloads := make([]string, 0, 500)
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		payloads = append(payloads, fmt.Sprintf("v%d", i))
 	}
 	a, err := NewAttack(tmpl, Config{Type: Sniper, Scheme: "http", Host: u.Host, Payloads: [][]string{payloads}, Concurrency: 2})
@@ -345,15 +345,14 @@ func TestPauseFreezesDispatch(t *testing.T) {
 	raw := []byte("GET /?id=§1§ HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
 	tmpl, _ := Parse(raw, DefaultMarker)
 	payloads := make([]string, 0, 60)
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		payloads = append(payloads, fmt.Sprintf("v%d", i))
 	}
 	a, err := NewAttack(tmpl, Config{Type: Sniper, Scheme: "http", Host: u.Host, Payloads: [][]string{payloads}, Concurrency: 2})
 	if err != nil {
 		t.Fatalf("new attack: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	a.SetPaused(true)
 	if !a.Paused() {
 		t.Fatal("Paused() = false after SetPaused(true)")

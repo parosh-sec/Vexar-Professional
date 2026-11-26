@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -128,10 +129,7 @@ func (s *Store) Stats() StoreStats {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	total := len(s.order)
-	hot := total - s.compressedN - s.spooledN
-	if hot < 0 {
-		hot = 0
-	}
+	hot := max(total-s.compressedN-s.spooledN, 0)
 	return StoreStats{
 		Total:      total,
 		MaxFlows:   s.max,
@@ -599,7 +597,7 @@ func bytesContainsFold(b []byte, lowerNeedle string) bool {
 	if n > len(b) {
 		return false
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if lowerNeedle[i] >= 0x80 {
 			return strings.Contains(strings.ToLower(string(b)), lowerNeedle)
 		}
@@ -713,8 +711,8 @@ func (s *Store) List(filter Filter) []Entry {
 	defer s.mu.RUnlock()
 	if s.monotonicIDs {
 		out := make([]Entry, 0, minInt(len(s.order), 1024))
-		for i := len(s.order) - 1; i >= 0; i-- {
-			if e, ok := s.evalRecord(s.byID[s.order[i]], filter, bambdaEval, true, seenDedup); ok {
+		for _, v := range slices.Backward(s.order) {
+			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, true, seenDedup); ok {
 				out = append(out, e)
 			}
 		}
@@ -771,9 +769,9 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 	defer s.mu.RUnlock()
 	if s.monotonicIDs {
 		page := Page{Entries: make([]Entry, 0, limit)}
-		for i := len(s.order) - 1; i >= 0; i-- {
+		for _, v := range slices.Backward(s.order) {
 			wantEntry := page.Total >= offset && len(page.Entries) < limit
-			if e, ok := s.evalRecord(s.byID[s.order[i]], filter, bambdaEval, wantEntry, seenDedup); ok {
+			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, wantEntry, seenDedup); ok {
 				if wantEntry {
 					page.Entries = append(page.Entries, e)
 				}
@@ -817,8 +815,8 @@ func (s *Store) ListSitePage(scheme, host, path string, descendants bool, offset
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	page := Page{Entries: make([]Entry, 0, limit)}
-	for i := len(s.order) - 1; i >= 0; i-- {
-		rec := s.byID[s.order[i]]
+	for _, v := range slices.Backward(s.order) {
+		rec := s.byID[v]
 		if rec == nil || rec.flow == nil {
 			continue
 		}
@@ -879,8 +877,8 @@ func mimeOf(f *proxy.Flow) string {
 	if ct == "" {
 		return ""
 	}
-	if i := strings.IndexByte(ct, ';'); i >= 0 {
-		return strings.TrimSpace(ct[:i])
+	if before, _, ok := strings.Cut(ct, ";"); ok {
+		return strings.TrimSpace(before)
 	}
 	return ct
 }

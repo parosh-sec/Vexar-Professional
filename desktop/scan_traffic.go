@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/vexar/vexar/internal/proxy"
@@ -76,8 +77,8 @@ func (a *App) GetScanTraffic() []ScanTrafficSummary {
 	a.activeScanMu.Lock()
 	defer a.activeScanMu.Unlock()
 	out := make([]ScanTrafficSummary, 0, len(a.scanTraffic))
-	for i := len(a.scanTraffic) - 1; i >= 0; i-- {
-		out = append(out, a.scanTraffic[i].ScanTrafficSummary)
+	for _, v := range slices.Backward(a.scanTraffic) {
+		out = append(out, v.ScanTrafficSummary)
 	}
 	return out
 }
@@ -86,9 +87,9 @@ func (a *App) GetScanTraffic() []ScanTrafficSummary {
 func (a *App) GetScanTrafficEntry(id int64) (ScanTraffic, error) {
 	a.activeScanMu.Lock()
 	defer a.activeScanMu.Unlock()
-	for i := len(a.scanTraffic) - 1; i >= 0; i-- {
-		if a.scanTraffic[i].ID == id {
-			return a.scanTraffic[i], nil
+	for _, v := range slices.Backward(a.scanTraffic) {
+		if v.ID == id {
+			return v, nil
 		}
 	}
 	return ScanTraffic{}, fmt.Errorf("scan exchange %d is no longer retained", id)

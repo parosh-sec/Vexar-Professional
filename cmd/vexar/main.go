@@ -210,10 +210,10 @@ func startMCP(
 	var intrResults []mcp.IntruderResultSummary
 
 	srv := mcp.NewServer(mcp.Deps{
-		Store:            store,
-		Scanner:          findings,
-		Repeater:         rep,
-		WebSockets:       ws.list,
+		Store:      store,
+		Scanner:    findings,
+		Repeater:   rep,
+		WebSockets: ws.list,
 		Scope: func() func(string) bool {
 			scopeMu.RLock()
 			hosts := append([]string(nil), scopeCfg.Hosts...)
@@ -357,10 +357,7 @@ func startMCP(
 			if limit <= 0 {
 				limit = 50
 			}
-			end := offset + limit
-			if end > total {
-				end = total
-			}
+			end := min(offset+limit, total)
 			return intrStatus, total, append([]mcp.IntruderResultSummary(nil), intrResults[offset:end]...)
 		},
 		StartLocalOAST: func(httpAddr, dnsAddr string, statusCode int, body string) (string, error) {

@@ -54,7 +54,7 @@ func buildCrashProbe(sizeMiB, parts int) []byte {
 	var b bytes.Buffer
 	b.Grow(size)
 	b.WriteString("--\n")
-	for i := 0; i < filler; i++ {
+	for range filler {
 		b.WriteString("x:\n")
 	}
 	b.Write(base[3:])

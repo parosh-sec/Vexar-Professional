@@ -270,7 +270,7 @@ func (a *Attack) plan() []job {
 	switch a.cfg.Type {
 	case Sniper:
 		set := a.cfg.Payloads[0]
-		for pos := 0; pos < positions; pos++ {
+		for pos := range positions {
 			for _, pl := range set {
 				vals := append([]string(nil), base...)
 				vals[pos] = pl
@@ -298,9 +298,9 @@ func (a *Attack) plan() []job {
 		}
 	case Pitchfork:
 		n := minLen(a.cfg.Payloads[:positions])
-		for i := 0; i < n; i++ {
+		for i := range n {
 			vals := make([]string, positions)
-			for pos := 0; pos < positions; pos++ {
+			for pos := range positions {
 				vals[pos] = a.cfg.Payloads[pos][i]
 			}
 			jobs = append(jobs, job{index: idx, values: vals})
@@ -361,7 +361,7 @@ func (a *Attack) streamJobs(ctx context.Context, startIdx int) <-chan job {
 		switch a.cfg.Type {
 		case Sniper:
 			set := a.cfg.Payloads[0]
-			for pos := 0; pos < positions; pos++ {
+			for pos := range positions {
 				for _, pl := range set {
 					vals := append([]string(nil), base...)
 					vals[pos] = pl
@@ -383,9 +383,9 @@ func (a *Attack) streamJobs(ctx context.Context, startIdx int) <-chan job {
 			}
 		case Pitchfork:
 			n := minLen(a.cfg.Payloads[:positions])
-			for i := 0; i < n; i++ {
+			for i := range n {
 				vals := make([]string, positions)
-				for pos := 0; pos < positions; pos++ {
+				for pos := range positions {
 					vals[pos] = a.cfg.Payloads[pos][i]
 				}
 				if !emit(vals) {
@@ -627,21 +627,16 @@ func (a *Attack) sleepDelay(ctx context.Context) bool {
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
-	for {
-		if !a.waitIfPaused(ctx) {
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-t.C:
-		}
-		// The timer may have fired while paused; re-gate before dispatch.
-		if a.waitIfPaused(ctx) {
-			return true
-		}
+	if !a.waitIfPaused(ctx) {
 		return false
 	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+	}
+	// The timer may have fired while paused; re-gate before dispatch.
+	return a.waitIfPaused(ctx)
 }
 
 // Count reports how many requests the attack will issue without allocating every job.
@@ -697,6 +692,7 @@ func (a *Attack) dispatch(ctx context.Context, j job) Result {
 		FollowRedirects: a.cfg.FollowRedirects,
 	}
 	var f *proxy.Flow
+retryLoop:
 	for attempt := 0; ; attempt++ {
 		f = a.sender.SendWithOptions(ctx, raw, a.cfg.Scheme, a.cfg.Host, opts)
 		if !a.cfg.RetryOnRateLimit || attempt >= 2 || (f.StatusCode != 429 && f.StatusCode != 503) {
@@ -706,7 +702,7 @@ func (a *Attack) dispatch(ctx context.Context, j job) Result {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			break
+			break retryLoop
 		case <-timer.C:
 		}
 	}

@@ -154,7 +154,9 @@ func (s *Server) compareFlows(args json.RawMessage) toolResult {
 		} else if ln.Op == diff.Delete {
 			prefix = "- "
 		}
-		b.WriteString(prefix + ln.Text + "\n")
+		b.WriteString(prefix)
+		b.WriteString(ln.Text)
+		b.WriteByte('\n')
 	}
 	return textResult("%s", b.String())
 }

@@ -35,7 +35,7 @@ type WSSession struct {
 	URL      string        `json:"url"`
 	Open     bool          `json:"open"`
 	OpenedAt time.Time     `json:"openedAt"`
-	ClosedAt time.Time     `json:"closedAt,omitempty"`
+	ClosedAt time.Time     `json:"closedAt,omitzero"`
 	Frames   []WSFrameView `json:"frames"`
 }
 

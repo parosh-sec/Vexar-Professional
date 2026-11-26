@@ -71,7 +71,7 @@ func ParseBCheckYAML(src string) ([]BCheck, error) {
 		cur = nil
 		inHeaders = false
 	}
-	for _, rawLine := range strings.Split(trimmed, "\n") {
+	for rawLine := range strings.SplitSeq(trimmed, "\n") {
 		if idx := strings.IndexByte(rawLine, '#'); idx >= 0 {
 			// strip comment only when preceded by start or whitespace
 			if idx == 0 || rawLine[idx-1] == ' ' || rawLine[idx-1] == '\t' {

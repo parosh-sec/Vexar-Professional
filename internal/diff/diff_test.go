@@ -69,9 +69,13 @@ func TestAppendedLines(t *testing.T) {
 
 func TestHugeInputsAreClipped(t *testing.T) {
 	var sbA, sbB strings.Builder
-	for i := 0; i < 6000; i++ {
-		sbA.WriteString("line alpha " + strconv.Itoa(i) + "\n")
-		sbB.WriteString("line beta " + strconv.Itoa(i) + "\n")
+	for i := range 6000 {
+		sbA.WriteString("line alpha ")
+		sbA.WriteString(strconv.Itoa(i))
+		sbA.WriteByte('\n')
+		sbB.WriteString("line beta ")
+		sbB.WriteString(strconv.Itoa(i))
+		sbB.WriteByte('\n')
 	}
 	res := Lines(sbA.String(), sbB.String())
 	if len(res.Lines) == 0 {

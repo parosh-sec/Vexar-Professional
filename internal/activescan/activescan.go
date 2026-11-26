@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -191,12 +192,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		if cfg.EnabledChecks == nil {
 			return true
 		}
-		for _, selected := range cfg.EnabledChecks {
-			if selected == key {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(cfg.EnabledChecks, key)
 	}
 	if cfg.MaxParams <= 0 {
 		cfg.MaxParams = 20
@@ -668,10 +664,7 @@ func (r *runner) checkTimeBased(ip insertionPoint) {
 	if r.baseDur > 2000 {
 		return
 	}
-	secs := int(r.cfg.TimeDelay.Round(time.Second).Seconds())
-	if secs < 1 {
-		secs = 1
-	}
+	secs := max(int(r.cfg.TimeDelay.Round(time.Second).Seconds()), 1)
 	thresholdMs := r.baseDur + r.cfg.TimeDelay.Milliseconds()*2/3
 
 	sqlProbes := []string{
@@ -771,17 +764,16 @@ func collectPoints(baseReq *http.Request, baseBody []byte, max int) []insertionP
 			}
 		}
 	case strings.Contains(ct, "application/json") && len(baseBody) > 0:
-		var root interface{}
+		var root any
 		if json.Unmarshal(baseBody, &root) == nil {
-			var paths [][]interface{}
+			var paths [][]any
 			collectJSONStringPaths(root, nil, &paths)
 			for _, p := range paths {
-				p := p
 				orig, _ := getJSONPath(root, p).(string)
 				pts = append(pts, insertionPoint{
 					label: jsonPathLabel(p), where: "json", orig: orig,
 					build: func(value string) []byte {
-						var fresh interface{}
+						var fresh any
 						_ = json.Unmarshal(baseBody, &fresh)
 						setJSONPath(fresh, p, value)
 						nb, _ := json.Marshal(fresh)
@@ -816,9 +808,9 @@ func rawQuery(values url.Values, target, encoded string) string {
 
 // collectJSONStringPaths records the path to every string leaf, descending maps
 // (keys sorted for determinism) and arrays.
-func collectJSONStringPaths(node interface{}, prefix []interface{}, out *[][]interface{}) {
+func collectJSONStringPaths(node any, prefix []any, out *[][]any) {
 	switch v := node.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		keys := make([]string, 0, len(v))
 		for k := range v {
 			keys = append(keys, k)
@@ -827,7 +819,7 @@ func collectJSONStringPaths(node interface{}, prefix []interface{}, out *[][]int
 		for _, k := range keys {
 			collectJSONStringPaths(v[k], appendSeg(prefix, k), out)
 		}
-	case []interface{}:
+	case []any:
 		for i, e := range v {
 			collectJSONStringPaths(e, appendSeg(prefix, i), out)
 		}
@@ -836,24 +828,24 @@ func collectJSONStringPaths(node interface{}, prefix []interface{}, out *[][]int
 	}
 }
 
-func appendSeg(prefix []interface{}, segs ...interface{}) []interface{} {
-	out := make([]interface{}, 0, len(prefix)+len(segs))
+func appendSeg(prefix []any, segs ...any) []any {
+	out := make([]any, 0, len(prefix)+len(segs))
 	out = append(out, prefix...)
 	return append(out, segs...)
 }
 
-func getJSONPath(node interface{}, path []interface{}) interface{} {
+func getJSONPath(node any, path []any) any {
 	cur := node
 	for _, seg := range path {
 		switch s := seg.(type) {
 		case string:
-			m, ok := cur.(map[string]interface{})
+			m, ok := cur.(map[string]any)
 			if !ok {
 				return nil
 			}
 			cur = m[s]
 		case int:
-			a, ok := cur.([]interface{})
+			a, ok := cur.([]any)
 			if !ok || s < 0 || s >= len(a) {
 				return nil
 			}
@@ -863,7 +855,7 @@ func getJSONPath(node interface{}, path []interface{}) interface{} {
 	return cur
 }
 
-func setJSONPath(root interface{}, path []interface{}, value string) {
+func setJSONPath(root any, path []any, value string) {
 	if len(path) == 0 {
 		return
 	}
@@ -871,13 +863,13 @@ func setJSONPath(root interface{}, path []interface{}, value string) {
 	for _, seg := range path[:len(path)-1] {
 		switch s := seg.(type) {
 		case string:
-			m, ok := cur.(map[string]interface{})
+			m, ok := cur.(map[string]any)
 			if !ok {
 				return
 			}
 			cur = m[s]
 		case int:
-			a, ok := cur.([]interface{})
+			a, ok := cur.([]any)
 			if !ok || s < 0 || s >= len(a) {
 				return
 			}
@@ -886,17 +878,17 @@ func setJSONPath(root interface{}, path []interface{}, value string) {
 	}
 	switch s := path[len(path)-1].(type) {
 	case string:
-		if m, ok := cur.(map[string]interface{}); ok {
+		if m, ok := cur.(map[string]any); ok {
 			m[s] = value
 		}
 	case int:
-		if a, ok := cur.([]interface{}); ok && s >= 0 && s < len(a) {
+		if a, ok := cur.([]any); ok && s >= 0 && s < len(a) {
 			a[s] = value
 		}
 	}
 }
 
-func jsonPathLabel(path []interface{}) string {
+func jsonPathLabel(path []any) string {
 	var b strings.Builder
 	for i, seg := range path {
 		switch s := seg.(type) {

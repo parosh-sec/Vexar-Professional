@@ -34,7 +34,7 @@ type WSInterceptor struct {
 	onHold  func(*HeldWSFrame)
 }
 
-var wsHoldSeq int64
+var wsHoldSeq atomic.Int64
 
 func newWSInterceptor() *WSInterceptor {
 	return &WSInterceptor{pending: make(map[int64]*HeldWSFrame)}
@@ -76,7 +76,7 @@ func (w *WSInterceptor) Hold(sessionID int64, host, rawURL string, f WSFrame) (f
 	if f.Opcode == WSOpClose || f.Opcode == WSOpPing || f.Opcode == WSOpPong {
 		return true, false, f.Opcode, nil
 	}
-	id := atomic.AddInt64(&wsHoldSeq, 1)
+	id := wsHoldSeq.Add(1)
 	h := &HeldWSFrame{
 		ID:        id,
 		SessionID: sessionID,

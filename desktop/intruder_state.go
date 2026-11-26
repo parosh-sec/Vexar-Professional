@@ -32,9 +32,6 @@ func (a *App) GetIntruderResultsPage(offset, limit int) IntruderResultsPage {
 	if offset > total {
 		offset = total
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
+	end := min(offset+limit, total)
 	return IntruderResultsPage{Results: append([]intruder.Result{}, a.intruderResults[offset:end]...), Total: total}
 }

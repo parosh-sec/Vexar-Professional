@@ -140,13 +140,6 @@ func TestLargeIntegerClaimsSurviveRoundTrip(t *testing.T) {
 	}
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 func TestAttackVariantsAndCrackHMAC(t *testing.T) {
 	tok := mustSign(t, "HS256", map[string]any{"sub": "42", "role": "user"})
 	variants, err := AttackVariants(tok, "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----")

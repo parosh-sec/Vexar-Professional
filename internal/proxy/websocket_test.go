@@ -154,7 +154,7 @@ func TestWebSocketPlainEndToEnd(t *testing.T) {
 
 	// Both directions must have been captured via OnWSFrame.
 	var sawClientToServer, sawServerToClient bool
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case f := <-frames:
 			switch f.Direction {

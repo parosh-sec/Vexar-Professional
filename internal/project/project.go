@@ -52,24 +52,24 @@ type File struct {
 	Repeater []RepeaterDTO     `json:"repeater,omitempty"`
 	// ScanState is a compressed, versioned snapshot of desktop scan jobs and logs.
 	// Older projects omit it; the desktop validates its decoded size on load.
-	ScanState     []byte       `json:"scanState,omitempty"`
-	ScopeOn       bool         `json:"scopeEnabled"`
-	ScopeAdvanced bool         `json:"scopeAdvanced,omitempty"`
-	ScopeHosts       []string              `json:"scopeHosts"`
-	ScopeInclude     []scope.Rule          `json:"scopeInclude,omitempty"`
-	ScopeExclude     []scope.Rule          `json:"scopeExclude,omitempty"`
-	Organizer        []organizer.Item      `json:"organizer,omitempty"`
-	InterceptRules   []proxy.InterceptRule `json:"interceptRules,omitempty"`
-	CustomScanRules  []scanner.CustomRule  `json:"customScanRules,omitempty"`
-	BChecks          []activescan.BCheck   `json:"bchecks,omitempty"`
-	TamperLibrary    []tamper.ScriptItem   `json:"tamperLibrary,omitempty"`
-	TamperScript     string                `json:"tamperScript,omitempty"`
-	TamperEnabled    bool                  `json:"tamperEnabled,omitempty"`
-	SessionRules     []session.Rule        `json:"sessionRules,omitempty"`
+	ScanState        []byte                 `json:"scanState,omitempty"`
+	ScopeOn          bool                   `json:"scopeEnabled"`
+	ScopeAdvanced    bool                   `json:"scopeAdvanced,omitempty"`
+	ScopeHosts       []string               `json:"scopeHosts"`
+	ScopeInclude     []scope.Rule           `json:"scopeInclude,omitempty"`
+	ScopeExclude     []scope.Rule           `json:"scopeExclude,omitempty"`
+	Organizer        []organizer.Item       `json:"organizer,omitempty"`
+	InterceptRules   []proxy.InterceptRule  `json:"interceptRules,omitempty"`
+	CustomScanRules  []scanner.CustomRule   `json:"customScanRules,omitempty"`
+	BChecks          []activescan.BCheck    `json:"bchecks,omitempty"`
+	TamperLibrary    []tamper.ScriptItem    `json:"tamperLibrary,omitempty"`
+	TamperScript     string                 `json:"tamperScript,omitempty"`
+	TamperEnabled    bool                   `json:"tamperEnabled,omitempty"`
+	SessionRules     []session.Rule         `json:"sessionRules,omitempty"`
 	Cookies          []session.StoredCookie `json:"cookies,omitempty"`
-	CookieJarEnabled bool                  `json:"cookieJarEnabled,omitempty"`
-	OASTPayloads     []oast.PayloadRecord  `json:"oastPayloads,omitempty"`
-	WSSessions       []WSSessionDTO        `json:"wsSessions,omitempty"`
+	CookieJarEnabled bool                   `json:"cookieJarEnabled,omitempty"`
+	OASTPayloads     []oast.PayloadRecord   `json:"oastPayloads,omitempty"`
+	WSSessions       []WSSessionDTO         `json:"wsSessions,omitempty"`
 }
 
 // WSFrameDTO stores a captured WebSocket frame for project save/load.
@@ -93,7 +93,7 @@ type WSSessionDTO struct {
 	URL      string       `json:"url"`
 	Open     bool         `json:"open"`
 	OpenedAt time.Time    `json:"openedAt"`
-	ClosedAt time.Time    `json:"closedAt,omitempty"`
+	ClosedAt time.Time    `json:"closedAt,omitzero"`
 	Frames   []WSFrameDTO `json:"frames,omitempty"`
 }
 
@@ -175,11 +175,11 @@ func dedupeBody(raw, body []byte) ([]byte, []byte) {
 // splitBody returns the payload after the first blank line of a raw HTTP
 // message. ok is false when raw has no header terminator.
 func splitBody(raw []byte) ([]byte, bool) {
-	i := bytes.Index(raw, []byte("\r\n\r\n"))
-	if i < 0 {
+	_, after, ok := bytes.Cut(raw, []byte("\r\n\r\n"))
+	if !ok {
 		return nil, false
 	}
-	return raw[i+4:], true
+	return after, true
 }
 
 // joinBody restores a body omitted by dedupeBody.

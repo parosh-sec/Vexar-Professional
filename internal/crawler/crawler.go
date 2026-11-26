@@ -210,7 +210,7 @@ func visitViaSender(ctx context.Context, sender *proxy.Sender, targetURL string,
 	if uri == "" {
 		uri = "/"
 	}
-	raw := []byte(fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-Crawler/1.0\r\nAccept: text/html,application/xhtml+xml,application/json,*/*\r\n\r\n", uri, u.Host))
+	raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-Crawler/1.0\r\nAccept: text/html,application/xhtml+xml,application/json,*/*\r\n\r\n", uri, u.Host)
 	f := sender.Send(ctx, raw, u.Scheme, u.Host)
 	if onFlow != nil && f != nil {
 		onFlow(f)

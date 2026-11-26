@@ -69,12 +69,13 @@ func insert(root *Node, f *proxy.Flow, hostKey string) {
 	segments := splitPath(path)
 
 	cur := root
-	built := ""
+	var built strings.Builder
 	for _, seg := range segments {
-		built += "/" + seg
+		built.WriteByte('/')
+		built.WriteString(seg)
 		child := findChild(cur, seg)
 		if child == nil {
-			child = &Node{Name: seg, Scheme: f.Scheme, Host: f.Host, Path: built}
+			child = &Node{Name: seg, Scheme: f.Scheme, Host: f.Host, Path: built.String()}
 			cur.Children = append(cur.Children, child)
 		}
 		child.Count++
@@ -108,8 +109,8 @@ func sortTree(n *Node) {
 
 // pathOnly strips the query string; the tree is keyed on path structure.
 func pathOnly(p string) string {
-	if i := strings.IndexByte(p, '?'); i >= 0 {
-		return p[:i]
+	if before, _, ok := strings.Cut(p, "?"); ok {
+		return before
 	}
 	return p
 }

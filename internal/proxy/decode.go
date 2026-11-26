@@ -69,7 +69,7 @@ func LimitAcceptEncoding(h http.Header) bool {
 	var keep []string
 	changed := false
 	for _, line := range values {
-		for _, part := range strings.Split(line, ",") {
+		for part := range strings.SplitSeq(line, ",") {
 			tok := strings.TrimSpace(part)
 			if tok == "" {
 				continue

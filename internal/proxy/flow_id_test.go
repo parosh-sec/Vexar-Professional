@@ -34,7 +34,7 @@ func TestHeldItemsShareTheFlowIDAndIDsDontSkip(t *testing.T) {
 	proxyURL, _ := url.Parse("http://" + p.Addr())
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
 	var ids []int64
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		resp, err := client.Get(backend.URL + "/")
 		if err != nil {
 			t.Fatalf("get: %v", err)

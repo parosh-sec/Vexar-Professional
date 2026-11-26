@@ -43,8 +43,8 @@ func multiVuln() *httptest.Server {
 	// CRLF: reflects the raw "lang" value into a header (response splitting sink).
 	mux.HandleFunc("/hdr", func(w http.ResponseWriter, r *http.Request) {
 		lang := r.URL.Query().Get("lang")
-		if i := strings.Index(lang, "\r\n"); i >= 0 {
-			line := lang[i+2:]
+		if _, after, ok := strings.Cut(lang, "\r\n"); ok {
+			line := after
 			if k, v, ok := strings.Cut(line, ":"); ok {
 				w.Header().Set(strings.TrimSpace(k), strings.TrimSpace(v))
 			}

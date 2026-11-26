@@ -212,7 +212,7 @@ func TestLoadRejectsOversizedFileBeforeReading(t *testing.T) {
 func TestSaveReplacesAtomicallyAndLeavesNoTempFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.vexar.json")
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := Save(path, File{Flows: []FlowDTO{{ID: int64(i)}}}); err != nil {
 			t.Fatalf("save %d: %v", i, err)
 		}

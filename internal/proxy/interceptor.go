@@ -189,7 +189,7 @@ func ruleMatches(r InterceptRule, dir Direction, host, method, rawURL string, ra
 			if list == "" {
 				list = "css,png,jpg,jpeg,gif,svg,ico,woff,woff2,ttf,eot,map"
 			}
-			for _, candidate := range strings.Split(list, ",") {
+			for candidate := range strings.SplitSeq(list, ",") {
 				if strings.TrimSpace(strings.ToLower(candidate)) == ext {
 					return true
 				}
@@ -214,14 +214,14 @@ func ruleMatches(r InterceptRule, dir Direction, host, method, rawURL string, ra
 			target = rawURL
 		}
 	case "header":
-		if sep := bytes.Index(raw, []byte("\r\n\r\n")); sep >= 0 {
-			target = string(raw[:sep])
+		if before, _, ok := bytes.Cut(raw, []byte("\r\n\r\n")); ok {
+			target = string(before)
 		} else {
 			target = string(raw)
 		}
 	case "body":
-		if sep := bytes.Index(raw, []byte("\r\n\r\n")); sep >= 0 {
-			target = string(raw[sep+4:])
+		if _, after, ok := bytes.Cut(raw, []byte("\r\n\r\n")); ok {
+			target = string(after)
 		}
 	case "status":
 		if dir == DirectionResponse {
@@ -234,8 +234,8 @@ func ruleMatches(r InterceptRule, dir Direction, host, method, rawURL string, ra
 			}
 		}
 	case "mime":
-		if sep := bytes.Index(raw, []byte("\r\n\r\n")); sep >= 0 {
-			for _, ln := range strings.Split(string(raw[:sep]), "\r\n") {
+		if before, _, ok := bytes.Cut(raw, []byte("\r\n\r\n")); ok {
+			for ln := range strings.SplitSeq(string(before), "\r\n") {
 				if strings.HasPrefix(strings.ToLower(ln), "content-type:") {
 					target = strings.TrimSpace(ln[len("content-type:"):])
 					break

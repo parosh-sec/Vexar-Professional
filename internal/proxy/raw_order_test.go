@@ -15,7 +15,7 @@ func TestRawHeadersAreInStableSortedOrder(t *testing.T) {
 
 	first := string(requestToRaw(req, nil))
 	// Map iteration is randomised, so an unsorted writer would differ here.
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		if got := string(requestToRaw(req, nil)); got != first {
 			t.Fatalf("raw request changed between renders:\n%s\n---\n%s", first, got)
 		}

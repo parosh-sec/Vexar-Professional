@@ -101,13 +101,13 @@ type App struct {
 	siteScanStopped bool
 
 	// activeScanMu guards one cancellable single-flow scan per flow ID.
-	activeScanMu     sync.Mutex
-	activeScanCancel map[int64]*activeScanHandle
-	activeScanJobs   map[int64]*ActiveScanJob
-	scanActivity     []ScanActivity
-	scanActivitySeq  int64
-	scanTraffic      []ScanTraffic
-	scanTrafficSeq   int64
+	activeScanMu      sync.Mutex
+	activeScanCancel  map[int64]*activeScanHandle
+	activeScanJobs    map[int64]*ActiveScanJob
+	scanActivity      []ScanActivity
+	scanActivitySeq   int64
+	scanTraffic       []ScanTraffic
+	scanTrafficSeq    int64
 	scanDefaults      SingleScanOptions
 	scanProfiles      []ScanProfile
 	scanRetention     int
@@ -1508,32 +1508,32 @@ func (a *App) ListHistory(text string, methods []string, searchBodies bool, hide
 
 // HistoryQuery is the desktop's bounded History list contract.
 type HistoryQuery struct {
-	Text           string   `json:"text"`
-	Methods        []string `json:"methods"`
-	SearchBodies   bool     `json:"searchBodies"`
-	HideStatus     []int    `json:"hideStatus"`
-	ScopeHosts     []string `json:"scopeHosts"`
-	InScopeOnly    bool     `json:"inScopeOnly,omitempty"`
-	MinStatus      int      `json:"minStatus"`
-	MaxStatus      int      `json:"maxStatus"`
-	MinLength      int      `json:"minLength"`
-	MaxLength      int      `json:"maxLength"`
-	MaxLengthSet   bool     `json:"maxLengthSet"`
-	MinDuration    int64    `json:"minDuration"`
-	MaxDuration    int64    `json:"maxDuration"`
-	MaxDurationSet bool     `json:"maxDurationSet"`
-	MIME           string   `json:"mime"`
-	Extension      string   `json:"extension"`
-	HasParameters  bool     `json:"hasParameters"`
-	Annotated      bool     `json:"annotated"`
-	Edited         bool     `json:"edited"`
-	Listener       string   `json:"listener"`
-	Query          string   `json:"query,omitempty"`
-	Bambda         string   `json:"bambda,omitempty"`
-	CustomColScript string  `json:"customColScript,omitempty"`
-	Deduplicate    bool     `json:"deduplicate,omitempty"`
-	Offset         int      `json:"offset"`
-	Limit          int      `json:"limit"`
+	Text            string   `json:"text"`
+	Methods         []string `json:"methods"`
+	SearchBodies    bool     `json:"searchBodies"`
+	HideStatus      []int    `json:"hideStatus"`
+	ScopeHosts      []string `json:"scopeHosts"`
+	InScopeOnly     bool     `json:"inScopeOnly,omitempty"`
+	MinStatus       int      `json:"minStatus"`
+	MaxStatus       int      `json:"maxStatus"`
+	MinLength       int      `json:"minLength"`
+	MaxLength       int      `json:"maxLength"`
+	MaxLengthSet    bool     `json:"maxLengthSet"`
+	MinDuration     int64    `json:"minDuration"`
+	MaxDuration     int64    `json:"maxDuration"`
+	MaxDurationSet  bool     `json:"maxDurationSet"`
+	MIME            string   `json:"mime"`
+	Extension       string   `json:"extension"`
+	HasParameters   bool     `json:"hasParameters"`
+	Annotated       bool     `json:"annotated"`
+	Edited          bool     `json:"edited"`
+	Listener        string   `json:"listener"`
+	Query           string   `json:"query,omitempty"`
+	Bambda          string   `json:"bambda,omitempty"`
+	CustomColScript string   `json:"customColScript,omitempty"`
+	Deduplicate     bool     `json:"deduplicate,omitempty"`
+	Offset          int      `json:"offset"`
+	Limit           int      `json:"limit"`
 }
 
 // ValidateHistoryQuery validates an HTTPQL expression and returns an error message or "".
@@ -1860,10 +1860,7 @@ func (a *App) GetRepeaterSendPage(id int64, offset, limit int) RepeaterSendPage 
 	if offset > len(flows) {
 		offset = len(flows)
 	}
-	end := offset + limit
-	if end > len(flows) {
-		end = len(flows)
-	}
+	end := min(offset+limit, len(flows))
 	out := RepeaterSendPage{Summaries: make([]RepeaterSendSummary, 0, end-offset), Total: len(flows), Offset: offset}
 	for i := offset; i < end; i++ {
 		f := flows[i]
@@ -2029,7 +2026,7 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 				}
 			}(i, id)
 		}
-		for i := 0; i < len(ids); i++ {
+		for range ids {
 			<-ready
 		}
 		close(barrier)
@@ -2066,11 +2063,11 @@ type IntruderConfig struct {
 	Specs     []intruder.PayloadSpec `json:"specs,omitempty"`
 	GrepMatch string                 `json:"grepMatch"`
 	// ExtractGrep harvests the first match (or capture group) per response.
-	ExtractGrep  string                 `json:"extractGrep"`
-	ExtractGreps []string               `json:"extractGreps"`
-	ExtractRules []intruder.ExtractRule `json:"extractRules,omitempty"`
+	ExtractGrep  string                   `json:"extractGrep"`
+	ExtractGreps []string                 `json:"extractGreps"`
+	ExtractRules []intruder.ExtractRule   `json:"extractRules,omitempty"`
 	Chaining     *intruder.RecursiveChain `json:"chaining,omitempty"`
-	Threads      int                    `json:"threads"`
+	Threads      int                      `json:"threads"`
 	// DelayMs waits this long between dispatches (WAF/rate-limit courtesy).
 	DelayMs          int    `json:"delayMs"`
 	FollowRedirects  bool   `json:"followRedirects,omitempty"`
