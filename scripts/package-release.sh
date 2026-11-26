@@ -83,13 +83,13 @@ cp "${ROOT_DIR}/desktop/build/bin/vexar" "${STAGE_DIR}/pkg-gui/"
 cp "${ROOT_DIR}/desktop/build/linux/vexar.desktop" "${STAGE_DIR}/pkg-gui/"
 cp "${ROOT_DIR}/assets/logo.svg" "${STAGE_DIR}/pkg-gui/assets/"
 cp "${ROOT_DIR}/README.md" "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/pkg-gui/"
-(cd "${STAGE_DIR}/pkg-gui" && tar -czf "${STAGE_DIR}/vexar-${VERSION}-linux-amd64.tar.gz" *)
+(cd "${STAGE_DIR}/pkg-gui" && tar -czf "${STAGE_DIR}/vexar-${VERSION}-linux-amd64.tar.gz" vexar vexar.desktop assets README.md LICENSE)
 
 # 4. CLI Tool Archive (.tar.gz)
 echo "--> Packaging CLI tarball tool..."
 cp "${ROOT_DIR}/vexar-cli" "${STAGE_DIR}/pkg-cli/vexar"
 cp "${ROOT_DIR}/README.md" "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/pkg-cli/"
-(cd "${STAGE_DIR}/pkg-cli" && tar -czf "${STAGE_DIR}/vexar-cli-${VERSION}-linux-amd64.tar.gz" *)
+(cd "${STAGE_DIR}/pkg-cli" && tar -czf "${STAGE_DIR}/vexar-cli-${VERSION}-linux-amd64.tar.gz" vexar README.md LICENSE)
 
 # 5. Browser Extension Archive (.zip)
 echo "--> Packaging Browser Extension..."
@@ -101,14 +101,22 @@ cp -r "${ROOT_DIR}/extension/manifest.json" \
       "${ROOT_DIR}/extension/icons" \
       "${ROOT_DIR}/extension/lib" \
       "${STAGE_DIR}/pkg-ext/"
-(cd "${STAGE_DIR}/pkg-ext" && zip -qr "${STAGE_DIR}/vexar-extension-${VERSION}.zip" *)
+(cd "${STAGE_DIR}/pkg-ext" && zip -qr "${STAGE_DIR}/vexar-extension-${VERSION}.zip" manifest.json background.js popup.html popup.js popup.css icons lib)
 
 # Clean temporary folders inside staging
 rm -rf "${STAGE_DIR}/pkg-gui" "${STAGE_DIR}/pkg-cli" "${STAGE_DIR}/pkg-ext"
 
 # 6. Generate & Verify SHA256 Checksums before promoting to dist-release
 echo "--> Generating and verifying checksums.txt..."
-(cd "${STAGE_DIR}" && sha256sum vexar-linux-amd64 vexar-cli-linux-amd64 *.deb *.tar.gz *.zip > checksums.txt && sha256sum -c checksums.txt)
+(cd "${STAGE_DIR}" && sha256sum \
+  vexar-linux-amd64 \
+  vexar-cli-linux-amd64 \
+  "vexar_${VER_NUM}_amd64.deb" \
+  "vexar-cli-${VERSION}-linux-amd64.tar.gz" \
+  "vexar-${VERSION}-linux-amd64.tar.gz" \
+  "vexar-extension-${VERSION}.zip" > checksums.txt && sha256sum -c checksums.txt)
+
+chmod 755 "${STAGE_DIR}"
 
 # Atomically replace dist-release only after staging and checksums succeed
 PREV_DIST="${ROOT_DIR}/.dist-release.old.$$"
