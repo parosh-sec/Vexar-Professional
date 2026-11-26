@@ -40,12 +40,14 @@ type Entry struct {
 // compressed/disk-spooled cold payloads so massive histories stay fast and
 // memory-bounded on low-RAM machines.
 type flowRecord struct {
-	flow      *proxy.Flow
-	entry     Entry
-	hasParams bool
-	compGZ    []byte // gzipped packed payloads when demoted from hot cache
-	spoolOff  int64  // >= 0 when written to temp disk spool
-	spoolLen  int32
+	flow        *proxy.Flow
+	entry       Entry
+	hasParams   bool
+	coldChecked bool // true once evaluated outside hotLimit (avoids O(N^2) rescan of small flows)
+	backedOnly  bool // true when loaded lazily from FlowBackend without RAM payloads
+	compGZ      []byte // gzipped packed payloads when demoted from hot cache
+	spoolOff    int64  // >= 0 when written to temp disk spool
+	spoolLen    int32
 }
 
 type StoreStats struct {
@@ -298,6 +300,45 @@ func (s *Store) AutoTagRules() []BambdaRule {
 	return s.autoTagger.Rules()
 }
 
+// AddBacked registers a lazily-backed flow restored from persistent SQLite without re-enqueuing it.
+func (s *Store) AddBacked(f *proxy.Flow) {
+	if f == nil {
+		return
+	}
+	hasBodies := len(f.Request.Raw) > 0 || len(f.Response.Raw) > 0
+	entry := toEntry(f)
+	if !hasBodies && f.Response.ContentLength > 0 {
+		entry.Length = int(f.Response.ContentLength)
+	}
+	rec := &flowRecord{
+		flow:       f,
+		entry:      entry,
+		hasParams:  flowHasParams(f) || f.Request.ContentLength > 0,
+		backedOnly: !hasBodies,
+		spoolOff:   -1,
+	}
+	s.mu.Lock()
+	if prev, exists := s.byID[f.ID]; !exists {
+		if len(s.order) > 0 && f.ID < s.order[len(s.order)-1] {
+			s.monotonicIDs = false
+		}
+		s.order = append(s.order, f.ID)
+	} else {
+		s.unaccountLocked(prev)
+	}
+	s.byID[f.ID] = rec
+	for len(s.order) > s.max {
+		oldest := s.order[0]
+		s.order = s.order[1:]
+		if old := s.byID[oldest]; old != nil {
+			s.unaccountLocked(old)
+		}
+		delete(s.byID, oldest)
+	}
+	s.demoteColdLocked()
+	s.mu.Unlock()
+}
+
 // Add records a flow, evicting the oldest when at capacity and compressing/
 // spooling aged payloads beyond the hot RAM window.
 func (s *Store) Add(f *proxy.Flow) {
@@ -361,12 +402,13 @@ func (s *Store) demoteColdLocked() {
 		return
 	}
 	cutoff := len(s.order) - s.hotLimit
-	// Demote flows just sliding out of the hot window.
+	// Demote flows just sliding out of the hot window; stop at any already-processed record.
 	for i := cutoff - 1; i >= 0; i-- {
 		rec := s.byID[s.order[i]]
-		if rec == nil || len(rec.compGZ) > 0 || rec.spoolLen > 0 {
+		if rec == nil || rec.coldChecked || rec.backedOnly || len(rec.compGZ) > 0 || rec.spoolLen > 0 {
 			break
 		}
+		rec.coldChecked = true
 		f := rec.flow
 		if f == nil {
 			continue
@@ -484,6 +526,11 @@ func cloneFlow(f *proxy.Flow) *proxy.Flow {
 func (s *Store) materializeLocked(rec *flowRecord) *proxy.Flow {
 	if rec == nil || rec.flow == nil {
 		return nil
+	}
+	if rec.backedOnly && s.backend != nil {
+		if full, ok := s.backend.GetFlow(rec.flow.ID); ok && full != nil {
+			return full
+		}
 	}
 	if len(rec.compGZ) == 0 && rec.spoolLen <= 0 {
 		return cloneFlow(rec.flow)
@@ -923,14 +970,16 @@ type Page struct {
 	Total   int     `json:"total"`
 }
 
-// ListPage applies filters before paging and projects up to 2000 entries per page.
+// ListPage applies filters before paging and projects up to 10,000 entries per page.
 func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 	filter = filter.ensureCompiled()
 	if offset < 0 {
 		offset = 0
 	}
-	if limit <= 0 || limit > 2000 {
+	if limit <= 0 {
 		limit = 200
+	} else if limit > 10000 {
+		limit = 10000
 	}
 	var bambdaEval func(*proxy.Flow, bool) (bool, string)
 	if filter.compiledBambda != nil {
@@ -946,10 +995,16 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 	b := s.backend
 	s.mu.RUnlock()
 	if b != nil && filter.SearchBodies && len([]rune(strings.TrimSpace(filter.Text))) >= 3 {
-		if ids, err := b.SearchFlowIDsFTS(filter.Text, 50000); err == nil && ids != nil {
+		if ids, err := b.SearchFlowIDsFTS(filter.Text, 0); err == nil && ids != nil {
 			ftsSet = make(map[int64]bool, len(ids))
 			for _, id := range ids {
 				ftsSet[id] = true
+			}
+			// Always include flows whose body exceeded FTS maxFTSTextBytes so tail searches remain 100% complete.
+			if truncIDs, err2 := b.TruncatedFTSFlowIDs(); err2 == nil {
+				for _, tid := range truncIDs {
+					ftsSet[tid] = true
+				}
 			}
 		}
 	}

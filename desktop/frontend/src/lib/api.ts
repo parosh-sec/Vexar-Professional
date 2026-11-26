@@ -1391,7 +1391,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "2.0.0" },
+        creator: { name: "VEXAR Professional", version: "2.2.0" },
         entries,
       },
     },

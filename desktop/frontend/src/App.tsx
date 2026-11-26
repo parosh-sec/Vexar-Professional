@@ -184,10 +184,17 @@ export default function App() {
       setAddr(s.addr);
     });
     // Opening the VEXAR browser starts the proxy if it isn't running yet.
-    return on("proxy:status", (s: ProxyStatus) => {
+    const offProxy = on("proxy:status", (s: ProxyStatus) => {
       setStatus(s);
       setAddr(s.addr);
     });
+    const offStorageErr = on("storage:error", (msg: string) => {
+      notify(`Workspace persistence failed (kept in memory for retry): ${msg}`, "error");
+    });
+    return () => {
+      offProxy();
+      offStorageErr();
+    };
   }, []);
 
   const toggleProxy = async () => {

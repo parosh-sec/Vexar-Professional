@@ -26,18 +26,18 @@ func PromoteOASTCallback(sc *Scanner, flowHost, flowURL string, cb OASTCallback)
 	}
 	ruleLower := strings.ToLower(cb.RuleID)
 	sev := High
-	title := "Confirmed out-of-band interaction (" + strings.ToUpper(cb.Protocol) + ")"
+	title := "Observed out-of-band OAST interaction (" + strings.ToUpper(cb.Protocol) + ")"
 	switch {
 	case strings.Contains(ruleLower, "xxe"):
-		title = "Confirmed blind XXE via OAST callback"
+		title = "Observed OAST interaction from blind XXE probe"
 	case strings.Contains(ruleLower, "ssrf"):
-		title = "Confirmed blind SSRF via OAST callback"
+		title = "Observed OAST interaction from blind SSRF probe"
 	case strings.Contains(ruleLower, "sqli") || strings.Contains(ruleLower, "sql"):
-		title = "Confirmed out-of-band SQL injection via OAST callback"
+		title = "Observed OAST interaction from out-of-band SQL injection probe"
 	case strings.Contains(ruleLower, "cmd") || strings.Contains(ruleLower, "rce"):
-		title = "Confirmed out-of-band command execution via OAST callback"
+		title = "Observed OAST interaction from out-of-band command probe"
 	case cb.RuleID != "":
-		title = fmt.Sprintf("Confirmed OAST interaction (%s)", cb.RuleID)
+		title = fmt.Sprintf("Observed OAST interaction (%s probe context)", cb.RuleID)
 	}
 	targetDesc := cb.QName
 	if targetDesc == "" {
@@ -47,8 +47,8 @@ func PromoteOASTCallback(sc *Scanner, flowHost, flowURL string, cb OASTCallback)
 		targetDesc = cb.CorrelationID
 	}
 	detail := fmt.Sprintf(
-		"Received %s out-of-band callback from %s for correlation %q (%s).",
-		strings.ToUpper(cb.Protocol), cb.RemoteAddr, cb.CorrelationID, targetDesc,
+		"Observed %s out-of-band callback from %s for correlation %q (%s). Callback reception proves out-of-band egress or DNS resolution; inferred cause depends on probe context %q.",
+		strings.ToUpper(cb.Protocol), cb.RemoteAddr, cb.CorrelationID, targetDesc, cb.RuleID,
 	)
 	ruleID := cb.RuleID
 	if ruleID == "" {
@@ -60,7 +60,7 @@ func PromoteOASTCallback(sc *Scanner, flowHost, flowURL string, cb OASTCallback)
 		RuleID:           ruleID,
 		Severity:         sev,
 		Confidence:       "certain",
-		ConfidenceReason: fmt.Sprintf("Verified %s callback reached VEXAR OAST listener (%s).", strings.ToUpper(cb.Protocol), cb.RemoteAddr),
+		ConfidenceReason: fmt.Sprintf("Observed %s callback at VEXAR OAST listener (%s); inferred probe context %q.", strings.ToUpper(cb.Protocol), cb.RemoteAddr, cb.RuleID),
 		Kind:             "issue",
 		Title:            title,
 		Detail:           detail,

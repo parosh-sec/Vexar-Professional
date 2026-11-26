@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -290,5 +291,33 @@ func TestStoreListPageSorting(t *testing.T) {
 	byLen := s.ListPage(Filter{SortBy: "length", SortDir: "desc"}, 0, 10)
 	if byLen.Entries[0].ID != 2 || byLen.Entries[2].ID != 1 {
 		t.Fatalf("sort length desc mismatch: %+v", byLen.Entries)
+	}
+}
+
+func TestStoreListPage10kContractAndSmallFlowScaling(t *testing.T) {
+	s := New(20000)
+	const total = 10500
+	start := time.Now()
+	for i := int64(1); i <= total; i++ {
+		f := mkFlow(i, "GET", "scale.test", "/ping", 200)
+		f.Request.Raw = []byte("GET /ping HTTP/1.1\r\nHost: scale.test\r\n\r\n")
+		f.Response.Body = []byte("ok")
+		s.Add(f)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("small-flow demote loop too slow (O(N^2) regression): 10500 inserts took %v", elapsed)
+	}
+
+	p0 := s.ListPage(Filter{}, 0, 10000)
+	p1 := s.ListPage(Filter{}, 10000, 10000)
+	if p0.Total != total || len(p0.Entries) != 10000 || len(p1.Entries) != 500 {
+		t.Fatalf("10k pagination mismatch: total=%d p0=%d p1=%d", p0.Total, len(p0.Entries), len(p1.Entries))
+	}
+	seen := make(map[int64]bool, total)
+	for _, e := range append(p0.Entries, p1.Entries...) {
+		seen[e.ID] = true
+	}
+	if len(seen) != total {
+		t.Fatalf("expected all %d unique flow IDs visited across 10k pages, got %d", total, len(seen))
 	}
 }

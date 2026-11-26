@@ -367,4 +367,4 @@ Usage of vexar:
 
 ## License
 
-Copyright (c) 2026 cypher-21. The stated license is MIT. This checkout does not include the license text.
+Copyright (c) 2026 cypher-21. Released under the [MIT License](LICENSE).

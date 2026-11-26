@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/vexar/vexar/internal/scanner"
 )
 
 func TestLabeledVulnerabilityAndBenignCorpus(t *testing.T) {
@@ -78,52 +80,74 @@ func TestLabeledVulnerabilityAndBenignCorpus(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html")
 			q := strings.NewReplacer("<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&#39;").Replace(r.URL.Query().Get("q"))
 			_, _ = w.Write([]byte("<p>Search: " + q + "</p>"))
+		case "/benign/redirect":
+			// Fixed internal redirect target (never open redirects).
+			w.Header().Set("Location", "/dashboard")
+			w.WriteHeader(http.StatusFound)
+		case "/benign/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.ReadAll(r.Body)
+			_, _ = w.Write([]byte(`{"ok":true,"status":"accepted"}`))
 		}
 	}))
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "http://")
 
-	runCase := func(raw string, agg bool) int {
+	runCase := func(raw string, agg bool) []scanner.Finding {
 		findings, err := Run(t.Context(), Config{
 			Scheme: "http", Host: host, Raw: []byte(raw), Aggressive: agg, TimeDelay: 200 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatalf("Run error: %v", err)
 		}
-		highOrMed := 0
-		for _, f := range findings {
-			if f.Kind != "observation" && (f.Severity == "high" || f.Severity == "medium" || f.Severity == "critical") {
-				highOrMed++
-			}
-		}
-		return highOrMed
+		return findings
 	}
 
-	// True positive verification across 7 distinct vulnerability classes
+	// True positive verification across 7 distinct vulnerability classes, asserting
+	// class-specific titles and non-trivial severities rather than mere finding counts.
+	for _, tc := range []struct {
+		name      string
+		raw       string
+		agg       bool
+		wantTitle string
+		wantSev   scanner.Severity
+	}{
+		{"sqli", "GET /vuln/sqli?id=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false, "SQL injection", scanner.High},
+		{"xss", "GET /vuln/xss?q=hi HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false, "reflected XSS", scanner.High},
+		{"ssti", "GET /vuln/ssti?tpl=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false, "template injection", scanner.High},
+		{"cmdi", "GET /vuln/cmdi?host=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", true, "command injection", scanner.High},
+		{"ssrf", "GET /vuln/ssrf?url=https://a.test HTTP/1.1\r\nHost: " + host + "\r\n\r\n", true, "SSRF", scanner.High},
+		{"cache", "GET /vuln/cache HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false, "Web Cache Poisoning", scanner.High},
+		{"sspp", "POST /vuln/sspp HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{\"id\":1}", false, "Prototype Pollution", scanner.Medium},
+	} {
+		findings := runCase(tc.raw, tc.agg)
+		matched := false
+		for _, f := range findings {
+			if f.Kind != "observation" && strings.Contains(f.Title, tc.wantTitle) && f.Severity == tc.wantSev {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("TP corpus %q did not produce expected %s finding containing %q; got %+v", tc.name, tc.wantSev, tc.wantTitle, findings)
+		}
+	}
+
+	// Benign / noisy corpus must produce 0 medium/high/critical false positives across all 5 endpoints.
 	for _, tc := range []struct {
 		name string
 		raw  string
-		agg  bool
 	}{
-		{"sqli", "GET /vuln/sqli?id=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false},
-		{"xss", "GET /vuln/xss?q=hi HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false},
-		{"ssti", "GET /vuln/ssti?tpl=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false},
-		{"cmdi", "GET /vuln/cmdi?host=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", true},
-		{"ssrf", "GET /vuln/ssrf?url=https://a.test HTTP/1.1\r\nHost: " + host + "\r\n\r\n", true},
-		{"cache", "GET /vuln/cache HTTP/1.1\r\nHost: " + host + "\r\n\r\n", false},
-		{"sspp", "POST /vuln/sspp HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{\"id\":1}", false},
+		{"static", "GET /benign/static?x=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n"},
+		{"noisy", "GET /benign/noisy?x=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n"},
+		{"escaped", "GET /benign/escaped?q=hello HTTP/1.1\r\nHost: " + host + "\r\n\r\n"},
+		{"redirect", "GET /benign/redirect?next=/home HTTP/1.1\r\nHost: " + host + "\r\n\r\n"},
+		{"json", "POST /benign/json HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{\"id\":1}"},
 	} {
-		if hits := runCase(tc.raw, tc.agg); hits == 0 {
-			t.Errorf("TP corpus %q produced 0 medium/high findings", tc.name)
+		for _, f := range runCase(tc.raw, true) {
+			if f.Kind != "observation" && (f.Severity == scanner.High || f.Severity == scanner.Medium || f.Severity == scanner.Critical) {
+				t.Fatalf("unexpected %s false positive on benign endpoint %q: %+v", f.Severity, tc.name, f)
+			}
 		}
-	}
-
-	// Benign / noisy corpus must maintain <5% FP rate (0 false medium/high positives across 3 endpoints)
-	fpCount := 0
-	fpCount += runCase("GET /benign/static?x=1 HTTP/1.1\r\nHost: "+host+"\r\n\r\n", true)
-	fpCount += runCase("GET /benign/noisy?x=1 HTTP/1.1\r\nHost: "+host+"\r\n\r\n", true)
-	fpCount += runCase("GET /benign/escaped?q=hello HTTP/1.1\r\nHost: "+host+"\r\n\r\n", true)
-	if fpCount > 0 {
-		t.Fatalf("expected 0 medium/high false positives on benign/noisy corpus, got %d", fpCount)
 	}
 }

@@ -129,9 +129,12 @@ function createHttpLanguage(
         return "string";
       }
 
-      // Body lexing (capped cleanly above LARGE_BODY_BYTES for fast rendering)
-      state.bodyBytes += stream.string.length + 1;
-      if (state.bodyBytes > LARGE_BODY_BYTES || bodyLang === "plain") {
+      // Body lexing (capped cleanly above LARGE_BODY_BYTES for fast rendering).
+      // Advance once per line at sol(), plus current offset, so single-line minified payloads highlight up to LARGE_BODY_BYTES.
+      if (stream.sol()) {
+        state.bodyBytes += stream.string.length + 1;
+      }
+      if ((state.bodyBytes - stream.string.length - 1 + stream.pos) > LARGE_BODY_BYTES || bodyLang === "plain") {
         stream.skipToEnd();
         return null;
       }

@@ -31,7 +31,12 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   handleReset = () => {
     try {
-      localStorage.clear();
+      const keepKeys = new Set(["vexar.theme", "vexar.fontSize", "vexar.editorSettings", "vexar_tamper_draft"]);
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith("vexar.") && !keepKeys.has(k)) {
+          localStorage.removeItem(k);
+        }
+      }
     } catch {}
     window.location.reload();
   };
@@ -120,7 +125,7 @@ export default class ErrorBoundary extends Component<Props, State> {
                   fontSize: 12,
                 }}
               >
-                Reset Stored Cache & Reload
+                Reset Layout Cache &amp; Reload
               </button>
             </div>
           </div>

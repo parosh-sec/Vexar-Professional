@@ -16,9 +16,10 @@ type FlowBackend interface {
 	GetFlow(id int64) (*proxy.Flow, bool)
 	UpdateAnnotation(id int64, comment, highlight string)
 	SearchFlowIDsFTS(needle string, limit int) ([]int64, error)
+	TruncatedFTSFlowIDs() ([]int64, error)
 	PruneOldest(keepMax int) error
 	ClearFlows() error
-	Flush()
+	Flush() error
 	Close() error
 }
 

@@ -34,7 +34,7 @@ const (
 const maxFTSTextBytes = 512 << 10
 
 type flushReq struct {
-	done chan struct{}
+	errCh chan error
 }
 
 // IntruderResultRow mirrors a lightweight Intruder summary persisted in SQLite.
@@ -56,9 +56,11 @@ type DB struct {
 	path string
 	sql  *sql.DB
 
-	mu       sync.Mutex
-	closed   bool
-	ftsReady bool
+	mu         sync.Mutex
+	closed     bool
+	ftsReady   bool
+	lastErr    error
+	onWriteErr func(error)
 
 	writeCh chan *proxy.Flow
 	flushCh chan flushReq
@@ -92,17 +94,22 @@ func Open(path string) (*DB, error) {
 	sqldb.SetMaxIdleConns(1)
 
 	for _, pragma := range []string{
+		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA journal_mode = WAL;",
 		"PRAGMA synchronous = NORMAL;",
 		"PRAGMA temp_store = MEMORY;",
 		"PRAGMA foreign_keys = ON;",
-		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA mmap_size = 134217728;",
 	} {
 		if _, err := sqldb.Exec(pragma); err != nil {
 			_ = sqldb.Close()
-			if corruptPath := quarantineIfFileExists(path); corruptPath != "" {
-				return nil, fmt.Errorf("storage: %s: %w (quarantined to %s)", pragma, err, corruptPath)
+			if isSQLiteBusyErr(err) {
+				return nil, fmt.Errorf("storage: database busy/locked (%s): %w", path, err)
+			}
+			if isSQLiteCorruptionErr(err) {
+				if corruptPath := quarantineIfFileExists(path); corruptPath != "" {
+					return nil, fmt.Errorf("storage: %s: %w (quarantined to %s)", pragma, err, corruptPath)
+				}
 			}
 			return nil, fmt.Errorf("storage: %s: %w", pragma, err)
 		}
@@ -111,8 +118,14 @@ func Open(path string) (*DB, error) {
 	var check string
 	if err := sqldb.QueryRow("PRAGMA quick_check(1);").Scan(&check); err != nil || check != "ok" {
 		_ = sqldb.Close()
-		corruptPath := quarantineIfFileExists(path)
-		return nil, fmt.Errorf("storage: database failed integrity check (%v, %q); quarantined to %s", err, check, corruptPath)
+		if isSQLiteBusyErr(err) {
+			return nil, fmt.Errorf("storage: database busy/locked during integrity check (%s): %w", path, err)
+		}
+		if err == nil || isSQLiteCorruptionErr(err) {
+			corruptPath := quarantineIfFileExists(path)
+			return nil, fmt.Errorf("storage: database failed integrity check (%v, %q); quarantined to %s", err, check, corruptPath)
+		}
+		return nil, fmt.Errorf("storage: quick_check failed: %w", err)
 	}
 
 	d := &DB{
@@ -156,7 +169,8 @@ CREATE TABLE IF NOT EXISTS flows (
   highlight TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
   req_truncated INTEGER NOT NULL DEFAULT 0,
-  resp_truncated INTEGER NOT NULL DEFAULT 0
+  resp_truncated INTEGER NOT NULL DEFAULT 0,
+  fts_truncated INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_flows_host_status ON flows(host, status_code, id DESC);
 CREATE INDEX IF NOT EXISTS idx_flows_method_id ON flows(method, id DESC);
@@ -193,6 +207,8 @@ CREATE TABLE IF NOT EXISTS workspace_blobs (
 	if _, err := d.sql.Exec(baseDDL); err != nil {
 		return fmt.Errorf("storage: init schema: %w", err)
 	}
+	// Migrate pre-fts_truncated workspaces cleanly (ignore error when column already exists).
+	_, _ = d.sql.Exec(`ALTER TABLE flows ADD COLUMN fts_truncated INTEGER NOT NULL DEFAULT 0;`)
 	if _, err := d.sql.Exec(fmt.Sprintf("PRAGMA user_version = %d;", SchemaVersion)); err != nil {
 		return fmt.Errorf("storage: set user_version: %w", err)
 	}
@@ -205,32 +221,77 @@ CREATE TABLE IF NOT EXISTS workspace_blobs (
 	return nil
 }
 
+// SetOnWriteError registers a callback invoked when background WAL persistence fails.
+func (d *DB) SetOnWriteError(fn func(error)) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.onWriteErr = fn
+	d.mu.Unlock()
+}
+
+// LastWriteError returns the most recent unrecovered persistence error.
+func (d *DB) LastWriteError() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastErr
+}
+
+func (d *DB) recordWriteErr(err error) {
+	d.mu.Lock()
+	d.lastErr = err
+	cb := d.onWriteErr
+	d.mu.Unlock()
+	if err != nil && cb != nil {
+		cb(err)
+	}
+}
+
 func (d *DB) writerLoop() {
 	defer close(d.doneCh)
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 
+	const maxRetainedFailed = 4096
+	var failedPending []*proxy.Flow
 	batch := make([]*proxy.Flow, 0, 64)
-	flushBatch := func() {
-		if len(batch) == 0 {
-			return
+	flushBatch := func() error {
+		if len(failedPending) == 0 && len(batch) == 0 {
+			return d.LastWriteError()
 		}
-		_ = d.insertFlowsBatch(batch)
+		combined := make([]*proxy.Flow, 0, len(failedPending)+len(batch))
+		combined = append(combined, failedPending...)
+		combined = append(combined, batch...)
 		batch = batch[:0]
+		if err := d.insertFlowsBatch(combined); err != nil {
+			if len(combined) > maxRetainedFailed {
+				combined = combined[len(combined)-maxRetainedFailed:]
+			}
+			failedPending = combined
+			d.recordWriteErr(err)
+			return err
+		}
+		failedPending = nil
+		d.recordWriteErr(nil)
 		_, _ = d.CheckpointWALIfOver(MaxWALBytes)
+		return nil
 	}
 
 	for {
 		select {
 		case f, ok := <-d.writeCh:
 			if !ok {
-				flushBatch()
+				_ = flushBatch()
 				return
 			}
 			if f != nil {
 				batch = append(batch, f)
 				if len(batch) >= 64 {
-					flushBatch()
+					_ = flushBatch()
 				}
 			}
 		case req := <-d.flushCh:
@@ -240,8 +301,7 @@ func (d *DB) writerLoop() {
 				select {
 				case f, ok := <-d.writeCh:
 					if !ok {
-						flushBatch()
-						close(req.done)
+						req.errCh <- flushBatch()
 						return
 					}
 					if f != nil {
@@ -251,10 +311,9 @@ func (d *DB) writerLoop() {
 					break drainLoop
 				}
 			}
-			flushBatch()
-			close(req.done)
+			req.errCh <- flushBatch()
 		case <-ticker.C:
-			flushBatch()
+			_ = flushBatch()
 		}
 	}
 }
@@ -274,28 +333,36 @@ func (d *DB) EnqueueFlow(f *proxy.Flow) {
 	case d.writeCh <- f:
 	default:
 		// Channel saturated under extreme burst: persist directly cleanly after flushing.
-		d.Flush()
-		_ = d.insertFlowsBatch([]*proxy.Flow{f})
+		_ = d.Flush()
+		if err := d.insertFlowsBatch([]*proxy.Flow{f}); err != nil {
+			d.recordWriteErr(err)
+		}
 	}
 }
 
-// Flush waits until all previously enqueued flows are committed to SQLite WAL.
-func (d *DB) Flush() {
+// Flush waits until all previously enqueued flows are committed to SQLite WAL, returning any write error.
+func (d *DB) Flush() error {
 	if d == nil {
-		return
+		return nil
 	}
 	d.mu.Lock()
 	closed := d.closed
 	d.mu.Unlock()
 	if closed {
 		<-d.doneCh
-		return
+		return d.LastWriteError()
 	}
-	req := flushReq{done: make(chan struct{})}
+	req := flushReq{errCh: make(chan error, 1)}
 	select {
 	case d.flushCh <- req:
-		<-req.done
+		select {
+		case err := <-req.errCh:
+			return err
+		case <-d.doneCh:
+			return d.LastWriteError()
+		}
 	case <-d.doneCh:
+		return d.LastWriteError()
 	}
 }
 
@@ -330,8 +397,8 @@ func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmtFlow, err := tx.Prepare(`INSERT OR REPLACE INTO flows
-		(id, started_ns, scheme, method, host, path, url, status_code, duration_ms, req_len, resp_len, mime, listener, has_params, edited, comment, highlight, error, req_truncated, resp_truncated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(id, started_ns, scheme, method, host, path, url, status_code, duration_ms, req_len, resp_len, mime, listener, has_params, edited, comment, highlight, error, req_truncated, resp_truncated, fts_truncated)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -361,11 +428,18 @@ func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
 		reqHdrJSON, _ := json.Marshal(f.Request.Headers)
 		respHdrJSON, _ := json.Marshal(f.Response.Headers)
 
+		respHead := ""
+		if idx := bytes.Index(f.Response.Raw, []byte("\r\n\r\n")); idx > 0 {
+			respHead = string(f.Response.Raw[:idx]) + "\r\n"
+		}
+		fullRespText := respHead + string(f.Response.DecodedBody())
+		ftsTrunc := len(f.Request.Raw) > maxFTSTextBytes || len(fullRespText) > maxFTSTextBytes
+
 		if _, err := stmtFlow.Exec(
 			f.ID, f.Started.UnixNano(), f.Scheme, f.Method, f.Host, f.Path, f.URL,
 			f.StatusCode, f.Duration, len(f.Request.Body), len(f.Response.Body),
 			mimeOf(f), f.Listener, boolInt(hasParams(f)), boolInt(f.Edited),
-			f.Comment, f.Highlight, f.Error, boolInt(f.Request.Truncated), boolInt(f.Response.Truncated),
+			f.Comment, f.Highlight, f.Error, boolInt(f.Request.Truncated), boolInt(f.Response.Truncated), boolInt(ftsTrunc),
 		); err != nil {
 			return err
 		}
@@ -379,11 +453,7 @@ func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
 		}
 		if stmtFTS != nil {
 			reqT := clipText(string(f.Request.Raw), maxFTSTextBytes)
-			respHead := ""
-			if idx := bytes.Index(f.Response.Raw, []byte("\r\n\r\n")); idx > 0 {
-				respHead = string(f.Response.Raw[:idx]) + "\r\n"
-			}
-			respT := clipText(respHead+string(f.Response.DecodedBody()), maxFTSTextBytes)
+			respT := clipText(fullRespText, maxFTSTextBytes)
 			_, _ = stmtFTS.Exec(f.ID, f.URL, reqT, respT, f.Comment)
 		}
 	}
@@ -420,14 +490,35 @@ func (d *DB) CheckpointWALIfOver(thresholdBytes int64) (bool, error) {
 	return true, nil
 }
 
+func isSQLiteBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "database is locked") ||
+		strings.Contains(low, "database table is locked") ||
+		strings.Contains(low, "sqlite_busy") ||
+		strings.Contains(low, "sqlite_locked")
+}
+
+func isSQLiteCorruptionErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "file is not a database") ||
+		strings.Contains(low, "database disk image is malformed") ||
+		strings.Contains(low, "sqlite_corrupt") ||
+		strings.Contains(low, "sqlite_notadb") ||
+		strings.Contains(low, "malformed")
+}
+
 func quarantineIfFileExists(path string) string {
 	if _, err := os.Stat(path); err != nil {
 		return ""
 	}
 	corruptPath := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
 	_ = os.Rename(path, corruptPath)
-	_ = os.Remove(path + "-wal")
-	_ = os.Remove(path + "-shm")
 	return corruptPath
 }
 
@@ -457,73 +548,66 @@ func checkDiskSpace(path string, minBytes uint64) error {
 	return nil
 }
 
-// ListFlowsPageSorted returns a paginated slice of persisted flows using whitelisted SQL ORDER BY clauses.
-func (d *DB) ListFlowsPageSorted(offset, limit int, sortBy, sortDir string) ([]*proxy.Flow, error) {
+// ListFlowSummaries loads lightweight metadata for all persisted flows plus full
+// payloads only for the most recent recentFull flows, keeping reopen memory bounded.
+func (d *DB) ListFlowSummaries(recentFull int) ([]*proxy.Flow, error) {
 	if d == nil {
 		return nil, nil
 	}
-	d.Flush()
-	if offset < 0 {
-		offset = 0
+	if err := d.Flush(); err != nil {
+		return nil, err
 	}
-	if limit <= 0 || limit > 2000 {
-		limit = 200
+	total, err := d.CountFlows()
+	if err != nil {
+		return nil, err
 	}
-	col := "f.id"
-	switch strings.ToLower(strings.TrimSpace(sortBy)) {
-	case "method":
-		col = "f.method"
-	case "host":
-		col = "f.host"
-	case "path":
-		col = "f.path"
-	case "status", "statuscode", "status_code":
-		col = "f.status_code"
-	case "length", "resp_len":
-		col = "f.resp_len"
-	case "time", "duration", "durationms", "duration_ms":
-		col = "f.duration_ms"
+	if recentFull < 0 {
+		recentFull = 0
 	}
-	dir := "DESC"
-	if strings.EqualFold(strings.TrimSpace(sortDir), "asc") {
-		dir = "ASC"
-	}
-	orderSQL := fmt.Sprintf("%s %s, f.id %s", col, dir, dir)
+	cutoffIdx := max(0, total-recentFull)
 	rows, err := d.sql.Query(`SELECT
 		f.id, f.started_ns, f.scheme, f.method, f.host, f.path, f.url, f.status_code, f.duration_ms,
-		f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated,
-		p.req_headers, p.resp_headers, p.req_raw, p.req_body, p.resp_raw, p.resp_body
-		FROM flows f JOIN flow_payloads p ON p.flow_id = f.id ORDER BY `+orderSQL+` LIMIT ? OFFSET ?`, limit, offset)
+		f.req_len, f.resp_len, f.mime, f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated
+		FROM flows f ORDER BY f.id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*proxy.Flow
+	out := make([]*proxy.Flow, 0, total)
 	for rows.Next() {
-		var dto project.FlowDTO
+		var f proxy.Flow
 		var startedNs int64
+		var reqLen, respLen int64
+		var mime string
 		var editedInt, reqTrunc, respTrunc int
-		var reqHdrGZ, respHdrGZ, reqRawGZ, reqBodyGZ, respRawGZ, respBodyGZ []byte
 		if err := rows.Scan(
-			&dto.ID, &startedNs, &dto.Scheme, &dto.Method, &dto.Host, &dto.Path, &dto.URL,
-			&dto.StatusCode, &dto.DurationMs, &dto.Listener, &editedInt, &dto.Comment, &dto.Highlight, &dto.Error,
-			&reqTrunc, &respTrunc, &reqHdrGZ, &respHdrGZ, &reqRawGZ, &reqBodyGZ, &respRawGZ, &respBodyGZ,
+			&f.ID, &startedNs, &f.Scheme, &f.Method, &f.Host, &f.Path, &f.URL,
+			&f.StatusCode, &f.Duration, &reqLen, &respLen, &mime,
+			&f.Listener, &editedInt, &f.Comment, &f.Highlight, &f.Error,
+			&reqTrunc, &respTrunc,
 		); err != nil {
 			return nil, err
 		}
-		dto.Started = time.Unix(0, startedNs)
-		dto.Edited = editedInt != 0
-		dto.ReqTruncated = reqTrunc != 0
-		dto.RespTruncated = respTrunc != 0
-		_ = json.Unmarshal(gunzipBytes(reqHdrGZ), &dto.ReqHeaders)
-		_ = json.Unmarshal(gunzipBytes(respHdrGZ), &dto.RespHeaders)
-		dto.ReqRaw = gunzipBytes(reqRawGZ)
-		dto.ReqBody = gunzipBytes(reqBodyGZ)
-		dto.RespRaw = gunzipBytes(respRawGZ)
-		dto.RespBody = gunzipBytes(respBodyGZ)
-		out = append(out, dto.ToFlow())
+		f.Started = time.Unix(0, startedNs)
+		f.Edited = editedInt != 0
+		f.Request.ContentLength = reqLen
+		f.Request.Truncated = reqTrunc != 0
+		f.Response.ContentLength = respLen
+		f.Response.Truncated = respTrunc != 0
+		if mime != "" {
+			f.Response.Headers = http.Header{"Content-Type": []string{mime}}
+		}
+		out = append(out, &f)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := cutoffIdx; i < len(out); i++ {
+		if full, ok := d.GetFlow(out[i].ID); ok && full != nil {
+			out[i] = full
+		}
+	}
+	return out, nil
 }
 
 // ListFlows loads all persisted flows from SQLite in ascending ID order.
@@ -531,7 +615,9 @@ func (d *DB) ListFlows() ([]*proxy.Flow, error) {
 	if d == nil {
 		return nil, nil
 	}
-	d.Flush()
+	if err := d.Flush(); err != nil {
+		return nil, fmt.Errorf("storage: pre-list flush: %w", err)
+	}
 	rows, err := d.sql.Query(`SELECT
 		f.id, f.started_ns, f.scheme, f.method, f.host, f.path, f.url, f.status_code, f.duration_ms,
 		f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated,
@@ -577,7 +663,9 @@ func (d *DB) ExportSnapshot(dstPath string) error {
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
 		return err
 	}
-	d.Flush()
+	if err := d.Flush(); err != nil {
+		return fmt.Errorf("storage: pre-export flush: %w", err)
+	}
 	tmp := fmt.Sprintf("%s.export-%d", dstPath, time.Now().UnixNano())
 	defer func() { _ = os.Remove(tmp) }()
 	escaped := strings.ReplaceAll(tmp, "'", "''")
@@ -592,7 +680,7 @@ func (d *DB) GetFlow(id int64) (*proxy.Flow, bool) {
 	if d == nil {
 		return nil, false
 	}
-	d.Flush()
+	_ = d.Flush()
 	var dto project.FlowDTO
 	var startedNs int64
 	var editedInt, reqTrunc, respTrunc int
@@ -627,7 +715,7 @@ func (d *DB) UpdateAnnotation(id int64, comment, highlight string) {
 	if d == nil {
 		return
 	}
-	d.Flush()
+	_ = d.Flush()
 	_, _ = d.sql.Exec(`UPDATE flows SET comment = ?, highlight = ? WHERE id = ?`, comment, highlight, id)
 	if d.ftsReady {
 		_, _ = d.sql.Exec(`UPDATE flows_fts SET comment = ? WHERE rowid = ?`, comment, id)
@@ -635,16 +723,24 @@ func (d *DB) UpdateAnnotation(id int64, comment, highlight string) {
 }
 
 // SearchFlowIDsFTS returns flow IDs matching needle via FTS5 (newest first).
+// Passing limit <= 0 returns all matching IDs without truncation.
 func (d *DB) SearchFlowIDsFTS(needle string, limit int) ([]int64, error) {
 	if d == nil || !d.ftsReady || len([]rune(strings.TrimSpace(needle))) < 3 {
 		return nil, nil
 	}
-	d.Flush()
-	if limit <= 0 {
-		limit = 2000
+	if err := d.Flush(); err != nil {
+		return nil, fmt.Errorf("storage: pre-search flush: %w", err)
 	}
 	escaped := `"` + strings.ReplaceAll(needle, `"`, `""`) + `"`
-	rows, err := d.sql.Query(`SELECT rowid FROM flows_fts WHERE flows_fts MATCH ? ORDER BY rowid DESC LIMIT ?`, escaped, limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if limit <= 0 {
+		rows, err = d.sql.Query(`SELECT rowid FROM flows_fts WHERE flows_fts MATCH ? ORDER BY rowid DESC`, escaped)
+	} else {
+		rows, err = d.sql.Query(`SELECT rowid FROM flows_fts WHERE flows_fts MATCH ? ORDER BY rowid DESC LIMIT ?`, escaped, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -659,12 +755,38 @@ func (d *DB) SearchFlowIDsFTS(needle string, limit int) ([]int64, error) {
 	return ids, rows.Err()
 }
 
+// TruncatedFTSFlowIDs returns all flow IDs whose body exceeded maxFTSTextBytes
+// so body searches evaluate their full tails cleanly instead of missing matches.
+func (d *DB) TruncatedFTSFlowIDs() ([]int64, error) {
+	if d == nil {
+		return nil, nil
+	}
+	if err := d.Flush(); err != nil {
+		return nil, err
+	}
+	rows, err := d.sql.Query(`SELECT id FROM flows WHERE fts_truncated = 1 ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+
 // PruneOldest deletes oldest flows exceeding keepMax (cascading payloads + cleaning FTS).
 func (d *DB) PruneOldest(keepMax int) error {
 	if d == nil || keepMax <= 0 {
 		return nil
 	}
-	d.Flush()
+	if err := d.Flush(); err != nil {
+		return fmt.Errorf("storage: pre-export flush: %w", err)
+	}
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
@@ -684,7 +806,9 @@ func (d *DB) CountFlows() (int, error) {
 	if d == nil {
 		return 0, nil
 	}
-	d.Flush()
+	if err := d.Flush(); err != nil {
+		return 0, fmt.Errorf("storage: pre-count flush: %w", err)
+	}
 	var n int
 	err := d.sql.QueryRow(`SELECT COUNT(*) FROM flows`).Scan(&n)
 	return n, err
@@ -695,7 +819,9 @@ func (d *DB) ClearFlows() error {
 	if d == nil {
 		return nil
 	}
-	d.Flush()
+	if err := d.Flush(); err != nil {
+		return fmt.Errorf("storage: pre-export flush: %w", err)
+	}
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err

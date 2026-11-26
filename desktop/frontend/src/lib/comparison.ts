@@ -1,3 +1,5 @@
+import { canonicalizeJsonText } from "./comparisonJson.js";
+
 export type ComparisonMode = "text" | "headers" | "json";
 
 function parts(text: string): { start: string; headers: string[]; body: string } | null {
@@ -9,20 +11,12 @@ function parts(text: string): { start: string; headers: string[]; body: string }
   return { start: lines[0], headers: lines.slice(1), body: normalized.slice(cut + 2) };
 }
 
-function orderedJSON(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(orderedJSON);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, orderedJSON(item)]));
-  }
-  return value;
-}
-
 export function prepareComparison(text: string, mode: ComparisonMode): string {
   if (mode === "text") return text;
   const message = parts(text);
   if (mode === "json") {
     const source = message ? message.body : text;
-    try { return JSON.stringify(orderedJSON(JSON.parse(source)), null, 2); }
+    try { return canonicalizeJsonText(source); }
     catch { throw new Error("JSON comparison needs valid JSON in both panes (or in each HTTP body).") }
   }
   if (!message) throw new Error("Header comparison needs a complete HTTP message in both panes.");

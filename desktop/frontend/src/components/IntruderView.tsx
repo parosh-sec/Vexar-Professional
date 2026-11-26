@@ -7,6 +7,7 @@ import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
 import { resolveIntruderRequest } from "../lib/intruderRequest.js";
+import { specToPSet } from "../lib/intruderSpec.js";
 import { notify } from "../lib/toast";
 import {
   api,
@@ -277,6 +278,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [running, setRunning] = useState(false);
   const [paused, setPaused] = useState(false);
   const [results, setResults] = useState<IntruderResult[]>([]);
+  const [persistedTotal, setPersistedTotal] = useState(0);
+  const [loadingMoreResults, setLoadingMoreResults] = useState(false);
   const [error, setError] = useState("");
   const [resultFilter, setResultFilter] = useState<"all" | "matched" | "errors" | "changed">("all");
   const [resultFiltersOpen, setResultFiltersOpen] = useState(false);
@@ -405,22 +408,21 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           setScheme(saved.scheme); setTemplate(saved.template); setMarker(saved.marker || "§");
           setType(saved.type); setThreads(saved.threads); setDelayMs(saved.delayMs); setGrep(saved.grepMatch);
           setExtract((saved.extractGreps || []).join("\n") || saved.extractGrep || "");
-          if (saved.specs?.length) setPayloadSets(saved.specs.map((spec) => ({
-            ...newPSet((spec.list || []).join("\n")),
-            mode: spec.numbers ? "numbers" : "list",
-            from: spec.numbers?.from ?? 1,
-            to: spec.numbers?.to ?? 100,
-            step: spec.numbers?.step ?? 1,
-            pad: spec.numbers?.pad ?? 0,
-            processors: spec.processors || [],
-          })));
+          if (saved.protocol) setProtocol(saved.protocol);
+          if (saved.followRedirects !== undefined) setFollowRedirects(saved.followRedirects);
+          if (saved.retryOnRateLimit !== undefined) setRetryRateLimit(saved.retryOnRateLimit);
+          if (saved.includeBaseline !== undefined) setIncludeBaseline(saved.includeBaseline);
+          if (saved.maxRequests !== undefined) setMaxRequests(saved.maxRequests);
+          if (saved.poolId !== undefined) setPoolId(saved.poolId || "");
+          if (saved.specs?.length) setPayloadSets(saved.specs.map((spec) => specToPSet(spec, newPSet)));
         }
         setRunning(session.status === "running" || session.status === "paused");
         setPaused(session.status === "paused");
-        const loaded: IntruderResult[] = [];
-        for (let offset = 0; offset < session.total && live && request === hydration; offset += 500) {
-          const page = await api.getIntruderResultsPage(offset, 500);
-          loaded.push(...page.results);
+        setPersistedTotal(session.total || 0);
+        let loaded: IntruderResult[] = [];
+        if (session.total > 0 && live && request === hydration) {
+          const page = await api.getIntruderResultsPage(0, 500);
+          loaded = page.results || [];
         }
         if (live && request === hydration) setResults((current) => {
           const byIndex = new Map([...loaded, ...(replaceResults ? [] : current)].map((item) => [item.index, item]));
@@ -528,6 +530,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     setStarting(true);
     setError("");
     setResults([]);
+    setPersistedTotal(0);
     closeInspection();
     setResultPage(0);
     bufRef.current = [];
@@ -542,6 +545,26 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       setError(String(e?.message ?? e));
     } finally {
       setStarting(false);
+    }
+  };
+
+  const loadMorePersistedResults = async () => {
+    if (loadingMoreResults || results.length >= persistedTotal) return;
+    setLoadingMoreResults(true);
+    try {
+      const page = await api.getIntruderResultsPage(results.length, 500);
+      const nextRows = page.results || [];
+      if (typeof page.total === "number") setPersistedTotal(page.total);
+      if (nextRows.length > 0) {
+        setResults((current) => {
+          const byIndex = new Map([...current, ...nextRows].map((item) => [item.index, item]));
+          return [...byIndex.values()].sort((a, b) => a.index - b.index);
+        });
+      }
+    } catch (e: any) {
+      setError(String(e?.message ?? e));
+    } finally {
+      setLoadingMoreResults(false);
     }
   };
 
@@ -797,7 +820,19 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     <section className="split-v intruder-results" aria-label="Intruder results">
       <div className="toolbar workbench-bar">
         <b>Results</b>
-        <span className="dim">{shownResults.length.toLocaleString()} of {results.length.toLocaleString()}</span>
+        <span className="dim">
+          {shownResults.length.toLocaleString()} of {results.length.toLocaleString()}
+          {persistedTotal > results.length ? ` (${persistedTotal.toLocaleString()} saved)` : ""}
+        </span>
+        {persistedTotal > results.length && !running && (
+          <button
+            onClick={loadMorePersistedResults}
+            disabled={loadingMoreResults}
+            title="Load next 500 saved results from project session"
+          >
+            {loadingMoreResults ? "Loading…" : "Load +500"}
+          </button>
+        )}
         {results.length > 0 && <span className="dim intruder-response-groups" title="Groups use exact response status and wire body length">{responseGroups.size} response groups</span>}
         {resultPageCount > 1 && <div className="row" style={{ gap: 4 }}>
           <button aria-label="Previous result page" disabled={currentResultPage === 0} onClick={() => setResultPage(currentResultPage - 1)}>‹</button>
@@ -810,7 +845,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           Filters {resultFiltersOpen ? "▴" : "▾"}
         </button>
         <button onClick={exportResults} disabled={shownResults.length === 0}>Export CSV</button>
-        <button onClick={() => { setResults([]); closeInspection(); }} disabled={running || results.length === 0}>
+        <button onClick={() => { setResults([]); setPersistedTotal(0); closeInspection(); }} disabled={running || results.length === 0}>
           Clear
         </button>
       </div>

@@ -56,7 +56,7 @@ func main() {
 		addr     = flag.String("addr", "127.0.0.1:8080", "proxy listen address")
 		caDir    = flag.String("cadir", defaultCADir(), "directory holding the root CA")
 		exportCA = flag.String("export-ca", "", "write the root CA certificate to this path and exit")
-		insecure = flag.Bool("insecure-upstream", true, "skip verification of upstream TLS certificates")
+		insecure = flag.Bool("insecure-upstream", false, "skip verification of upstream TLS certificates")
 		upstream = flag.String("upstream", "", "optional upstream HTTP/HTTPS/SOCKS5 proxy URL")
 		tamperJS = flag.String("tamper", "", "path to JavaScript tamper script executed across proxy/tools")
 		jarOn    = flag.Bool("cookies", false, "enable shared Cookie Jar capture/injection for outbound tools")

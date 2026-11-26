@@ -128,3 +128,31 @@ func TestPrepareRequestCtxRespectsCancellation(t *testing.T) {
 		t.Fatalf("did not expect token injected after cancel: %s", string(out))
 	}
 }
+
+func TestCookieJarHostOnlyAndRFC6265PathBoundary(t *testing.T) {
+	jar := NewJar()
+	jar.SetEnabled(true)
+
+	// Cookie without Domain attribute must be host-only; path=/admin must not match /admin2
+	hdr := http.Header{}
+	hdr.Add("Set-Cookie", "sid=hostonly; Path=/admin")
+	hdr.Add("Set-Cookie", "org=subok; Domain=example.com; Path=/api/")
+	jar.CaptureFromResponse("https", "example.com", hdr)
+
+	subReq := jar.InjectIntoRaw("https", "sub.example.com", "/admin", []byte("GET /admin HTTP/1.1\r\nHost: sub.example.com\r\n\r\n"))
+	if strings.Contains(string(subReq), "sid=hostonly") {
+		t.Fatalf("host-only cookie leaked to subdomain: %s", string(subReq))
+	}
+	boundaryReq := jar.InjectIntoRaw("https", "example.com", "/admin2", []byte("GET /admin2 HTTP/1.1\r\nHost: example.com\r\n\r\n"))
+	if strings.Contains(string(boundaryReq), "sid=hostonly") {
+		t.Fatalf("path=/admin cookie matched non-boundary /admin2: %s", string(boundaryReq))
+	}
+	exactReq := jar.InjectIntoRaw("https", "example.com", "/admin/users?x=1", []byte("GET /admin/users?x=1 HTTP/1.1\r\nHost: example.com\r\n\r\n"))
+	if !strings.Contains(string(exactReq), "sid=hostonly") {
+		t.Fatalf("expected path=/admin cookie on /admin/users, got: %s", string(exactReq))
+	}
+	apiSubReq := jar.InjectIntoRaw("https", "sub.example.com", "/api/v1", []byte("GET /api/v1 HTTP/1.1\r\nHost: sub.example.com\r\n\r\n"))
+	if !strings.Contains(string(apiSubReq), "org=subok") {
+		t.Fatalf("expected Domain=example.com cookie on sub.example.com/api/v1, got: %s", string(apiSubReq))
+	}
+}

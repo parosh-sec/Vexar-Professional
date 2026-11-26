@@ -63,11 +63,12 @@ func Build(flows []*proxy.Flow) []*Node {
 
 // insert walks a flow's path segments from root, creating directory nodes as
 // needed and marking the final node as an endpoint.
-func insert(root *Node, f *proxy.Flow, hostKey string) {
+func insert(root *Node, f *proxy.Flow, hostKey string) int {
 	root.Count++
 	path := pathOnly(f.Path)
 	segments := splitPath(path)
 
+	added := 0
 	cur := root
 	var built strings.Builder
 	for _, seg := range segments {
@@ -77,6 +78,7 @@ func insert(root *Node, f *proxy.Flow, hostKey string) {
 		if child == nil {
 			child = &Node{Name: seg, Scheme: f.Scheme, Host: f.Host, Path: built.String()}
 			cur.Children = append(cur.Children, child)
+			added++
 		}
 		child.Count++
 		cur = child
@@ -89,6 +91,7 @@ func insert(root *Node, f *proxy.Flow, hostKey string) {
 		cur.FlowID = f.ID
 		cur.URL = f.URL
 	}
+	return added
 }
 
 func findChild(n *Node, name string) *Node {
@@ -196,6 +199,7 @@ func (idx *Index) addLocked(f *proxy.Flow) {
 		idx.nodeCount = map[string]int{}
 	}
 	hostKey := f.Scheme + "://" + f.Host
+	hostNew := 0
 	if _, exists := idx.roots[hostKey]; !exists {
 		for len(idx.hostOrder) >= maxSiteMapHosts {
 			evict := idx.hostOrder[0]
@@ -204,6 +208,7 @@ func (idx *Index) addLocked(f *proxy.Flow) {
 			delete(idx.nodeCount, evict)
 		}
 		idx.hostOrder = append(idx.hostOrder, hostKey)
+		hostNew = 1
 	}
 	if idx.nodeCount[hostKey] >= maxSiteMapNodesPerHost {
 		if root := idx.roots[hostKey]; root != nil {
@@ -211,27 +216,17 @@ func (idx *Index) addLocked(f *proxy.Flow) {
 		}
 		return
 	}
-	beforeNodes := 0
-	if root := idx.roots[hostKey]; root != nil {
-		beforeNodes = countNodes(root)
-	}
-	insertRoot(idx.roots, f)
-	if root := idx.roots[hostKey]; root != nil && beforeNodes == 0 {
-		idx.nodeCount[hostKey] = countNodes(root)
-	} else if root != nil {
-		idx.nodeCount[hostKey] += max(0, countNodes(root)-beforeNodes)
-	}
+	idx.nodeCount[hostKey] += hostNew + insertRoot(idx.roots, f)
 }
 
-func countNodes(n *Node) int {
-	if n == nil {
-		return 0
+func insertRoot(roots map[string]*Node, f *proxy.Flow) int {
+	hostKey := f.Scheme + "://" + f.Host
+	root, ok := roots[hostKey]
+	if !ok {
+		root = &Node{Name: f.Host, Scheme: f.Scheme, Host: f.Host, Path: "/"}
+		roots[hostKey] = root
 	}
-	total := 1
-	for _, c := range n.Children {
-		total += countNodes(c)
-	}
-	return total
+	return insert(root, f, hostKey)
 }
 
 // PruneToHosts removes sitemap hosts no longer present in retained history.
@@ -276,16 +271,6 @@ func (idx *Index) Roots(filter func(scheme, host, path string) bool) []*Node {
 		sortTree(r)
 	}
 	return out
-}
-
-func insertRoot(roots map[string]*Node, f *proxy.Flow) {
-	hostKey := f.Scheme + "://" + f.Host
-	root, ok := roots[hostKey]
-	if !ok {
-		root = &Node{Name: f.Host, Scheme: f.Scheme, Host: f.Host, Path: "/"}
-		roots[hostKey] = root
-	}
-	insert(root, f, hostKey)
 }
 
 func cloneFiltered(n *Node, filter func(scheme, host, path string) bool) *Node {

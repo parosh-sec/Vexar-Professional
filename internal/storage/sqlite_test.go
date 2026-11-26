@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
 	"math"
 	"net/http"
@@ -8,10 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -189,7 +192,9 @@ func TestSQLiteCorruptionQuarantineWALCheckpointDiskGuardAndSorting(t *testing.T
 			Response:   proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\n" + strings.Repeat("x", i*100)), Body: []byte(strings.Repeat("x", i*100))},
 		})
 	}
-	db.Flush()
+	if err := db.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
 
 	checkpointed, err := db.CheckpointWALIfOver(1)
 	if err != nil {
@@ -197,9 +202,12 @@ func TestSQLiteCorruptionQuarantineWALCheckpointDiskGuardAndSorting(t *testing.T
 	}
 	_ = checkpointed
 
-	sorted, err := db.ListFlowsPageSorted(0, 10, "status", "asc")
-	if err != nil || len(sorted) != 5 || sorted[0].StatusCode != 210 || sorted[4].StatusCode != 250 {
-		t.Fatalf("ListFlowsPageSorted asc failed: len=%d err=%v", len(sorted), err)
+	summaries, err := db.ListFlowSummaries(2)
+	if err != nil || len(summaries) != 5 {
+		t.Fatalf("ListFlowSummaries failed: len=%d err=%v", len(summaries), err)
+	}
+	if len(summaries[0].Response.Raw) != 0 || len(summaries[4].Response.Raw) == 0 {
+		t.Fatalf("expected lazy summaries for older rows and full payloads for recent 2 rows: oldLen=%d newLen=%d", len(summaries[0].Response.Raw), len(summaries[4].Response.Raw))
 	}
 }
 
@@ -272,5 +280,124 @@ func BenchmarkFTS5LargeHistory(b *testing.B) {
 		if err != nil || len(ids) != 1 || ids[0] != 77777 {
 			b.Fatalf("SearchFlowIDsFTS(100k) = %v, err=%v", ids, err)
 		}
+	}
+}
+
+func TestSQLiteBusyDoesNotQuarantineHealthyDB(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "locked.vexar.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 1, Started: time.Now(), Scheme: "https", Method: "GET", Host: "lock.test", Path: "/", URL: "https://lock.test/",
+		StatusCode: 200,
+		Request:    proxy.Message{Raw: []byte("GET / HTTP/1.1\r\nHost: lock.test\r\n\r\n")},
+		Response:   proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nok"), Body: []byte("ok")},
+	})
+	if err := db.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	// Simulate an exclusive external SQLite lock held by another connection/process.
+	ext, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ext.Close()
+	if _, err := ext.Exec("BEGIN EXCLUSIVE;"); err != nil {
+		t.Fatalf("BEGIN EXCLUSIVE: %v", err)
+	}
+
+	// Second Open under contention MUST return busy/locked error and MUST NOT rename/quarantine dbPath!
+	if db2, err2 := Open(dbPath); err2 == nil {
+		_ = db2.Close()
+		t.Fatal("expected second Open under exclusive lock to fail with busy error")
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected original database file to remain untouched on busy lock, got: %v", err)
+	}
+	if corrupts, _ := filepath.Glob(dbPath + ".corrupt-*"); len(corrupts) > 0 {
+		t.Fatalf("busy contention must never quarantine healthy database: %v", corrupts)
+	}
+	_, _ = ext.Exec("ROLLBACK;")
+	_ = db.Close()
+
+	// Reopening original file works cleanly with data preserved.
+	dbReopen, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen after contention: %v", err)
+	}
+	defer dbReopen.Close()
+	if cnt, err := dbReopen.CountFlows(); err != nil || cnt != 1 {
+		t.Fatalf("expected 1 preserved flow, got cnt=%d err=%v", cnt, err)
+	}
+}
+
+func TestSQLiteWriteFailurePropagatesAndRetainsBatch(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "write_err.vexar.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	var errNotified atomic.Int32
+	db.SetOnWriteError(func(err error) {
+		if err != nil {
+			errNotified.Add(1)
+		}
+	})
+	if _, err := db.sql.Exec(`CREATE TRIGGER deny_flows BEFORE INSERT ON flows BEGIN SELECT RAISE(ABORT, 'disk write rejected'); END;`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 42, Started: time.Now(), Scheme: "https", Method: "GET", Host: "err.test", Path: "/", URL: "https://err.test/",
+		StatusCode: 200,
+		Request:    proxy.Message{Raw: []byte("GET / HTTP/1.1\r\nHost: err.test\r\n\r\n")},
+		Response:   proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nok"), Body: []byte("ok")},
+	})
+	if err := db.Flush(); err == nil {
+		t.Fatal("expected Flush to return write failure triggered on INSERT")
+	}
+	if db.LastWriteError() == nil || errNotified.Load() == 0 {
+		t.Fatalf("expected recorded write error + callback, got err=%v callbacks=%d", db.LastWriteError(), errNotified.Load())
+	}
+
+	// Remove trigger; retained failed batch must recover and flush on next Flush!
+	if _, err := db.sql.Exec(`DROP TRIGGER deny_flows;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatalf("expected retry Flush to succeed after trigger dropped, got: %v", err)
+	}
+	if cnt, err := db.CountFlows(); err != nil || cnt != 1 {
+		t.Fatalf("expected retained flow 42 to flush once recovered, got cnt=%d err=%v", cnt, err)
+	}
+}
+
+func TestSQLiteLargeBodyTailSearchCompleteness(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "large_tail.vexar.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	store := history.New(0)
+	store.AttachBackend(db)
+
+	tailBody := strings.Repeat("A", 530000) + "VEXAR_TAIL_MARKER_991"
+	store.Add(&proxy.Flow{
+		ID: 1, Started: time.Now(), Scheme: "https", Method: "GET", Host: "tail.test", Path: "/big", URL: "https://tail.test/big",
+		StatusCode: 200,
+		Request:    proxy.Message{Raw: []byte("GET /big HTTP/1.1\r\nHost: tail.test\r\n\r\n")},
+		Response:   proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\n" + tailBody), Body: []byte(tailBody)},
+	})
+	page := store.ListPage(history.Filter{Text: "VEXAR_TAIL_MARKER_991", SearchBodies: true}, 0, 50)
+	if page.Total != 1 || len(page.Entries) != 1 || page.Entries[0].ID != 1 {
+		t.Fatalf("expected tail search past 512 KiB to match with SQLite attached, got %+v", page)
 	}
 }

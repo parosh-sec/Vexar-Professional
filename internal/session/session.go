@@ -26,6 +26,7 @@ type StoredCookie struct {
 	Name     string    `json:"name"`
 	Value    string    `json:"value"`
 	Domain   string    `json:"domain"`
+	HostOnly bool      `json:"hostOnly,omitempty"`
 	Path     string    `json:"path"`
 	Secure   bool      `json:"secure,omitempty"`
 	HttpOnly bool      `json:"httpOnly,omitempty"`
@@ -128,10 +129,12 @@ func (j *Jar) CaptureFromResponse(scheme, host string, hdr http.Header) {
 	defer j.mu.Unlock()
 	now := time.Now()
 	for _, c := range parsed {
-		dom := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(c.Domain), "."))
+		rawDom := strings.TrimSpace(c.Domain)
+		hostOnly := rawDom == ""
+		dom := strings.ToLower(strings.TrimPrefix(rawDom, "."))
 		if dom == "" {
 			dom = reqHost
-		} else if !domainMatches(reqHost, dom) {
+		} else if reqHost != dom && !strings.HasSuffix(reqHost, "."+dom) {
 			continue
 		}
 		p := c.Path
@@ -147,6 +150,7 @@ func (j *Jar) CaptureFromResponse(scheme, host string, hdr http.Header) {
 			Name:     c.Name,
 			Value:    c.Value,
 			Domain:   dom,
+			HostOnly: hostOnly,
 			Path:     p,
 			Secure:   c.Secure,
 			HttpOnly: c.HttpOnly,
@@ -177,10 +181,10 @@ func (j *Jar) InjectIntoRaw(scheme, host, reqPath string, raw []byte) []byte {
 		if c.Secure && !strings.EqualFold(scheme, "https") {
 			continue
 		}
-		if !domainMatches(reqHost, c.Domain) {
+		if !domainMatches(reqHost, c) {
 			continue
 		}
-		if !strings.HasPrefix(reqPath, c.Path) {
+		if !pathMatches(reqPath, c.Path) {
 			continue
 		}
 		matched = append(matched, c)
@@ -250,11 +254,30 @@ func hostWithoutPort(host string) string {
 	return host
 }
 
-func domainMatches(reqHost, cookieDom string) bool {
-	if reqHost == cookieDom {
+func domainMatches(reqHost string, c StoredCookie) bool {
+	if reqHost == c.Domain {
 		return true
 	}
-	return strings.HasSuffix(reqHost, "."+cookieDom)
+	if c.HostOnly {
+		return false
+	}
+	return strings.HasSuffix(reqHost, "."+c.Domain)
+}
+
+func pathMatches(reqPath, cookiePath string) bool {
+	if q := strings.IndexByte(reqPath, '?'); q >= 0 {
+		reqPath = reqPath[:q]
+	}
+	if cookiePath == "" || cookiePath == "/" {
+		return true
+	}
+	if reqPath == cookiePath {
+		return true
+	}
+	if strings.HasSuffix(cookiePath, "/") {
+		return strings.HasPrefix(reqPath, cookiePath)
+	}
+	return strings.HasPrefix(reqPath, cookiePath+"/")
 }
 
 // MacroStep defines one request in a session handling macro plus optional extraction & injection.

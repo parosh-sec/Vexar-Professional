@@ -27,6 +27,9 @@ func TestPromoteOASTCallbackAndSARIFEnrichment(t *testing.T) {
 	if f.Severity != High || f.Confidence != "certain" || f.Kind != "issue" || !strings.Contains(f.Title, "XXE") {
 		t.Fatalf("unexpected promoted finding: %+v", f)
 	}
+	if !strings.Contains(f.Title, "Observed OAST") || !strings.Contains(f.Detail, "inferred cause") {
+		t.Fatalf("expected OAST wording to separate observed signal from inferred cause, got title=%q detail=%q", f.Title, f.Detail)
+	}
 
 	out, err := ExportReport(findings, "sarif")
 	if err != nil {

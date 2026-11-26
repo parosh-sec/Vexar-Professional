@@ -29,6 +29,11 @@ func (a *App) setWorkspaceDB(db *storage.DB) {
 	a.dbMu.Unlock()
 	if a.store != nil {
 		if db != nil {
+			db.SetOnWriteError(func(err error) {
+				if a.ctx != nil && err != nil {
+					wruntime.EventsEmit(a.ctx, "storage:error", err.Error())
+				}
+			})
 			a.store.AttachBackend(db)
 		} else {
 			a.store.AttachBackend(nil)
@@ -77,7 +82,9 @@ func (a *App) saveSQLiteWorkspace(path string) error {
 	}
 	live := a.getWorkspaceDB()
 	if live != nil {
-		live.Flush()
+		if err := live.Flush(); err != nil {
+			return fmt.Errorf("flush live workspace db: %w", err)
+		}
 		if cnt, err := live.CountFlows(); err == nil && cnt == a.store.Len() {
 			if err := live.SaveWorkspaceJSON("project_meta", metaProj); err != nil {
 				return err
@@ -98,7 +105,10 @@ func (a *App) saveSQLiteWorkspace(path string) error {
 	for _, f := range a.store.Snapshot() {
 		db.EnqueueFlow(f)
 	}
-	db.Flush()
+	if err := db.Flush(); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("flush workspace db snapshot: %w", err)
+	}
 	if err := db.SaveWorkspaceJSON("project_meta", metaProj); err != nil {
 		_ = db.Close()
 		return err
@@ -131,7 +141,7 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 			return err
 		}
 	}
-	flows, err := db.ListFlows()
+	flows, err := db.ListFlowSummaries(500)
 	if err != nil {
 		_ = db.Close()
 		return fmt.Errorf("load workspace flows: %w", err)
@@ -148,7 +158,7 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 	}
 	a.scanner.Clear()
 	for _, fl := range flows {
-		a.store.Add(fl)
+		a.store.AddBacked(fl)
 		if a.siteMap != nil {
 			a.siteMap.Add(fl)
 		}
