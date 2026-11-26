@@ -307,7 +307,9 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	}
 	p.OnFlow(func(f *proxy.Flow) { a.store.Add(f) })
 	p.OnHold(func(h *proxy.Held) {
-		wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))
+		if a.ctx != nil {
+			wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))
+		}
 	})
 	p.WSInterceptor().SetOnHold(func(h *proxy.HeldWSFrame) {
 		if a.ctx != nil {
@@ -335,7 +337,7 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	a.running = true
 	a.addr = p.Addr()
 	if addr != "" {
-		netCfg := a.GetNetworkSettings()
+		netCfg := a.networkSettingsLocked()
 		netCfg.ListenerAddr = addr
 		_ = saveNetworkSettings(networkSettingsPath(), netCfg)
 	}

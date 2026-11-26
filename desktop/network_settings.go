@@ -107,10 +107,7 @@ func saveNetworkSettings(path string, s NetworkSettings) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// GetNetworkSettings returns the persisted desktop network defaults.
-func (a *App) GetNetworkSettings() NetworkSettings {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *App) networkSettingsLocked() NetworkSettings {
 	return NetworkSettings{
 		ListenerAddr:     a.addr,
 		InsecureUpstream: a.insecureUpstream,
@@ -122,6 +119,13 @@ func (a *App) GetNetworkSettings() NetworkSettings {
 	}
 }
 
+// GetNetworkSettings returns the persisted desktop network defaults.
+func (a *App) GetNetworkSettings() NetworkSettings {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.networkSettingsLocked()
+}
+
 // SetNetworkSettings applies defaults after the active listener has stopped.
 func (a *App) SetNetworkSettings(s NetworkSettings) (NetworkSettings, error) {
 	s.UpstreamProxy = strings.TrimSpace(s.UpstreamProxy)
@@ -130,29 +134,13 @@ func (a *App) SetNetworkSettings(s NetworkSettings) (NetworkSettings, error) {
 	}
 	a.mu.Lock()
 	if a.running {
-		current := NetworkSettings{
-			ListenerAddr:     a.addr,
-			InsecureUpstream: a.insecureUpstream,
-			UpstreamProxy:    a.upstreamProxy,
-			EnableHTTP2:      a.enableHTTP2,
-			InvisibleProxy:   a.invisibleProxy,
-			SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
-			ClientCerts:      append([]proxy.ClientCertConfig(nil), a.clientCerts...),
-		}
+		current := a.networkSettingsLocked()
 		a.mu.Unlock()
 		return current,
 			fmt.Errorf("stop the proxy before changing network settings")
 	}
 	if err := saveNetworkSettings(networkSettingsPath(), s); err != nil {
-		current := NetworkSettings{
-			ListenerAddr:     a.addr,
-			InsecureUpstream: a.insecureUpstream,
-			UpstreamProxy:    a.upstreamProxy,
-			EnableHTTP2:      a.enableHTTP2,
-			InvisibleProxy:   a.invisibleProxy,
-			SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
-			ClientCerts:      append([]proxy.ClientCertConfig(nil), a.clientCerts...),
-		}
+		current := a.networkSettingsLocked()
 		a.mu.Unlock()
 		return current, err
 	}

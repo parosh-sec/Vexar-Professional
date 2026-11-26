@@ -488,7 +488,10 @@ export default function App() {
                 className="workspace-browser-btn"
                 disabled={!!busy}
                 title="Open browser through VEXAR"
-                onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}
+                onClick={() => void run("Open browser", async () => {
+                  const name = await api.openBrowser();
+                  notify(`Opened ${name} via proxy.`, "ok");
+                })}
               >
                 <Icon name="globe" size={15} /><span className="workspace-browser-label">Browser</span>
               </button>

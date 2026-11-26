@@ -62,6 +62,7 @@ export default function SettingsView() {
   const [ca, setCa] = useState("");
   const [info, setInfo] = useState<CAInfo | null>(null);
   const [copied, setCopied] = useState(false);
+  const [browserBusy, setBrowserBusy] = useState(false);
   const [browserMsg, setBrowserMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [extDir, setExtDir] = useState("");
   const [extErr, setExtErr] = useState("");
@@ -219,11 +220,14 @@ export default function SettingsView() {
 
   const openBrowser = async () => {
     setBrowserMsg(null);
+    setBrowserBusy(true);
     try {
       const name = await api.openBrowser();
       setBrowserMsg({ ok: true, text: `Opened ${name}. It starts on http://vexar/, which confirms routing.` });
     } catch (e: any) {
       setBrowserMsg({ ok: false, text: String(e?.message ?? e) });
+    } finally {
+      setBrowserBusy(false);
     }
   };
 
@@ -1126,9 +1130,9 @@ export default function SettingsView() {
                   Launches an isolated Chromium profile configured for the VEXAR proxy with local root CA trust pre-loaded.
                 </p>
                 <div className="row">
-                  <button className="primary" onClick={openBrowser}>
+                  <button className="primary" disabled={browserBusy} onClick={openBrowser}>
                     <Icon name="globe" size={14} />
-                    Launch Sandboxed Browser
+                    {browserBusy ? "Launching Browser…" : "Launch Sandboxed Browser"}
                   </button>
                 </div>
                 {browserMsg && (
