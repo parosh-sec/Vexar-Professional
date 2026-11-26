@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, copyText, downloadFile, HeldWSView, on, WSFrameView, WSSession } from "../lib/api";
-import { toHexDump } from "../lib/codec";
+import { decodeProtobufWire, toHexDump } from "../lib/codec";
 import { notify } from "../lib/toast";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
@@ -12,7 +12,7 @@ export default function WebSocketView() {
   const [selFrame, setSelFrame] = useState<WSFrameView | null>(null);
   const [filter, setFilter] = useState("");
   const [dirFilter, setDirFilter] = useState<"all" | "client" | "server">("all");
-  const [formatView, setFormatView] = useState<"text" | "json" | "hex">("text");
+  const [formatView, setFormatView] = useState<"text" | "json" | "hex" | "protobuf">("text");
   const [replayOpcode, setReplayOpcode] = useState<"text" | "binary">("text");
   const [replayPayload, setReplayPayload] = useState("");
   const [replayBusy, setReplayBusy] = useState(false);
@@ -127,6 +127,14 @@ export default function WebSocketView() {
       if (frame.isText) return toHexDump(text, 8192);
       const bytes = frameBytes(frame);
       return toHexDump(Array.from(bytes, (b) => String.fromCharCode(b)).join(""), 8192);
+    }
+    if (formatView === "protobuf") {
+      try {
+        const b64 = frame.dataBase64 || btoa(text);
+        return decodeProtobufWire(b64);
+      } catch (e: any) {
+        return `Protobuf decode unavailable: ${e?.message ?? e}`;
+      }
     }
     return frame.isText ? text : `[Binary frame: ${frame.length} bytes${frame.truncated ? ", first 64 KiB captured" : ""}. Select Hex or export the session for base64 data.]`;
   };
@@ -365,6 +373,13 @@ export default function WebSocketView() {
                         onClick={() => setFormatView("hex")}
                       >
                         Hex
+                      </button>
+                      <button
+                        className={formatView === "protobuf" ? "primary" : ""}
+                        style={{ padding: "2px 8px", fontSize: 11 }}
+                        onClick={() => setFormatView("protobuf")}
+                      >
+                        Protobuf
                       </button>
                     </div>
                     <span className="dim" style={{ marginLeft: 6 }}>{selFrame.length} bytes</span>

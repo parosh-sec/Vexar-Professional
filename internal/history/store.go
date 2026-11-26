@@ -74,7 +74,8 @@ type Store struct {
 	spooledN    int
 
 	// listeners are notified (id) whenever a flow is added.
-	listeners []func(int64)
+	listeners  []func(int64)
+	autoTagger *AutoTagger
 }
 
 // New returns a store that retains at most max flows (0 or negative defaults
@@ -88,6 +89,7 @@ func New(max int) *Store {
 		hotLimit:     2000,
 		byID:         make(map[int64]*flowRecord, 1024),
 		monotonicIDs: true,
+		autoTagger:   NewAutoTagger(),
 	}
 }
 
@@ -186,9 +188,29 @@ func flowHasParams(f *proxy.Flow) bool {
 	return false
 }
 
+// SetAutoTagRules compiles and installs passive Bambda auto-tagging rules
+// evaluated whenever new flows are recorded.
+func (s *Store) SetAutoTagRules(rules []BambdaRule) error {
+	if s.autoTagger == nil {
+		s.autoTagger = NewAutoTagger()
+	}
+	return s.autoTagger.SetRules(rules)
+}
+
+// AutoTagRules returns configured Bambda auto-tagging rules.
+func (s *Store) AutoTagRules() []BambdaRule {
+	if s.autoTagger == nil {
+		return nil
+	}
+	return s.autoTagger.Rules()
+}
+
 // Add records a flow, evicting the oldest when at capacity and compressing/
 // spooling aged payloads beyond the hot RAM window.
 func (s *Store) Add(f *proxy.Flow) {
+	if s.autoTagger != nil {
+		s.autoTagger.Apply(f)
+	}
 	rec := &flowRecord{
 		flow:      f,
 		entry:     toEntry(f),

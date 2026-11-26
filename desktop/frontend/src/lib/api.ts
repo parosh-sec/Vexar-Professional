@@ -551,7 +551,7 @@ export interface SiteScanOptions {
   maxRequests: number;
 }
 
-export type RulePhase = "request" | "response";
+export type RulePhase = "request" | "response" | "ws_client" | "ws_server";
 export type RulePart = "first_line" | "headers" | "body";
 
 export interface Rule {
@@ -934,6 +934,8 @@ interface WailsBackend {
   GetResourcePools(): Promise<ResourcePoolSpec[]>;
   SetResourcePools(specs: ResourcePoolSpec[]): Promise<void>;
   ValidateBambda(filterExpr: string, colExpr: string): Promise<string>;
+  GetBambdaRules(): Promise<BambdaRule[]>;
+  SetBambdaRules(rules: BambdaRule[]): Promise<void>;
   GetExtraListeners(): Promise<ExtraListenerView[]>;
   StartExtraListener(addr: string, invisible: boolean, enableHTTP2: boolean): Promise<void>;
   StopExtraListener(addr: string): Promise<void>;
@@ -1192,6 +1194,8 @@ export const api = {
   getResourcePools: () => backend().GetResourcePools().then(asList),
   setResourcePools: (specs: ResourcePoolSpec[]) => backend().SetResourcePools(specs),
   validateBambda: (filterExpr: string, colExpr: string) => backend().ValidateBambda(filterExpr, colExpr),
+  getBambdaRules: () => backend().GetBambdaRules().then(asList),
+  setBambdaRules: (rules: BambdaRule[]) => backend().SetBambdaRules(rules),
   getExtraListeners: () => backend().GetExtraListeners().then(asList),
   startExtraListener: (addr: string, invisible: boolean, enableHTTP2: boolean) =>
     backend().StartExtraListener(addr, invisible, enableHTTP2),
@@ -1428,6 +1432,9 @@ export interface AuthRoleSpec {
   name: string;
   cookie?: string;
   authorization?: string;
+  headers?: Record<string, string>;
+  stripHeaders?: string[];
+  unauthenticated?: boolean;
 }
 
 export interface RoleOutcome {
@@ -1436,6 +1443,8 @@ export interface RoleOutcome {
   length: number;
   deltaLen: number;
   verdict: "SAME_ACCESS" | "DENIED" | "DIFF" | "ERROR";
+  reason?: string;
+  responsePreview?: string;
   error?: string;
 }
 
@@ -1445,7 +1454,17 @@ export interface AuthCompareRow {
   url: string;
   baselineStatus: number;
   baselineLen: number;
+  baselinePreview?: string;
   outcomes: RoleOutcome[];
+}
+
+export interface BambdaRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  script: string;
+  highlight?: string;
+  comment?: string;
 }
 
 export interface CustomScanRule {

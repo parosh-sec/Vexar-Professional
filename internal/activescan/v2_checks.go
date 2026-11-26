@@ -67,6 +67,82 @@ func (r *runner) checkGraphQL() {
 			"The GraphQL endpoint responded to an introspection query revealing schema metadata (__schema).")
 		r.confirm("Introspection query returned schema structure.", r.baselineID, *r.evidenceID)
 	}
+
+	// Probe batching / array query execution (potential DoS / rate-limit bypass vector).
+	batchReq := r.req.Clone(context.Background())
+	batchReq.Method = http.MethodPost
+	batchReq.Header.Set("Content-Type", "application/json")
+	batchBody := []byte(`[{"query":"{__typename}"},{"query":"{__typename}"}]`)
+	if bf := r.dispatch(proxy.SerializeRequest(batchReq, batchBody), false); bf != nil && bf.Error == "" {
+		bStr := bf.Response.DecodedBodyString()
+		if bf.StatusCode >= 200 && bf.StatusCode < 300 && strings.Count(bStr, `"__typename"`) >= 2 {
+			r.add(scanner.Medium, "GraphQL query batching accepted",
+				"The GraphQL endpoint executed a batched array of multiple operations in a single HTTP request, which can enable rate-limit/auth brute-force bypass or DoS.")
+			r.confirm("Batched GraphQL array returned multiple __typename objects.", r.baselineID, *r.evidenceID)
+		}
+	}
+
+	// Probe field-suggestion leakage in error messages.
+	hintReq := r.req.Clone(context.Background())
+	hintReq.Method = http.MethodPost
+	hintReq.Header.Set("Content-Type", "application/json")
+	hintBody := []byte(`{"query":"{ __vexarProbeMissingField }"}`)
+	if hf := r.dispatch(proxy.SerializeRequest(hintReq, hintBody), false); hf != nil && hf.Error == "" {
+		if strings.Contains(strings.ToLower(hf.Response.DecodedBodyString()), "did you mean") {
+			r.add(scanner.Low, "GraphQL field suggestion hints enabled",
+				"The GraphQL server returned 'Did you mean' schema field hints on an invalid query, allowing field enumeration even with introspection disabled.")
+			r.confirm("Invalid field probe returned schema suggestion hints.", r.baselineID, *r.evidenceID)
+		}
+	}
+}
+
+// checkOAuth inspects OAuth/OIDC authorization endpoints for CSRF state omission,
+// unvalidated external redirect_uri redirection, and legacy implicit token downgrade.
+func (r *runner) checkOAuth() {
+	lowerPath := strings.ToLower(r.req.URL.Path)
+	q := r.req.URL.Query()
+	hasOAuthParam := q.Has("redirect_uri") || q.Has("response_type") || q.Has("client_id")
+	if !hasOAuthParam && !strings.Contains(lowerPath, "oauth") && !strings.Contains(lowerPath, "authorize") {
+		return
+	}
+
+	if q.Has("client_id") && q.Has("redirect_uri") && strings.TrimSpace(q.Get("state")) == "" {
+		r.add(scanner.Low, "OAuth authorization request missing state parameter",
+			"The OAuth request includes client_id and redirect_uri without a CSRF 'state' token; check whether the authorization flow enforces CSRF protection.")
+		r.confirm("Captured OAuth authorize URL omitted the state query parameter.", r.baselineID, r.baselineID)
+	}
+
+	if q.Has("redirect_uri") {
+		probeReq := r.req.Clone(context.Background())
+		pq := probeReq.URL.Query()
+		pq.Set("redirect_uri", "https://"+oobHost+"/oauth-cb")
+		probeReq.URL.RawQuery = pq.Encode()
+		if pf := r.dispatch(proxy.SerializeRequest(probeReq, r.reqBody), false); pf != nil && pf.Error == "" {
+			loc := strings.ToLower(pf.Response.Headers.Get("Location"))
+			if pf.StatusCode >= 300 && pf.StatusCode < 400 && strings.Contains(loc, oobHost) {
+				r.add(scanner.High, "OAuth redirect_uri accepted external domain",
+					fmt.Sprintf("Authorization endpoint redirected (%d) to supplied unvalidated redirect_uri (%s).", pf.StatusCode, loc))
+				r.confirm("Location header redirected to "+oobHost+" on OAuth redirect_uri probe.", r.baselineID, *r.evidenceID)
+			}
+		}
+	}
+
+	if strings.EqualFold(q.Get("response_type"), "code") {
+		tokReq := r.req.Clone(context.Background())
+		tq := tokReq.URL.Query()
+		tq.Set("response_type", "token")
+		tq.Del("code_challenge")
+		tq.Del("code_challenge_method")
+		tokReq.URL.RawQuery = tq.Encode()
+		if tf := r.dispatch(proxy.SerializeRequest(tokReq, r.reqBody), false); tf != nil && tf.Error == "" {
+			loc := strings.ToLower(tf.Response.Headers.Get("Location"))
+			if (tf.StatusCode >= 200 && tf.StatusCode < 400) && (strings.Contains(loc, "access_token=") || strings.Contains(strings.ToLower(tf.Response.DecodedBodyString()), "access_token")) {
+				r.add(scanner.Medium, "OAuth endpoint accepted implicit response_type=token downgrade",
+					"Replacing response_type=code with response_type=token without PKCE returned an access_token response/redirect.")
+				r.confirm("OAuth implicit downgrade probe yielded access_token.", r.baselineID, *r.evidenceID)
+			}
+		}
+	}
 }
 
 // checkSmuggling runs bounded detection-only TE obfuscation / timing differential checks

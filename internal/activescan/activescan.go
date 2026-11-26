@@ -88,7 +88,7 @@ type Config struct {
 }
 
 var checkModes = map[string]string{
-	"reflection": "standard", "sql_error": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "graphql": "standard",
+	"reflection": "standard", "sql_error": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "graphql": "standard", "oauth": "standard",
 	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive", "oast_blind": "aggressive", "smuggling": "aggressive",
 	"plus_host": "plus", "plus_request": "plus", "plus_param": "plus",
 }
@@ -241,6 +241,9 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if enabled("graphql") {
 		total++
 	}
+	if enabled("oauth") {
+		total++
+	}
 	if cfg.Aggressive && enabled("smuggling") {
 		total++
 	}
@@ -312,8 +315,12 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		r.checkCachePoisoning()
 	}
 	if enabled("graphql") {
-		progress("Checking GraphQL schema introspection")
+		progress("Checking GraphQL introspection, batching & hints")
 		r.checkGraphQL()
+	}
+	if enabled("oauth") {
+		progress("Checking OAuth / OIDC parameters")
+		r.checkOAuth()
 	}
 	if cfg.Aggressive && enabled("smuggling") {
 		progress("Checking HTTP request smuggling desync behavior")

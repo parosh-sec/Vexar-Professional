@@ -75,3 +75,21 @@ func TestBadRegexpRejected(t *testing.T) {
 		t.Fatal("expected compile error for invalid regexp")
 	}
 }
+
+func TestWebSocketRules(t *testing.T) {
+	s := NewSet()
+	if _, err := s.Add(Rule{Name: "elevate", Enabled: true, Phase: PhaseWSClient, Part: PartBody,
+		Match: `"role":"user"`, Replace: `"role":"admin"`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Rule{Name: "server-tag", Enabled: true, Phase: PhaseWSServer, Part: PartBody,
+		Match: `ok`, Replace: `intercepted`}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(s.Apply(PhaseWSClient, "ws.example.com", []byte(`{"role":"user"}`))); got != `{"role":"admin"}` {
+		t.Fatalf("client ws rewrite failed: %q", got)
+	}
+	if got := string(s.Apply(PhaseWSServer, "ws.example.com", []byte(`status:ok`))); got != `status:intercepted` {
+		t.Fatalf("server ws rewrite failed: %q", got)
+	}
+}

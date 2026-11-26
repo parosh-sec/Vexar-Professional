@@ -20,6 +20,8 @@ type Phase string
 const (
 	PhaseRequest  Phase = "request"
 	PhaseResponse Phase = "response"
+	PhaseWSClient Phase = "ws_client"
+	PhaseWSServer Phase = "ws_server"
 )
 
 // Part selects the region of the message a rule matches against.
@@ -158,6 +160,13 @@ func (s *Set) Apply(phase Phase, host string, raw []byte) []byte {
 
 // applyOne applies a single rule to the addressed region of the message.
 func applyOne(r *Rule, raw []byte) []byte {
+	if r.Phase == PhaseWSClient || r.Phase == PhaseWSServer {
+		next := r.re.ReplaceAll(raw, []byte(r.Replace))
+		if bytes.Equal(next, raw) {
+			return raw
+		}
+		return next
+	}
 	head, body, ok := splitMessage(raw)
 	if !ok {
 		// No header/body separator: treat the whole thing as head.

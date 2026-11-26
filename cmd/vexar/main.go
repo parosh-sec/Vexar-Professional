@@ -9,6 +9,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -18,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/vexar/vexar/internal/activescan"
 
 	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/history"
@@ -55,6 +59,15 @@ func main() {
 		tamperJS = flag.String("tamper", "", "path to JavaScript tamper script executed across proxy/tools")
 		jarOn    = flag.Bool("cookies", false, "enable shared Cookie Jar capture/injection for outbound tools")
 		maxFlows = flag.Int("max-flows", 100000, "maximum retained transactions")
+		hotFlows = flag.Int("hot-flows", 2000, "in-memory uncompressed flow cache threshold")
+		spoolDir = flag.String("spool-dir", "", "optional disk spool directory for cold flow payloads")
+		projFile = flag.String("project", "", "load and auto-save session project (.vexar.gz, .vexar, .json)")
+		scanURL  = flag.String("scan", "", "run a one-shot headless scan against URL and exit")
+		expFmt   = flag.String("export", "sarif", "with -scan: report format (sarif, html, markdown)")
+		outPath  = flag.String("out", "", "with -scan: write report to file instead of stdout")
+		failOn   = flag.String("fail-on", "", "with -scan: exit non-zero (2) if finding >= severity (info|low|medium|high|critical)")
+		scanAggr = flag.Bool("scan-aggressive", false, "with -scan: include aggressive active checks")
+		scanPlus = flag.Bool("scan-plus", false, "with -scan: include ActiveScan++ probes")
 		browser  = flag.Bool("browser", false, "open Chrome/Edge/Brave in a dedicated profile already routed through the proxy")
 		scopeArg = flag.String("scope", "", "comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test")
 		aiFlag   = flag.Bool("mcp", false, "let AI assistants use VEXAR over MCP on 127.0.0.1:8765")
@@ -82,6 +95,8 @@ func main() {
 	}
 
 	store := history.New(*maxFlows)
+	store.Configure(*maxFlows, *hotFlows, *spoolDir)
+	defer store.Close()
 	findings := scanner.New()
 	ruleSet := rules.NewSet()
 	tamperEng := tamper.NewEngine()
@@ -107,6 +122,25 @@ func main() {
 			return sessEng.ProcessResponse(tool, scheme, host, reqRaw, f, retryFn)
 		},
 	}
+
+	if *scanURL != "" {
+		code, err := runOneShotCIScan(context.Background(), ciScanConfig{
+			TargetURL:  *scanURL,
+			Export:     *expFmt,
+			OutPath:    *outPath,
+			FailOn:     *failOn,
+			Aggressive: *scanAggr,
+			Plus:       *scanPlus,
+			Insecure:   *insecure,
+			Upstream:   *upstream,
+			Middleware: cliMW,
+		})
+		if err != nil {
+			fatal("%v", err)
+		}
+		os.Exit(code)
+	}
+
 	rep := repeater.New(*insecure)
 	if *upstream != "" {
 		rep.SetUpstreamProxy(*upstream)
@@ -127,12 +161,18 @@ func main() {
 	for i, h := range scopeHosts {
 		scopeCfg.Include = append(scopeCfg.Include, scope.Rule{ID: fmt.Sprintf("inc-%d", i+1), Enabled: true, Host: h})
 	}
+	if *projFile != "" {
+		if err := loadCLIProject(*projFile, store, findings, rep, ruleSet, sessEng, tamperEng, &scopeMu, &scopeCfg); err != nil {
+			fatal("loading project %s: %v", *projFile, err)
+		}
+	}
 
 	p, err := proxy.New(proxy.Config{Addr: *addr, CA: ca, InsecureUpstream: *insecure, UpstreamProxy: *upstream})
 	if err != nil {
 		fatal("creating proxy: %v", err)
 	}
 	p.SetRewriter(func(phase, host string, raw []byte) []byte { return ruleSet.Apply(rules.Phase(phase), host, raw) })
+	p.SetWSRewriter(func(phase, host string, payload []byte) []byte { return ruleSet.Apply(rules.Phase(phase), host, payload) })
 	p.SetTamperHooks(tamperEng.AsHooks())
 	p.SetScope(func(host string) bool {
 		scopeMu.RLock()
@@ -165,7 +205,7 @@ func main() {
 	}
 
 	if *aiFlag {
-		startMCP(*caDir, store, findings, rep, ruleSet, sessEng, ws, &scopeMu, &scopeCfg, oastClient, raceEng, tamperEng, cliMW, *upstream, *insecure, *aiRead, *aiMask && !*aiRaw && !*aiFull, *aiFull, *aiBudget, *aiUnlim || *aiFull, *aiAll)
+		startMCP(*caDir, p, store, findings, rep, ruleSet, sessEng, ws, &scopeMu, &scopeCfg, oastClient, raceEng, tamperEng, cliMW, *upstream, *insecure, *aiRead, *aiMask && !*aiRaw && !*aiFull, *aiFull, *aiBudget, *aiUnlim || *aiFull, *aiAll)
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -175,13 +215,20 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = p.Stop(ctx)
+	if *projFile != "" {
+		if err := saveCLIProject(*projFile, store, findings, rep, ruleSet, sessEng, tamperEng, &scopeMu, &scopeCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "vexar: saving project %s: %v\n", *projFile, err)
+		} else {
+			fmt.Printf("saved project to %s\n", *projFile)
+		}
+	}
 	fmt.Printf("\nstopped; %d transactions captured\n", store.Len())
 }
 
 // startMCP serves the AI assistant endpoint for this session and prints how
 // to connect Claude Code/Desktop and Opencode (remote HTTP + local stdio).
 func startMCP(
-	dir string, store *history.Store, findings *scanner.Scanner, rep *repeater.Repeater,
+	dir string, p *proxy.Proxy, store *history.Store, findings *scanner.Scanner, rep *repeater.Repeater,
 	ruleSet *rules.Set, sessEng *session.Engine,
 	ws *webSocketCapture, scopeMu *sync.RWMutex, scopeCfg *scope.Config,
 	oastClient *oast.Client, raceEng *race.Engine, tamperEng *tamper.Engine,
@@ -245,6 +292,33 @@ func startMCP(
 			return sessEng.Jar().Enabled(), sessEng.Jar().Cookies(), sessEng.Rules()
 		},
 		SetCookieJarEnabled: func(enabled bool) { sessEng.Jar().SetEnabled(enabled) },
+		GetBChecks:          activescan.GetBChecks,
+		SetBChecks:          activescan.SetBChecks,
+		RunSessionMacro: func(ctx context.Context, m session.Macro, targetRaw string) (map[string]string, string, error) {
+			updated, vars, err := sessEng.RunMacro(ctx, m, []byte(targetRaw))
+			return vars, string(updated), err
+		},
+		SendWSFrame: func(sessionID int64, opcode, dataBase64 string) error {
+			host, open, found := ws.info(sessionID)
+			if !found || !open {
+				return errors.New("WebSocket session is no longer open")
+			}
+			_ = host
+			var op proxy.WSOpcode
+			switch opcode {
+			case "text":
+				op = proxy.WSOpText
+			case "binary":
+				op = proxy.WSOpBinary
+			default:
+				return errors.New("choose text or binary frame")
+			}
+			payload, err := base64.StdEncoding.DecodeString(dataBase64)
+			if err != nil {
+				return fmt.Errorf("decode WS frame: %w", err)
+			}
+			return p.SendWebSocketFrame(sessionID, op, payload)
+		},
 		Version:             "cli",
 		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
 			if oastClient == nil {

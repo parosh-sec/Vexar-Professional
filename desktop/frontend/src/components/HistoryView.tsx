@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import SelectMenu from "./SelectMenu";
 import {
   api,
+  BambdaRule,
   copyText,
   downloadFile,
   exportFlowsToCSV,
@@ -168,6 +169,9 @@ export default function HistoryView({
   const [bambdaErr, setBambdaErr] = useState("");
   const [deduplicate, setDeduplicate] = useState(false);
   const [bambdaOpen, setBambdaOpen] = useState(false);
+  const [bambdaAutoOpen, setBambdaAutoOpen] = useState(false);
+  const [bambdaRules, setBambdaRules] = useState<BambdaRule[]>([]);
+  const [bambdaRuleErr, setBambdaRuleErr] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [presets, setPresets] = useState<FilterPreset[]>(loadPresets);
   const [scanning, setScanning] = useState<Set<number>>(new Set());
@@ -1210,6 +1214,86 @@ export default function HistoryView({
             {bambdaErr && <span className="err-text" style={{ fontSize: 11.5, alignSelf: "flex-end", paddingBottom: 6 }}>{bambdaErr}</span>}
             {(bambda || customColScript) && (
               <button style={{ alignSelf: "flex-end" }} onClick={() => { setBambda(""); setCustomColScript(""); }}>Clear</button>
+            )}
+            <button
+              style={{ alignSelf: "flex-end" }}
+              onClick={() => {
+                const next = !bambdaAutoOpen;
+                setBambdaAutoOpen(next);
+                if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
+              }}
+              title="Manage passive Bambda JavaScript rules that automatically highlight & comment incoming traffic"
+            >
+              Auto-Tag Rules ({bambdaRules.filter((r) => r.enabled).length})
+            </button>
+            {bambdaAutoOpen && (
+              <div className="split-v" style={{ width: "100%", marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)", gap: 6 }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <b style={{ fontSize: 12 }}>Passive Bambda Auto-Tag Rules</b>
+                  <span className="dim" style={{ fontSize: 11.5 }}>Auto-highlight and tag new flows as they arrive.</span>
+                  <span className="grow" />
+                  <button
+                    onClick={() => setBambdaRules((prev) => [...prev, { id: `b-${Date.now()}`, name: "New Auto-Tag", enabled: true, script: "flow.statusCode >= 500", highlight: "red", comment: "5xx error" }])}
+                  >
+                    + Rule
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={async () => {
+                      setBambdaRuleErr("");
+                      try {
+                        await api.setBambdaRules(bambdaRules);
+                        notify("Saved Bambda auto-tag rules.", "ok");
+                      } catch (e: any) {
+                        setBambdaRuleErr(String(e?.message ?? e));
+                      }
+                    }}
+                  >
+                    Save Auto-Tags
+                  </button>
+                </div>
+                {bambdaRuleErr && <div className="err-text" style={{ fontSize: 11.5 }}>{bambdaRuleErr}</div>}
+                {bambdaRules.map((rule, idx) => (
+                  <div key={rule.id || idx} className="row wrap" style={{ gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, enabled: e.target.checked } : r)))}
+                    />
+                    <input
+                      value={rule.name}
+                      placeholder="Rule name"
+                      style={{ width: 130 }}
+                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                    />
+                    <input
+                      className="mono grow"
+                      value={rule.script}
+                      placeholder='flow.statusCode >= 500 && flow.path.includes("/api/")'
+                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, script: e.target.value } : r)))}
+                    />
+                    <select
+                      value={rule.highlight || ""}
+                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, highlight: e.target.value } : r)))}
+                    >
+                      <option value="">No color</option>
+                      <option value="red">Red</option>
+                      <option value="orange">Orange</option>
+                      <option value="yellow">Yellow</option>
+                      <option value="green">Green</option>
+                      <option value="blue">Blue</option>
+                      <option value="purple">Purple</option>
+                    </select>
+                    <input
+                      value={rule.comment || ""}
+                      placeholder="Auto note"
+                      style={{ width: 130 }}
+                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, comment: e.target.value } : r)))}
+                    />
+                    <button className="danger" onClick={() => setBambdaRules((prev) => prev.filter((_, i) => i !== idx))}>✕</button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

@@ -267,10 +267,26 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	p.emitWSOpen(id, host, url)
 	onFrame := func(f WSFrame) { p.emitWSFrame(id, host, url, f) }
 	interceptFrame := func(f WSFrame) (bool, bool, WSOpcode, []byte) {
-		if p.wsInterceptor == nil {
-			return true, false, f.Opcode, nil
+		modified := false
+		if f.Opcode == WSOpText || f.Opcode == WSOpBinary {
+			if next, changed := p.applyWSRewrite(f.Direction, host, f.Payload); changed {
+				f.Payload = next
+				modified = true
+			}
 		}
-		return p.wsInterceptor.Hold(id, host, url, f)
+		if p.wsInterceptor != nil && p.wsInterceptor.Enabled() {
+			fwd, heldMod, op, payload := p.wsInterceptor.Hold(id, host, url, f)
+			if !fwd {
+				return false, false, 0, nil
+			}
+			if heldMod {
+				return true, true, op, payload
+			}
+		}
+		if modified {
+			return true, true, f.Opcode, f.Payload
+		}
+		return true, false, f.Opcode, nil
 	}
 
 	var closeOnce sync.Once

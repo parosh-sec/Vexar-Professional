@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
@@ -62,6 +63,7 @@ type File struct {
 	InterceptRules   []proxy.InterceptRule  `json:"interceptRules,omitempty"`
 	CustomScanRules  []scanner.CustomRule   `json:"customScanRules,omitempty"`
 	BChecks          []activescan.BCheck    `json:"bchecks,omitempty"`
+	BambdaRules      []history.BambdaRule   `json:"bambdaRules,omitempty"`
 	TamperLibrary    []tamper.ScriptItem    `json:"tamperLibrary,omitempty"`
 	TamperScript     string                 `json:"tamperScript,omitempty"`
 	TamperEnabled    bool                   `json:"tamperEnabled,omitempty"`

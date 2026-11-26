@@ -24,8 +24,9 @@ func (a *App) PreviewRules(phase, host, raw string, proposed []rules.Rule) (Rule
 	if len(raw) > 1<<20 || len(proposed) > 100 {
 		return RulePreview{}, errors.New("preview limit: 1 MiB sample and 100 rules")
 	}
-	if phase != string(rules.PhaseRequest) && phase != string(rules.PhaseResponse) {
-		return RulePreview{}, errors.New("choose request or response phase")
+	if phase != string(rules.PhaseRequest) && phase != string(rules.PhaseResponse) &&
+		phase != string(rules.PhaseWSClient) && phase != string(rules.PhaseWSServer) {
+		return RulePreview{}, errors.New("choose request, response, ws_client, or ws_server phase")
 	}
 	out := []byte(raw)
 	preview := RulePreview{Steps: make([]RulePreviewStep, 0, len(proposed))}

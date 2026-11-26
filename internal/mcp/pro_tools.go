@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/apischema"
+	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/diff"
 	"github.com/vexar/vexar/internal/discovery"
@@ -16,6 +19,7 @@ import (
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/session"
 )
 
 func (s *Server) listScope() toolResult {
@@ -529,4 +533,381 @@ func (s *Server) sendWSFrameTool(args json.RawMessage) toolResult {
 		return errorResult("failed to send WebSocket frame: %s", err.Error())
 	}
 	return textResult("Sent %s WebSocket frame on session #%d (%s).", opcode, a.SessionID, s.maskTarget(targetURL))
+}
+
+func (s *Server) fuzzWebSocketTool(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("fuzz_websocket requires read-and-test access in VEXAR's AI settings")
+	}
+	if s.deps.SendWSFrame == nil || s.deps.WebSockets == nil {
+		return errorResult("live WebSocket fuzzing is unavailable in this session")
+	}
+	var a struct {
+		SessionID int64    `json:"session_id"`
+		Opcode    string   `json:"opcode"`
+		Payloads  []string `json:"payloads"`
+		DelayMs   int      `json:"delay_ms"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.SessionID <= 0 || len(a.Payloads) == 0 {
+		return errorResult("session_id and non-empty payloads array are required")
+	}
+	if len(a.Payloads) > 200 {
+		return errorResult("fuzz_websocket supports at most 200 payloads per batch")
+	}
+	var targetHost, targetURL string
+	var isOpen bool
+	for _, sess := range s.deps.WebSockets() {
+		if sess.ID == a.SessionID {
+			targetHost, targetURL, isOpen = sess.Host, sess.URL, sess.Open
+			break
+		}
+	}
+	if targetHost == "" {
+		return errorResult("WebSocket session #%d not found", a.SessionID)
+	}
+	if !isOpen {
+		return errorResult("WebSocket session #%d is closed", a.SessionID)
+	}
+	if msg, ok := s.allowed(targetHost); !ok {
+		return errorResult("%s", msg)
+	}
+	opcode := a.Opcode
+	if opcode == "" {
+		opcode = "text"
+	}
+	if opcode != "text" && opcode != "binary" {
+		return errorResult("opcode must be text or binary")
+	}
+	if msg, ok := s.reserveBudget(len(a.Payloads)); !ok {
+		return errorResult("%s", msg)
+	}
+	delay := max(0, min(a.DelayMs, 5000))
+	sent := 0
+	for i, item := range a.Payloads {
+		b64 := item
+		if opcode == "text" {
+			b64 = base64.StdEncoding.EncodeToString([]byte(s.secrets.unmask(item)))
+		}
+		if err := s.deps.SendWSFrame(a.SessionID, opcode, b64); err != nil {
+			return errorResult("sent %d of %d frames before failure: %s", sent, len(a.Payloads), err.Error())
+		}
+		sent++
+		if delay > 0 && i+1 < len(a.Payloads) {
+			time.Sleep(time.Duration(delay) * time.Millisecond)
+		}
+	}
+	return textResult("Fuzzed %d %s frame(s) on WebSocket session #%d (%s). Use get_websocket_frames to inspect responses.", sent, opcode, a.SessionID, s.maskTarget(targetURL))
+}
+
+func (s *Server) runAuthCompareTool(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("run_auth_compare requires read-and-test access in VEXAR's AI settings")
+	}
+	var a struct {
+		FlowIDs []int64 `json:"flow_ids"`
+		Roles   []struct {
+			Name            string            `json:"name"`
+			Cookie          string            `json:"cookie"`
+			Authorization   string            `json:"authorization"`
+			Headers         map[string]string `json:"headers"`
+			StripHeaders    []string          `json:"strip_headers"`
+			Unauthenticated bool              `json:"unauthenticated"`
+		} `json:"roles"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || len(a.FlowIDs) == 0 || len(a.Roles) == 0 {
+		return errorResult("flow_ids and roles arrays are required")
+	}
+	if len(a.FlowIDs) > 50 || len(a.Roles) > 10 {
+		return errorResult("auth compare supports up to 50 flows and 10 roles per call")
+	}
+	if msg, ok := s.reserveBudget(len(a.FlowIDs) * len(a.Roles)); !ok {
+		return errorResult("%s", msg)
+	}
+
+	roles := make([]authcompare.RoleSpec, len(a.Roles))
+	for i, r := range a.Roles {
+		hdrs := make(map[string]string, len(r.Headers))
+		for k, v := range r.Headers {
+			hdrs[k] = s.secrets.unmask(v)
+		}
+		roles[i] = authcompare.RoleSpec{
+			Name:            r.Name,
+			Cookie:          s.secrets.unmask(r.Cookie),
+			Authorization:   s.secrets.unmask(r.Authorization),
+			Headers:         hdrs,
+			StripHeaders:    r.StripHeaders,
+			Unauthenticated: r.Unauthenticated,
+		}
+	}
+	insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
+	upstream := ""
+	if s.deps.UpstreamProxy != nil {
+		upstream = s.deps.UpstreamProxy()
+	}
+	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure, UpstreamProxy: upstream})
+
+	rows, err := authcompare.Run(context.Background(), authcompare.Options{
+		Sender:     sender,
+		LookupFlow: s.deps.Store.Get,
+		CheckTarget: func(host string) error {
+			if msg, ok := s.allowed(host); !ok {
+				return fmt.Errorf("%s", msg)
+			}
+			return nil
+		},
+		OnReplay: func(role authcompare.RoleSpec, baseline *proxy.Flow, res *proxy.Flow) {
+			if res != nil {
+				res.Highlight = aiHighlight
+				res.Comment = "MCP Auth Compare (" + role.Name + ")"
+				s.deps.Store.Add(res)
+			}
+		},
+	}, roles, a.FlowIDs)
+	if err != nil {
+		return errorResult("auth compare failed: %s", err.Error())
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Auth Compare completed for %d flow(s) x %d role(s):\n\n", len(rows), len(roles))
+	for i := range rows {
+		rows[i].URL = s.maskTarget(rows[i].URL)
+		if s.maskingEnabled() {
+			rows[i].BaselinePreview = s.secrets.maskPayload(rows[i].BaselinePreview)
+		}
+		fmt.Fprintf(&b, "Flow #%d %s %s (Baseline HTTP %d, %d B):\n", rows[i].FlowID, rows[i].Method, rows[i].URL, rows[i].BaselineStatus, rows[i].BaselineLen)
+		for j := range rows[i].Outcomes {
+			o := &rows[i].Outcomes[j]
+			if s.maskingEnabled() {
+				o.ResponsePreview = s.secrets.maskPayload(o.ResponsePreview)
+			}
+			fmt.Fprintf(&b, "  - %-16s -> %-11s (HTTP %d, delta %+d B) %s\n", o.RoleName, o.Verdict, o.StatusCode, o.DeltaLen, o.Reason)
+		}
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": b.String()}},
+		StructuredContent: map[string]any{"rows": rows},
+	}
+}
+
+func (s *Server) jwtAttackVariantsTool(args json.RawMessage) toolResult {
+	var a struct {
+		Token     string `json:"token"`
+		PublicPEM string `json:"public_pem"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Token) == "" {
+		return errorResult("token is required")
+	}
+	variants, err := kjwt.AttackVariants(s.secrets.unmask(a.Token), a.PublicPEM)
+	if err != nil {
+		return errorResult("failed to generate JWT attack variants: %s", err.Error())
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Generated %d JWT attack variant(s):\n\n", len(variants))
+	for _, v := range variants {
+		fmt.Fprintf(&b, "- %s: %s\n  token: %s\n", v.Name, v.Description, v.Token)
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": b.String()}},
+		StructuredContent: map[string]any{"variants": variants},
+	}
+}
+
+func (s *Server) jwtCrackHMACTool(args json.RawMessage) toolResult {
+	var a struct {
+		Token      string   `json:"token"`
+		Candidates []string `json:"candidates"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Token) == "" {
+		return errorResult("token is required")
+	}
+	candidates := a.Candidates
+	if len(candidates) == 0 {
+		candidates = []string{"secret", "password", "123456", "12345678", "admin", "jwt_secret", "changeme", "default", "supersecret", "dev", "test", "key", "qwerty", "vexar", ""}
+	}
+	secret, found, err := kjwt.CrackHMAC(s.secrets.unmask(a.Token), candidates)
+	if err != nil {
+		return errorResult("JWT crack error: %s", err.Error())
+	}
+	if !found {
+		return toolResult{
+			Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("No matching HMAC secret found across %d candidates.", len(candidates))}},
+			StructuredContent: map[string]any{"found": false, "tested": len(candidates)},
+		}
+	}
+	shownSecret := secret
+	if s.maskingEnabled() && secret != "" {
+		shownSecret = s.secrets.mask(secret)
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("Cracked weak JWT HMAC secret: %q", shownSecret)}},
+		StructuredContent: map[string]any{"found": true, "secret": shownSecret, "tested": len(candidates)},
+	}
+}
+
+func (s *Server) importOpenAPITool(args json.RawMessage) toolResult {
+	var a struct {
+		SpecJSON   string `json:"spec_json"`
+		CreateTabs bool   `json:"create_tabs"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.SpecJSON) == "" {
+		return errorResult("spec_json is required")
+	}
+	seeds, err := apischema.ParseOpenAPI(a.SpecJSON)
+	if err != nil {
+		return errorResult("%s", err.Error())
+	}
+	return s.finishSchemaImport("OpenAPI", seeds, a.CreateTabs)
+}
+
+func (s *Server) importGraphQLTool(args json.RawMessage) toolResult {
+	var a struct {
+		SchemaJSON  string `json:"schema_json"`
+		EndpointURL string `json:"endpoint_url"`
+		CreateTabs  bool   `json:"create_tabs"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.SchemaJSON) == "" {
+		return errorResult("schema_json is required")
+	}
+	seeds, err := apischema.ParseGraphQL(a.SchemaJSON, a.EndpointURL)
+	if err != nil {
+		return errorResult("%s", err.Error())
+	}
+	return s.finishSchemaImport("GraphQL", seeds, a.CreateTabs)
+}
+
+func (s *Server) finishSchemaImport(kind string, seeds []apischema.Seed, createTabs bool) toolResult {
+	var createdIDs []int64
+	if createTabs {
+		if !s.canEdit() {
+			return errorResult("create_tabs=true requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.Repeater == nil {
+			return errorResult("Repeater is unavailable")
+		}
+		for _, seed := range seeds {
+			if msg, ok := s.allowed(seed.Host); !ok {
+				return errorResult("%s", msg)
+			}
+		}
+		for _, seed := range seeds {
+			t := s.deps.Repeater.NewTab(seed.Name, seed.Scheme, seed.Host, []byte(seed.Raw))
+			if t != nil {
+				s.deps.Repeater.UpdateMeta(t.ID, seed.Name, seed.Group, "", "auto", false, false)
+				createdIDs = append(createdIDs, t.ID)
+				if s.deps.OnRepeaterChanged != nil {
+					s.deps.OnRepeaterChanged(t.ID)
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Parsed %d %s request(s)", len(seeds), kind)
+	if len(createdIDs) > 0 {
+		fmt.Fprintf(&b, " and created %d Repeater tab(s)", len(createdIDs))
+	}
+	b.WriteString(":\n")
+	for i, seed := range seeds {
+		if i >= 50 {
+			fmt.Fprintf(&b, "… and %d more.\n", len(seeds)-50)
+			break
+		}
+		fmt.Fprintf(&b, "- [%s] %s (%s)\n", seed.Method, s.maskTarget(seed.URL), seed.Name)
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": b.String()}},
+		StructuredContent: map[string]any{"count": len(seeds), "created_tab_ids": createdIDs, "seeds": seeds},
+	}
+}
+
+func (s *Server) listBChecksTool() toolResult {
+	var rules []activescan.BCheck
+	if s.deps.GetBChecks != nil {
+		rules = s.deps.GetBChecks()
+	} else {
+		rules = activescan.GetBChecks()
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("%d saved active BCheck rule(s).", len(rules))}},
+		StructuredContent: map[string]any{"bchecks": rules},
+	}
+}
+
+func (s *Server) saveBChecksTool(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("save_bchecks requires read-and-test access in VEXAR's AI settings")
+	}
+	var a struct {
+		YAMLSource string `json:"yaml_source"`
+		Append     bool   `json:"append"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.YAMLSource) == "" {
+		return errorResult("yaml_source is required")
+	}
+	parsed, err := activescan.ParseBCheckYAML(a.YAMLSource)
+	if err != nil {
+		return errorResult("invalid BCheck source: %s", err.Error())
+	}
+	next := parsed
+	if a.Append {
+		var existing []activescan.BCheck
+		if s.deps.GetBChecks != nil {
+			existing = s.deps.GetBChecks()
+		} else {
+			existing = activescan.GetBChecks()
+		}
+		next = append(append([]activescan.BCheck(nil), existing...), parsed...)
+	}
+	if s.deps.SetBChecks != nil {
+		if err := s.deps.SetBChecks(next); err != nil {
+			return errorResult("failed to save BChecks: %s", err.Error())
+		}
+	} else if err := activescan.SetBChecks(next); err != nil {
+		return errorResult("failed to save BChecks: %s", err.Error())
+	}
+	return textResult("Saved %d BCheck rule(s) (total active: %d).", len(parsed), len(next))
+}
+
+func (s *Server) runSessionMacroTool(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("run_session_macro requires read-and-test access in VEXAR's AI settings")
+	}
+	if s.deps.RunSessionMacro == nil {
+		return errorResult("session macro execution is unavailable in this session")
+	}
+	var a struct {
+		Macro     session.Macro `json:"macro"`
+		TargetRaw string        `json:"target_raw"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || len(a.Macro.Steps) == 0 {
+		return errorResult("macro with at least one step is required")
+	}
+	for i, step := range a.Macro.Steps {
+		if strings.TrimSpace(step.Host) == "" {
+			return errorResult("macro step #%d missing host", i+1)
+		}
+		scheme := step.Scheme
+		if scheme == "" {
+			scheme = "https"
+		}
+		if msg, ok := s.allowedURL(scheme, step.Host, requestPath([]byte(step.Raw))); !ok {
+			return errorResult("macro step #%d: %s", i+1, msg)
+		}
+	}
+	if msg, ok := s.reserveBudget(len(a.Macro.Steps)); !ok {
+		return errorResult("%s", msg)
+	}
+	vars, updatedRaw, err := s.deps.RunSessionMacro(context.Background(), a.Macro, s.secrets.unmask(a.TargetRaw))
+	if err != nil {
+		return errorResult("session macro failed: %s", err.Error())
+	}
+	if s.maskingEnabled() {
+		updatedRaw = s.secrets.maskMessage(updatedRaw)
+		for k, v := range vars {
+			vars[k] = s.secrets.mask(v)
+		}
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("Executed %d-step session macro; extracted %d variable(s).", len(a.Macro.Steps), len(vars))}},
+		StructuredContent: map[string]any{"variables": vars, "updated_raw": updatedRaw},
+	}
 }

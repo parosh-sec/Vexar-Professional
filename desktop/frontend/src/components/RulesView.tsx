@@ -31,6 +31,10 @@ const RULE_PRESETS: { label: string; rule: Omit<Rule, "id"> }[] = [
     label: "Strip Content-Security-Policy on Responses",
     rule: { name: "Strip CSP Header", enabled: true, phase: "response", part: "headers", match: "^Content-Security-Policy:.*(?:\\r\\n|\\n)?", replace: "" },
   },
+  {
+    label: "WebSocket JSON Role Escalation (ws_client)",
+    rule: { name: "WS Client Role Admin", enabled: true, phase: "ws_client", part: "body", match: `"role"\\s*:\\s*"user"`, replace: `"role":"admin"` },
+  },
 ];
 
 export default function RulesView() {
@@ -138,6 +142,8 @@ export default function RulesView() {
                     options={[
                       { value: "request", label: "request" },
                       { value: "response", label: "response" },
+                      { value: "ws_client", label: "ws_client" },
+                      { value: "ws_server", label: "ws_server" },
                     ]}
                     onChange={(val) => patch(i, { phase: val as RulePhase })}
                   />
@@ -207,6 +213,8 @@ export default function RulesView() {
           <div className="seg-control" role="group" aria-label="Preview phase">
             <button type="button" className={previewPhase === "request" ? "active" : ""} onClick={() => setPreviewPhase("request")}>Request</button>
             <button type="button" className={previewPhase === "response" ? "active" : ""} onClick={() => setPreviewPhase("response")}>Response</button>
+            <button type="button" className={previewPhase === "ws_client" ? "active" : ""} onClick={() => setPreviewPhase("ws_client")}>WS Client</button>
+            <button type="button" className={previewPhase === "ws_server" ? "active" : ""} onClick={() => setPreviewPhase("ws_server")}>WS Server</button>
           </div>
           <input aria-label="Preview host" placeholder="Host" value={previewHost} onChange={(e) => setPreviewHost(e.target.value)} />
           <button onClick={() => api.previewRules(previewPhase, previewHost, sample, rules).then((result) => { setPreview(result); setError(""); }).catch((e) => { setPreview(null); setError(String(e?.message ?? e)); })}>Preview</button>

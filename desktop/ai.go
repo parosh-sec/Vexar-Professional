@@ -241,6 +241,11 @@ func (a *App) newMCPServer() *mcp.Server {
 		},
 		RecordScanExchange:  a.recordScanTraffic,
 		GetBChecks:          activescan.GetBChecks,
+		SetBChecks:          activescan.SetBChecks,
+		RunSessionMacro: func(ctx context.Context, m session.Macro, targetRaw string) (map[string]string, string, error) {
+			updated, vars, err := a.ensureSession().RunMacro(ctx, m, []byte(targetRaw))
+			return vars, string(updated), err
+		},
 		NotifyTamperChanged: func() { a.emit("tamper:changed", true) },
 		SendWSFrame:         a.SendWSFrame,
 		ListOrganizer:       a.OrganizerList,

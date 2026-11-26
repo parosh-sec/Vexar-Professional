@@ -4,7 +4,7 @@ Current version: **2.0.0**. Update this file for each release rather than creati
 
 ## Version 2.0.0
 
-VEXAR Professional v2.0.0 introduces a disk-spooled, compressed traffic engine built for large-scale assessments and low-end hardware smoothness, **Full Raw Automation Mode** across a hardened **50-tool MCP suite**, hardware-tuned Performance Profiles, compressed `.vexar.gz` project archives, and streamlined navigation & UI polish.
+VEXAR Professional v2.0.0 introduces a disk-spooled, compressed traffic engine built for large-scale assessments and low-end hardware smoothness, **Full Raw Automation Mode** across a hardened **59-tool MCP suite** (including Auth Compare, JWT attacks/cracking, OpenAPI/GraphQL import, BChecks, session macros, and WebSocket fuzzing), shared core engines, hardware-tuned Performance Profiles, compressed `.vexar.gz` project archives, CI headless `-scan` + `-project` CLI support, and streamlined navigation & UI polish.
 
 ---
 
@@ -32,10 +32,10 @@ VEXAR Professional v2.0.0 introduces a disk-spooled, compressed traffic engine b
 - **One-Click Profiles**: `Low-End / Low RAM (4–8 GB)`, `Balanced (16 GB / i5 12th Gen)`, and `Heavy Automation / MCP (250k+)` plus live **History Memory & Spool** telemetry (`Hot RAM`, `Compressed`, `Disk Spooled`).
 - **Reduced Effects Toggle**: Disables backdrop blur and CSS transitions/animations for snappy responsiveness on integrated or low-end GPUs.
 
-#### 3. Hardened 50-Tool MCP Suite & Full Raw Automation Mode
-- **Full Raw Unfiltered Mode & Configurable Budgets**: Disables masking and expands body inspection limits up to `4 MiB` (removing `500`-char OAST and `2,000`-char WebSocket clipping), adds configurable/unlimited session budgets (`500 / 2,500 / 10,000 / Unlimited`) and optional unrestricted target scope for authorized lab automation (GUI + CLI `-mcp-full-raw`, `-mcp-budget`, `-mcp-unlimited`, `-mcp-allow-all-scope`).
-- **Middleware & Security Fixes**: Wired MCP `send_request` and CLI/Desktop outbound senders through Session Rules, Cookie Jar, Match & Replace, Tamper scripts, and Upstream Proxy; enforced `ReadWrite` guards on `set_tamper_script`, `oast_generate_payload`, `oast_clear_interactions`, and `configure_oast_responder`; added secret masking in `compare_flows`, `oast_get_interactions`, and `get_session_state`; moved `send_race_group` budget checks after target/scope validation.
-- **7 New Pro MCP Tools + Upgraded `search_history`**: Added `list_organizer_items`, `add_to_organizer`, `list_rules`, `add_rule`, `get_session_state`, `set_cookie_jar`, and `send_websocket_frame`, plus `bambda`, `custom_col_script`, `deduplicate`, `in_scope_only`, and `hide_status` support in `search_history`.
+#### 3. Hardened 59-Tool MCP Suite, Shared Offensive Engines & CI CLI Parity
+- **Full Raw Unfiltered Mode & Configurable Budgets**: Disables masking and expands body inspection limits up to `4 MiB` (removing `500`-char OAST and `2,000`-char WebSocket clipping), adds configurable/unlimited session budgets (`500 / 2,500 / 10,000 / Unlimited`), adds explicit untrusted-data framing around captured HTTP/WS text payloads to defend against prompt injection, and optional unrestricted target scope for authorized lab automation.
+- **59-Tool MCP Suite & Zero-Duplication Shared Engines**: Extracted shared `internal/authcompare` and `internal/apischema` engines wired uniformly to Desktop, CLI, and MCP (`run_auth_compare`, `jwt_attack_variants`, `jwt_crack_hmac`, `import_openapi`, `import_graphql`, `list_bchecks`, `save_bchecks`, `run_session_macro`, `fuzz_websocket`) alongside `list_organizer_items`, `add_to_organizer`, `list_rules`, `add_rule`, `get_session_state`, `set_cookie_jar`, `send_websocket_frame`, and upgraded `search_history`.
+- **Upgraded Auth Compare, WebSocket, Scanner & Bambda Auto-Tagging**: JSON-structural access comparison + arbitrary custom headers + response previews in Auth Compare; live WebSocket Match & Replace rules (`ws_client`/`ws_server`) + inline Protobuf frame view; GraphQL batching/field-suggestion checks + OAuth/OIDC checks; passive Bambda Auto-Tag Rules persisted in `.vexar` projects; and headless CLI `-project`, `-hot-flows`, `-spool-dir`, and CI `-scan ... -export sarif -fail-on` flags.
 
 #### Installation (`v2.0.0`)
 ```bash

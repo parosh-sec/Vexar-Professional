@@ -41,6 +41,26 @@ func (a *App) ValidateBambda(filterExpr, colExpr string) string {
 	return ""
 }
 
+// GetBambdaRules returns configured passive Bambda auto-tagging rules.
+func (a *App) GetBambdaRules() []history.BambdaRule {
+	if a.store == nil {
+		return []history.BambdaRule{}
+	}
+	list := a.store.AutoTagRules()
+	if list == nil {
+		return []history.BambdaRule{}
+	}
+	return list
+}
+
+// SetBambdaRules validates, compiles, and installs passive Bambda auto-tagging rules.
+func (a *App) SetBambdaRules(in []history.BambdaRule) error {
+	if a.store == nil {
+		return nil
+	}
+	return a.store.SetAutoTagRules(in)
+}
+
 // ExtraListenerView describes an additional active proxy listener.
 type ExtraListenerView struct {
 	Addr           string `json:"addr"`
@@ -102,6 +122,7 @@ func (a *App) StartExtraListener(addr string, invisible, enableHTTP2 bool) error
 	p.SetScope(a.recordMatcher())
 	p.SetURLScope(a.recordURLMatcher())
 	p.SetRewriter(a.rulesRewriter())
+	p.SetWSRewriter(a.rulesRewriter())
 	if a.tamperEngine != nil {
 		p.SetTamperHooks(a.tamperEngine.AsHooks())
 	}

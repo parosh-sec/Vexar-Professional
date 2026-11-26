@@ -427,6 +427,39 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </div>
             </div>
             <div className="setup-card">
+              <b>Cursor / Windsurf / Antigravity</b>
+              <p className="dim" style={{ fontSize: 11.5 }}>
+                Paste into <span className="mono">mcpServers</span> (local stdio bridge) or copy VS Code Copilot <span className="mono">.vscode/mcp.json</span>:
+              </p>
+              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                <button
+                  className="primary"
+                  onClick={() => copy("cursor-stdio", st.claudeDesktop || "")}
+                  disabled={!st.claudeDesktop}
+                >
+                  <Icon name="copy" size={13} />
+                  {copied === "cursor-stdio" ? "Copied!" : "Copy mcpServers JSON"}
+                </button>
+                <button
+                  onClick={() => {
+                    const vsCfg = JSON.stringify({
+                      servers: {
+                        vexar: {
+                          type: "http",
+                          url: st.url,
+                          headers: { Authorization: "Bearer ${env:VEXAR_MCP_TOKEN}" },
+                        },
+                      },
+                    }, null, 2);
+                    void copy("vscode-mcp", vsCfg);
+                  }}
+                >
+                  <Icon name="copy" size={13} />
+                  {copied === "vscode-mcp" ? "Copied!" : "VS Code mcp.json"}
+                </button>
+              </div>
+            </div>
+            <div className="setup-card">
               <b>ChatGPT</b>
               <p className="dim" style={{ fontSize: 11.5 }}>
                 ChatGPT cannot connect to this local address directly. In a supported workspace, configure a Secure MCP Tunnel with this local stdio command, then add the tunnel as a custom MCP server in ChatGPT.

@@ -297,6 +297,7 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	p.SetScope(a.recordMatcher())
 	p.SetURLScope(a.recordURLMatcher())
 	p.SetRewriter(a.rulesRewriter())
+	p.SetWSRewriter(a.rulesRewriter())
 	if a.tamperEngine != nil {
 		p.SetTamperHooks(a.tamperEngine.AsHooks())
 	}
@@ -1276,6 +1277,7 @@ func (a *App) saveProjectTo(path string) error {
 		InterceptRules:   iRules,
 		CustomScanRules:  a.scanner.CustomRules(),
 		BChecks:          activescan.GetBChecks(),
+		BambdaRules:      a.store.AutoTagRules(),
 		TamperLibrary:    tamperLib,
 		TamperScript:     tamperScript,
 		TamperEnabled:    tamperEnabled,
@@ -1361,6 +1363,9 @@ func (a *App) loadProjectFrom(path string) error {
 	}
 	if len(f.BChecks) > 0 {
 		_ = activescan.SetBChecks(f.BChecks)
+	}
+	if len(f.BambdaRules) > 0 {
+		_ = a.store.SetAutoTagRules(f.BambdaRules)
 	}
 	if a.tamperEngine != nil {
 		if f.TamperScript != "" {

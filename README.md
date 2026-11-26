@@ -24,7 +24,7 @@
 
 # VEXAR Professional
 
-**VEXAR Professional** is an open-source desktop HTTP/HTTPS intercepting proxy and web security testing workbench built with Go and Wails v2. It combines an intercepting HTTP/1.1 & HTTP/2 proxy with compressed disk-spooled history retention, programmable filtering (`HTTPQL` and JavaScript `Bambda`), manual replay and race-condition testing (**Repeater**), automated payload fuzzing (**Intruder**), WebSocket frame tampering, scoped auditing (**Scanner & BChecks**), **Target** discovery with **Auth Compare**, JavaScript traffic scripting (**Tamper**), encoding/JWT analysis, out-of-band callbacks (**OAST**), hardware-tuned **Performance Profiles**, and a local **MCP** server (**50 tools** with Full Raw Automation Mode).
+**VEXAR Professional** is an open-source desktop HTTP/HTTPS intercepting proxy and web security testing workbench built with Go and Wails v2. It combines an intercepting HTTP/1.1 & HTTP/2 proxy with compressed disk-spooled history retention, programmable filtering (`HTTPQL` and JavaScript `Bambda`), manual replay and race-condition testing (**Repeater**), automated payload fuzzing (**Intruder**), WebSocket frame tampering, scoped auditing (**Scanner & BChecks**), **Target** discovery with **Auth Compare**, JavaScript traffic scripting (**Tamper**), encoding/JWT analysis, out-of-band callbacks (**OAST**), hardware-tuned **Performance Profiles**, and a local **MCP** server (**59 tools** with Full Raw Automation Mode).
 
 > **Authorised Testing Only**: VEXAR Professional decrypts, inspects, and modifies network traffic. Use it strictly against systems you own or have explicit, documented authorisation to assess.
 
@@ -307,6 +307,10 @@ Usage of vexar:
         enable shared Cookie Jar capture/injection for outbound tools
   -export-ca string
         write the root CA certificate to this path and exit
+  -fail-on string
+        with -scan: exit non-zero (2) if finding >= severity (info|low|medium|high|critical)
+  -hot-flows int
+        in-memory uncompressed flow cache threshold (default 2000)
   -insecure-upstream
         skip verification of upstream TLS certificates (default true)
   -max-flows int
@@ -327,8 +331,22 @@ Usage of vexar:
         with -mcp: the assistant may read traffic but not send requests
   -mcp-unlimited
         with -mcp: remove per-session request budget cap
+  -out string
+        with -scan: write report to file instead of stdout
+  -project string
+        load and auto-save session project (.vexar.gz, .vexar, .json)
+  -scan string
+        run a one-shot headless scan against URL and exit
+  -scan-aggressive
+        with -scan: include aggressive active checks
+  -scan-plus
+        with -scan: include ActiveScan++ probes
+  -export string
+        with -scan: report format (sarif, html, markdown) (default "sarif")
   -scope string
         comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test
+  -spool-dir string
+        optional disk spool directory for cold flow payloads
   -tamper string
         path to JavaScript tamper script executed across proxy/tools
   -upstream string

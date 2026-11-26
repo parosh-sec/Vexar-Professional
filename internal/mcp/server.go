@@ -79,6 +79,8 @@ type Deps struct {
 	ScanExchange       func(id int64) (*ScanExchange, error)
 	RecordScanExchange func(source string, flowID int64, check string, raw []byte, exchange *proxy.Flow) int64
 	GetBChecks         func() []activescan.BCheck
+	SetBChecks         func([]activescan.BCheck) error
+	RunSessionMacro    func(ctx context.Context, m session.Macro, targetRaw string) (vars map[string]string, updatedRaw string, err error)
 
 	// OAST subsystems for out-of-band correlation
 	OASTGeneratePayload func(flowID int64, ruleID string) (string, error)

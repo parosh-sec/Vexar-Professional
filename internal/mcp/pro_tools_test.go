@@ -170,4 +170,27 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 	if res, _ := srv.callTool("search_history", json.RawMessage(`{"bambda":"flow.path === '/a'"}`)); !strings.Contains(res.Content[0]["text"], "1 matching") {
 		t.Fatalf("search_history bambda failed: %+v", res)
 	}
+
+	// New MCP Pro parity tools: JWT attacks/crack, OpenAPI/GraphQL import, BChecks
+	weakTok, _ := kjwt.Sign([]byte(`{"alg":"HS256"}`), []byte(`{"sub":"1"}`), "HS256", []byte("secret"))
+	if res, ok := srv.callTool("jwt_attack_variants", json.RawMessage(`{"token":"`+weakTok+`"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "alg=none") {
+		t.Fatalf("jwt_attack_variants failed: %+v", res)
+	}
+	if res, ok := srv.callTool("jwt_crack_hmac", json.RawMessage(`{"token":"`+weakTok+`"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "secret") {
+		t.Fatalf("jwt_crack_hmac failed: %+v", res)
+	}
+	rep := repeater.New(true)
+	srv.deps.Repeater = rep
+	if res, ok := srv.callTool("import_openapi", json.RawMessage(`{"create_tabs":true,"spec_json":"{\"openapi\":\"3.0.0\",\"servers\":[{\"url\":\"https://api.example.com\"}],\"paths\":{\"/items\":{\"get\":{\"summary\":\"List\"}}}}"}`)); !ok || res.IsError || len(rep.Tabs()) != 1 {
+		t.Fatalf("import_openapi failed: res=%+v tabs=%d", res, len(rep.Tabs()))
+	}
+	if res, ok := srv.callTool("import_graphql", json.RawMessage(`{"endpoint_url":"https://api.example.com/graphql","schema_json":"{\"__schema\":{\"queryType\":{\"name\":\"Query\"},\"types\":[{\"name\":\"Query\",\"fields\":[{\"name\":\"me\",\"type\":{\"kind\":\"SCALAR\",\"name\":\"String\"}}]}]}}"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "POST") {
+		t.Fatalf("import_graphql failed: %+v", res)
+	}
+	if res, ok := srv.callTool("save_bchecks", json.RawMessage(`{"yaml_source":"id: custom-mcp\nname: MCP Probe\nseverity: low\nmethod: GET\npath: /robots.txt\nmatch: User-agent"}`)); !ok || res.IsError {
+		t.Fatalf("save_bchecks failed: %+v", res)
+	}
+	if res, ok := srv.callTool("list_bchecks", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "1 saved") {
+		t.Fatalf("list_bchecks failed: %+v", res)
+	}
 }

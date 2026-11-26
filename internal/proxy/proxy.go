@@ -80,6 +80,7 @@ type Proxy struct {
 	// the wire; a nil hook is a no-op.
 	rewriteMu sync.RWMutex
 	rewrite   func(phase, host string, raw []byte) []byte
+	wsRewrite func(phase, host string, payload []byte) []byte
 
 	// tamperMu guards dynamic programmatic tampering hooks (e.g. JavaScript engine).
 	tamperMu         sync.RWMutex
@@ -159,6 +160,32 @@ func (p *Proxy) SetRewriter(fn func(phase, host string, raw []byte) []byte) {
 	p.rewriteMu.Lock()
 	p.rewrite = fn
 	p.rewriteMu.Unlock()
+}
+
+// SetWSRewriter installs a match-and-replace hook for live WebSocket frames
+// (phase "ws_client" or "ws_server").
+func (p *Proxy) SetWSRewriter(fn func(phase, host string, payload []byte) []byte) {
+	p.rewriteMu.Lock()
+	p.wsRewrite = fn
+	p.rewriteMu.Unlock()
+}
+
+func (p *Proxy) applyWSRewrite(direction, host string, payload []byte) ([]byte, bool) {
+	p.rewriteMu.RLock()
+	fn := p.wsRewrite
+	p.rewriteMu.RUnlock()
+	if fn == nil {
+		return payload, false
+	}
+	phase := "ws_client"
+	if direction == "server->client" {
+		phase = "ws_server"
+	}
+	next := fn(phase, host, payload)
+	if bytes.Equal(next, payload) {
+		return payload, false
+	}
+	return next, true
 }
 
 // SetTamperHooks configures custom request and response tamper hooks.

@@ -139,12 +139,14 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   const [discovery, setDiscovery] = useState<DiscoveryItem[]>([]);
   const [openApiText, setOpenApiText] = useState("");
   const [authRoles, setAuthRoles] = useState<AuthRoleSpec[]>([
-    { name: "Unauthenticated", cookie: "", authorization: "" },
+    { name: "Unauthenticated", cookie: "", authorization: "", unauthenticated: true },
     { name: "Low-Privilege", cookie: "", authorization: "" },
   ]);
+  const [authRoleHeadersText, setAuthRoleHeadersText] = useState<string[]>(["", ""]);
   const [authFlowIds, setAuthFlowIds] = useState("");
   const [authResults, setAuthResults] = useState<AuthCompareRow[]>([]);
   const [authBusy, setAuthBusy] = useState(false);
+  const [authInspect, setAuthInspect] = useState<{ rowIdx: number; outIdx: number } | null>(null);
   const { progress } = useSiteScan();
 
   const refresh = useCoalescedRefresh(async () => {
@@ -616,13 +618,19 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
               Load Recent Flows
             </button>
             <button
-              onClick={() => setAuthRoles((prev) => [...prev, { name: "Unauthenticated", cookie: "", authorization: "" }])}
-              title="Add role that strips Cookie and Authorization headers"
+              onClick={() => {
+                setAuthRoles((prev) => [...prev, { name: "Unauthenticated", cookie: "", authorization: "", unauthenticated: true }]);
+                setAuthRoleHeadersText((prev) => [...prev, ""]);
+              }}
+              title="Add role that strips all standard auth headers (Cookie, Authorization, X-API-Key, tokens)"
             >
               + Unauthenticated
             </button>
             <button
-              onClick={() => setAuthRoles((prev) => [...prev, { name: `Role ${prev.length + 1}`, cookie: "", authorization: "" }])}
+              onClick={() => {
+                setAuthRoles((prev) => [...prev, { name: `Role ${prev.length + 1}`, cookie: "", authorization: "" }]);
+                setAuthRoleHeadersText((prev) => [...prev, ""]);
+              }}
             >
               + Add Role
             </button>
@@ -635,9 +643,25 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                   notify("Enter valid numeric Flow IDs.", "warn");
                   return;
                 }
+                const preparedRoles: AuthRoleSpec[] = authRoles.map((r, i) => {
+                  const hdrMap: Record<string, string> = {};
+                  for (const line of (authRoleHeadersText[i] || "").split(/\r?\n/)) {
+                    const colon = line.indexOf(":");
+                    if (colon > 0) {
+                      const k = line.slice(0, colon).trim();
+                      const v = line.slice(colon + 1).trim();
+                      if (k) hdrMap[k] = v;
+                    }
+                  }
+                  return {
+                    ...r,
+                    headers: Object.keys(hdrMap).length > 0 ? hdrMap : undefined,
+                  };
+                });
                 setAuthBusy(true);
+                setAuthInspect(null);
                 try {
-                  const res = await api.runAuthCompare(authRoles, ids);
+                  const res = await api.runAuthCompare(preparedRoles, ids);
                   setAuthResults(res);
                   notify(`Completed Auth Compare on ${res.length} flows.`, "ok");
                 } catch (e: any) {
@@ -652,27 +676,60 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
           </div>
           <div className="rule-list">
             {authRoles.map((role, idx) => (
-              <div key={idx} className="rule-card">
-                <input
-                  value={role.name}
-                  placeholder="Role name"
-                  style={{ width: 150 }}
-                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
-                />
-                <input
-                  className="mono grow"
-                  value={role.cookie || ""}
-                  placeholder="Cookie override (blank = strip Cookie header)"
-                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, cookie: e.target.value } : r)))}
-                />
-                <input
-                  className="mono grow"
-                  value={role.authorization || ""}
-                  placeholder="Authorization override (blank = strip Authorization header)"
-                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, authorization: e.target.value } : r)))}
-                />
+              <div key={idx} className="rule-card" style={{ alignItems: "flex-start" }}>
+                <div className="col" style={{ gap: 4, width: 160 }}>
+                  <input
+                    value={role.name}
+                    placeholder="Role name"
+                    onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                  />
+                  <label className="row" style={{ gap: 5, fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(role.unauthenticated)}
+                      onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, unauthenticated: e.target.checked } : r)))}
+                    />
+                    Strip all auth
+                  </label>
+                </div>
+                <div className="col grow" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      className="mono grow"
+                      disabled={Boolean(role.unauthenticated)}
+                      value={role.cookie || ""}
+                      placeholder="Cookie override (blank = strip Cookie)"
+                      onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, cookie: e.target.value } : r)))}
+                    />
+                    <input
+                      className="mono grow"
+                      disabled={Boolean(role.unauthenticated)}
+                      value={role.authorization || ""}
+                      placeholder="Authorization override (blank = strip)"
+                      onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, authorization: e.target.value } : r)))}
+                    />
+                  </div>
+                  {!role.unauthenticated && (
+                    <textarea
+                      className="mono"
+                      rows={2}
+                      value={authRoleHeadersText[idx] || ""}
+                      placeholder="Optional custom headers (one per line, e.g. X-API-Key: user2-key)"
+                      onChange={(e) => setAuthRoleHeadersText((prev) => prev.map((txt, i) => (i === idx ? e.target.value : txt)))}
+                      style={{ fontSize: 11.5, padding: 6 }}
+                    />
+                  )}
+                </div>
                 {authRoles.length > 1 && (
-                  <button className="danger" onClick={() => setAuthRoles((prev) => prev.filter((_, i) => i !== idx))}>Remove</button>
+                  <button
+                    className="danger"
+                    onClick={() => {
+                      setAuthRoles((prev) => prev.filter((_, i) => i !== idx));
+                      setAuthRoleHeadersText((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                  >
+                    Remove
+                  </button>
                 )}
               </div>
             ))}
@@ -701,7 +758,7 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                 </tr>
               </thead>
               <tbody>
-                {authResults.map((row) => (
+                {authResults.map((row, rIdx) => (
                   <tr key={row.flowId}>
                     <td className="mono">
                       <div>#{row.flowId} {row.method}</div>
@@ -711,15 +768,20 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                     <td>
                       <div className="row wrap" style={{ gap: 6 }}>
                         {row.outcomes.map((o, i) => (
-                          <span
+                          <button
                             key={i}
+                            type="button"
                             className="pill"
+                            title={o.reason || "Click to inspect response preview"}
+                            onClick={() => setAuthInspect({ rowIdx: rIdx, outIdx: i })}
                             style={{
+                              cursor: "pointer",
                               color: o.verdict === "SAME_ACCESS" ? "var(--err)" : o.verdict === "DENIED" ? "var(--ok)" : "var(--warn)",
+                              borderColor: authInspect?.rowIdx === rIdx && authInspect?.outIdx === i ? "var(--accent)" : undefined,
                             }}
                           >
                             {o.roleName}: {o.statusCode || "ERR"} · {o.length}B ({o.verdict})
-                          </span>
+                          </button>
                         ))}
                       </div>
                     </td>
@@ -731,6 +793,29 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
               </tbody>
             </table>
           )}
+          {authInspect && authResults[authInspect.rowIdx]?.outcomes[authInspect.outIdx] && (() => {
+            const row = authResults[authInspect.rowIdx];
+            const out = row.outcomes[authInspect.outIdx];
+            return (
+              <div className="callout" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong>Inspecting Flow #{row.flowId} — Role: {out.roleName} ({out.verdict})</strong>
+                  <span className="dim" style={{ fontSize: 12 }}>{out.reason || out.error}</span>
+                  <button onClick={() => setAuthInspect(null)}>Close</button>
+                </div>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <div className="col grow">
+                    <span className="dim" style={{ fontSize: 11 }}>Baseline ({row.baselineStatus}, {row.baselineLen} B)</span>
+                    <textarea className="mono" rows={6} readOnly value={row.baselinePreview || "(empty body)"} style={{ fontSize: 11 }} />
+                  </div>
+                  <div className="col grow">
+                    <span className="dim" style={{ fontSize: 11 }}>{out.roleName} ({out.statusCode}, {out.length} B)</span>
+                    <textarea className="mono" rows={6} readOnly value={out.responsePreview || out.error || "(empty body)"} style={{ fontSize: 11 }} />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       ) : (
         <>

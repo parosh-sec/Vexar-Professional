@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"sync"
 	"unicode/utf8"
 
@@ -41,12 +42,26 @@ func (c *webSocketCapture) open(id int64, host, url string) *mcp.WebSocketSessio
 }
 
 func (c *webSocketCapture) onFrame(id int64, host, url string, frame proxy.WSFrame) {
+	const maxCaptureBytes = 64 << 10
+	capBytes := frame.Payload
+	truncated := false
+	if len(capBytes) > maxCaptureBytes {
+		capBytes = capBytes[:maxCaptureBytes]
+		truncated = true
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	session := c.open(id, host, url)
-	item := mcp.WebSocketFrame{Direction: frame.Direction, Opcode: frame.Opcode.String(), Length: len(frame.Payload)}
-	if frame.Opcode == proxy.WSOpText && utf8.Valid(frame.Payload) {
-		item.Text = string(frame.Payload)
+	item := mcp.WebSocketFrame{
+		Direction:  frame.Direction,
+		Opcode:     frame.Opcode.String(),
+		Length:     len(frame.Payload),
+		DataBase64: base64.StdEncoding.EncodeToString(capBytes),
+		Truncated:  truncated,
+	}
+	if frame.Opcode == proxy.WSOpText && utf8.Valid(capBytes) {
+		item.Text = string(capBytes)
 	}
 	session.Frames = append(session.Frames, item)
 	const maxFrames = 2000
@@ -61,6 +76,15 @@ func (c *webSocketCapture) onClose(id int64, _, _ string) {
 	if session := c.sessions[id]; session != nil {
 		session.Open = false
 	}
+}
+
+func (c *webSocketCapture) info(id int64) (host string, open bool, found bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := c.sessions[id]; s != nil {
+		return s.Host, s.Open, true
+	}
+	return "", false, false
 }
 
 func (c *webSocketCapture) list() []mcp.WebSocketSession {
