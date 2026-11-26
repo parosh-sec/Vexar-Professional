@@ -132,8 +132,8 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 64 {
-		t.Fatalf("tools = %d, want 64", len(tools))
+	if len(tools) != 47 {
+		t.Fatalf("tools = %d, want 47", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
@@ -143,7 +143,7 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 	}
 }
 
-func TestScanWorkflowToolsExposeEvidenceAndControls(t *testing.T) {
+func TestSearchHistoryStructuredFilters(t *testing.T) {
 	fx := newFixture(t)
 	f := fx.capture(t, "GET /api/items.json?q=one HTTP/1.1\r\nHost: "+fx.host+"\r\n\r\n")
 	f.Listener, f.Edited, f.Comment = "127.0.0.1:8080", true, "reviewed"
@@ -151,43 +151,6 @@ func TestScanWorkflowToolsExposeEvidenceAndControls(t *testing.T) {
 	structured := result["structuredContent"].(map[string]any)
 	if structured["total"].(float64) != 1 {
 		t.Fatalf("structured history: %v", structured)
-	}
-	job := ScanJob{FlowID: f.ID, URL: f.URL, Status: "running"}
-	fx.srv.deps.ScanJobs = func() []ScanJob { return []ScanJob{job} }
-	fx.srv.deps.PauseScan = func(_ int64, paused bool) {
-		if paused {
-			job.Status = "paused"
-		} else {
-			job.Status = "running"
-		}
-	}
-	fx.srv.deps.CancelScan = func(_ int64) { job.Status = "stopped" }
-	fx.srv.deps.ScanActivity = func() []ScanActivity {
-		return []ScanActivity{{ID: 1, Source: "request", FlowID: f.ID, Message: "probe sent"}}
-	}
-	fx.srv.deps.ScanExchanges = func() []ScanExchange {
-		return []ScanExchange{{ID: 7, FlowID: f.ID, Check: "SQL errors", StatusCode: 200}}
-	}
-	fx.srv.deps.ScanExchange = func(id int64) (*ScanExchange, error) {
-		return &ScanExchange{ID: id, FlowID: f.ID, Check: "SQL errors", RequestRaw: "GET / HTTP/1.1\r\n\r\n", ResponseRaw: "HTTP/1.1 200 OK\r\n\r\n"}, nil
-	}
-	if _, bad := fx.call(t, "pause_scan_job", map[string]any{"flow_id": f.ID, "paused": true}); bad || job.Status != "paused" {
-		t.Fatalf("pause failed: %q", job.Status)
-	}
-	if _, bad := fx.call(t, "cancel_scan_job", map[string]any{"flow_id": f.ID}); bad || job.Status != "stopped" {
-		t.Fatalf("cancel failed: %q", job.Status)
-	}
-	fx.opts.Mask = false
-	result = rpc(t, fx.srv, "tools/call", map[string]any{"name": "get_scan_exchange", "arguments": map[string]any{"id": 7}})["result"].(map[string]any)
-	structured = result["structuredContent"].(map[string]any)
-	data, err := base64.StdEncoding.DecodeString(structured["request_base64"].(string))
-	if err != nil || string(data) != "GET / HTTP/1.1\r\n\r\n" {
-		t.Fatalf("raw evidence changed: %q, %v", data, err)
-	}
-	fx.opts.Mask = true
-	result = rpc(t, fx.srv, "tools/call", map[string]any{"name": "get_scan_exchange", "arguments": map[string]any{"id": 7}})["result"].(map[string]any)
-	if _, ok := result["structuredContent"].(map[string]any)["request_base64"]; ok {
-		t.Fatal("raw evidence leaked while masking enabled")
 	}
 }
 
@@ -541,72 +504,23 @@ func TestSendRequestDeleteRequiresUserSetting(t *testing.T) {
 	<-fx.gotBody
 }
 
-func TestActiveScanDeleteRequiresUserSetting(t *testing.T) {
-	fx := newFixture(t)
-	f := fx.capture(t, "DELETE /item?q=x HTTP/1.1\r\nHost: "+fx.host+"\r\n\r\n")
-
-	text, isErr := fx.call(t, "active_scan", map[string]any{"flow_id": f.ID})
-	if !isErr || !strings.Contains(text, "DELETE requests are disabled") {
-		t.Fatalf("DELETE scan should be refused by default: %s", text)
-	}
-
-	fx.opts.AllowDelete = true
-	go func() { // drain the scan's probes
-		for range fx.got {
-			<-fx.gotBody
-		}
-	}()
-	text, isErr = fx.call(t, "active_scan", map[string]any{"flow_id": f.ID})
-	if isErr {
-		t.Fatalf("DELETE scan should work once allowed: %s", text)
-	}
-}
-
-func TestActiveScanPlus(t *testing.T) {
+func TestBudgetAndFindings(t *testing.T) {
 	fx := newFixture(t)
 	f := fx.capture(t, "GET /?q=hi HTTP/1.1\r\nHost: "+fx.host+"\r\n\r\n")
-	paths := make(chan string, 1024)
-	go func() {
-		for r := range fx.got {
-			paths <- r.URL.Path
-			<-fx.gotBody
-		}
-	}()
-
-	if text, isErr := fx.call(t, "active_scan", map[string]any{"flow_id": f.ID, "plus": true}); isErr {
-		t.Fatalf("active_scan with plus:\n%s", text)
-	}
-	for len(paths) > 0 {
-		if <-paths == "/.git/config" {
-			return
-		}
-	}
-	t.Fatal("plus should run the ActiveScan++ checks, e.g. look for /.git/config")
-}
-
-func TestActiveScanAndFindings(t *testing.T) {
-	fx := newFixture(t)
-	f := fx.capture(t, "GET /?q=hi HTTP/1.1\r\nHost: "+fx.host+"\r\n\r\n")
-	go func() { // drain probes
+	go func() { // drain requests
 		for range fx.got {
 			<-fx.gotBody
 		}
 	}()
 
-	text, isErr := fx.call(t, "active_scan", map[string]any{"flow_id": f.ID})
-	if isErr || !strings.Contains(text, "Reflected input in q") {
-		t.Fatalf("active_scan:\n%s", text)
+	req := "GET /?q=probe HTTP/1.1\r\nHost: " + fx.host + "\r\n\r\n"
+	text, isErr := fx.call(t, "send_request", map[string]any{"raw": req, "scheme": "http", "host": fx.host})
+	if isErr || fx.srv.Sent() != 1 {
+		t.Fatalf("send_request: err=%v sent=%d text=%s", isErr, fx.srv.Sent(), text)
 	}
-	// Probes are charged to the request budget.
-	if fx.srv.Sent() < 2 || !strings.Contains(text, fmt.Sprintf("%d requests; %d left", fx.srv.Sent(), DefaultBudget-fx.srv.Sent())) {
-		t.Fatalf("scan used %d requests but reported:\n%s", fx.srv.Sent(), text)
-	}
-	fx.opts.Budget = fx.srv.Sent() + 1
-	if text, _ := fx.call(t, "active_scan", map[string]any{"flow_id": f.ID}); !strings.Contains(text, "stopped early") {
-		t.Fatalf("a scan that runs out of budget should say so:\n%s", text)
-	}
-	if text, isErr := fx.call(t, "active_scan", map[string]any{"flow_id": f.ID}); !isErr || !strings.Contains(text, "used up") {
-		t.Fatalf("a scan with no budget left should be refused:\n%s", text)
+	fx.opts.Budget = 1
+	if text, isErr := fx.call(t, "send_request", map[string]any{"raw": req, "scheme": "http", "host": fx.host}); !isErr || !strings.Contains(text, "used up") {
+		t.Fatalf("request with no budget left should be refused:\n%s", text)
 	}
 
 	text, isErr = fx.call(t, "add_finding", map[string]any{"severity": "high", "title": "IDOR in id", "detail": "flow 1 vs 2", "flow_id": f.ID})

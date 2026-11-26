@@ -8,6 +8,7 @@ import {
   fromEditorLF,
   base64ToHexDump,
   containsBinaryBytes,
+  computeMinimalDiffAndMapSelection,
 } from "./httpEditorUtils.js";
 
 test("CRLF line-ending roundtrip preserves HTTP separators", () => {
@@ -48,4 +49,16 @@ test("containsBinaryBytes detects replacement char and control bytes", () => {
   assert.equal(containsBinaryBytes("hello\x00world"), true);
   assert.equal(containsBinaryBytes("bad\uFFFDdata"), true);
   assert.equal(containsBinaryBytes("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), false);
+});
+
+test("computeMinimalDiffAndMapSelection shifts trailing cursor without right-drift", () => {
+  const before = "GET /?q=§1§ HTTP/1.1\nHost: example.com\n\n";
+  const after = "GET /?q=1 HTTP/1.1\nHost: example.com\n\n";
+  // Cursor right after closing '§' (before ' HTTP/1.1')
+  const pos = before.indexOf(" HTTP/1.1");
+  const mapped = computeMinimalDiffAndMapSelection(before, after, pos, pos);
+  assert.equal(after.slice(mapped.anchor, mapped.anchor + 9), " HTTP/1.1");
+  // Prefix cursor stays untouched
+  const prefixMapped = computeMinimalDiffAndMapSelection(before, after, 4, 4);
+  assert.equal(prefixMapped.anchor, 4);
 });

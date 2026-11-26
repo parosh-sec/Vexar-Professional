@@ -21,8 +21,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
-
 	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
@@ -321,7 +319,13 @@ func startMCP(
 				}
 				return scope.Matcher(cfg.Hosts)(hostOnlyCLI(authority))
 			}
-			return scope.URLMatcher(cfg.Include, cfg.Exclude)(scheme, authority, path)
+			if um := scope.URLMatcher(cfg.Include, cfg.Exclude); um != nil {
+				return um(scheme, authority, path)
+			}
+			if m := scope.Matcher(cfg.Hosts); m != nil {
+				return m(hostOnlyCLI(authority))
+			}
+			return false
 		},
 		ScopeHosts: func() []string {
 			scopeMu.RLock()
@@ -361,42 +365,6 @@ func startMCP(
 				StatusCode: f.StatusCode, Title: title, Priority: priority, Status: "todo", Notes: notes,
 			}), nil
 		},
-		SetWSIntercept: p.WSInterceptor().SetEnabled,
-		GetWSIntercept: p.WSInterceptor().Enabled,
-		GetPendingWSFrames: func() []mcp.HeldWSFrame {
-			pending := p.WSInterceptor().Pending()
-			out := make([]mcp.HeldWSFrame, 0, len(pending))
-			for _, h := range pending {
-				out = append(out, mcp.HeldWSFrame{
-					ID: h.ID, SessionID: h.SessionID, Direction: h.Direction,
-					Host: h.Host, URL: h.URL, Opcode: h.Opcode, Text: string(h.Payload),
-				})
-			}
-			return out
-		},
-		ResolveHeldWSFrame: func(id int64, forward bool, opcode, dataBase64 string) error {
-			if !forward {
-				p.WSInterceptor().Resolve(id, false, 0, nil)
-				return nil
-			}
-			var payload []byte
-			if dataBase64 != "" {
-				dec, err := base64.StdEncoding.DecodeString(dataBase64)
-				if err != nil {
-					return err
-				}
-				payload = dec
-			}
-			var op proxy.WSOpcode
-			switch opcode {
-			case "text":
-				op = proxy.WSOpText
-			case "binary":
-				op = proxy.WSOpBinary
-			}
-			p.WSInterceptor().Resolve(id, true, op, payload)
-			return nil
-		},
 		ListRules: ruleSet.List,
 		AddRule: func(rule rules.Rule) error {
 			all := append(ruleSet.List(), rule)
@@ -406,8 +374,6 @@ func startMCP(
 			return sessEng.Jar().Enabled(), sessEng.Jar().Cookies(), sessEng.Rules()
 		},
 		SetCookieJarEnabled: func(enabled bool) { sessEng.Jar().SetEnabled(enabled) },
-		GetBChecks:          activescan.GetBChecks,
-		SetBChecks:          activescan.SetBChecks,
 		RunSessionMacro: func(ctx context.Context, m session.Macro, targetRaw string) (map[string]string, string, error) {
 			updated, vars, err := sessEng.RunMacro(ctx, m, []byte(targetRaw))
 			return vars, string(updated), err
@@ -482,32 +448,137 @@ func startMCP(
 			return cp
 		},
 		AddScopeRule: func(exclude bool, pattern string) error {
-			rule := scope.ParseInput(pattern)
+			scopeMu.Lock()
+			defer scopeMu.Unlock()
+			rule := scope.ParseInputAdvanced(pattern, scopeCfg.Advanced)
 			if rule.Host == "" && rule.File == "" {
 				return fmt.Errorf("invalid scope pattern")
 			}
-			scopeMu.Lock()
-			defer scopeMu.Unlock()
 			if exclude {
 				rule.ID = fmt.Sprintf("exc-%d", len(scopeCfg.Exclude)+1)
 				scopeCfg.Exclude = append(scopeCfg.Exclude, rule)
 			} else {
 				rule.ID = fmt.Sprintf("inc-%d", len(scopeCfg.Include)+1)
 				scopeCfg.Include = append(scopeCfg.Include, rule)
+				scopeCfg.Enabled = true
 				if rule.Host != "" {
 					scopeCfg.Hosts = scope.Normalize(append(scopeCfg.Hosts, rule.Host))
 				}
 			}
 			return nil
 		},
-		StartIntruder: func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error) {
-			tmpl, err := intruder.Parse([]byte(template), "§")
+		ManageScope: func(action string, exclude bool, pattern string) error {
+			scopeMu.Lock()
+			defer scopeMu.Unlock()
+			switch action {
+			case "remove":
+				norm := scope.Normalize([]string{pattern})
+				target := strings.TrimSpace(pattern)
+				if len(norm) > 0 {
+					target = norm[0]
+				}
+				if exclude {
+					kept := make([]scope.Rule, 0, len(scopeCfg.Exclude))
+					for _, r := range scopeCfg.Exclude {
+						if strings.EqualFold(r.ID, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, target) {
+							continue
+						}
+						kept = append(kept, r)
+					}
+					scopeCfg.Exclude = kept
+				} else {
+					kept := make([]scope.Rule, 0, len(scopeCfg.Include))
+					for _, r := range scopeCfg.Include {
+						if strings.EqualFold(r.ID, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, target) {
+							continue
+						}
+						kept = append(kept, r)
+					}
+					scopeCfg.Include = kept
+					keptHosts := make([]string, 0, len(scopeCfg.Hosts))
+					for _, h := range scopeCfg.Hosts {
+						if !strings.EqualFold(h, target) {
+							keptHosts = append(keptHosts, h)
+						}
+					}
+					scopeCfg.Hosts = keptHosts
+				}
+			case "clear":
+				if exclude {
+					scopeCfg.Exclude = nil
+				} else {
+					scopeCfg.Include = nil
+					scopeCfg.Hosts = nil
+				}
+			case "enable":
+				scopeCfg.Enabled = true
+			case "disable":
+				scopeCfg.Enabled = false
+			default:
+				return fmt.Errorf("unsupported scope action %q", action)
+			}
+			return nil
+		},
+		GetProxyConfig: func() mcp.ProxyConfigState {
+			return mcp.ProxyConfigState{
+				Running:            true,
+				ListenerAddr:       p.Addr(),
+				UpstreamProxy:      upstream,
+				InsecureUpstream:   insecure,
+				InterceptRequests:  p.Interceptor().Enabled(),
+				InterceptResponses: p.Interceptor().ResponsesEnabled(),
+			}
+		},
+		ConfigureProxy: func(upd mcp.ProxyConfigUpdate) (mcp.ProxyConfigState, error) {
+			if upd.UpstreamProxy != nil {
+				upstream = *upd.UpstreamProxy
+				rep.SetUpstreamProxy(upstream)
+				raceEng.UpstreamProxy = upstream
+				sessEng.UpdateNetwork(insecure, upstream)
+			}
+			if upd.InsecureUpstream != nil {
+				insecure = *upd.InsecureUpstream
+				rep.SetInsecureUpstream(insecure)
+				raceEng.InsecureUpstream = insecure
+				sessEng.UpdateNetwork(insecure, upstream)
+			}
+			if upd.InterceptRequests != nil {
+				p.Interceptor().SetEnabled(*upd.InterceptRequests)
+			}
+			if upd.InterceptResponses != nil {
+				p.Interceptor().SetInterceptResponses(*upd.InterceptResponses)
+			}
+			return mcp.ProxyConfigState{
+				Running:            true,
+				ListenerAddr:       p.Addr(),
+				UpstreamProxy:      upstream,
+				InsecureUpstream:   insecure,
+				InterceptRequests:  p.Interceptor().Enabled(),
+				InterceptResponses: p.Interceptor().ResponsesEnabled(),
+			}, nil
+		},
+		StartIntruder: func(req mcp.IntruderAttackRequest) (int, error) {
+			marker := req.Marker
+			if marker == "" {
+				marker = intruder.DefaultMarker
+			}
+			tmpl, err := intruder.Parse([]byte(req.Template), marker)
 			if err != nil {
 				return 0, err
 			}
+			payloads := req.Payloads
+			if len(req.Specs) > 0 {
+				payloads = make([][]string, 0, len(req.Specs))
+				for _, sp := range req.Specs {
+					payloads = append(payloads, sp.Generate())
+				}
+			}
 			att, err := intruder.NewAttack(tmpl, intruder.Config{
-				Type: intruder.AttackType(attackType), Scheme: scheme, Host: host,
-				Payloads: payloads, Concurrency: threads, DelayMs: delayMs,
+				Type: intruder.AttackType(req.Type), Scheme: req.Scheme, Host: req.Host,
+				Payloads: payloads, Concurrency: req.Threads, DelayMs: req.DelayMs,
+				GrepMatch: req.GrepMatch, ExtractGrep: req.ExtractGrep, ExtractGreps: req.ExtractGreps,
+				FollowRedirects: req.FollowRedirects, RetryOnRateLimit: req.RetryOnRateLimit,
+				Protocol: req.Protocol, IncludeBaseline: req.IncludeBaseline, MaxRequests: req.MaxRequests,
 				InsecureUpstream: insecure, UpstreamProxy: upstream, Middleware: mw,
 			})
 			if err != nil {
@@ -532,7 +603,9 @@ func startMCP(
 					if len(intrResults) < maxCLIIntruderResults {
 						intrResults = append(intrResults, mcp.IntruderResultSummary{
 							Index: res.Index, Payloads: res.Payloads, StatusCode: res.StatusCode,
-							Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched, Error: res.Error,
+							Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched,
+							Extracted: res.Extracted, ExtractedVals: res.ExtractedValues,
+							LengthDelta: res.LengthDelta, StatusChanged: res.StatusChanged, Error: res.Error,
 						})
 					}
 					intrMu.Unlock()
@@ -574,22 +647,6 @@ func startMCP(
 			end := min(offset+limit, retained)
 			return intrStatus, max(intrTotal, retained), append([]mcp.IntruderResultSummary(nil), intrResults[offset:end]...)
 		},
-		StartLocalOAST: func(httpAddr, dnsAddr string, statusCode int, body string) (string, error) {
-			if oastClient == nil {
-				return "", fmt.Errorf("oast unavailable")
-			}
-			ll := oast.NewLocalListener(oastClient.Store())
-			st, err := ll.Start(oast.ResponderConfig{
-				Enabled: true, HTTPAddr: httpAddr, DNSAddr: dnsAddr,
-				StatusCode: statusCode, Body: body,
-			})
-			return st.HTTPAddr, err
-		},
-		ProxyAddr: func() string { return p.Addr() },
-		CA: func() *cert.Authority {
-			caLoaded, _ := cert.NewAuthority(dir)
-			return caLoaded
-		}(),
 	}, func() mcp.Options {
 		// AllowDelete is a persisted user setting, not a session flag: the
 		// desktop app (or a hand-edited mcp.json) decides whether assistants

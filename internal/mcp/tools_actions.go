@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/scope"
 )
 
 // Markers on flows the assistant sent, so the user can tell them apart.
@@ -112,6 +113,27 @@ func hasExactScopeHost(hosts []string, target string) bool {
 	return false
 }
 
+func hasExactScopeRule(cfg scope.Config, target string) bool {
+	if hasExactScopeHost(cfg.Hosts, target) {
+		return true
+	}
+	target = strings.ToLower(strings.TrimSpace(target))
+	for _, r := range cfg.Include {
+		if !r.Enabled {
+			continue
+		}
+		if !r.Regex {
+			pat := strings.ToLower(hostOnly(strings.TrimSpace(r.Host)))
+			if pat != "" && !strings.ContainsAny(pat, "*?") && pat == target {
+				return true
+			}
+		} else if strings.TrimSpace(r.Host) == "^"+strings.ReplaceAll(target, ".", `\.`)+"$" {
+			return true
+		}
+	}
+	return false
+}
+
 // allowed checks that the assistant may send traffic to host.
 func (s *Server) allowed(host string) (string, bool) {
 	return s.allowedURL("", host, "")
@@ -129,7 +151,42 @@ func (s *Server) allowedURL(scheme, host, path string) (string, bool) {
 	if isMetadataHost(hOnly) {
 		return fmt.Sprintf("%s targets a restricted link-local/cloud-metadata address; enable AllowAllScope to override.", hOnly), false
 	}
+	if s.deps.GetScopeConfig != nil {
+		cfg := scope.NormalizeConfig(s.deps.GetScopeConfig())
+		if len(cfg.Include) == 0 && len(cfg.Hosts) == 0 {
+			return "No targets are set. Add the site in Target > Scope (or enable AllowAllScope in MCP settings).", false
+		}
+		if scheme != "" && path != "" {
+			if um := scope.URLMatcher(cfg.Include, cfg.Exclude); um != nil {
+				if !um(scheme, host, path) {
+					return fmt.Sprintf("%s://%s%s is excluded or out of scope; only in-scope targets may be tested.", scheme, host, path), false
+				}
+			} else if m := scope.Matcher(cfg.Hosts); m == nil || !m(hOnly) {
+				return fmt.Sprintf("%s is not one of the user's targets (%s); only targets may be tested.", hOnly, strings.Join(cfg.Hosts, ", ")), false
+			}
+		} else {
+			matched := false
+			if um := scope.URLMatcher(cfg.Include, cfg.Exclude); um != nil {
+				matched = um("https", host, "/") || um("http", host, "/")
+			}
+			if !matched {
+				if m := scope.Matcher(cfg.Hosts); m != nil {
+					matched = m(hOnly)
+				}
+			}
+			if !matched {
+				return fmt.Sprintf("%s is not one of the user's targets (%s); only targets may be tested.", hOnly, strings.Join(cfg.Hosts, ", ")), false
+			}
+		}
+		if isLoopbackOrUnspecifiedHost(hOnly) && !hasExactScopeRule(cfg, hOnly) {
+			return fmt.Sprintf("%s targets loopback/localhost without an explicit exact target host rule; add the exact host or enable AllowAllScope.", hOnly), false
+		}
+		return "", true
+	}
 	if s.deps.URLScope != nil && scheme != "" && path != "" {
+		if len(s.deps.ScopeHosts()) == 0 && s.deps.Scope() == nil {
+			return "No targets are set. Ask the user to add the site as a target in Target > Scope before testing.", false
+		}
 		if !s.deps.URLScope(scheme, host, path) {
 			return fmt.Sprintf("%s://%s%s is excluded or out of scope; only in-scope targets may be tested.", scheme, host, path), false
 		}
@@ -140,7 +197,7 @@ func (s *Server) allowedURL(scheme, host, path string) (string, bool) {
 	}
 	inScope := s.deps.Scope()
 	if inScope == nil {
-		return "No targets are set. Ask the user to add the site as a target in VEXAR's Scanner tab before testing.", false
+		return "No targets are set. Ask the user to add the site as a target in Target > Scope before testing.", false
 	}
 	if !inScope(hOnly) {
 		return fmt.Sprintf("%s is not one of the user's targets (%s); only targets may be tested.", hOnly, strings.Join(s.deps.ScopeHosts(), ", ")), false
@@ -226,10 +283,21 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 func requestPath(raw []byte) string {
 	line, _, _ := strings.Cut(string(raw), "\r\n")
 	if _, rest, ok := strings.Cut(line, " "); ok {
-		if path, _, ok := strings.Cut(rest, " "); ok {
-			return path
+		target := rest
+		if p, _, ok := strings.Cut(rest, " "); ok {
+			target = p
 		}
-		return rest
+		target = strings.TrimSpace(target)
+		if strings.Contains(target, "://") {
+			if u, err := url.Parse(target); err == nil {
+				if reqURI := u.RequestURI(); reqURI != "" {
+					return reqURI
+				}
+			}
+		}
+		if target != "" {
+			return target
+		}
 	}
 	return "/"
 }
@@ -261,90 +329,6 @@ func normalizeRaw(raw string) []byte {
 		out = append(out, fmt.Sprintf("Content-Length: %d", len(body)))
 	}
 	return []byte(strings.Join(out, "\r\n") + "\r\n\r\n" + body)
-}
-
-func (s *Server) activeScan(ctx context.Context, args json.RawMessage) toolResult {
-	var a struct {
-		FlowID     int64 `json:"flow_id"`
-		Aggressive bool  `json:"aggressive"`
-		Plus       bool  `json:"plus"`
-		SkipQuery  bool  `json:"skip_query"`
-		SkipBody   bool  `json:"skip_body"`
-		SkipJSON   bool  `json:"skip_json"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return errorResult("invalid arguments: %v", err)
-	}
-	f, ok := s.deps.Store.Get(a.FlowID)
-	if !ok {
-		return errorResult("flow #%d not found", a.FlowID)
-	}
-	if msg, ok := s.allowedURL(f.Scheme, f.Host, f.Path); !ok {
-		return errorResult("%s", msg)
-	}
-	if strings.EqualFold(f.Method, "DELETE") && !s.opts().AllowDelete {
-		return errorResult("DELETE requests are disabled; the user can allow them in VEXAR's AI settings (each probe repeats the deletion)")
-	}
-	// Every probe counts against the session's request budget.
-	beforeSend, usedPtr, stoppedPtr, limit, o := s.makeBudgetMeter()
-	insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
-	upstream := ""
-	if s.deps.UpstreamProxy != nil {
-		upstream = s.deps.UpstreamProxy()
-	}
-	var bchecks []activescan.BCheck
-	if s.deps.GetBChecks != nil {
-		bchecks = s.deps.GetBChecks()
-	}
-	var onExchange func(string, []byte, *proxy.Flow) int64
-	if s.deps.RecordScanExchange != nil {
-		onExchange = func(check string, reqRaw []byte, ex *proxy.Flow) int64 {
-			return s.deps.RecordScanExchange("mcp", f.ID, check, reqRaw, ex)
-		}
-	}
-	var oastGen func(int64, string) string
-	if s.deps.OASTGeneratePayload != nil {
-		oastGen = func(fid int64, rid string) string {
-			p, _ := s.deps.OASTGeneratePayload(fid, rid)
-			return p
-		}
-	}
-	found, err := activescan.Run(ctx, activescan.Config{
-		FlowID: f.ID, Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
-		InsecureUpstream: insecure, UpstreamProxy: upstream, BChecks: bchecks,
-		Aggressive: a.Aggressive, Plus: a.Plus, BeforeSend: beforeSend, OnExchange: onExchange,
-		OASTGenerator: oastGen,
-		SkipQuery:     a.SkipQuery, SkipBody: a.SkipBody, SkipJSON: a.SkipJSON,
-	})
-	used, stopped := *usedPtr, *stoppedPtr
-	if err != nil {
-		if stopped {
-			return errorResult("request budget for this session (%d) is used up; the user can reset it or raise/remove the limit in VEXAR's MCP tab", limit)
-		}
-		return errorResult("active scan failed: %v", err)
-	}
-	s.mu.Lock()
-	var cost string
-	if o.UnlimitedBudget {
-		cost = fmt.Sprintf("%d requests; unlimited budget", used)
-	} else {
-		cost = fmt.Sprintf("%d requests; %d left this session", used, limit-s.sent)
-		if stopped {
-			cost += "; stopped early because the request budget ran out"
-		}
-	}
-	s.mu.Unlock()
-	if len(found) == 0 {
-		return textResult("Active scan of flow #%d found nothing (%s).", a.FlowID, cost)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Active scan of flow #%d found %d lead(s) (%s), added to VEXAR's Findings:\n", a.FlowID, len(found), cost)
-	for _, fnd := range found {
-		fnd.FlowID = a.FlowID
-		s.deps.Scanner.Add(fnd)
-		fmt.Fprintf(&b, "[%s] %s: %s\n", strings.ToUpper(string(fnd.Severity)), fnd.Title, fnd.Detail)
-	}
-	return textResult("%s", b.String())
 }
 
 func (s *Server) addFinding(args json.RawMessage) toolResult {

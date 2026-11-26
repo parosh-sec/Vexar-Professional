@@ -83,8 +83,18 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 			return false
 		}
 		if len(cfg.ScopeInclude) > 0 || len(cfg.ScopeExclude) > 0 {
-			m := scope.URLMatcher(cfg.ScopeInclude, cfg.ScopeExclude)
-			return m(u.Scheme, u.Host, u.RequestURI())
+			if m := scope.URLMatcher(cfg.ScopeInclude, cfg.ScopeExclude); m != nil {
+				return m(u.Scheme, u.Host, u.RequestURI())
+			}
+			// Only Exclude rules configured (no Include): apply exclusions on top of AllowedHost.
+			if strings.EqualFold(u.Hostname(), cfg.AllowedHost) {
+				ex := scope.MatchDetail(scope.Config{
+					Include: []scope.Rule{{Enabled: true, Protocol: "any", Host: cfg.AllowedHost}},
+					Exclude: cfg.ScopeExclude,
+				}, rawURL)
+				return ex.InScope
+			}
+			return false
 		}
 		return strings.EqualFold(u.Hostname(), cfg.AllowedHost)
 	}

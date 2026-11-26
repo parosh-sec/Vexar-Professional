@@ -6,7 +6,13 @@ import Icon from "./Icon";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
-import { resolveIntruderRequest } from "../lib/intruderRequest.js";
+import {
+  autoMarkIntruderTemplate,
+  detectValueRangeAtCursor,
+  findEnclosingMarkerRange,
+  resolveIntruderRequest,
+  stripIntruderMarkersWithSelection,
+} from "../lib/intruderRequest.js";
 import { specToPSet } from "../lib/intruderSpec.js";
 import { notify } from "../lib/toast";
 import {
@@ -314,28 +320,99 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const markerCount = legacy ? markerHits : Math.floor(markerHits / 2);
   const markerUnbalanced = !legacy && markerHits % 2 === 1;
 
-  /** Wrap the textarea's current selection in a marker pair. */
+  /** Wrap selection, or intelligently detect the value under the cursor (toggling existing enclosing markers). */
   const markSelection = (selection?: { start: number; end: number }) => {
     const el = templateRef.current;
     if (!el || !marker) return;
     const { value } = el;
     const s = selection?.start ?? el.selectionStart;
     const e = selection?.end ?? el.selectionEnd;
-    if (s == null || e == null || s === e) return;
-    const next =
-      value.slice(0, s) + marker + value.slice(s, e) + marker + value.slice(e);
-    setTemplate(next);
-    // Leave the caret after the closing marker.
-    const caret = e + 2 * marker.length;
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(caret, caret);
-    });
+    if (s == null || e == null) return;
+
+    if (s === e) {
+      if (!legacy) {
+        const existing = findEnclosingMarkerRange(value, s, marker);
+        if (existing) {
+          const inner = value.slice(existing.innerStart, existing.innerEnd);
+          const nextCursor = Math.max(
+            existing.openStart,
+            Math.min(s - marker.length, existing.openStart + inner.length)
+          );
+          el.setRangeText(inner, existing.openStart, existing.closeEnd, "end");
+          el.setSelectionRange(nextCursor, nextCursor);
+          el.focus({ preventScroll: true });
+          return;
+        }
+        const detected = detectValueRangeAtCursor(value, s);
+        if (detected) {
+          const wrapped = marker + value.slice(detected.start, detected.end) + marker;
+          el.setRangeText(wrapped, detected.start, detected.end, "end");
+          el.setSelectionRange(detected.start + wrapped.length, detected.start + wrapped.length);
+          el.focus({ preventScroll: true });
+          return;
+        }
+      }
+      el.setRangeText(marker + marker, s, e, "end");
+      el.setSelectionRange(s + marker.length, s + marker.length);
+      el.focus({ preventScroll: true });
+      return;
+    }
+
+    const slice = value.slice(s, e);
+    if (!legacy && slice.startsWith(marker) && slice.endsWith(marker) && slice.length >= marker.length * 2) {
+      const inner = slice.slice(marker.length, slice.length - marker.length);
+      el.setRangeText(inner, s, e, "select");
+      el.focus({ preventScroll: true });
+      return;
+    }
+    const wrapped = marker + slice + marker;
+    el.setRangeText(wrapped, s, e, "end");
+    el.setSelectionRange(s + marker.length, s + marker.length + slice.length);
+    el.focus({ preventScroll: true });
   };
 
-  /** Strip every marker from the template. */
+  /** Burp-style automatic marker placement across query, cookies, auth, and body parameters. */
+  const autoDetectMarkers = () => {
+    const m = legacy ? "§" : marker || "§";
+    if (!marker) setMarker("§");
+    const base = templateRef.current?.value ?? template;
+    const { raw, count } = autoMarkIntruderTemplate(base, m);
+    if (count === 0) {
+      notify("No dynamic query, cookie, header, or body parameters detected automatically. Highlight any text and click Add §.", "info");
+      return;
+    }
+    const el = templateRef.current;
+    if (el) {
+      const { value, selectionStart, selectionEnd } = el;
+      const deltaEstimate = raw.length - value.length;
+      el.setRangeText(raw, 0, value.length, "end");
+      const nextPos = Math.max(0, Math.min(selectionStart + (selectionStart > 0 ? Math.max(0, deltaEstimate) : 0), raw.length));
+      if (selectionStart === selectionEnd && selectionStart < value.length) {
+        el.setSelectionRange(selectionStart, selectionStart);
+      } else {
+        el.setSelectionRange(nextPos, nextPos);
+      }
+      el.focus({ preventScroll: true });
+    }
+    setTemplate(raw);
+    notify(`Auto-marked ${count} payload ${count === 1 ? "position" : "positions"}.`, "ok");
+  };
+
+  /** Strip every marker from the template while keeping the cursor at its exact logical character. */
   const clearMarkers = () => {
     if (!activeMarker) return;
+    const el = templateRef.current;
+    if (el) {
+      const cur = el.value;
+      const res = stripIntruderMarkersWithSelection(cur, activeMarker, el.selectionStart, el.selectionEnd);
+      if (res.text !== cur) {
+        el.setRangeText(res.text, 0, cur.length, "end");
+      }
+      el.setSelectionRange(res.start, res.end);
+      el.focus({ preventScroll: true });
+      setTemplate(res.text);
+      return;
+    }
     setTemplate((t) => t.split(activeMarker).join(""));
   };
 
@@ -379,7 +456,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     { label: "Paste", onClick: () => void editRequestFromClipboard("paste") },
     { label: "Select All", onClick: () => templateRef.current?.select() },
     { separator: true },
-    { label: "Mark Selection", disabled: !marker || requestMenu.start === requestMenu.end, onClick: () => markSelection(requestMenu) },
+    { label: requestMenu.start === requestMenu.end ? "Smart Mark Parameter / Insert Pair" : "Mark Selection", disabled: !marker, onClick: () => markSelection(requestMenu) },
+    { label: "Auto § (Detect All Parameters)", onClick: autoDetectMarkers },
     { label: "Clear Markers", disabled: markerHits === 0, onClick: clearMarkers },
     { separator: true },
     { label: "Use HTTP", icon: scheme === "http" ? "check" : "globe", disabled: scheme === "http", onClick: () => setScheme("http") },
@@ -390,7 +468,16 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     if (seed) {
       setSetup("request");
       setScheme(seed.scheme);
-      setTemplate(seed.requestRaw);
+      const m = marker || "§";
+      if (!seed.requestRaw.includes(m) && !seed.requestRaw.includes("FUZZ")) {
+        const auto = autoMarkIntruderTemplate(seed.requestRaw, m);
+        setTemplate(auto.count > 0 ? auto.raw : seed.requestRaw);
+        if (auto.count > 0) {
+          notify(`Auto-marked ${auto.count} payload ${auto.count === 1 ? "position" : "positions"}.`, "ok");
+        }
+      } else {
+        setTemplate(seed.requestRaw);
+      }
       clearSeed();
     }
   }, [seed, clearSeed]);
@@ -440,7 +527,16 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       closeInspection();
       void hydrate(true, true);
     });
-    return () => { live = false; off(); };
+    const offMcp = on("intruder:external-start", () => {
+      bufRef.current = [];
+      setPayloadSetIndex(0);
+      setSetup("request");
+      setResults([]);
+      closeInspection();
+      setResultPage(0);
+      void hydrate(true, true);
+    });
+    return () => { live = false; off(); offMcp(); };
   }, []);
 
   useEffect(() => {
@@ -793,13 +889,22 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           <div className="row workbench-bar">
             <span className="pill mono" title="Right-click the editor to switch HTTP or HTTPS">{scheme.toUpperCase()}</span>
             <button
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => markSelection()}
-              title="Wrap the selected text in a marker pair"
+              title="Wrap selected text, auto-detect the parameter value under your cursor, or toggle an existing marker"
               disabled={!marker}
             >
-              Mark selection
+              Add §
             </button>
             <button
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={autoDetectMarkers}
+              title="Automatically detect and mark query, cookie, header, and body parameters (Burp Auto § style)"
+            >
+              Auto §
+            </button>
+            <button
+              onMouseDown={(e) => e.preventDefault()}
               onClick={clearMarkers}
               title="Remove every marker from the template"
               disabled={!marker || markerHits === 0}

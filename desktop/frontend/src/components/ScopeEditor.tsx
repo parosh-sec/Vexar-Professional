@@ -23,13 +23,22 @@ function emptyRule(protocol = "any", regex = false): ScopeRule {
   };
 }
 
+function sanitizeUrlInput(raw: string): string {
+  let s = raw.trim().replace(/^["'<]+|["'>]+$/g, "").trim();
+  const parts = s.split(/\s+/);
+  if (parts.length >= 2 && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT)$/i.test(parts[0])) {
+    s = parts[1].replace(/^["'<]+|["'>]+$/g, "");
+  }
+  return s;
+}
+
 function parseUrlIntoRule(raw: string, regex = false): ScopeRule {
-  const s = raw.trim();
+  const s = sanitizeUrlInput(raw);
   if (!s) return emptyRule("any", regex);
   const r = emptyRule("any", regex);
   if (s.includes("://")) {
     try {
-      const u = new URL(s);
+      const u = new URL(s.replace(/ /g, "%20"));
       if (u.protocol === "http:" || u.protocol === "https:") {
         r.protocol = u.protocol.replace(":", "");
       }
@@ -64,6 +73,20 @@ function parseUrlIntoRule(raw: string, regex = false): ScopeRule {
   }
   if (pathPart && pathPart !== "/") r.file = pathPart;
   return r;
+}
+
+function deriveHostsFromRules(rules: ScopeRule[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rules) {
+    if (!r.enabled || r.regex || !r.host.trim()) continue;
+    const h = r.host.trim().toLowerCase();
+    if (!seen.has(h)) {
+      seen.add(h);
+      out.push(h);
+    }
+  }
+  return out;
 }
 
 export default function ScopeEditor() {
@@ -108,8 +131,12 @@ export default function ScopeEditor() {
   }, [normalizeLocalScope]);
 
   const persistScope = async (next: ScopeConfig, toastMsg?: string) => {
-    setScope(next);
-    await api.setScope(next);
+    const synced: ScopeConfig = {
+      ...next,
+      hosts: deriveHostsFromRules(next.include || []),
+    };
+    setScope(synced);
+    await api.setScope(synced);
     if (toastMsg) notify(toastMsg, "ok");
     if (testUrl.trim()) {
       api.testScopeURL(testUrl.trim()).then(setTestResult).catch(() => {});
@@ -122,14 +149,20 @@ export default function ScopeEditor() {
   const quickAdd = async (target: "include" | "exclude") => {
     const raw = (target === "include" ? includeInput : excludeInput).trim();
     if (!raw) return;
-    const next = await api.addScopeRule(target === "exclude", raw);
-    setScope(normalizeLocalScope(next));
-    if (target === "include") setIncludeInput("");
-    else setExcludeInput("");
-    notify(
-      target === "include" ? `Added "${raw}" to Include rules.` : `Added "${raw}" to Exclude rules.`,
-      "ok"
-    );
+    const beforeCount = (target === "include" ? includeRules : excludeRules).length;
+    const next = normalizeLocalScope(await api.addScopeRule(target === "exclude", raw));
+    const afterCount = (target === "include" ? next.include : next.exclude)?.length ?? 0;
+    setScope(next);
+    if (afterCount > beforeCount) {
+      if (target === "include") setIncludeInput("");
+      else setExcludeInput("");
+      notify(
+        target === "include" ? `Added "${raw}" to Include rules.` : `Added "${raw}" to Exclude rules.`,
+        "ok"
+      );
+    } else {
+      notify(`Could not add "${raw}" (check URL/host format or duplicate rule).`, "warn");
+    }
     if (testUrl.trim()) {
       api.testScopeURL(testUrl.trim()).then(setTestResult).catch(() => {});
     }
@@ -422,7 +455,10 @@ export default function ScopeEditor() {
     <div className="split-v" style={{ height: "100%", width: "100%", minHeight: 0 }}>
       {/* Global Scope Options */}
       <div className="toolbar workbench-bar scope-controls-bar">
-        <label className={`check-pill ${scope.enabled ? "checked" : ""}`}>
+        <label
+          className={`check-pill ${scope.enabled ? "checked" : ""}`}
+          title="When checked, Proxy History ignores requests outside Target Scope"
+        >
           <input
             type="checkbox"
             checked={scope.enabled}
@@ -435,16 +471,19 @@ export default function ScopeEditor() {
               )
             }
           />
-          <span>Drop out-of-scope traffic from Proxy History</span>
+          <span>Drop out-of-scope traffic</span>
         </label>
 
-        <label className={`check-pill ${scope.advanced ? "checked" : ""}`}>
+        <label
+          className={`check-pill ${scope.advanced ? "checked" : ""}`}
+          title="Parse new quick-add entries and dialogs as regular expressions"
+        >
           <input
             type="checkbox"
             checked={!!scope.advanced}
             onChange={(e) => void persistScope({ ...scope, advanced: e.target.checked })}
           />
-          <span>Use advanced regex rules by default</span>
+          <span>Regex rules</span>
         </label>
       </div>
 
@@ -453,9 +492,13 @@ export default function ScopeEditor() {
         <span className="oast-section-label">Test URL</span>
         <input
           className="mono grow"
-          placeholder="Enter full URL to check against rules (e.g. https://api.example.com:8443/v2/users)"
+          placeholder="Enter URL or domain (e.g. https://api.example.com:8443/v2/users)"
           value={testUrl}
-          onChange={(e) => setTestUrl(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setTestUrl(val);
+            if (!val.trim()) setTestResult(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") void runTestUrl();
           }}

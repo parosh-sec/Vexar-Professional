@@ -80,6 +80,11 @@
   -webkit-backdrop-filter: none !important;
 }
 
+/* Keep CodeMirror cursor steady instead of 0.01ms infinite strobing when reduced effects are enabled */
+[data-reduced-effects="1"] .cm-cursorLayer {
+  animation: none !important;
+}
+
 * {
   box-sizing: border-box;
 }

@@ -54,36 +54,6 @@ var toolDefs = []tool{
 		}), Annotations: readOnly,
 	},
 	{
-		Name: "list_scan_jobs", Title: "Inspect request scan jobs",
-		Description: "Show status and progress for request scans, including paused and completed jobs.",
-		InputSchema: obj(map[string]any{}), Annotations: readOnly,
-	},
-	{
-		Name: "cancel_scan_job", Title: "Stop a request scan",
-		Description: "Stop a running request scan by its source flow ID. Requires read-and-test access.",
-		InputSchema: obj(map[string]any{"flow_id": map[string]any{"type": "integer"}}, "flow_id"), Annotations: prober,
-	},
-	{
-		Name: "pause_scan_job", Title: "Pause or resume a request scan",
-		Description: "Pause or resume a running request scan. Requires read-and-test access.",
-		InputSchema: obj(map[string]any{"flow_id": map[string]any{"type": "integer"}, "paused": map[string]any{"type": "boolean"}}, "flow_id", "paused"), Annotations: recorder,
-	},
-	{
-		Name: "list_scan_activity", Title: "Read scanner activity log",
-		Description: "Page recent scanner progress and error messages, including request and site audits.",
-		InputSchema: obj(map[string]any{"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}), Annotations: readOnly,
-	},
-	{
-		Name: "list_scan_exchanges", Title: "List scanner probe exchanges",
-		Description: "Page recent scanner requests and responses with check name, status, length and duration. Use get_scan_exchange for exact evidence.",
-		InputSchema: obj(map[string]any{"flow_id": map[string]any{"type": "integer"}, "offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}), Annotations: readOnly,
-	},
-	{
-		Name: "get_scan_exchange", Title: "Read a scanner probe exchange",
-		Description: "Read a retained scanner request and response. With masking off, exact captured bytes are returned as base64; with masking on, preview text is masked.",
-		InputSchema: obj(map[string]any{"id": map[string]any{"type": "integer"}}, "id"), Annotations: readOnly,
-	},
-	{
 		Name: "list_flows", Title: "List captured requests",
 		Description: "List HTTP(S) transactions captured by VEXAR, newest first: ID, method, URL, status, size and type. Use filter to narrow by method, host or path (and bodies with search_bodies).",
 		InputSchema: obj(map[string]any{
@@ -149,8 +119,8 @@ var toolDefs = []tool{
 		Annotations: readOnly,
 	},
 	{
-		Name: "get_scope", Title: "Show what may be tested",
-		Description: "The user's targets (the only hosts you may send requests to or scan), your access level, and how many requests you have left.",
+		Name: "get_scope", Title: "Show target scope, rules, and permissions",
+		Description: "Show the user's targets, structured include/exclude scope rules, your access level, and how many requests you have left.",
 		InputSchema: obj(map[string]any{}),
 		Annotations: readOnly,
 	},
@@ -164,19 +134,6 @@ var toolDefs = []tool{
 			"host":           map[string]any{"type": "string", "description": "host:port to connect to; defaults to the Host header."},
 			"max_body_bytes": maxBodyProp,
 		}, "raw"),
-		Annotations: prober,
-	},
-	{
-		Name: "active_scan", Title: "Run VEXAR's active scanner",
-		Description: "Probe one captured request's parameters for reflected XSS, SQL injection, path traversal, open redirect, template injection and CRLF injection. aggressive adds boolean/time-based SQL injection, command injection and SSRF checks, which make the target do work. plus adds the checks ported from ActiveScan++: Host header poisoning, Edge Side Includes, suspicious input transformations, XML and SAML handling, exposed files and known CVEs (Rails, Next.js, PHP, GitLab), at the cost of more requests. Each probe counts against the session's request budget (a scan sends from a few to a few hundred requests, depending on the parameters). Findings are added to VEXAR and returned. A captured DELETE is refused unless the user has allowed DELETE in VEXAR's AI settings.",
-		InputSchema: obj(map[string]any{
-			"flow_id":    map[string]any{"type": "integer"},
-			"aggressive": map[string]any{"type": "boolean", "description": "Default false."},
-			"plus":       map[string]any{"type": "boolean", "description": "Run the ActiveScan++ checks too. Default false."},
-			"skip_query": map[string]any{"type": "boolean", "description": "Skip query-string parameters. Default false."},
-			"skip_body":  map[string]any{"type": "boolean", "description": "Skip form-body parameters. Default false."},
-			"skip_json":  map[string]any{"type": "boolean", "description": "Skip JSON-body fields. Default false."},
-		}, "flow_id"),
 		Annotations: prober,
 	},
 	{
@@ -323,30 +280,49 @@ var toolDefs = []tool{
 		Annotations: recorder,
 	},
 	{
-		Name: "list_scope", Title: "List configured scope rules",
-		Description: "Return structured include and exclude scope rules plus in-scope host list.",
-		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+		Name: "add_scope_rule", Title: "Manage target scope include/exclude rules",
+		Description: "Add, remove, or clear target host, wildcard, or URL prefix scope rules (and optionally toggle scope enforcement). Requires AllowScopeMutation (or AllowAllScope) and read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"action":  map[string]any{"type": "string", "enum": []string{"add", "remove", "clear"}, "description": "Default 'add'."},
+			"exclude": map[string]any{"type": "boolean"},
+			"pattern": map[string]any{"type": "string", "description": "Host, wildcard (*.example.com), URL prefix (https://app.example.com/api), or rule ID to remove."},
+			"enabled": map[string]any{"type": "boolean", "description": "Optional: enable or disable scope enforcement."},
+		}), Annotations: prober,
 	},
 	{
-		Name: "add_scope_rule", Title: "Add target scope include or exclude rule",
-		Description: "Add a host, domain pattern, or URL prefix to VEXAR's include or exclude scope rules.",
+		Name: "configure_proxy", Title: "Inspect or configure global proxy settings",
+		Description: "Read current listener, upstream proxy, and interception state, or set upstream_proxy (http/https/socks5 URL or '' to clear), insecure_upstream, intercept_requests, or intercept_responses. Mutations require read-and-test access and AllowScopeMutation (or AllowAllScope).",
 		InputSchema: obj(map[string]any{
-			"exclude": map[string]any{"type": "boolean"},
-			"pattern": map[string]any{"type": "string"},
-		}, "pattern"), Annotations: prober,
+			"upstream_proxy":      map[string]any{"type": "string", "description": "Upstream proxy URL (e.g. http://127.0.0.1:8888, socks5://127.0.0.1:9050) or '' to clear."},
+			"insecure_upstream":   map[string]any{"type": "boolean"},
+			"intercept_requests":  map[string]any{"type": "boolean"},
+			"intercept_responses": map[string]any{"type": "boolean"},
+		}), Annotations: prober,
 	},
 	{
 		Name: "start_intruder_attack", Title: "Start an Intruder fuzzing job",
-		Description: "Launch a Sniper, Battering Ram, Pitchfork, or Cluster Bomb attack against an in-scope target.",
+		Description: "Full Intruder control: either supply raw template with marker pairs (default '§') OR pass from_flow_id (+ optional selections substrings to wrap in '§...§'), configure payload lists or generator specs (numbers/char_blocks/brute_force/processors), threads, delay, grep_match/extract_grep, and launch against an in-scope target. Syncs live to VEXAR Intruder UI.",
 		InputSchema: obj(map[string]any{
-			"type":     map[string]any{"type": "string", "enum": []string{"sniper", "battering_ram", "pitchfork", "cluster_bomb"}},
-			"scheme":   map[string]any{"type": "string", "enum": []string{"http", "https"}},
-			"host":     map[string]any{"type": "string"},
-			"template": map[string]any{"type": "string"},
-			"payloads": map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
-			"threads":  map[string]any{"type": "integer"},
-			"delay_ms": map[string]any{"type": "integer"},
-		}, "host", "template", "payloads"), Annotations: prober,
+			"from_flow_id":        map[string]any{"type": "integer", "description": "Optional captured flow ID used for scheme/host defaults and (when template is omitted) base raw request."},
+			"selections":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional exact substrings in the request to automatically wrap with marker pairs (e.g. '§value§')."},
+			"type":                map[string]any{"type": "string", "enum": []string{"sniper", "battering_ram", "pitchfork", "cluster_bomb"}},
+			"scheme":              map[string]any{"type": "string", "enum": []string{"http", "https"}},
+			"host":                map[string]any{"type": "string"},
+			"template":            map[string]any{"type": "string"},
+			"marker":              map[string]any{"type": "string", "description": "Position delimiter token (default '§')."},
+			"payloads":            map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
+			"specs":               map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Optional structured PayloadSpec objects ({list, numbers:{from,to,step,pad}, charBlocks:{char,start,end,step}, bruteForce:{charset,minLen,maxLen}, processors:[...]}). Takes precedence over payloads."},
+			"grep_match":          map[string]any{"type": "string", "description": "Optional regex to flag matching response bodies."},
+			"extract_grep":        map[string]any{"type": "string", "description": "Optional regex to extract captured values into each result."},
+			"extract_greps":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"follow_redirects":    map[string]any{"type": "boolean"},
+			"retry_on_rate_limit": map[string]any{"type": "boolean"},
+			"protocol":            map[string]any{"type": "string", "enum": []string{"", "auto", "http1", "http2", "raw", "single_packet"}},
+			"include_baseline":    map[string]any{"type": "boolean"},
+			"max_requests":        map[string]any{"type": "integer"},
+			"threads":             map[string]any{"type": "integer"},
+			"delay_ms":            map[string]any{"type": "integer"},
+		}), Annotations: prober,
 	},
 	{
 		Name: "get_intruder_results", Title: "Page Intruder attack results",
@@ -377,43 +353,6 @@ var toolDefs = []tool{
 		InputSchema: obj(map[string]any{
 			"format": map[string]any{"type": "string", "enum": []string{"markdown", "html", "sarif"}},
 		}), Annotations: readOnly,
-	},
-	{
-		Name: "crawl_target", Title: "Crawl in-scope target URL",
-		Description: "Spider an in-scope target URL to discover links, scripts, and forms within configured Scope and capture flows into History.",
-		InputSchema: obj(map[string]any{
-			"url":         map[string]any{"type": "string"},
-			"max_depth":   map[string]any{"type": "integer", "minimum": 1, "maximum": 5},
-			"max_pages":   map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
-			"use_browser": map[string]any{"type": "boolean"},
-		}, "url"), Annotations: prober,
-	},
-	{
-		Name: "run_content_discovery", Title: "Discover endpoints with soft-404 calibration",
-		Description: "Probe common API, config, and actuator paths under an in-scope base URL after calibrating wildcard soft-404 responses.",
-		InputSchema: obj(map[string]any{
-			"base_url":     map[string]any{"type": "string"},
-			"preset":       map[string]any{"type": "string", "enum": []string{"common", "actuator"}},
-			"custom_paths": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		}, "base_url"), Annotations: prober,
-	},
-	{
-		Name: "run_bcheck", Title: "Run declarative YAML/JSON active check",
-		Description: "Parse a BCheck YAML or JSON template rule and execute it against an in-scope captured Flow.",
-		InputSchema: obj(map[string]any{
-			"flow_id":   map[string]any{"type": "integer"},
-			"yaml_rule": map[string]any{"type": "string"},
-		}, "flow_id", "yaml_rule"), Annotations: prober,
-	},
-	{
-		Name: "configure_oast_responder", Title: "Configure local OAST responder",
-		Description: "Start or update the embedded self-hosted HTTP/DNS OAST callback listener with custom HTTP status and body.",
-		InputSchema: obj(map[string]any{
-			"http_addr":   map[string]any{"type": "string"},
-			"dns_addr":    map[string]any{"type": "string"},
-			"status_code": map[string]any{"type": "integer"},
-			"body":        map[string]any{"type": "string"},
-		}), Annotations: prober,
 	},
 	{
 		Name: "list_organizer_items", Title: "List bookmarked Organizer items",
@@ -468,16 +407,6 @@ var toolDefs = []tool{
 		}, "session_id"), Annotations: prober,
 	},
 	{
-		Name: "fuzz_websocket", Title: "Fuzz open WebSocket session",
-		Description: "Sequentially send a batch of text or binary base64 payloads on an open in-scope WebSocket session. Requires read-and-test access and reserves request budget per payload.",
-		InputSchema: obj(map[string]any{
-			"session_id": map[string]any{"type": "integer"},
-			"opcode":     map[string]any{"type": "string", "enum": []string{"text", "binary"}},
-			"payloads":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"delay_ms":   map[string]any{"type": "integer"},
-		}, "session_id", "payloads"), Annotations: prober,
-	},
-	{
 		Name: "run_auth_compare", Title: "Compare multi-role authorization matrix",
 		Description: "Replay captured HTTP flows under alternative cookies, Authorization headers, custom headers, or unauthenticated state to surface BOLA/IDOR/BAC vulnerabilities using JSON-structural & status comparison.",
 		InputSchema: obj(map[string]any{
@@ -501,14 +430,6 @@ var toolDefs = []tool{
 		}, "token"), Annotations: readOnly,
 	},
 	{
-		Name: "jwt_crack_hmac", Title: "Test candidate HMAC secrets for JWT",
-		Description: "Test candidate HMAC secrets (or built-in common weak secrets when omitted) offline against an HS256/HS384/HS512 JWT.",
-		InputSchema: obj(map[string]any{
-			"token":      map[string]any{"type": "string"},
-			"candidates": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		}, "token"), Annotations: readOnly,
-	},
-	{
 		Name: "import_openapi", Title: "Parse OpenAPI/Swagger spec into requests",
 		Description: "Parse an OpenAPI 3.x or Swagger 2.0 JSON specification into HTTP/1.1 request seeds and optionally open them as Repeater tabs.",
 		InputSchema: obj(map[string]any{
@@ -526,38 +447,12 @@ var toolDefs = []tool{
 		}, "schema_json", "endpoint_url"), Annotations: recorder,
 	},
 	{
-		Name: "list_bchecks", Title: "List saved active BCheck templates",
-		Description: "List configured declarative YAML/JSON active BCheck rules registered in VEXAR.",
-		InputSchema: obj(map[string]any{}), Annotations: readOnly,
-	},
-	{
-		Name: "save_bchecks", Title: "Save active BCheck YAML rules",
-		Description: "Parse and install declarative YAML/JSON BCheck rules for subsequent active scans. Requires read-and-test access.",
-		InputSchema: obj(map[string]any{
-			"yaml_source": map[string]any{"type": "string"},
-			"append":      map[string]any{"type": "boolean"},
-		}, "yaml_source"), Annotations: recorder,
-	},
-	{
 		Name: "run_session_macro", Title: "Execute a multi-step session macro",
 		Description: "Run a sequence of HTTP macro steps, extract response variables, and substitute them into an optional target HTTP request.",
 		InputSchema: obj(map[string]any{
 			"macro":      map[string]any{"type": "object"},
 			"target_raw": map[string]any{"type": "string"},
 		}, "macro"), Annotations: prober,
-	},
-	{
-		Name: "site_scan", Title: "Active-scan all captured endpoints on a host",
-		Description: "Run active vulnerability probes across captured in-scope endpoints for a target host. Requires read-and-test access.",
-		InputSchema: obj(map[string]any{
-			"host":           map[string]any{"type": "string"},
-			"aggressive":     map[string]any{"type": "boolean"},
-			"plus":           map[string]any{"type": "boolean"},
-			"include_unsafe": map[string]any{"type": "boolean"},
-			"skip_query":     map[string]any{"type": "boolean"},
-			"skip_body":      map[string]any{"type": "boolean"},
-			"skip_json":      map[string]any{"type": "boolean"},
-		}, "host"), Annotations: prober,
 	},
 	{
 		Name: "jwt_sign", Title: "Sign or forge a JWT with HMAC or alg=none",
@@ -576,17 +471,6 @@ var toolDefs = []tool{
 			"token":  map[string]any{"type": "string"},
 			"secret": map[string]any{"type": "string"},
 		}, "token", "secret"), Annotations: readOnly,
-	},
-	{
-		Name: "ws_intercept", Title: "Inspect or control WebSocket frame interception",
-		Description: "Toggle live WebSocket frame interception, list held frames, or forward/drop a held frame.",
-		InputSchema: obj(map[string]any{
-			"action":      map[string]any{"type": "string", "enum": []string{"status", "enable", "disable", "list", "forward", "drop"}},
-			"frame_id":    map[string]any{"type": "integer"},
-			"opcode":      map[string]any{"type": "string", "enum": []string{"text", "binary"}},
-			"text":        map[string]any{"type": "string"},
-			"data_base64": map[string]any{"type": "string"},
-		}, "action"), Annotations: recorder,
 	},
 	{
 		Name: "intruder_stop", Title: "Stop a running Intruder attack",

@@ -94,23 +94,19 @@ def main():
             assert rpc('ping', auth=False)[0] == 401
             assert rpc('initialize', {'protocolVersion': '2025-06-18'})[1]['result']['protocolVersion'] == '2025-06-18'
             tools = rpc('tools/list')[1]['result']['tools']
-            required_tools = {'search_history', 'list_scan_jobs', 'list_scan_activity',
-                              'list_scan_exchanges', 'get_scan_exchange',
-                              'get_websocket_frame_bytes', 'send_request', 'active_scan',
+            required_tools = {'search_history', 'list_flows', 'get_flow', 'get_flow_bytes',
+                              'get_sitemap', 'list_findings', 'get_scope',
+                              'get_websocket_frame_bytes', 'send_request',
                               'oast_generate_payload', 'oast_get_interactions', 'send_race_group',
                               'get_tamper_script', 'set_tamper_script',
-                              'list_scope', 'add_scope_rule', 'start_intruder_attack',
-                              'get_intruder_results', 'compare_flows', 'decode_jwt',
-                              'export_scan_report', 'crawl_target', 'run_content_discovery',
-                              'run_bcheck', 'configure_oast_responder',
-                              'list_organizer_items', 'add_to_organizer', 'list_rules',
+                              'add_scope_rule', 'configure_proxy', 'start_intruder_attack',
+                              'get_intruder_results', 'intruder_stop', 'compare_flows', 'decode_jwt',
+                              'export_scan_report', 'list_organizer_items', 'add_to_organizer', 'list_rules',
                               'add_rule', 'get_session_state', 'set_cookie_jar', 'send_websocket_frame',
-                              'fuzz_websocket', 'run_auth_compare', 'jwt_attack_variants',
-                              'jwt_crack_hmac', 'import_openapi', 'import_graphql',
-                              'list_bchecks', 'save_bchecks', 'run_session_macro',
-                              'site_scan', 'jwt_sign', 'jwt_verify',
-                              'ws_intercept', 'intruder_stop'}
-            assert len(tools) == 64, len(tools)
+                              'run_auth_compare', 'jwt_attack_variants',
+                              'import_openapi', 'import_graphql', 'run_session_macro',
+                              'jwt_sign', 'jwt_verify'}
+            assert len(tools) == 47, len(tools)
             assert required_tools <= {tool['name'] for tool in tools}
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
@@ -120,7 +116,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 64, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 47, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={
@@ -171,8 +167,11 @@ def main():
             assert 'confirmed' in call('set_finding_status', {'id': 1, 'status': 'confirmed'})
             assert 'flow #1' in call('annotate_flow', {'id': 1, 'comment': 'smoke', 'highlight': 'blue'}).lower()
             assert 'target received /mcp' in call('send_request', {'scheme': 'http', 'raw': f'GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{target.server_port}\r\n\r\n'})
-            assert 'requests;' in call('active_scan', {'flow_id': 1})
-            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 64 listed tools, raw credentials, WebSocket frames, and active scan')
+            assert 'proxy running=' in call('configure_proxy').lower()
+            assert 'started sniper intruder attack' in call('start_intruder_attack', {'from_flow_id': 1, 'selections': ['q=seed'], 'specs': [{'list': ['one', 'two']}]}).lower()
+            time.sleep(0.15)
+            assert 'total results' in call('get_intruder_results', {'limit': 10}).lower()
+            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 47 focused tools, raw credentials, WebSocket frames, proxy config, and Intruder attack')
         finally:
             proc.send_signal(signal.SIGTERM)
             try:

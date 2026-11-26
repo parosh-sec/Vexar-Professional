@@ -224,7 +224,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <b>Read and test</b>
               <span className="dim">
                 {" "}
-                Send requests and trigger active scans against authorized targets (budget: {st.budget}/session). Flows tagged <span className="ai-tag">MCP</span>.
+                Send targeted requests, Repeater/Intruder runs, auth matrix checks, and race probes against authorized targets (budget: {st.budget}/session). Flows tagged <span className="ai-tag">MCP</span>.
               </span>
             </span>
           </label>
@@ -358,6 +358,32 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <span className="dim">
                 {" "}
                 Bypasses per-host Target Scope checks for full-scope automated hunting. Keep off when testing shared networks.
+              </span>
+            </span>
+          </label>
+
+          <label className="ai-option" style={{ marginTop: 4 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(st.allowScopeMutation)}
+              disabled={busy}
+              onChange={async (e) => {
+                setBusy(true);
+                setMsg(null);
+                try {
+                  setSt(await api.setMCPScopeMutation(e.target.checked));
+                } catch (err: any) {
+                  setMsg({ ok: false, text: String(err?.message ?? err) });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            />
+            <span>
+              <b>Allow modifying Target Scope &amp; global proxy settings</b>
+              <span className="dim">
+                {" "}
+                Lets connected assistants add/remove target scope rules and update upstream proxy or interception switches (requires Read and test).
               </span>
             </span>
           </label>

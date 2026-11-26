@@ -21,6 +21,7 @@ import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, s
 import { tags as t } from "@lezer/highlight";
 import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
 import {
+  computeMinimalDiffAndMapSelection,
   detectBodyLanguage,
   fromEditorLF,
   LARGE_BODY_BYTES,
@@ -245,12 +246,10 @@ const vexarEditorTheme = EditorView.theme({
   },
   ".cm-scroller": {
     fontFamily: "var(--editor-font-family, var(--mono))",
+    fontVariantLigatures: "none",
+    fontFeatureSettings: '"liga" 0, "calt" 0',
     lineHeight: "var(--editor-line-height, 1.5)",
     overflow: "auto",
-  },
-  ".cm-content": {
-    caretColor: "var(--accent)",
-    padding: "8px 0",
   },
   ".cm-line": {
     padding: "0 10px",
@@ -267,10 +266,26 @@ const vexarEditorTheme = EditorView.theme({
     color: "var(--text)",
   },
   ".cm-activeLine": {
-    backgroundColor: "var(--bg-elev-2, rgba(255,255,255,0.03))",
+    backgroundColor: "rgba(255, 255, 255, 0.035)",
   },
-  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
-    backgroundColor: "var(--accent-subtle, rgba(224,93,38,0.28))",
+  ".cm-selectionLayer": {
+    zIndex: "0",
+    pointerEvents: "none",
+  },
+  ".cm-content": {
+    caretColor: "var(--accent)",
+    fontVariantLigatures: "none",
+    fontFeatureSettings: '"liga" 0, "calt" 0',
+    padding: "8px 0",
+    minHeight: "100%",
+    position: "relative",
+    zIndex: "1",
+  },
+  ".cm-selectionBackground": {
+    backgroundColor: "rgba(148, 163, 184, 0.28)",
+  },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+    backgroundColor: "rgba(224, 93, 38, 0.42)",
   },
   ".cm-cursor, .cm-dropCursor": {
     borderLeftColor: "var(--accent)",
@@ -322,34 +337,63 @@ const vexarEditorTheme = EditorView.theme({
   ".cm-searchMatch.cm-searchMatch-selected": {
     backgroundColor: "rgba(224, 93, 38, 0.45)",
   },
-  ".cm-payload-marker": {
-    backgroundColor: "rgba(224, 93, 38, 0.22)",
-    color: "var(--accent-2, #ff7733)",
+  ".cm-payload-range": {
+    backgroundColor: "rgba(224, 93, 38, 0.16)",
+    borderBottom: "1px solid rgba(224, 93, 38, 0.5)",
     borderRadius: "2px",
-    fontWeight: "700",
-    outline: "1px solid rgba(224, 93, 38, 0.45)",
+  },
+  ".cm-payload-marker": {
+    backgroundColor: "rgba(224, 93, 38, 0.30)",
+    color: "var(--accent-2, #ff884d)",
+    borderRadius: "2px",
+    fontWeight: "inherit",
+    boxShadow: "inset 0 0 0 1px rgba(224, 93, 38, 0.65)",
   },
 });
 
-function buildPayloadMarkerPlugin(markerText?: string): Extension {
+function buildPayloadMarkerPlugin(markerText?: string, paired = false): Extension {
   if (!markerText) return [];
   const escaped = markerText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const decoList: Extension[] = [];
+  if (paired) {
+    const rangeDec = new MatchDecorator({
+      regexp: new RegExp(`${escaped}[^\\r\\n${escaped}]*${escaped}`, "g"),
+      decoration: Decoration.mark({ class: "cm-payload-range" }),
+    });
+    decoList.push(
+      ViewPlugin.fromClass(
+        class {
+          decorations: DecorationSet;
+          constructor(view: EditorView) {
+            this.decorations = rangeDec.createDeco(view);
+          }
+          update(update: ViewUpdate) {
+            this.decorations = rangeDec.updateDeco(update, this.decorations);
+          }
+        },
+        { decorations: (v) => v.decorations }
+      )
+    );
+  }
   const decorator = new MatchDecorator({
     regexp: new RegExp(escaped, "g"),
     decoration: Decoration.mark({ class: "cm-payload-marker" }),
   });
-  return ViewPlugin.fromClass(
-    class {
-      decorations: DecorationSet;
-      constructor(view: EditorView) {
-        this.decorations = decorator.createDeco(view);
-      }
-      update(update: ViewUpdate) {
-        this.decorations = decorator.updateDeco(update, this.decorations);
-      }
-    },
-    { decorations: (v) => v.decorations }
+  decoList.push(
+    ViewPlugin.fromClass(
+      class {
+        decorations: DecorationSet;
+        constructor(view: EditorView) {
+          this.decorations = decorator.createDeco(view);
+        }
+        update(update: ViewUpdate) {
+          this.decorations = decorator.updateDeco(update, this.decorations);
+        }
+      },
+      { decorations: (v) => v.decorations }
+    )
   );
+  return decoList;
 }
 
 export interface CodeEditorProps {
@@ -408,12 +452,14 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   }, [language, headersRaw, body]);
   const initialPhase = language === "http" ? "first" : "body";
   const lfValue = useMemo(() => toEditorLF(value), [value]);
+  const latestLfRef = useRef(lfValue);
+  latestLfRef.current = lfValue;
 
   useImperativeHandle(
     ref,
     () => ({
       get value() {
-        return viewRef.current?.state.doc.toString() ?? lfValue;
+        return viewRef.current?.state.doc.toString() ?? latestLfRef.current;
       },
       get selectionStart() {
         return viewRef.current?.state.selection.main.from ?? 0;
@@ -422,10 +468,13 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         return viewRef.current?.state.selection.main.to ?? 0;
       },
       focus(opts?: FocusOptions) {
-        viewRef.current?.focus();
-        if (opts?.preventScroll) {
-          hostRef.current?.focus({ preventScroll: true });
+        const view = viewRef.current;
+        if (!view) return;
+        if (opts?.preventScroll && view.contentDOM?.focus) {
+          view.contentDOM.focus({ preventScroll: true });
+          return;
         }
+        view.focus();
       },
       select() {
         const view = viewRef.current;
@@ -449,8 +498,15 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         const max = view.state.doc.length;
         const from = Math.max(0, Math.min(start, max));
         const to = Math.max(from, Math.min(end, max));
-        const anchor = selectMode === "start" ? from : selectMode === "select" ? from : from + replacement.length;
-        const head = selectMode === "select" ? from + replacement.length : anchor;
+        const prev = view.state.selection.main;
+        const delta = replacement.length - (to - from);
+        const mapKeep = (pos: number) => {
+          if (pos <= from) return pos;
+          if (pos >= to) return Math.max(0, pos + delta);
+          return Math.min(from + replacement.length, pos);
+        };
+        const anchor = selectMode === "start" ? from : selectMode === "select" ? from : selectMode === "preserve" ? mapKeep(prev.anchor) : from + replacement.length;
+        const head = selectMode === "select" ? from + replacement.length : selectMode === "preserve" ? mapKeep(prev.head) : anchor;
         view.dispatch({
           changes: { from, to, insert: replacement },
           selection: { anchor, head },
@@ -481,7 +537,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         });
       },
     }),
-    [lfValue]
+    []
   );
 
   useEffect(() => {
@@ -489,13 +545,14 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     if (!parent) return;
 
     const initialSettings: EditorSettings = getEditorSettings();
+    const blinkRate = document.documentElement.getAttribute("data-reduced-effects") === "1" ? 0 : 1200;
     const state = EditorState.create({
       doc: lfValue,
       extensions: [
         lineNumbers(),
         highlightSpecialChars(),
         history(),
-        drawSelection(),
+        drawSelection({ cursorBlinkRate: blinkRate }),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         highlightSelectionMatches(),
@@ -510,7 +567,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         ]),
         wrapComp.current.of(effectiveWrap ? EditorView.lineWrapping : []),
         langComp.current.of(createHttpLanguage(bodyLang, syntaxColors, initialPhase)),
-        markerComp.current.of(buildPayloadMarkerPlugin(payloadMarkers?.text)),
+        markerComp.current.of(buildPayloadMarkerPlugin(payloadMarkers?.text, payloadMarkers?.paired)),
         EditorView.contentAttributes.of({
           "aria-label": ariaLabel || "HTTP message",
           ...(editorAttributes?.["aria-describedby"]
@@ -561,13 +618,10 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     const currentLF = view.state.doc.toString();
     if (currentLF === lfValue) return;
     const prevSel = view.state.selection.main;
-    const nextLen = lfValue.length;
+    const mapped = computeMinimalDiffAndMapSelection(currentLF, lfValue, prevSel.anchor, prevSel.head);
     view.dispatch({
-      changes: { from: 0, to: currentLF.length, insert: lfValue },
-      selection: {
-        anchor: Math.min(prevSel.anchor, nextLen),
-        head: Math.min(prevSel.head, nextLen),
-      },
+      changes: { from: mapped.from, to: mapped.to, insert: mapped.insert },
+      selection: { anchor: mapped.anchor, head: mapped.head },
     });
   }, [lfValue, value]);
 
@@ -594,9 +648,9 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: markerComp.current.reconfigure(buildPayloadMarkerPlugin(payloadMarkers?.text)),
+      effects: markerComp.current.reconfigure(buildPayloadMarkerPlugin(payloadMarkers?.text, payloadMarkers?.paired)),
     });
-  }, [payloadMarkers?.text]);
+  }, [payloadMarkers?.text, payloadMarkers?.paired]);
 
   return (
     <div
@@ -606,7 +660,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
       onContextMenu={editorAttributes?.onContextMenu as any}
       onKeyDown={editorAttributes?.onKeyDown as any}
     >
-      <div ref={hostRef} style={{ height: "100%", width: "100%" }} />
+      <div ref={hostRef} className="cm-host-inner" />
       {placeholder && !value && (
         <div className="cm-empty-placeholder dim">{placeholder}</div>
       )}

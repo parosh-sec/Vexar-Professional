@@ -3,7 +3,9 @@ package mcp
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/vexar/vexar/internal/history"
@@ -51,25 +53,41 @@ func TestProMCPTools(t *testing.T) {
 	})
 
 	var addedPattern string
+	var managedAction string
 	srv := NewServer(Deps{
 		Store:    store,
 		Scanner:  sc,
 		Repeater: repeater.New(true),
+		Scope:    func() func(string) bool { return scope.Matcher([]string{"api.example.com"}) },
+		ScopeHosts: func() []string {
+			return []string{"api.example.com"}
+		},
 		GetScopeConfig: func() scope.Config {
-			return scope.Config{Enabled: true, Hosts: []string{"api.example.com"}}
+			return scope.Config{
+				Enabled: true,
+				Hosts:   []string{"api.example.com"},
+				Include: []scope.Rule{{ID: "inc-1", Enabled: true, Protocol: "any", Host: "api.example.com"}},
+			}
 		},
 		AddScopeRule: func(exclude bool, pattern string) error {
 			addedPattern = pattern
 			return nil
 		},
+		ManageScope: func(action string, exclude bool, pattern string) error {
+			managedAction = action + ":" + pattern
+			return nil
+		},
 	}, func() Options { return Options{Level: LevelReadWrite, AllowScopeMutation: true} })
 
-	// 1. list_scope + add_scope_rule
-	if res, ok := srv.callTool("list_scope", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "api.example.com") {
-		t.Fatalf("list_scope failed: %+v", res)
+	// 1. merged get_scope + add_scope_rule (add/remove/clear)
+	if res, ok := srv.callTool("get_scope", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "api.example.com") || res.StructuredContent["enabled"] != true {
+		t.Fatalf("get_scope failed: %+v", res)
 	}
 	if res, ok := srv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"cdn.example.com"}`)); !ok || res.IsError || addedPattern != "cdn.example.com" {
-		t.Fatalf("add_scope_rule failed: %+v", res)
+		t.Fatalf("add_scope_rule add failed: %+v", res)
+	}
+	if res, ok := srv.callTool("add_scope_rule", json.RawMessage(`{"action":"remove","pattern":"cdn.example.com"}`)); !ok || res.IsError || managedAction != "remove:cdn.example.com" {
+		t.Fatalf("add_scope_rule remove failed: %+v", res)
 	}
 	for _, blocked := range []string{"127.0.0.1", "localhost", "169.254.169.254", "::1"} {
 		if res, ok := srv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"`+blocked+`"}`)); !ok || !res.IsError {
@@ -77,16 +95,20 @@ func TestProMCPTools(t *testing.T) {
 		}
 	}
 
-	// Verify AllowScopeMutation gate blocks scope mutation by default when disabled.
+	// Verify AllowScopeMutation gate blocks scope & proxy mutation by default when disabled.
 	gatedSrv := NewServer(Deps{
 		Store: store, Scanner: sc,
-		AddScopeRule: func(exclude bool, pattern string) error { return nil },
+		AddScopeRule:   func(exclude bool, pattern string) error { return nil },
+		ConfigureProxy: func(ProxyConfigUpdate) (ProxyConfigState, error) { return ProxyConfigState{}, nil },
 	}, func() Options { return Options{Level: LevelReadWrite, AllowScopeMutation: false} })
 	if res, ok := gatedSrv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"evil.example"}`)); !ok || !res.IsError {
 		t.Fatalf("expected add_scope_rule to reject when AllowScopeMutation=false, got: %+v", res)
 	}
+	if res, ok := gatedSrv.callTool("configure_proxy", json.RawMessage(`{"upstream_proxy":"http://127.0.0.1:8888"}`)); !ok || !res.IsError {
+		t.Fatalf("expected configure_proxy mutation to reject when AllowScopeMutation=false, got: %+v", res)
+	}
 
-	// Verify new jwt_sign, jwt_verify, intruder_stop, ws_intercept tools.
+	// Verify jwt_sign & jwt_verify tools.
 	signedRes, ok := srv.callTool("jwt_sign", json.RawMessage(`{"payload_json":"{\"sub\":\"u1\"}","alg":"HS256","secret":"mysecret"}`))
 	if !ok || signedRes.IsError {
 		t.Fatalf("jwt_sign failed: %+v", signedRes)
@@ -142,7 +164,7 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 		TamperSetScript:     func(string) error { return nil },
 		OASTClear:           func() {},
 		OASTGeneratePayload: func(int64, string) (string, error) { return "x.oast", nil },
-		StartLocalOAST:      func(string, string, int, string) (string, error) { return "127.0.0.1:8888", nil },
+		ConfigureProxy:      func(ProxyConfigUpdate) (ProxyConfigState, error) { return ProxyConfigState{}, nil },
 		OASTGetInteractions: func(string) []oast.Interaction {
 			return []oast.Interaction{{CorrelationID: "c1", Protocol: "HTTP", RawRequest: "GET / HTTP/1.1\r\nAuthorization: Bearer oastsecret\r\n\r\n"}}
 		},
@@ -166,7 +188,7 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 		{"set_tamper_script", `{"script":"function onRequest(){}"}`},
 		{"oast_clear_interactions", `{}`},
 		{"oast_generate_payload", `{}`},
-		{"configure_oast_responder", `{}`},
+		{"configure_proxy", `{"upstream_proxy":"http://127.0.0.1:8888"}`},
 		{"add_to_organizer", `{"flow_id":1}`},
 		{"add_rule", `{"name":"r","phase":"request","part":"headers","match":"a"}`},
 		{"set_cookie_jar", `{"enabled":true}`},
@@ -199,13 +221,10 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 		t.Fatalf("search_history bambda failed: %+v", res)
 	}
 
-	// New MCP Pro parity tools: JWT attacks/crack, OpenAPI/GraphQL import, BChecks
+	// JWT attack variants & OpenAPI/GraphQL import
 	weakTok, _ := kjwt.Sign([]byte(`{"alg":"HS256"}`), []byte(`{"sub":"1"}`), "HS256", []byte("secret"))
 	if res, ok := srv.callTool("jwt_attack_variants", json.RawMessage(`{"token":"`+weakTok+`"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "alg=none") {
 		t.Fatalf("jwt_attack_variants failed: %+v", res)
-	}
-	if res, ok := srv.callTool("jwt_crack_hmac", json.RawMessage(`{"token":"`+weakTok+`"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "secret") {
-		t.Fatalf("jwt_crack_hmac failed: %+v", res)
 	}
 	rep := repeater.New(true)
 	srv.deps.Repeater = rep
@@ -214,12 +233,6 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 	}
 	if res, ok := srv.callTool("import_graphql", json.RawMessage(`{"endpoint_url":"https://api.example.com/graphql","schema_json":"{\"__schema\":{\"queryType\":{\"name\":\"Query\"},\"types\":[{\"name\":\"Query\",\"fields\":[{\"name\":\"me\",\"type\":{\"kind\":\"SCALAR\",\"name\":\"String\"}}]}]}}"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "POST") {
 		t.Fatalf("import_graphql failed: %+v", res)
-	}
-	if res, ok := srv.callTool("save_bchecks", json.RawMessage(`{"yaml_source":"id: custom-mcp\nname: MCP Probe\nseverity: low\nmethod: GET\npath: /robots.txt\nmatch: User-agent"}`)); !ok || res.IsError {
-		t.Fatalf("save_bchecks failed: %+v", res)
-	}
-	if res, ok := srv.callTool("list_bchecks", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "1 saved") {
-		t.Fatalf("list_bchecks failed: %+v", res)
 	}
 
 	// Verify metadata/loopback guard on send_request without AllowAllScope and untrusted block framing.
@@ -237,5 +250,135 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 	}
 	if res, ok := srv.callTool("oast_get_interactions", json.RawMessage(`{}`)); !ok || !strings.Contains(res.Content[0]["text"], "VEXAR_UNTRUSTED_OAST_INTERACTION") {
 		t.Fatalf("expected oast_get_interactions output wrapped in untrusted block markers, got: %+v", res)
+	}
+}
+
+func TestMCPDynamicScopeProxyAndIntruderControl(t *testing.T) {
+	srvHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/health":
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srvHTTP.Close()
+	host := strings.TrimPrefix(srvHTTP.URL, "http://")
+
+	var mu sync.Mutex
+	cfg := scope.Config{}
+	proxyState := ProxyConfigState{Running: true, ListenerAddr: "127.0.0.1:8080"}
+	var gotIntruderReq IntruderAttackRequest
+	var stoppedIntruder bool
+	store := history.New(100)
+	store.Add(&proxy.Flow{
+		ID: 1, Method: "GET", Scheme: "http", Host: host, Path: "/api/user?id=10",
+		Request: proxy.Message{Raw: []byte("GET /api/user?id=10 HTTP/1.1\r\nHost: " + host + "\r\n\r\n")},
+	})
+
+	s := NewServer(Deps{
+		Store:   store,
+		Scanner: scanner.New(),
+		GetScopeConfig: func() scope.Config {
+			mu.Lock()
+			defer mu.Unlock()
+			return cfg
+		},
+		GetProxyConfig: func() ProxyConfigState {
+			mu.Lock()
+			defer mu.Unlock()
+			return proxyState
+		},
+		ConfigureProxy: func(upd ProxyConfigUpdate) (ProxyConfigState, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if upd.UpstreamProxy != nil {
+				proxyState.UpstreamProxy = *upd.UpstreamProxy
+			}
+			if upd.InsecureUpstream != nil {
+				proxyState.InsecureUpstream = *upd.InsecureUpstream
+			}
+			if upd.InterceptRequests != nil {
+				proxyState.InterceptRequests = *upd.InterceptRequests
+			}
+			if upd.InterceptResponses != nil {
+				proxyState.InterceptResponses = *upd.InterceptResponses
+			}
+			return proxyState, nil
+		},
+		StartIntruder: func(req IntruderAttackRequest) (int, error) {
+			mu.Lock()
+			gotIntruderReq = req
+			mu.Unlock()
+			return 5, nil
+		},
+		StopIntruder: func() {
+			mu.Lock()
+			stoppedIntruder = true
+			mu.Unlock()
+		},
+		GetIntruderResults: func(offset, limit int) (string, int, []IntruderResultSummary) {
+			return "completed", 1, []IntruderResultSummary{
+				{Index: 0, Payloads: []string{"1"}, StatusCode: 200, Length: 42, DurationMs: 5, Matched: true, Extracted: "admin", LengthDelta: 12, StatusChanged: true},
+			}
+		},
+	}, func() Options {
+		return Options{Level: LevelReadWrite, AllowScopeMutation: true, Mask: false}
+	})
+
+	// 1. Before any target is configured, MCP must deny with clear empty-scope message.
+	if res, ok := s.callTool("send_request", json.RawMessage(`{"raw":"GET /api/v1/health HTTP/1.1\r\nHost: `+host+`\r\n\r\n","scheme":"http","host":"`+host+`"}`)); !ok || !res.IsError || !strings.Contains(res.Content[0]["text"], "No targets are set") {
+		t.Fatalf("expected empty-scope block, got: %+v", res)
+	}
+
+	// 2. Dynamically update scope config (including Exclude /logout) without recreating MCP Server.
+	mu.Lock()
+	cfg = scope.Config{
+		Include: []scope.Rule{{ID: "inc-1", Enabled: true, Protocol: "http", Host: "127.0.0.1"}},
+		Exclude: []scope.Rule{{ID: "exc-1", Enabled: true, Protocol: "any", Host: "127.0.0.1", File: "/logout"}},
+	}
+	mu.Unlock()
+
+	if res, ok := s.callTool("send_request", json.RawMessage(`{"raw":"GET /logout HTTP/1.1\r\nHost: `+host+`\r\n\r\n","scheme":"http","host":"`+host+`"}`)); !ok || !res.IsError {
+		t.Fatalf("expected dynamic Exclude rule /logout to block send_request, got: %+v", res)
+	}
+	if res, ok := s.callTool("send_request", json.RawMessage(`{"raw":"GET /api/v1/health HTTP/1.1\r\nHost: `+host+`\r\n\r\n","scheme":"http","host":"`+host+`"}`)); !ok || res.IsError {
+		t.Fatalf("expected dynamic Include rule to allow send_request immediately, got: %+v", res)
+	}
+
+	// 3. Loopback guard must parse URLs passed to add_scope_rule (cannot bypass via https://127.0.0.1:8080/api).
+	if res, ok := s.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"https://127.0.0.1:8080/api"}`)); !ok || !res.IsError {
+		t.Fatalf("expected add_scope_rule to block loopback URL, got: %+v", res)
+	}
+
+	// 4. Global proxy inspection, valid upstream update, and scheme validation.
+	if res, ok := s.callTool("configure_proxy", json.RawMessage(`{}`)); !ok || res.IsError || res.StructuredContent["listener_addr"] != "127.0.0.1:8080" {
+		t.Fatalf("configure_proxy inspect failed: %+v", res)
+	}
+	if res, ok := s.callTool("configure_proxy", json.RawMessage(`{"upstream_proxy":"ftp://bad:21"}`)); !ok || !res.IsError {
+		t.Fatalf("expected invalid upstream_proxy scheme to fail, got: %+v", res)
+	}
+	if res, ok := s.callTool("configure_proxy", json.RawMessage(`{"upstream_proxy":"http://127.0.0.1:8888","intercept_requests":true}`)); !ok || res.IsError || res.StructuredContent["upstream_proxy"] != "http://127.0.0.1:8888" || res.StructuredContent["intercept_requests"] != true {
+		t.Fatalf("configure_proxy update failed: %+v", res)
+	}
+
+	// 5. Full Intruder control via from_flow_id + selections auto-marking + specs + grep_match + results + stop.
+	res, ok := s.callTool("start_intruder_attack", json.RawMessage(`{"from_flow_id":1,"selections":["id=10"],"type":"sniper","specs":[{"numbers":{"from":1,"to":5,"step":1}}],"grep_match":"admin","extract_grep":"role=([a-z]+)"}`))
+	if !ok || res.IsError {
+		t.Fatalf("start_intruder_attack with selections/specs failed: %+v", res)
+	}
+	mu.Lock()
+	tpl := gotIntruderReq.Template
+	grep := gotIntruderReq.GrepMatch
+	mu.Unlock()
+	if !strings.Contains(tpl, "§id=10§") || grep != "admin" {
+		t.Fatalf("expected auto-marked template and grep_match preserved, got template=%q grep=%q", tpl, grep)
+	}
+	if res, ok := s.callTool("get_intruder_results", json.RawMessage(`{"limit":10}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], `extracted="admin"`) {
+		t.Fatalf("get_intruder_results failed: %+v", res)
+	}
+	if res, ok := s.callTool("intruder_stop", json.RawMessage(`{}`)); !ok || res.IsError || !stoppedIntruder {
+		t.Fatalf("intruder_stop failed: %+v stopped=%v", res, stoppedIntruder)
 	}
 }

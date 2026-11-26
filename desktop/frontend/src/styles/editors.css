@@ -365,12 +365,49 @@ mark.http-match.active {
 .cm-host {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   background: var(--editor-bg);
 }
+.cm-host-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
 .cm-host .cm-editor {
+  flex: 1;
+  min-height: 0;
   height: 100%;
   outline: none;
+}
+.cm-host .cm-scroller {
+  flex: 1;
+  min-height: 0;
+}
+.cm-host .cm-content {
+  min-height: 100%;
+  cursor: text;
+}
+/* Ensure active-line wash stays subtle & transparent so selectionLayer remains vivid beneath */
+.cm-host .cm-activeLine {
+  background-color: rgba(255, 255, 255, 0.035) !important;
+}
+[data-theme="light"] .cm-host .cm-activeLine {
+  background-color: rgba(15, 23, 42, 0.045) !important;
+}
+.cm-host .cm-selectionBackground {
+  background-color: rgba(148, 163, 184, 0.28) !important;
+}
+.cm-host .cm-editor.cm-focused .cm-selectionBackground {
+  background-color: rgba(224, 93, 38, 0.42) !important;
+}
+[data-theme="light"] .cm-host .cm-editor.cm-focused .cm-selectionBackground {
+  background-color: rgba(216, 86, 29, 0.30) !important;
 }
 .cm-empty-placeholder {
   position: absolute;

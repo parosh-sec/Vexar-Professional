@@ -59,4 +59,21 @@ func TestScopeIncludeExcludeAndURLTesting(t *testing.T) {
 	if len(removed.Hosts) != 0 || len(removed.Include) != 0 {
 		t.Fatalf("expected RemoveTarget to clear example.com, got %+v", removed)
 	}
+
+	// Clearing all Include rules with synced empty Hosts must never resurrect deleted hosts.
+	a.AddScopeRule(false, "https://target.test/app")
+	cfg := a.GetScope()
+	cfg.Include = nil
+	cfg.Hosts = nil
+	a.SetScope(cfg)
+	if got := a.GetScope(); len(got.Include) != 0 || len(got.Hosts) != 0 {
+		t.Fatalf("expected SetScope with cleared Include/Hosts to stay empty, got %+v", got)
+	}
+
+	// Advanced regex mode propagates to AddScopeRule.
+	a.SetScope(ScopeConfig{Advanced: true})
+	addedAdv := a.AddScopeRule(false, "https://regex.example.com/v1")
+	if len(addedAdv.Include) != 1 || !addedAdv.Include[0].Regex || addedAdv.Include[0].Host != `^regex\.example\.com$` {
+		t.Fatalf("expected AddScopeRule to honor Advanced regex default, got %+v", addedAdv)
+	}
 }

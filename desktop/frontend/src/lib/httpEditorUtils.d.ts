@@ -21,3 +21,10 @@ export function decodeBase64ToUint8Array(b64: string): Uint8Array;
 export function base64ToHexDump(b64: string, maxBytes?: number): string;
 
 export function containsBinaryBytes(str: string): boolean;
+
+export function computeMinimalDiffAndMapSelection(
+  prevText: string,
+  nextText: string,
+  anchor: number,
+  head: number
+): { from: number; to: number; insert: string; anchor: number; head: number };

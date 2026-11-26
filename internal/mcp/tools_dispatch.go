@@ -60,18 +60,6 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 	switch name {
 	case "search_history":
 		return s.searchHistory(args), true
-	case "list_scan_jobs":
-		return s.listScanJobs(), true
-	case "cancel_scan_job":
-		return s.cancelScanJob(args), true
-	case "pause_scan_job":
-		return s.pauseScanJob(args), true
-	case "list_scan_activity":
-		return s.listScanActivity(args), true
-	case "list_scan_exchanges":
-		return s.listScanExchanges(args), true
-	case "get_scan_exchange":
-		return s.getScanExchange(args), true
 	case "list_flows":
 		return s.listFlows(args), true
 	case "get_flow":
@@ -88,14 +76,6 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		tctx, cancel := withToolTimeout(ctx, 45*time.Second)
 		defer cancel()
 		return s.sendRequest(tctx, args), true
-	case "active_scan":
-		tctx, cancel := withToolTimeout(ctx, 3*time.Minute)
-		defer cancel()
-		return s.activeScan(tctx, args), true
-	case "site_scan":
-		tctx, cancel := withToolTimeout(ctx, 3*time.Minute)
-		defer cancel()
-		return s.siteScanTool(tctx, args), true
 	case "add_finding":
 		return s.addFinding(args), true
 	case "annotate_flow":
@@ -120,8 +100,6 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.getWebSocketFrames(args), true
 	case "get_websocket_frame_bytes":
 		return s.getWebSocketFrameBytes(args), true
-	case "ws_intercept":
-		return s.wsInterceptTool(args), true
 	case "oast_generate_payload":
 		return s.oastGeneratePayload(args), true
 	case "oast_get_interactions":
@@ -136,10 +114,10 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.getTamperScript(), true
 	case "set_tamper_script":
 		return s.setTamperScript(args), true
-	case "list_scope":
-		return s.listScope(), true
 	case "add_scope_rule":
 		return s.addScopeRule(args), true
+	case "configure_proxy":
+		return s.configureProxyTool(args), true
 	case "start_intruder_attack":
 		return s.startIntruderAttack(args), true
 	case "intruder_stop":
@@ -156,20 +134,6 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.jwtVerifyTool(args), true
 	case "export_scan_report":
 		return s.exportScanReportTool(args), true
-	case "crawl_target":
-		tctx, cancel := withToolTimeout(ctx, 3*time.Minute)
-		defer cancel()
-		return s.crawlTargetTool(tctx, args), true
-	case "run_content_discovery":
-		tctx, cancel := withToolTimeout(ctx, 3*time.Minute)
-		defer cancel()
-		return s.runContentDiscoveryTool(tctx, args), true
-	case "run_bcheck":
-		tctx, cancel := withToolTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		return s.runBCheckTool(tctx, args), true
-	case "configure_oast_responder":
-		return s.configureOASTResponderTool(args), true
 	case "list_organizer_items":
 		return s.listOrganizerItemsTool(), true
 	case "add_to_organizer":
@@ -184,24 +148,16 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.setCookieJarTool(args), true
 	case "send_websocket_frame":
 		return s.sendWSFrameTool(args), true
-	case "fuzz_websocket":
-		return s.fuzzWebSocketTool(args), true
 	case "run_auth_compare":
 		tctx, cancel := withToolTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		return s.runAuthCompareTool(tctx, args), true
 	case "jwt_attack_variants":
 		return s.jwtAttackVariantsTool(args), true
-	case "jwt_crack_hmac":
-		return s.jwtCrackHMACTool(args), true
 	case "import_openapi":
 		return s.importOpenAPITool(args), true
 	case "import_graphql":
 		return s.importGraphQLTool(args), true
-	case "list_bchecks":
-		return s.listBChecksTool(), true
-	case "save_bchecks":
-		return s.saveBChecksTool(args), true
 	case "run_session_macro":
 		tctx, cancel := withToolTimeout(ctx, 2*time.Minute)
 		defer cancel()
@@ -260,15 +216,6 @@ func describeCall(name string, args json.RawMessage) string {
 			host = fmt.Sprintf("flow #%d's host", a.FromFlow)
 		}
 		return clip(fmt.Sprintf("Sent %s %s to %s", method, target, host), 200)
-	case "active_scan":
-		kind := "an active scan"
-		if a.Aggr {
-			kind = "an aggressive active scan"
-		}
-		if a.Plus {
-			kind += " with ActiveScan++ checks"
-		}
-		return fmt.Sprintf("Ran %s of flow #%d", kind, a.FlowID)
 	case "add_finding":
 		return fmt.Sprintf("Reported [%s] %s", strings.ToUpper(a.Severity), a.Title)
 	case "annotate_flow":
@@ -301,10 +248,10 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Read tamper script"
 	case "set_tamper_script":
 		return "Updated tamper script"
-	case "list_scope":
-		return "Listed scope configuration"
 	case "add_scope_rule":
-		return "Added scope rule"
+		return "Updated scope rules"
+	case "configure_proxy":
+		return "Configured global proxy"
 	case "start_intruder_attack":
 		return "Started Intruder attack"
 	case "get_intruder_results":
@@ -315,14 +262,6 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Decoded JWT claims"
 	case "export_scan_report":
 		return "Exported scan report"
-	case "crawl_target":
-		return "Crawled target"
-	case "run_content_discovery":
-		return "Ran content discovery"
-	case "run_bcheck":
-		return fmt.Sprintf("Ran BCheck on flow #%d", a.FlowID)
-	case "configure_oast_responder":
-		return "Configured local OAST responder"
 	case "list_organizer_items":
 		return "Listed Organizer items"
 	case "add_to_organizer":
@@ -337,32 +276,20 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Updated Cookie Jar state"
 	case "send_websocket_frame":
 		return "Sent live WebSocket frame"
-	case "fuzz_websocket":
-		return "Fuzzed WebSocket session"
 	case "run_auth_compare":
 		return "Ran Auth Compare BOLA matrix"
 	case "jwt_attack_variants":
 		return "Generated JWT attack variants"
-	case "jwt_crack_hmac":
-		return "Tested JWT HMAC secrets"
 	case "import_openapi":
 		return "Parsed OpenAPI specification"
 	case "import_graphql":
 		return "Parsed GraphQL introspection schema"
-	case "list_bchecks":
-		return "Listed active BCheck rules"
-	case "save_bchecks":
-		return "Saved active BCheck rules"
 	case "run_session_macro":
 		return "Executed session macro"
-	case "site_scan":
-		return fmt.Sprintf("Site-scanned host %s", a.Host)
 	case "jwt_sign":
 		return "Signed JWT token"
 	case "jwt_verify":
 		return "Verified JWT signature"
-	case "ws_intercept":
-		return "Managed WebSocket interception"
 	case "intruder_stop":
 		return "Stopped Intruder attack"
 	}

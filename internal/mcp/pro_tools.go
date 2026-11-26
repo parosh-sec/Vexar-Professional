@@ -7,30 +7,18 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/apischema"
 	"github.com/vexar/vexar/internal/authcompare"
-	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/diff"
-	"github.com/vexar/vexar/internal/discovery"
-	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/intruder"
 	kjwt "github.com/vexar/vexar/internal/jwt"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
 )
-
-func (s *Server) listScope() toolResult {
-	if s.deps.GetScopeConfig == nil {
-		return s.getScope()
-	}
-	cfg := s.deps.GetScopeConfig()
-	b, _ := json.MarshalIndent(cfg, "", "  ")
-	return textResult("%s", string(b))
-}
 
 func (s *Server) addScopeRule(args json.RawMessage) toolResult {
 	o := s.opts()
@@ -40,31 +28,166 @@ func (s *Server) addScopeRule(args json.RawMessage) toolResult {
 	if !o.AllowScopeMutation && !o.AllowAllScope {
 		return errorResult("add_scope_rule is disabled unless AllowScopeMutation (or AllowAllScope) is explicitly enabled in MCP settings")
 	}
-	if s.deps.AddScopeRule == nil {
-		return errorResult("scope mutation not wired")
-	}
 	var a struct {
+		Action  string `json:"action"`
 		Exclude bool   `json:"exclude"`
 		Pattern string `json:"pattern"`
+		Enabled *bool  `json:"enabled"`
 	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Pattern) == "" {
-		return errorResult("provide a non-empty 'pattern' string")
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
 	}
-	pat := strings.TrimSpace(a.Pattern)
-	if !o.AllowAllScope {
-		patHost := hostOnly(pat)
-		if isMetadataHost(patHost) || isLoopbackOrUnspecifiedHost(patHost) || pat == "*" || patHost == "*" {
-			return errorResult("refusing to add loopback, metadata, or catch-all pattern %q via MCP; add it manually in Scope settings or enable AllowAllScope", pat)
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" && a.Enabled != nil && strings.TrimSpace(a.Pattern) == "" {
+		if *a.Enabled {
+			action = "enable"
+		} else {
+			action = "disable"
 		}
 	}
-	if err := s.deps.AddScopeRule(a.Exclude, pat); err != nil {
-		return errorResult("failed to update scope rule: %s", err.Error())
+	if action == "" {
+		action = "add"
 	}
-	kind := "include"
-	if a.Exclude {
-		kind = "exclude"
+	pat := strings.TrimSpace(a.Pattern)
+	switch action {
+	case "add":
+		if pat == "" {
+			return errorResult("provide a non-empty 'pattern' string")
+		}
+		if !o.AllowAllScope {
+			patHost := hostOnly(pat)
+			if parsed := scope.ParseInput(pat); parsed.Host != "" {
+				patHost = parsed.Host
+			}
+			if isMetadataHost(patHost) || isLoopbackOrUnspecifiedHost(patHost) || pat == "*" || patHost == "*" {
+				return errorResult("refusing to add loopback, metadata, or catch-all pattern %q via MCP; add it manually in Scope settings or enable AllowAllScope", pat)
+			}
+		}
+		switch {
+		case s.deps.AddScopeRule != nil:
+			if err := s.deps.AddScopeRule(a.Exclude, pat); err != nil {
+				return errorResult("failed to update scope rule: %s", err.Error())
+			}
+		case s.deps.ManageScope != nil:
+			if err := s.deps.ManageScope("add", a.Exclude, pat); err != nil {
+				return errorResult("failed to update scope rule: %s", err.Error())
+			}
+		default:
+			return errorResult("scope mutation not wired")
+		}
+		if a.Enabled != nil && s.deps.ManageScope != nil {
+			flagAct := "disable"
+			if *a.Enabled {
+				flagAct = "enable"
+			}
+			_ = s.deps.ManageScope(flagAct, false, "")
+		}
+		kind := "include"
+		if a.Exclude {
+			kind = "exclude"
+		}
+		return textResult("Added %s scope rule: %s", kind, pat)
+	case "remove", "clear", "enable", "disable":
+		if action == "remove" && pat == "" {
+			return errorResult("provide a non-empty 'pattern' (or rule ID) to remove")
+		}
+		if s.deps.ManageScope == nil {
+			return errorResult("scope action %q is unavailable in this session", action)
+		}
+		if err := s.deps.ManageScope(action, a.Exclude, pat); err != nil {
+			return errorResult("failed to %s scope rule: %s", action, err.Error())
+		}
+		if a.Enabled != nil && action != "enable" && action != "disable" {
+			flagAct := "disable"
+			if *a.Enabled {
+				flagAct = "enable"
+			}
+			_ = s.deps.ManageScope(flagAct, false, "")
+		}
+		if pat != "" {
+			return textResult("Scope %s applied for %q.", action, pat)
+		}
+		return textResult("Scope %s completed.", action)
+	default:
+		return errorResult("unsupported scope action %q (use add, remove, clear, enable, disable)", action)
 	}
-	return textResult("Added %s scope rule: %s", kind, a.Pattern)
+}
+
+func (s *Server) configureProxyTool(args json.RawMessage) toolResult {
+	var a ProxyConfigUpdate
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &a); err != nil {
+			return errorResult("invalid arguments: %v", err)
+		}
+	}
+	readCurrent := func() ProxyConfigState {
+		if s.deps.GetProxyConfig != nil {
+			return s.deps.GetProxyConfig()
+		}
+		st := ProxyConfigState{}
+		if s.deps.UpstreamProxy != nil {
+			st.UpstreamProxy = s.deps.UpstreamProxy()
+		}
+		if s.deps.InsecureUpstream != nil {
+			st.InsecureUpstream = s.deps.InsecureUpstream()
+		}
+		return st
+	}
+	hasMutation := a.UpstreamProxy != nil || a.InsecureUpstream != nil || a.InterceptRequests != nil || a.InterceptResponses != nil
+	if !hasMutation {
+		st := readCurrent()
+		res := textResult("Proxy running=%v addr=%q upstream=%q insecure_upstream=%v intercept_requests=%v intercept_responses=%v",
+			st.Running, st.ListenerAddr, st.UpstreamProxy, st.InsecureUpstream, st.InterceptRequests, st.InterceptResponses)
+		res.StructuredContent = map[string]any{
+			"running":             st.Running,
+			"listener_addr":       st.ListenerAddr,
+			"upstream_proxy":      st.UpstreamProxy,
+			"insecure_upstream":   st.InsecureUpstream,
+			"intercept_requests":  st.InterceptRequests,
+			"intercept_responses": st.InterceptResponses,
+		}
+		return res
+	}
+	o := s.opts()
+	if o.Level != LevelReadWrite {
+		return errorResult("configure_proxy mutations require read-and-test access in VEXAR's AI settings")
+	}
+	if !o.AllowScopeMutation && !o.AllowAllScope {
+		return errorResult("configure_proxy mutations are disabled unless AllowScopeMutation (or AllowAllScope) is explicitly enabled in MCP settings")
+	}
+	if a.UpstreamProxy != nil {
+		trimmed := strings.TrimSpace(*a.UpstreamProxy)
+		a.UpstreamProxy = &trimmed
+		if trimmed != "" {
+			u, err := url.Parse(trimmed)
+			if err != nil || u.Host == "" {
+				return errorResult("invalid upstream_proxy URL %q (expected http://host:port or socks5://host:port)", trimmed)
+			}
+			switch strings.ToLower(u.Scheme) {
+			case "http", "https", "socks5", "socks5h":
+			default:
+				return errorResult("unsupported upstream_proxy scheme %q", u.Scheme)
+			}
+		}
+	}
+	if s.deps.ConfigureProxy == nil {
+		return errorResult("proxy configuration is unavailable in this session")
+	}
+	st, err := s.deps.ConfigureProxy(a)
+	if err != nil {
+		return errorResult("configure_proxy failed: %s", err.Error())
+	}
+	res := textResult("Updated proxy configuration: running=%v addr=%q upstream=%q insecure_upstream=%v intercept_requests=%v intercept_responses=%v",
+		st.Running, st.ListenerAddr, st.UpstreamProxy, st.InsecureUpstream, st.InterceptRequests, st.InterceptResponses)
+	res.StructuredContent = map[string]any{
+		"running":             st.Running,
+		"listener_addr":       st.ListenerAddr,
+		"upstream_proxy":      st.UpstreamProxy,
+		"insecure_upstream":   st.InsecureUpstream,
+		"intercept_requests":  st.InterceptRequests,
+		"intercept_responses": st.InterceptResponses,
+	}
+	return res
 }
 
 func estimateIntruderRequests(attackType string, payloads [][]string) int {
@@ -101,6 +224,37 @@ func estimateIntruderRequests(attackType string, payloads [][]string) int {
 	}
 }
 
+func applyIntruderSelections(raw, marker string, selections []string) (string, int) {
+	if marker == "" {
+		marker = intruder.DefaultMarker
+	}
+	if len(selections) == 0 {
+		return raw, 0
+	}
+	out := raw
+	count := 0
+	searchFrom := 0
+	for _, sel := range selections {
+		if sel == "" {
+			continue
+		}
+		idx := strings.Index(out[searchFrom:], sel)
+		if idx < 0 {
+			idx = strings.Index(out, sel)
+			if idx < 0 {
+				continue
+			}
+		} else {
+			idx += searchFrom
+		}
+		wrapped := marker + sel + marker
+		out = out[:idx] + wrapped + out[idx+len(sel):]
+		searchFrom = idx + len(wrapped)
+		count++
+	}
+	return out, count
+}
+
 func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if s.opts().Level != LevelReadWrite {
 		return errorResult("start_intruder_attack requires read-and-test access in VEXAR's AI settings")
@@ -108,41 +262,101 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if s.deps.StartIntruder == nil {
 		return errorResult("intruder engine not available")
 	}
-	var a struct {
-		Type     string     `json:"type"`
-		Scheme   string     `json:"scheme"`
-		Host     string     `json:"host"`
-		Template string     `json:"template"`
-		Payloads [][]string `json:"payloads"`
-		Threads  int        `json:"threads"`
-		DelayMs  int        `json:"delay_ms"`
-	}
+	var a IntruderAttackRequest
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errorResult("invalid arguments: %v", err)
 	}
-	if a.Host == "" || a.Template == "" || len(a.Payloads) == 0 {
-		return errorResult("host, template, and payloads are required")
+	if a.FromFlowID > 0 && s.deps.Store != nil {
+		fl, ok := s.deps.Store.Get(a.FromFlowID)
+		if !ok {
+			return errorResult("flow #%d not found", a.FromFlowID)
+		}
+		if a.Scheme == "" {
+			a.Scheme = fl.Scheme
+		}
+		if a.Host == "" {
+			a.Host = fl.Host
+		}
+		if strings.TrimSpace(a.Template) == "" {
+			a.Template = string(fl.Request.Raw)
+		}
+	}
+	if strings.TrimSpace(a.Host) == "" {
+		return errorResult("host (or from_flow_id) is required")
 	}
 	if msg, ok := s.allowed(a.Host); !ok {
 		return errorResult("%s", msg)
 	}
-	if strings.EqualFold(strings.SplitN(strings.TrimSpace(a.Template), " ", 2)[0], "DELETE") && !s.opts().AllowDelete {
-		return errorResult("DELETE requests are disabled in MCP settings")
+	if strings.TrimSpace(a.Template) == "" {
+		return errorResult("template (or from_flow_id) is required")
 	}
 	if a.Type == "" {
 		a.Type = "sniper"
 	}
+	if a.Marker == "" {
+		a.Marker = intruder.DefaultMarker
+	}
+	if a.Threads <= 0 {
+		a.Threads = 10
+	} else if a.Threads > 50 {
+		a.Threads = 50
+	}
+	if a.DelayMs < 0 {
+		a.DelayMs = 0
+	}
 	if a.Scheme == "" {
 		a.Scheme = "https"
 	}
-	if a.Threads <= 0 {
-		a.Threads = 5
+
+	rawTemplate := s.secrets.unmask(a.Template)
+	if len(a.Selections) > 0 {
+		rawTemplate, _ = applyIntruderSelections(rawTemplate, a.Marker, a.Selections)
 	}
-	est := estimateIntruderRequests(a.Type, a.Payloads)
+	if strings.EqualFold(strings.SplitN(strings.TrimSpace(rawTemplate), " ", 2)[0], "DELETE") && !s.opts().AllowDelete {
+		return errorResult("DELETE requests are disabled in MCP settings")
+	}
+	tmpl, err := intruder.Parse([]byte(rawTemplate), a.Marker)
+	if err != nil {
+		return errorResult("invalid intruder template: %s", err.Error())
+	}
+	if tmpl.Positions() == 0 {
+		return errorResult("intruder template has 0 payload markers (%q); wrap target values like %sfoo%s or pass selections", a.Marker, a.Marker, a.Marker)
+	}
+	a.Template = rawTemplate
+
+	for i := range a.Payloads {
+		for j := range a.Payloads[i] {
+			a.Payloads[i][j] = s.secrets.unmask(a.Payloads[i][j])
+		}
+	}
+	for i := range a.Specs {
+		for j := range a.Specs[i].List {
+			a.Specs[i].List[j] = s.secrets.unmask(a.Specs[i].List[j])
+		}
+	}
+
+	effective := a.Payloads
+	if len(a.Specs) > 0 {
+		effective = make([][]string, 0, len(a.Specs))
+		for _, spec := range a.Specs {
+			effective = append(effective, spec.Generate())
+		}
+	}
+	if len(effective) == 0 {
+		return errorResult("provide non-empty payloads or specs for Intruder")
+	}
+
+	est := estimateIntruderRequests(a.Type, effective)
+	if a.MaxRequests > 0 && est > a.MaxRequests {
+		est = a.MaxRequests
+	}
+	if a.IncludeBaseline {
+		est++
+	}
 	if msg, ok := s.reserveBudget(est); !ok {
 		return errorResult("%s", msg)
 	}
-	total, err := s.deps.StartIntruder(a.Type, a.Scheme, a.Host, a.Template, a.Payloads, a.Threads, a.DelayMs)
+	total, err := s.deps.StartIntruder(a)
 	if err != nil {
 		s.refundBudget(est)
 		return errorResult("failed to start intruder: %s", err.Error())
@@ -158,7 +372,17 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 			return errorResult("%s", msg)
 		}
 	}
-	return textResult("Started %s Intruder attack against %s (%d planned requests). Poll get_intruder_results to read findings.", a.Type, a.Host, total)
+	return toolResult{
+		Content: []map[string]string{{"type": "text", "text": fmt.Sprintf("Started %s Intruder attack against %s (%d position(s), %d planned requests). Poll get_intruder_results to read findings.", a.Type, a.Host, tmpl.Positions(), total)}},
+		StructuredContent: map[string]any{
+			"type":             a.Type,
+			"scheme":           a.Scheme,
+			"host":             a.Host,
+			"positions":        tmpl.Positions(),
+			"planned_requests": total,
+			"marker":           a.Marker,
+		},
+	}
 }
 
 func (s *Server) stopIntruderTool() toolResult {
@@ -187,11 +411,25 @@ func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 	status, total, items := s.deps.GetIntruderResults(a.Offset, a.Limit)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Intruder status: %s (%d total results; showing %d from offset %d)\n", status, total, len(items), a.Offset)
-	for _, r := range items {
-		fmt.Fprintf(&b, "#%d payloads=%v -> status=%d len=%dB time=%dms matched=%v err=%q\n",
-			r.Index, r.Payloads, r.StatusCode, r.Length, r.DurationMs, r.Matched, r.Error)
+	for i := range items {
+		r := &items[i]
+		if s.maskingEnabled() {
+			r.Extracted = s.secrets.maskPayload(r.Extracted)
+		}
+		extra := ""
+		if r.LengthDelta != 0 || r.StatusChanged {
+			extra += fmt.Sprintf(" delta=%+dB changed=%v", r.LengthDelta, r.StatusChanged)
+		}
+		if r.Extracted != "" {
+			extra += fmt.Sprintf(" extracted=%q", clip(r.Extracted, 120))
+		}
+		fmt.Fprintf(&b, "#%d payloads=%v -> status=%d len=%dB time=%dms matched=%v%s err=%q\n",
+			r.Index, r.Payloads, r.StatusCode, r.Length, r.DurationMs, r.Matched, extra, r.Error)
 	}
-	return textResult("%s", b.String())
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": b.String()}},
+		StructuredContent: map[string]any{"status": status, "total": total, "offset": a.Offset, "results": items},
+	}
 }
 
 func (s *Server) compareFlows(args json.RawMessage) toolResult {
@@ -281,216 +519,6 @@ func (s *Server) exportScanReportTool(args json.RawMessage) toolResult {
 		capBytes = fullRawMaxBody
 	}
 	return textResult("%s", clip(report, capBytes))
-}
-
-func (s *Server) crawlTargetTool(ctx context.Context, args json.RawMessage) toolResult {
-	var a struct {
-		URL        string `json:"url"`
-		MaxDepth   int    `json:"max_depth"`
-		MaxPages   int    `json:"max_pages"`
-		UseBrowser bool   `json:"use_browser"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.URL) == "" {
-		return errorResult("url is required")
-	}
-	u, err := url.Parse(strings.TrimSpace(a.URL))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errorResult("invalid http(s) url: %s", a.URL)
-	}
-	if msg, ok := s.allowedURL(u.Scheme, u.Host, u.RequestURI()); !ok {
-		return errorResult("%s", msg)
-	}
-	beforeSend, usedPtr, stoppedPtr, limit, _ := s.makeBudgetMeter()
-	insecure := true
-	if s.deps.InsecureUpstream != nil {
-		insecure = s.deps.InsecureUpstream()
-	}
-	upstream := ""
-	if s.deps.UpstreamProxy != nil {
-		upstream = s.deps.UpstreamProxy()
-	}
-	proxyAddr := ""
-	if s.deps.ProxyAddr != nil {
-		proxyAddr = s.deps.ProxyAddr()
-	}
-	cfg := crawler.Config{
-		SeedURL:          a.URL,
-		MaxDepth:         a.MaxDepth,
-		MaxPages:         a.MaxPages,
-		UseBrowser:       a.UseBrowser,
-		ProxyAddr:        proxyAddr,
-		CA:               s.deps.CA,
-		InsecureUpstream: insecure,
-		UpstreamProxy:    upstream,
-		BeforeSend:       beforeSend,
-	}
-	if !s.opts().AllowAllScope && s.deps.GetScopeConfig != nil {
-		sc := s.deps.GetScopeConfig()
-		if sc.Enabled {
-			cfg.ScopeInclude = sc.Include
-			cfg.ScopeExclude = sc.Exclude
-		}
-	}
-	res, err := crawler.Crawl(ctx, cfg, func(f *proxy.Flow) {
-		if f != nil && s.deps.Store != nil {
-			s.deps.Store.Add(f)
-		}
-	}, nil)
-	if err != nil {
-		return errorResult("crawl error: %s", err.Error())
-	}
-	domAdded := 0
-	if s.deps.Scanner != nil {
-		for _, df := range res.Findings {
-			sev := scanner.Medium
-			if strings.EqualFold(df.Severity, "high") {
-				sev = scanner.High
-			}
-			host := u.Host
-			if du, perr := url.Parse(df.URL); perr == nil && du.Host != "" {
-				host = du.Host
-			}
-			if s.deps.Scanner.Add(scanner.Finding{
-				RuleID:           "dom." + df.Kind,
-				Severity:         sev,
-				Confidence:       "firm",
-				ConfidenceReason: df.Source + " -> " + df.Sink + " (" + df.Evidence + ")",
-				Kind:             "issue",
-				Title:            df.Title,
-				Detail:           df.Detail,
-				Host:             host,
-				URL:              df.URL,
-			}) {
-				domAdded++
-			}
-		}
-	}
-	if *stoppedPtr && *usedPtr == 0 {
-		return errorResult("request budget for this session (%d) is used up", limit)
-	}
-	return textResult("Crawled %d pages (%s, %d requests); discovered %d URL(s), %d DOM-taint finding(s):\n%s", res.Visited, res.Mode, *usedPtr, len(res.URLs), domAdded, strings.Join(res.URLs, "\n"))
-}
-
-func (s *Server) runContentDiscoveryTool(ctx context.Context, args json.RawMessage) toolResult {
-	var a struct {
-		BaseURL     string   `json:"base_url"`
-		Preset      string   `json:"preset"`
-		CustomPaths []string `json:"custom_paths"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.BaseURL) == "" {
-		return errorResult("base_url is required")
-	}
-	u, err := url.Parse(strings.TrimSpace(a.BaseURL))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errorResult("invalid http(s) base_url: %s", a.BaseURL)
-	}
-	if msg, ok := s.allowedURL(u.Scheme, u.Host, u.RequestURI()); !ok {
-		return errorResult("%s", msg)
-	}
-	beforeSend, usedPtr, stoppedPtr, limit, _ := s.makeBudgetMeter()
-	insecure := true
-	if s.deps.InsecureUpstream != nil {
-		insecure = s.deps.InsecureUpstream()
-	}
-	upstream := ""
-	if s.deps.UpstreamProxy != nil {
-		upstream = s.deps.UpstreamProxy()
-	}
-	hits, err := discovery.Run(ctx, discovery.Config{
-		BaseURL:          a.BaseURL,
-		Preset:           a.Preset,
-		CustomPaths:      a.CustomPaths,
-		InsecureUpstream: insecure,
-		UpstreamProxy:    upstream,
-		BeforeSend:       beforeSend,
-	}, nil, func(f *proxy.Flow) {
-		if f != nil && s.deps.Store != nil {
-			s.deps.Store.Add(f)
-		}
-	})
-	if err != nil {
-		return errorResult("discovery error: %s", err.Error())
-	}
-	if *stoppedPtr && *usedPtr == 0 {
-		return errorResult("request budget for this session (%d) is used up", limit)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d discovered endpoint(s) under %s (%d probes):\n", len(hits), a.BaseURL, *usedPtr)
-	for _, h := range hits {
-		fmt.Fprintf(&b, "- [%d] %s (%dB, %dms)\n", h.StatusCode, h.Path, h.Length, h.DurationMs)
-	}
-	return textResult("%s", b.String())
-}
-
-func (s *Server) runBCheckTool(ctx context.Context, args json.RawMessage) toolResult {
-	var a struct {
-		FlowID   int64  `json:"flow_id"`
-		YAMLRule string `json:"yaml_rule"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || a.FlowID <= 0 || strings.TrimSpace(a.YAMLRule) == "" {
-		return errorResult("flow_id and yaml_rule are required")
-	}
-	f, ok := s.deps.Store.Get(a.FlowID)
-	if !ok {
-		return errorResult("flow #%d not found", a.FlowID)
-	}
-	if msg, allowed := s.allowedURL(f.Scheme, f.Host, f.Path); !allowed {
-		return errorResult("%s", msg)
-	}
-	checks, err := activescan.ParseBCheckYAML(a.YAMLRule)
-	if err != nil {
-		return errorResult("%s", err.Error())
-	}
-	beforeSend, usedPtr, stoppedPtr, limit, _ := s.makeBudgetMeter()
-	insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
-	upstream := ""
-	if s.deps.UpstreamProxy != nil {
-		upstream = s.deps.UpstreamProxy()
-	}
-	findings, err := activescan.Run(ctx, activescan.Config{
-		FlowID:           f.ID,
-		Scheme:           f.Scheme,
-		Host:             f.Host,
-		Raw:              f.Request.Raw,
-		InsecureUpstream: insecure,
-		UpstreamProxy:    upstream,
-		EnabledChecks:    []string{"reflection"},
-		BChecks:          checks,
-		BeforeSend:       beforeSend,
-	})
-	if err != nil {
-		if *stoppedPtr {
-			return errorResult("request budget for this session (%d) is used up", limit)
-		}
-		return errorResult("%s", err.Error())
-	}
-	for _, fnd := range findings {
-		if s.deps.Scanner != nil {
-			s.deps.Scanner.Add(fnd)
-		}
-	}
-	return textResult("Executed BCheck (%d rule(s), %d probes) against flow #%d: %d finding(s).", len(checks), *usedPtr, a.FlowID, len(findings))
-}
-
-func (s *Server) configureOASTResponderTool(args json.RawMessage) toolResult {
-	if !s.canEdit() {
-		return errorResult("configure_oast_responder requires read-and-test access in VEXAR's AI settings")
-	}
-	if s.deps.StartLocalOAST == nil {
-		return errorResult("local OAST responder unavailable in this session")
-	}
-	var a struct {
-		HTTPAddr   string `json:"http_addr"`
-		DNSAddr    string `json:"dns_addr"`
-		StatusCode int    `json:"status_code"`
-		Body       string `json:"body"`
-	}
-	_ = json.Unmarshal(args, &a)
-	boundAddr, err := s.deps.StartLocalOAST(a.HTTPAddr, a.DNSAddr, a.StatusCode, a.Body)
-	if err != nil {
-		return errorResult("%s", err.Error())
-	}
-	return textResult("Local OAST responder active at http://%s (DNS: %q).", boundAddr, a.DNSAddr)
 }
 
 func (s *Server) listOrganizerItemsTool() toolResult {
@@ -652,71 +680,6 @@ func (s *Server) sendWSFrameTool(args json.RawMessage) toolResult {
 	return textResult("Sent %s WebSocket frame on session #%d (%s).", opcode, a.SessionID, s.maskTarget(targetURL))
 }
 
-func (s *Server) fuzzWebSocketTool(args json.RawMessage) toolResult {
-	if !s.canEdit() {
-		return errorResult("fuzz_websocket requires read-and-test access in VEXAR's AI settings")
-	}
-	if s.deps.SendWSFrame == nil || s.deps.WebSockets == nil {
-		return errorResult("live WebSocket fuzzing is unavailable in this session")
-	}
-	var a struct {
-		SessionID int64    `json:"session_id"`
-		Opcode    string   `json:"opcode"`
-		Payloads  []string `json:"payloads"`
-		DelayMs   int      `json:"delay_ms"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || a.SessionID <= 0 || len(a.Payloads) == 0 {
-		return errorResult("session_id and non-empty payloads array are required")
-	}
-	if len(a.Payloads) > 200 {
-		return errorResult("fuzz_websocket supports at most 200 payloads per batch")
-	}
-	var targetHost, targetURL string
-	var isOpen bool
-	for _, sess := range s.deps.WebSockets() {
-		if sess.ID == a.SessionID {
-			targetHost, targetURL, isOpen = sess.Host, sess.URL, sess.Open
-			break
-		}
-	}
-	if targetHost == "" {
-		return errorResult("WebSocket session #%d not found", a.SessionID)
-	}
-	if !isOpen {
-		return errorResult("WebSocket session #%d is closed", a.SessionID)
-	}
-	if msg, ok := s.allowed(targetHost); !ok {
-		return errorResult("%s", msg)
-	}
-	opcode := a.Opcode
-	if opcode == "" {
-		opcode = "text"
-	}
-	if opcode != "text" && opcode != "binary" {
-		return errorResult("opcode must be text or binary")
-	}
-	if msg, ok := s.reserveBudget(len(a.Payloads)); !ok {
-		return errorResult("%s", msg)
-	}
-	delay := max(0, min(a.DelayMs, 5000))
-	sent := 0
-	for i, item := range a.Payloads {
-		b64 := item
-		if opcode == "text" {
-			b64 = base64.StdEncoding.EncodeToString([]byte(s.secrets.unmask(item)))
-		}
-		if err := s.deps.SendWSFrame(a.SessionID, opcode, b64); err != nil {
-			s.refundBudget(len(a.Payloads) - sent)
-			return errorResult("sent %d of %d frames before failure: %s", sent, len(a.Payloads), err.Error())
-		}
-		sent++
-		if delay > 0 && i+1 < len(a.Payloads) {
-			time.Sleep(time.Duration(delay) * time.Millisecond)
-		}
-	}
-	return textResult("Fuzzed %d %s frame(s) on WebSocket session #%d (%s). Use get_websocket_frames to inspect responses.", sent, opcode, a.SessionID, s.maskTarget(targetURL))
-}
-
 func (s *Server) runAuthCompareTool(ctx context.Context, args json.RawMessage) toolResult {
 	if !s.canEdit() {
 		return errorResult("run_auth_compare requires read-and-test access in VEXAR's AI settings")
@@ -835,38 +798,6 @@ func (s *Server) jwtAttackVariantsTool(args json.RawMessage) toolResult {
 	}
 }
 
-func (s *Server) jwtCrackHMACTool(args json.RawMessage) toolResult {
-	var a struct {
-		Token      string   `json:"token"`
-		Candidates []string `json:"candidates"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Token) == "" {
-		return errorResult("token is required")
-	}
-	candidates := a.Candidates
-	if len(candidates) == 0 {
-		candidates = []string{"secret", "password", "123456", "12345678", "admin", "jwt_secret", "changeme", "default", "supersecret", "dev", "test", "key", "qwerty", "vexar", ""}
-	}
-	secret, found, err := kjwt.CrackHMAC(s.secrets.unmask(a.Token), candidates)
-	if err != nil {
-		return errorResult("JWT crack error: %s", err.Error())
-	}
-	if !found {
-		return toolResult{
-			Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("No matching HMAC secret found across %d candidates.", len(candidates))}},
-			StructuredContent: map[string]any{"found": false, "tested": len(candidates)},
-		}
-	}
-	shownSecret := secret
-	if s.maskingEnabled() && secret != "" {
-		shownSecret = s.secrets.mask(secret)
-	}
-	return toolResult{
-		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("Cracked weak JWT HMAC secret: %q", shownSecret)}},
-		StructuredContent: map[string]any{"found": true, "secret": shownSecret, "tested": len(candidates)},
-	}
-}
-
 func (s *Server) importOpenAPITool(args json.RawMessage) toolResult {
 	var a struct {
 		SpecJSON   string `json:"spec_json"`
@@ -942,54 +873,6 @@ func (s *Server) finishSchemaImport(kind string, seeds []apischema.Seed, createT
 	}
 }
 
-func (s *Server) listBChecksTool() toolResult {
-	var rules []activescan.BCheck
-	if s.deps.GetBChecks != nil {
-		rules = s.deps.GetBChecks()
-	} else {
-		rules = activescan.GetBChecks()
-	}
-	return toolResult{
-		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("%d saved active BCheck rule(s).", len(rules))}},
-		StructuredContent: map[string]any{"bchecks": rules},
-	}
-}
-
-func (s *Server) saveBChecksTool(args json.RawMessage) toolResult {
-	if !s.canEdit() {
-		return errorResult("save_bchecks requires read-and-test access in VEXAR's AI settings")
-	}
-	var a struct {
-		YAMLSource string `json:"yaml_source"`
-		Append     bool   `json:"append"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.YAMLSource) == "" {
-		return errorResult("yaml_source is required")
-	}
-	parsed, err := activescan.ParseBCheckYAML(a.YAMLSource)
-	if err != nil {
-		return errorResult("invalid BCheck source: %s", err.Error())
-	}
-	next := parsed
-	if a.Append {
-		var existing []activescan.BCheck
-		if s.deps.GetBChecks != nil {
-			existing = s.deps.GetBChecks()
-		} else {
-			existing = activescan.GetBChecks()
-		}
-		next = append(append([]activescan.BCheck(nil), existing...), parsed...)
-	}
-	if s.deps.SetBChecks != nil {
-		if err := s.deps.SetBChecks(next); err != nil {
-			return errorResult("failed to save BChecks: %s", err.Error())
-		}
-	} else if err := activescan.SetBChecks(next); err != nil {
-		return errorResult("failed to save BChecks: %s", err.Error())
-	}
-	return textResult("Saved %d BCheck rule(s) (total active: %d).", len(parsed), len(next))
-}
-
 func (s *Server) runSessionMacroTool(ctx context.Context, args json.RawMessage) toolResult {
 	if !s.canEdit() {
 		return errorResult("run_session_macro requires read-and-test access in VEXAR's AI settings")
@@ -1036,100 +919,6 @@ func (s *Server) runSessionMacroTool(ctx context.Context, args json.RawMessage) 
 	}
 }
 
-func (s *Server) siteScanTool(ctx context.Context, args json.RawMessage) toolResult {
-	if !s.canEdit() {
-		return errorResult("site_scan requires read-and-test access in VEXAR's AI settings")
-	}
-	var a struct {
-		Host          string `json:"host"`
-		Aggressive    bool   `json:"aggressive"`
-		Plus          bool   `json:"plus"`
-		IncludeUnsafe bool   `json:"include_unsafe"`
-		SkipQuery     bool   `json:"skip_query"`
-		SkipBody      bool   `json:"skip_body"`
-		SkipJSON      bool   `json:"skip_json"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Host) == "" {
-		return errorResult("host is required")
-	}
-	if msg, ok := s.allowed(a.Host); !ok {
-		return errorResult("%s", msg)
-	}
-	if s.deps.SiteScan != nil {
-		if msg, ok := s.reserveBudget(1); !ok {
-			return errorResult("%s", msg)
-		}
-		scanned, found, err := s.deps.SiteScan(ctx, a.Host, a.Aggressive, a.Plus, a.IncludeUnsafe, a.SkipQuery, a.SkipBody, a.SkipJSON)
-		if err != nil {
-			return errorResult("site_scan error: %s", err.Error())
-		}
-		return textResult("Site scan for %s completed: scanned %d endpoint(s), found %d issue(s).", a.Host, scanned, found)
-	}
-
-	entries := s.deps.Store.List(history.Filter{})
-	var targets []*proxy.Flow
-	seen := make(map[string]bool)
-	for _, e := range entries {
-		if !hostMatches(hostOnly(e.Host), a.Host) {
-			continue
-		}
-		if !a.IncludeUnsafe && (e.Method == "POST" || e.Method == "PUT" || e.Method == "PATCH" || e.Method == "DELETE") {
-			continue
-		}
-		if strings.EqualFold(e.Method, "DELETE") && !s.opts().AllowDelete {
-			continue
-		}
-		key := e.Method + " " + e.Path
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if fl, ok := s.deps.Store.Get(e.ID); ok {
-			targets = append(targets, fl)
-		}
-		if len(targets) >= 50 {
-			break
-		}
-	}
-	if len(targets) == 0 {
-		return textResult("No matching captured endpoints for %s to site-scan.", a.Host)
-	}
-	beforeSend, usedPtr, stoppedPtr, limit, _ := s.makeBudgetMeter()
-	insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
-	upstream := ""
-	if s.deps.UpstreamProxy != nil {
-		upstream = s.deps.UpstreamProxy()
-	}
-	var bchecks []activescan.BCheck
-	if s.deps.GetBChecks != nil {
-		bchecks = s.deps.GetBChecks()
-	}
-	totalFindings := 0
-	for _, fl := range targets {
-		if ctx.Err() != nil || *stoppedPtr {
-			break
-		}
-		found, err := activescan.Run(ctx, activescan.Config{
-			FlowID: fl.ID, Scheme: fl.Scheme, Host: fl.Host, Raw: fl.Request.Raw,
-			InsecureUpstream: insecure, UpstreamProxy: upstream, BChecks: bchecks,
-			Aggressive: a.Aggressive, Plus: a.Plus, BeforeSend: beforeSend,
-			SkipQuery: a.SkipQuery, SkipBody: a.SkipBody, SkipJSON: a.SkipJSON,
-		})
-		if err == nil {
-			for _, fnd := range found {
-				fnd.FlowID = fl.ID
-				if s.deps.Scanner != nil && s.deps.Scanner.Add(fnd) {
-					totalFindings++
-				}
-			}
-		}
-	}
-	if *stoppedPtr && *usedPtr == 0 {
-		return errorResult("request budget (%d) exhausted", limit)
-	}
-	return textResult("Site scan for %s completed: scanned %d endpoint(s) (%d requests), recorded %d new finding(s).", a.Host, len(targets), *usedPtr, totalFindings)
-}
-
 func (s *Server) jwtSignTool(args json.RawMessage) toolResult {
 	var a struct {
 		HeaderJSON  string `json:"header_json"`
@@ -1169,74 +958,5 @@ func (s *Server) jwtVerifyTool(args json.RawMessage) toolResult {
 	return toolResult{
 		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("JWT signature valid: %v", ok)}},
 		StructuredContent: map[string]any{"valid": ok},
-	}
-}
-
-func (s *Server) wsInterceptTool(args json.RawMessage) toolResult {
-	var a struct {
-		Action     string `json:"action"`
-		FrameID    int64  `json:"frame_id"`
-		Opcode     string `json:"opcode"`
-		Text       string `json:"text"`
-		DataBase64 string `json:"data_base64"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil || a.Action == "" {
-		return errorResult("action is required")
-	}
-	switch a.Action {
-	case "status":
-		enabled := false
-		if s.deps.GetWSIntercept != nil {
-			enabled = s.deps.GetWSIntercept()
-		}
-		var count int
-		if s.deps.GetPendingWSFrames != nil {
-			count = len(s.deps.GetPendingWSFrames())
-		}
-		return textResult("WebSocket intercept enabled=%v, pending_frames=%d.", enabled, count)
-	case "enable", "disable":
-		if !s.canEdit() {
-			return errorResult("ws_intercept enable/disable requires read-and-test access")
-		}
-		if s.deps.SetWSIntercept == nil {
-			return errorResult("WebSocket intercept toggle unavailable in this session")
-		}
-		s.deps.SetWSIntercept(a.Action == "enable")
-		return textResult("WebSocket intercept %sd.", a.Action)
-	case "list":
-		if s.deps.GetPendingWSFrames == nil {
-			return errorResult("pending WebSocket frames unavailable in this session")
-		}
-		frames := s.deps.GetPendingWSFrames()
-		if len(frames) == 0 {
-			return textResult("No WebSocket frames currently held.")
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "%d held WebSocket frame(s):\n", len(frames))
-		for _, fr := range frames {
-			body := fr.Text
-			if s.maskingEnabled() {
-				body = s.secrets.maskPayload(body)
-			}
-			fmt.Fprintf(&b, "#%d (session %d) %s %s %s:\n%s\n", fr.ID, fr.SessionID, fr.Direction, fr.Host, fr.Opcode, wrapUntrustedBlock("WS_HELD_FRAME", body))
-		}
-		return textResult("%s", b.String())
-	case "forward", "drop":
-		if !s.canEdit() {
-			return errorResult("ws_intercept forward/drop requires read-and-test access")
-		}
-		if s.deps.ResolveHeldWSFrame == nil || a.FrameID <= 0 {
-			return errorResult("valid frame_id and WS intercept resolver are required")
-		}
-		b64 := a.DataBase64
-		if b64 == "" && a.Text != "" {
-			b64 = base64.StdEncoding.EncodeToString([]byte(s.secrets.unmask(a.Text)))
-		}
-		if err := s.deps.ResolveHeldWSFrame(a.FrameID, a.Action == "forward", a.Opcode, b64); err != nil {
-			return errorResult("%s", err.Error())
-		}
-		return textResult("%sed held WebSocket frame #%d.", strings.ToUpper(a.Action[:1])+a.Action[1:], a.FrameID)
-	default:
-		return errorResult("unsupported ws_intercept action %q", a.Action)
 	}
 }

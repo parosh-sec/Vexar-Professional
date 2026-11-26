@@ -590,11 +590,11 @@ func (a *App) AddTarget(host string) ScopeConfig {
 
 // AddScopeRule parses raw (host, wildcard, or full URL prefix) into a rule and adds it to Include or Exclude.
 func (a *App) AddScopeRule(exclude bool, raw string) ScopeConfig {
-	parsed := scope.ParseInput(raw)
-	if parsed.Host == "" && parsed.File == "" {
-		return a.GetScope()
-	}
 	cfg := a.GetScope()
+	parsed := scope.ParseInputAdvanced(raw, cfg.Advanced)
+	if parsed.Host == "" && parsed.File == "" {
+		return cfg
+	}
 	list := cfg.Include
 	prefix := "inc"
 	if exclude {
@@ -602,7 +602,7 @@ func (a *App) AddScopeRule(exclude bool, raw string) ScopeConfig {
 		prefix = "exc"
 	}
 	for _, r := range list {
-		if !r.Regex && strings.EqualFold(r.Host, parsed.Host) && r.Protocol == parsed.Protocol && r.Port == parsed.Port && r.File == parsed.File {
+		if r.Regex == parsed.Regex && strings.EqualFold(r.Host, parsed.Host) && r.Protocol == parsed.Protocol && r.Port == parsed.Port && r.File == parsed.File {
 			return cfg
 		}
 	}
@@ -611,6 +611,9 @@ func (a *App) AddScopeRule(exclude bool, raw string) ScopeConfig {
 		cfg.Exclude = append(cfg.Exclude, parsed)
 	} else {
 		cfg.Include = append(cfg.Include, parsed)
+		if !cfg.Enabled {
+			cfg.Enabled = true
+		}
 	}
 	a.SetScope(cfg)
 	return a.GetScope()
@@ -618,15 +621,16 @@ func (a *App) AddScopeRule(exclude bool, raw string) ScopeConfig {
 
 // RemoveTarget removes all Include rules matching hostOrPattern from scope.
 func (a *App) RemoveTarget(hostOrPattern string) ScopeConfig {
-	norm := scope.Normalize([]string{hostOrPattern})
-	target := strings.ToLower(strings.TrimSpace(hostOrPattern))
+	trimmed := strings.TrimSpace(hostOrPattern)
+	norm := scope.Normalize([]string{trimmed})
+	target := strings.ToLower(trimmed)
 	if len(norm) > 0 {
 		target = norm[0]
 	}
 	cfg := a.GetScope()
 	kept := make([]scope.Rule, 0, len(cfg.Include))
 	for _, r := range cfg.Include {
-		if strings.EqualFold(r.Host, target) {
+		if strings.EqualFold(r.ID, trimmed) || strings.EqualFold(r.Host, trimmed) || strings.EqualFold(r.Host, target) {
 			continue
 		}
 		kept = append(kept, r)

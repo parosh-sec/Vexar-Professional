@@ -110,3 +110,45 @@ export function containsBinaryBytes(str) {
   }
   return false;
 }
+
+/**
+ * Compute minimal single-span replacement (common prefix/suffix) and remap
+ * CodeMirror selection offsets across the change so cursor positions never drift
+ * right or jump to stale coordinates after programmatic edits.
+ */
+export function computeMinimalDiffAndMapSelection(prevText, nextText, anchor, head) {
+  const prevLen = prevText.length;
+  const nextLen = nextText.length;
+  const minLen = Math.min(prevLen, nextLen);
+  let prefix = 0;
+  while (prefix < minLen && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
+    prefix++;
+  }
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    prevText.charCodeAt(prevLen - 1 - suffix) === nextText.charCodeAt(nextLen - 1 - suffix)
+  ) {
+    suffix++;
+  }
+  const from = prefix;
+  const to = prevLen - suffix;
+  const insert = nextText.slice(prefix, nextLen - suffix);
+  const delta = insert.length - (to - from);
+
+  const mapPos = (pos) => {
+    const clamped = Math.max(0, Math.min(pos, prevLen));
+    if (clamped <= from) return clamped;
+    if (clamped >= to) return clamped + delta;
+    return Math.min(from + insert.length, clamped);
+  };
+
+  return {
+    from,
+    to,
+    insert,
+    anchor: Math.max(0, Math.min(mapPos(anchor), nextLen)),
+    head: Math.max(0, Math.min(mapPos(head), nextLen)),
+  };
+}

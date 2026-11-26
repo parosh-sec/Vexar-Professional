@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
@@ -83,40 +82,7 @@ func (a *App) newMCPServer() *mcp.Server {
 			}
 			return out
 		},
-		Scope: a.targetMatcher,
-		ScanJobs: func() []mcp.ScanJob {
-			jobs := a.GetActiveScanJobs()
-			out := make([]mcp.ScanJob, 0, len(jobs))
-			for _, job := range jobs {
-				out = append(out, mcp.ScanJob{FlowID: job.FlowID, URL: job.URL, Status: job.Status, Step: job.Step, TotalSteps: job.TotalSteps, Requests: job.Requests, Found: job.Found, Current: job.Current, Error: job.Error})
-			}
-			return out
-		},
-		CancelScan: a.StopActiveScan,
-		PauseScan:  a.PauseActiveScan,
-		ScanActivity: func() []mcp.ScanActivity {
-			entries := a.GetScanActivity()
-			out := make([]mcp.ScanActivity, 0, len(entries))
-			for _, e := range entries {
-				out = append(out, mcp.ScanActivity{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Message: e.Message})
-			}
-			return out
-		},
-		ScanExchanges: func() []mcp.ScanExchange {
-			entries := a.GetScanTraffic()
-			out := make([]mcp.ScanExchange, 0, len(entries))
-			for _, e := range entries {
-				out = append(out, mcp.ScanExchange{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Check: e.Check, Method: e.Method, URL: e.URL, StatusCode: e.StatusCode, DurationMs: e.DurationMs, RequestBytes: e.RequestBytes, ResponseBytes: e.ResponseBytes, Error: e.Error})
-			}
-			return out
-		},
-		ScanExchange: func(id int64) (*mcp.ScanExchange, error) {
-			e, err := a.GetScanTrafficEntry(id)
-			if err != nil {
-				return nil, err
-			}
-			return &mcp.ScanExchange{ID: e.ID, Time: e.Time, Source: e.Source, FlowID: e.FlowID, Check: e.Check, Method: e.Method, URL: e.URL, StatusCode: e.StatusCode, DurationMs: e.DurationMs, RequestBytes: e.RequestBytes, ResponseBytes: e.ResponseBytes, Error: e.Error, RequestRaw: e.RequestRaw, ResponseRaw: e.ResponseRaw, RequestTruncated: e.RequestTruncated, ResponseTruncated: e.ResponseTruncated}, nil
-		},
+		Scope:               a.targetMatcher,
 		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
 			if a.oastClient == nil {
 				return "", errors.New("oast client not initialized")
@@ -174,23 +140,143 @@ func (a *App) newMCPServer() *mcp.Server {
 			}
 		},
 		AddScopeRule: func(exclude bool, pattern string) error {
-			parsed := scope.ParseInput(pattern)
+			parsed := scope.ParseInputAdvanced(pattern, a.GetScope().Advanced)
 			if parsed.Host == "" && parsed.File == "" {
 				return errors.New("invalid or empty scope pattern")
 			}
 			a.AddScopeRule(exclude, pattern)
 			return nil
 		},
-		StartIntruder: func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error) {
+		ManageScope: func(action string, exclude bool, pattern string) error {
+			switch action {
+			case "add":
+				parsed := scope.ParseInputAdvanced(pattern, a.GetScope().Advanced)
+				if parsed.Host == "" && parsed.File == "" {
+					return errors.New("invalid or empty scope pattern")
+				}
+				a.AddScopeRule(exclude, pattern)
+			case "remove":
+				if !exclude {
+					a.RemoveTarget(pattern)
+					return nil
+				}
+				cfg := a.GetScope()
+				kept := make([]scope.Rule, 0, len(cfg.Exclude))
+				norm := scope.Normalize([]string{pattern})
+				target := strings.TrimSpace(pattern)
+				if len(norm) > 0 {
+					target = norm[0]
+				}
+				for _, r := range cfg.Exclude {
+					if strings.EqualFold(r.ID, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, target) {
+						continue
+					}
+					kept = append(kept, r)
+				}
+				cfg.Exclude = kept
+				a.SetScope(cfg)
+			case "clear":
+				cfg := a.GetScope()
+				if exclude {
+					cfg.Exclude = nil
+				} else {
+					cfg.Include = nil
+					cfg.Hosts = nil
+				}
+				a.SetScope(cfg)
+			case "enable", "disable":
+				cfg := a.GetScope()
+				cfg.Enabled = (action == "enable")
+				a.SetScope(cfg)
+			default:
+				return fmt.Errorf("unsupported scope action %q", action)
+			}
+			return nil
+		},
+		GetProxyConfig: func() mcp.ProxyConfigState {
+			netCfg := a.GetNetworkSettings()
+			st := mcp.ProxyConfigState{
+				Running:          a.GetStatus().Running,
+				ListenerAddr:     netCfg.ListenerAddr,
+				UpstreamProxy:    netCfg.UpstreamProxy,
+				InsecureUpstream: netCfg.InsecureUpstream,
+			}
+			a.withProxy(func(p *proxy.Proxy) {
+				st.InterceptRequests = p.Interceptor().Enabled()
+				st.InterceptResponses = p.Interceptor().ResponsesEnabled()
+			})
+			return st
+		},
+		ConfigureProxy: func(upd mcp.ProxyConfigUpdate) (mcp.ProxyConfigState, error) {
+			netCfg := a.GetNetworkSettings()
+			needNetUpdate := (upd.UpstreamProxy != nil && *upd.UpstreamProxy != netCfg.UpstreamProxy) ||
+				(upd.InsecureUpstream != nil && *upd.InsecureUpstream != netCfg.InsecureUpstream)
+			if needNetUpdate {
+				next := netCfg
+				if upd.UpstreamProxy != nil {
+					next.UpstreamProxy = *upd.UpstreamProxy
+				}
+				if upd.InsecureUpstream != nil {
+					next.InsecureUpstream = *upd.InsecureUpstream
+				}
+				wasRunning := a.GetStatus().Running
+				if wasRunning {
+					_ = a.StopProxy()
+				}
+				if _, err := a.SetNetworkSettings(next); err != nil {
+					if wasRunning {
+						_, _ = a.StartProxy(netCfg.ListenerAddr)
+					}
+					return mcp.ProxyConfigState{}, err
+				}
+				if wasRunning {
+					if _, err := a.StartProxy(next.ListenerAddr); err != nil {
+						return mcp.ProxyConfigState{}, err
+					}
+				}
+			}
+			if upd.InterceptRequests != nil {
+				a.SetIntercept(*upd.InterceptRequests)
+			}
+			if upd.InterceptResponses != nil {
+				a.SetInterceptResponses(*upd.InterceptResponses)
+			}
+			curNet := a.GetNetworkSettings()
+			st := mcp.ProxyConfigState{
+				Running:          a.GetStatus().Running,
+				ListenerAddr:     curNet.ListenerAddr,
+				UpstreamProxy:    curNet.UpstreamProxy,
+				InsecureUpstream: curNet.InsecureUpstream,
+			}
+			a.withProxy(func(p *proxy.Proxy) {
+				st.InterceptRequests = p.Interceptor().Enabled()
+				st.InterceptResponses = p.Interceptor().ResponsesEnabled()
+			})
+			return st, nil
+		},
+		StartIntruder: func(req mcp.IntruderAttackRequest) (int, error) {
+			marker := req.Marker
+			if marker == "" {
+				marker = "§"
+			}
 			cfg := IntruderConfig{
-				Type:     attackType,
-				Scheme:   scheme,
-				Host:     host,
-				Template: template,
-				Marker:   "§",
-				Payloads: payloads,
-				Threads:  threads,
-				DelayMs:  delayMs,
+				Type:             req.Type,
+				Scheme:           req.Scheme,
+				Host:             req.Host,
+				Template:         req.Template,
+				Marker:           marker,
+				Payloads:         req.Payloads,
+				Specs:            req.Specs,
+				GrepMatch:        req.GrepMatch,
+				ExtractGrep:      req.ExtractGrep,
+				ExtractGreps:     req.ExtractGreps,
+				FollowRedirects:  req.FollowRedirects,
+				RetryOnRateLimit: req.RetryOnRateLimit,
+				Protocol:         req.Protocol,
+				IncludeBaseline:  req.IncludeBaseline,
+				MaxRequests:      req.MaxRequests,
+				Threads:          req.Threads,
+				DelayMs:          req.DelayMs,
 			}
 			prev, err := a.PreviewIntruder(cfg)
 			if err != nil {
@@ -199,6 +285,7 @@ func (a *App) newMCPServer() *mcp.Server {
 			if err := a.StartIntruder(cfg); err != nil {
 				return 0, err
 			}
+			a.emit("intruder:external-start", true)
 			return prev.Requests, nil
 		},
 		GetIntruderResults: func(offset, limit int) (string, int, []mcp.IntruderResultSummary) {
@@ -207,64 +294,31 @@ func (a *App) newMCPServer() *mcp.Server {
 			out := make([]mcp.IntruderResultSummary, 0, len(page.Results))
 			for _, r := range page.Results {
 				out = append(out, mcp.IntruderResultSummary{
-					Index:      r.Index,
-					Payloads:   r.Payloads,
-					StatusCode: r.StatusCode,
-					Length:     r.Length,
-					DurationMs: r.DurationMs,
-					Matched:    r.Matched,
-					Error:      r.Error,
+					Index:         r.Index,
+					Payloads:      r.Payloads,
+					StatusCode:    r.StatusCode,
+					Length:        r.Length,
+					DurationMs:    r.DurationMs,
+					Matched:       r.Matched,
+					Extracted:     r.Extracted,
+					ExtractedVals: r.ExtractedValues,
+					LengthDelta:   r.LengthDelta,
+					StatusChanged: r.StatusChanged,
+					Error:         r.Error,
 				})
 			}
 			return sess.Status, page.Total, out
 		},
-		StartLocalOAST: func(httpAddr, dnsAddr string, statusCode int, body string) (string, error) {
-			st, err := a.StartOASTLocal(oast.ResponderConfig{
-				Enabled:    true,
-				HTTPAddr:   httpAddr,
-				DNSAddr:    dnsAddr,
-				StatusCode: statusCode,
-				Body:       body,
-			})
-			return st.HTTPAddr, err
+		ScopeHosts: func() []string { return a.GetScope().Hosts },
+		URLScope: func(scheme, authority, path string) bool {
+			if um := a.targetURLMatcher(); um != nil {
+				return um(scheme, authority, path)
+			}
+			return false
 		},
-		ScopeHosts:       func() []string { return a.GetScope().Hosts },
-		URLScope:         a.targetURLMatcher(),
 		InsecureUpstream: func() bool { return a.GetNetworkSettings().InsecureUpstream },
 		UpstreamProxy:    func() string { return a.GetNetworkSettings().UpstreamProxy },
-		ProxyAddr: func() string {
-			a.mu.Lock()
-			p := a.proxy
-			a.mu.Unlock()
-			if p != nil {
-				if addr := p.Addr(); addr != "" {
-					return addr
-				}
-			}
-			return a.GetNetworkSettings().ListenerAddr
-		},
-		CA:           a.ca,
-		StopIntruder: a.StopIntruder,
-		SetWSIntercept:   a.SetWSIntercept,
-		GetWSIntercept:   a.GetWSIntercept,
-		GetPendingWSFrames: func() []mcp.HeldWSFrame {
-			raw := a.GetPendingWSFrames()
-			out := make([]mcp.HeldWSFrame, 0, len(raw))
-			for _, h := range raw {
-				out = append(out, mcp.HeldWSFrame{
-					ID: h.ID, SessionID: h.SessionID, Direction: h.Direction,
-					Host: h.Host, URL: h.URL, Opcode: h.Opcode, Text: h.Text,
-				})
-			}
-			return out
-		},
-		ResolveHeldWSFrame: func(id int64, forward bool, opcode, dataBase64 string) error {
-			if !forward {
-				a.DropHeldWSFrame(id)
-				return nil
-			}
-			return a.ForwardHeldWSFrame(id, opcode, dataBase64)
-		},
+		StopIntruder:     a.StopIntruder,
 		Send: func(raw []byte, scheme, host string) *proxy.Flow {
 			netCfg := a.GetNetworkSettings()
 			sender := proxy.NewSender(proxy.SenderConfig{
@@ -283,9 +337,6 @@ func (a *App) newMCPServer() *mcp.Server {
 			})
 			return sender.Send(ctx, raw, scheme, host)
 		},
-		RecordScanExchange: a.recordScanTraffic,
-		GetBChecks:         activescan.GetBChecks,
-		SetBChecks:         activescan.SetBChecks,
 		RunSessionMacro: func(ctx context.Context, m session.Macro, targetRaw string) (map[string]string, string, error) {
 			updated, vars, err := a.ensureSession().RunMacro(ctx, m, []byte(targetRaw))
 			return vars, string(updated), err

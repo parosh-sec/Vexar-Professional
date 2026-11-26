@@ -266,10 +266,12 @@ export interface DiscoveryConfig {
   baseUrl: string;
   preset: string;
   customPaths?: string[];
+  extensions?: string[];
   concurrency: number;
 }
 
 export interface DiscoveryHit {
+  flowId?: number;
   path: string;
   url: string;
   statusCode: number;
@@ -634,6 +636,7 @@ export interface MCPStatus {
   fullRaw?: boolean;
   allowDelete: boolean;
   allowAllScope?: boolean;
+  allowScopeMutation?: boolean;
   unlimitedBudget?: boolean;
   url: string;
   error?: string;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject, ReactNode, RefObject, TextareaHTMLAttributes } from "react";
 import Icon from "./Icon";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
@@ -81,13 +81,13 @@ export default function RawMessage({
     setForceTextEdit(false);
   }, [detectedBinary, rawBase64]);
 
-  const setEditorInstance = (inst: CodeEditorHandle | null) => {
+  const setEditorInstance = useCallback((inst: CodeEditorHandle | null) => {
     localHandleRef.current = inst;
     activeHandleRef.current = inst;
     if (editorRef && "current" in editorRef) {
       (editorRef as MutableRefObject<any>).current = inst;
     }
-  };
+  }, [editorRef]);
 
   const { isJson, displayValue } = useMemo(() => {
     if (!value) return { isJson: false, displayValue: "" };

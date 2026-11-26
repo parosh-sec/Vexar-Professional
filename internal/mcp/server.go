@@ -20,9 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
-	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
@@ -73,17 +72,7 @@ type Deps struct {
 	OnFlowChanged     func(int64)
 	OnFindingChanged  func(int64)
 	OnRepeaterChanged func(int64)
-	// ScanJobs and CancelScan expose desktop-managed request scans to agents.
-	ScanJobs           func() []ScanJob
-	CancelScan         func(flowID int64)
-	PauseScan          func(flowID int64, paused bool)
-	ScanActivity       func() []ScanActivity
-	ScanExchanges      func() []ScanExchange
-	ScanExchange       func(id int64) (*ScanExchange, error)
-	RecordScanExchange func(source string, flowID int64, check string, raw []byte, exchange *proxy.Flow) int64
-	GetBChecks         func() []activescan.BCheck
-	SetBChecks         func([]activescan.BCheck) error
-	RunSessionMacro    func(ctx context.Context, m session.Macro, targetRaw string) (vars map[string]string, updatedRaw string, err error)
+	RunSessionMacro func(ctx context.Context, m session.Macro, targetRaw string) (vars map[string]string, updatedRaw string, err error)
 
 	// OAST subsystems for out-of-band correlation
 	OASTGeneratePayload func(flowID int64, ruleID string) (string, error)
@@ -107,80 +96,68 @@ type Deps struct {
 	GetSessionState     func() (jarEnabled bool, cookies []session.StoredCookie, sessRules []session.Rule)
 	SetCookieJarEnabled func(bool)
 
-	// Enterprise Pro scope, intruder, WS intercept & OAST responder bindings
+	// Global scope, proxy settings & full Intruder control
 	GetScopeConfig     func() scope.Config
 	AddScopeRule       func(exclude bool, pattern string) error
-	StartIntruder      func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error)
+	ManageScope        func(action string, exclude bool, pattern string) error
+	GetProxyConfig     func() ProxyConfigState
+	ConfigureProxy     func(ProxyConfigUpdate) (ProxyConfigState, error)
+	StartIntruder      func(req IntruderAttackRequest) (int, error)
 	StopIntruder       func()
 	GetIntruderResults func(offset, limit int) (status string, total int, results []IntruderResultSummary)
-	StartLocalOAST     func(httpAddr, dnsAddr string, statusCode int, body string) (string, error)
 	SendCtx            func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow
-	SiteScan           func(ctx context.Context, host string, aggressive, plus, includeUnsafe, skipQuery, skipBody, skipJSON bool) (scanned int, found int, err error)
-	SetWSIntercept     func(enabled bool)
-	GetWSIntercept     func() bool
-	GetPendingWSFrames func() []HeldWSFrame
-	ResolveHeldWSFrame func(id int64, forward bool, opcode, dataBase64 string) error
-	ProxyAddr          func() string
-	CA                 *cert.Authority
 }
 
-type HeldWSFrame struct {
-	ID        int64  `json:"id"`
-	SessionID int64  `json:"sessionId"`
-	Direction string `json:"direction"`
-	Host      string `json:"host"`
-	URL       string `json:"url"`
-	Opcode    string `json:"opcode"`
-	Text      string `json:"text"`
+type ProxyConfigState struct {
+	Running            bool   `json:"running"`
+	ListenerAddr       string `json:"listenerAddr"`
+	UpstreamProxy      string `json:"upstreamProxy,omitempty"`
+	InsecureUpstream   bool   `json:"insecureUpstream"`
+	InterceptRequests  bool   `json:"interceptRequests"`
+	InterceptResponses bool   `json:"interceptResponses"`
+}
+
+type ProxyConfigUpdate struct {
+	UpstreamProxy      *string `json:"upstream_proxy,omitempty"`
+	InsecureUpstream   *bool   `json:"insecure_upstream,omitempty"`
+	InterceptRequests  *bool   `json:"intercept_requests,omitempty"`
+	InterceptResponses *bool   `json:"intercept_responses,omitempty"`
+}
+
+type IntruderAttackRequest struct {
+	FromFlowID       int64                  `json:"from_flow_id,omitempty"`
+	Selections       []string               `json:"selections,omitempty"`
+	Type             string                 `json:"type"`
+	Scheme           string                 `json:"scheme"`
+	Host             string                 `json:"host"`
+	Template         string                 `json:"template"`
+	Marker           string                 `json:"marker,omitempty"`
+	Payloads         [][]string             `json:"payloads,omitempty"`
+	Specs            []intruder.PayloadSpec `json:"specs,omitempty"`
+	GrepMatch        string                 `json:"grep_match,omitempty"`
+	ExtractGrep      string                 `json:"extract_grep,omitempty"`
+	ExtractGreps     []string               `json:"extract_greps,omitempty"`
+	FollowRedirects  bool                   `json:"follow_redirects,omitempty"`
+	RetryOnRateLimit bool                   `json:"retry_on_rate_limit,omitempty"`
+	Protocol         string                 `json:"protocol,omitempty"`
+	IncludeBaseline  bool                   `json:"include_baseline,omitempty"`
+	MaxRequests      int                    `json:"max_requests,omitempty"`
+	Threads          int                    `json:"threads,omitempty"`
+	DelayMs          int                    `json:"delay_ms,omitempty"`
 }
 
 type IntruderResultSummary struct {
-	Index      int      `json:"index"`
-	Payloads   []string `json:"payloads"`
-	StatusCode int      `json:"statusCode"`
-	Length     int      `json:"length"`
-	DurationMs int64    `json:"durationMs"`
-	Matched    bool     `json:"matched"`
-	Error      string   `json:"error,omitempty"`
-}
-
-type ScanActivity struct {
-	ID      int64  `json:"id"`
-	Time    int64  `json:"time"`
-	Source  string `json:"source"`
-	FlowID  int64  `json:"flowId"`
-	Message string `json:"message"`
-}
-type ScanExchange struct {
-	ID                int64  `json:"id"`
-	Time              int64  `json:"time"`
-	Source            string `json:"source"`
-	FlowID            int64  `json:"flowId"`
-	Check             string `json:"check"`
-	Method            string `json:"method"`
-	URL               string `json:"url"`
-	StatusCode        int    `json:"statusCode"`
-	DurationMs        int64  `json:"durationMs"`
-	RequestBytes      int    `json:"requestBytes"`
-	ResponseBytes     int    `json:"responseBytes"`
-	Error             string `json:"error,omitempty"`
-	RequestRaw        string `json:"requestRaw,omitempty"`
-	ResponseRaw       string `json:"responseRaw,omitempty"`
-	RequestTruncated  bool   `json:"requestTruncated,omitempty"`
-	ResponseTruncated bool   `json:"responseTruncated,omitempty"`
-}
-
-// ScanJob is the bounded status projection returned by MCP scan tools.
-type ScanJob struct {
-	FlowID     int64  `json:"flowId"`
-	URL        string `json:"url"`
-	Status     string `json:"status"`
-	Step       int    `json:"step"`
-	TotalSteps int    `json:"totalSteps"`
-	Requests   int    `json:"requests"`
-	Found      int    `json:"found"`
-	Current    string `json:"current"`
-	Error      string `json:"error,omitempty"`
+	Index         int      `json:"index"`
+	Payloads      []string `json:"payloads"`
+	StatusCode    int      `json:"statusCode"`
+	Length        int      `json:"length"`
+	DurationMs    int64    `json:"durationMs"`
+	Matched       bool     `json:"matched"`
+	Extracted     string   `json:"extracted,omitempty"`
+	ExtractedVals []string `json:"extractedValues,omitempty"`
+	LengthDelta   int      `json:"lengthDelta,omitempty"`
+	StatusChanged bool     `json:"statusChanged,omitempty"`
+	Error         string   `json:"error,omitempty"`
 }
 
 // WebSocketSession is the captured frame data exposed to read-only MCP tools.
@@ -442,6 +419,6 @@ func (s *Server) initialize(params json.RawMessage) any {
 
 const instructions = `VEXAR is an intercepting proxy. The user browses a target through it; you can review what was captured and help find security issues.
 
-Work like a careful tester: start with list_flows and get_sitemap to understand the application, read interesting requests with get_flow, and form concrete hypotheses (IDOR, injection, auth/session flaws, missing access control, information leaks). Check get_scope for your permissions. If testing is enabled, verify hypotheses with send_request or active_scan and record supported issues with add_finding, including the evidence (flow IDs, what changed, what came back). In read-only mode, report hypotheses to the operator without sending requests or changing VEXAR data.
+Work like a careful tester: start with list_flows, search_history, and get_sitemap to understand the application, read interesting requests with get_flow, and form concrete hypotheses (IDOR, injection, auth/session flaws, missing access control, business logic/race conditions, SSRF/OAST, JWT weaknesses, information leaks). Check get_scope for your permissions. If testing is enabled, verify hypotheses surgically with send_request, Repeater tabs, run_auth_compare, send_race_group, oast_generate_payload, or targeted start_intruder_attack payloads, and record supported issues with add_finding, including concrete evidence (flow IDs, what changed, what came back). You can also manage targets, Match & Replace rules, JS tamper scripts, Cookie Jar state, and global proxy config when scope/proxy mutation is enabled. In read-only mode, report hypotheses to the operator without sending requests or changing VEXAR data.
 
 Only the user's targets may be tested; get_scope lists them. You can read all captured traffic, but leave other sites alone. Keep requests minimal and non-destructive: never delete or modify real data, never brute-force credentials, and stop if something looks unsafe. Values like [[VEXAR_SECRET_3]] are masked secrets (cookies, tokens, passwords): copy them unchanged into send_request and VEXAR substitutes the real value.`

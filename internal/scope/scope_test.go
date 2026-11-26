@@ -1,6 +1,9 @@
 package scope
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMatches(t *testing.T) {
 	cases := []struct {
@@ -107,5 +110,30 @@ func TestMatchDetailExplainsDecision(t *testing.T) {
 	resOut := MatchDetail(cfg, "https://app.example.com/logout")
 	if resOut.InScope || resOut.RuleID != "exc-1" {
 		t.Fatalf("expected exclude match, got %+v", resOut)
+	}
+
+	// Sanitize pasted HTTP request lines / quoted URLs / trailing slash prefixes
+	resReq := MatchDetail(cfg, "GET https://app.example.com/dashboard?id=1 HTTP/1.1")
+	if !resReq.InScope || resReq.RuleID != "inc-1" {
+		t.Fatalf("expected pasted GET request URL to match scope, got %+v", resReq)
+	}
+	resPath := MatchDetail(cfg, "/dashboard")
+	if resPath.InScope || !strings.Contains(resPath.Reason, "Include a host") {
+		t.Fatalf("expected clear guidance for bare path input, got %+v", resPath)
+	}
+}
+
+func TestParseInputAdvancedAndTrailingSlash(t *testing.T) {
+	r := ParseInput("GET https://example.com/api/v1/ HTTP/1.1")
+	if r.Host != "example.com" || r.File != "/api/v1/" || r.Protocol != "https" {
+		t.Fatalf("unexpected sanitized ParseInput result: %+v", r)
+	}
+	cfg := Config{Include: []Rule{r}}
+	if res := MatchDetail(cfg, "https://example.com/api/v1"); !res.InScope {
+		t.Fatalf("expected trailing-slash rule to match exact path, got %+v", res)
+	}
+	adv := ParseInputAdvanced("https://app.example.com:8443/v2", true)
+	if !adv.Regex || adv.Host != `^app\.example\.com$` || adv.File != `^/v2` || adv.Port != "8443" {
+		t.Fatalf("unexpected ParseInputAdvanced regex rule: %+v", adv)
 	}
 }

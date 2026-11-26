@@ -74,10 +74,35 @@ func normalizeHost(h string) string {
 	return strings.TrimSpace(h)
 }
 
+// sanitizeTargetInput trims whitespace/wrappers and extracts the target URL when a
+// user pastes an HTTP request line (e.g. "GET https://example.com/api HTTP/1.1").
+func sanitizeTargetInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, `"'<>`)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	fields := strings.Fields(s)
+	if len(fields) >= 2 {
+		switch strings.ToUpper(fields[0]) {
+		case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT":
+			cand := strings.Trim(fields[1], `"'<>`)
+			if cand != "" {
+				s = cand
+			}
+		}
+	}
+	if strings.Contains(s, "://") {
+		s = strings.ReplaceAll(s, " ", "%20")
+	}
+	return s
+}
+
 // ParseInput converts user-supplied text (bare domain, wildcard, host:port, or full URL)
 // into a basic scope Rule preserving explicit protocol, port, and file path when supplied.
 func ParseInput(raw string) Rule {
-	s := strings.TrimSpace(raw)
+	s := sanitizeTargetInput(raw)
 	if s == "" {
 		return Rule{}
 	}
@@ -116,6 +141,44 @@ func ParseInput(raw string) Rule {
 	host, port := splitAuthority(trimmed)
 	r.Host = strings.ToLower(host)
 	r.Port = port
+	return r
+}
+
+// ParseInputAdvanced parses user-supplied text honoring the default regex preference.
+// Full URLs and plain hosts are anchored into clean regular expressions when regex=true,
+// while existing regex patterns (e.g. ^.*\.example\.com$ or ^/api/.*) are preserved verbatim.
+func ParseInputAdvanced(raw string, regex bool) Rule {
+	if !regex {
+		return ParseInput(raw)
+	}
+	s := sanitizeTargetInput(raw)
+	if s == "" {
+		return Rule{}
+	}
+	if strings.HasPrefix(s, "^") || (!strings.Contains(s, "://") && strings.ContainsAny(s, `\[](){}+|`)) {
+		if strings.HasPrefix(s, "^/") || strings.HasPrefix(s, "/") {
+			return Rule{Enabled: true, Protocol: "any", File: s, Regex: true}
+		}
+		return Rule{Enabled: true, Protocol: "any", Host: s, Regex: true}
+	}
+	parsed := ParseInput(s)
+	if parsed.Host == "" && parsed.File == "" {
+		return Rule{}
+	}
+	r := Rule{Enabled: true, Protocol: parsed.Protocol, Regex: true}
+	if parsed.Host != "" {
+		if strings.HasPrefix(parsed.Host, "*.") {
+			r.Host = `^.*\.` + regexp.QuoteMeta(parsed.Host[2:]) + `$`
+		} else {
+			r.Host = `^` + regexp.QuoteMeta(parsed.Host) + `$`
+		}
+	}
+	if parsed.Port != "" {
+		r.Port = regexp.QuoteMeta(parsed.Port)
+	}
+	if parsed.File != "" {
+		r.File = `^` + regexp.QuoteMeta(parsed.File)
+	}
 	return r
 }
 
@@ -337,6 +400,9 @@ func (cr compiledRule) matches(scheme, host, port, path string) bool {
 		if !strings.HasPrefix(prefix, "/") {
 			prefix = "/" + prefix
 		}
+		if len(prefix) > 1 {
+			prefix = strings.TrimRight(prefix, "/")
+		}
 		if !strings.HasPrefix(pathOnly, prefix) {
 			return false
 		}
@@ -397,9 +463,12 @@ func URLMatcher(include, exclude []Rule) func(scheme, authority, path string) bo
 // MatchDetail evaluates a full URL or host against Config and explains why it is in or out of scope.
 func MatchDetail(cfg Config, raw string) TestResult {
 	norm := NormalizeConfig(cfg)
-	trimmed := strings.TrimSpace(raw)
+	trimmed := sanitizeTargetInput(raw)
 	if trimmed == "" {
 		return TestResult{InScope: false, Reason: "Enter a URL or host to evaluate."}
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return TestResult{InScope: false, Reason: "Include a host with the path (e.g. https://example.com" + trimmed + ")."}
 	}
 
 	scheme := "https"
@@ -408,7 +477,7 @@ func MatchDetail(cfg Config, raw string) TestResult {
 	if strings.Contains(trimmed, "://") {
 		u, err := url.Parse(trimmed)
 		if err != nil || u.Host == "" {
-			return TestResult{InScope: false, Reason: "Invalid URL format."}
+			return TestResult{InScope: false, Reason: "Invalid URL format (expected scheme://host/path or domain)."}
 		}
 		scheme = strings.ToLower(u.Scheme)
 		authority = u.Host

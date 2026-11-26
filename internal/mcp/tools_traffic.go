@@ -238,8 +238,12 @@ func (s *Server) getSitemap(args json.RawMessage) toolResult {
 		roots = sitemap.Build(s.deps.Store.Snapshot())
 	}
 	var b strings.Builder
+	wantHost := strings.TrimSpace(a.Host)
+	if parsed := scope.ParseInput(wantHost); parsed.Host != "" {
+		wantHost = parsed.Host
+	}
 	for _, root := range roots {
-		if a.Host != "" && !hostMatches(hostOnly(strings.TrimPrefix(strings.TrimPrefix(root.Name, "https://"), "http://")), a.Host) {
+		if wantHost != "" && !hostMatches(hostOnly(strings.TrimPrefix(strings.TrimPrefix(root.Name, "https://"), "http://")), wantHost) {
 			continue
 		}
 		writeNode(&b, root, 0)
@@ -352,19 +356,42 @@ func (s *Server) getScope() toolResult {
 	o := s.opts()
 	var b strings.Builder
 	hosts := s.deps.ScopeHosts()
+	var cfg scope.Config
+	hasCfg := s.deps.GetScopeConfig != nil
+	if hasCfg {
+		cfg = s.deps.GetScopeConfig()
+		if len(hosts) == 0 {
+			hosts = cfg.Hosts
+		}
+	}
 	if o.AllowAllScope {
 		b.WriteString("Target Scope: UNRESTRICTED (AllowAllScope enabled for automated bug hunting).\n")
-	} else if s.deps.Scope() == nil || len(hosts) == 0 {
-		b.WriteString("No targets are set, so no requests may be sent. Ask the user to add the site as a target in VEXAR's Scanner tab.\n")
+	} else if s.deps.Scope() == nil || (len(hosts) == 0 && len(cfg.Include) == 0) {
+		b.WriteString("No targets are set, so no requests may be sent. Ask the user to add targets or enable AllowScopeMutation.\n")
 	} else {
-		fmt.Fprintf(&b, "Targets (a bare domain also covers its subdomains): %s\n", strings.Join(hosts, ", "))
+		if len(hosts) > 0 {
+			fmt.Fprintf(&b, "Targets (a bare domain also covers its subdomains): %s\n", strings.Join(hosts, ", "))
+		}
+		if hasCfg {
+			fmt.Fprintf(&b, "Scope Enabled: %v (Advanced Regex: %v) | Include Rules: %d | Exclude Rules: %d\n",
+				cfg.Enabled, cfg.Advanced, len(cfg.Include), len(cfg.Exclude))
+			for _, r := range cfg.Include {
+				fmt.Fprintf(&b, "  + [%s] proto=%s host=%s port=%s file=%s (enabled=%v, regex=%v)\n",
+					r.ID, r.Protocol, r.Host, r.Port, r.File, r.Enabled, r.Regex)
+			}
+			for _, r := range cfg.Exclude {
+				fmt.Fprintf(&b, "  - [%s] proto=%s host=%s port=%s file=%s (enabled=%v, regex=%v)\n",
+					r.ID, r.Protocol, r.Host, r.Port, r.File, r.Enabled, r.Regex)
+			}
+		}
 	}
+	budgetLeft := s.budget(o) - s.Sent()
 	if o.Level == LevelReadWrite {
-		budgetStr := fmt.Sprintf("Requests left this session: %d.", s.budget(o)-s.Sent())
+		budgetStr := fmt.Sprintf("Requests left this session: %d.", budgetLeft)
 		if o.UnlimitedBudget {
 			budgetStr = fmt.Sprintf("Request budget: unlimited (sent %d this session).", s.Sent())
 		}
-		fmt.Fprintf(&b, "Access: read all captured traffic; send requests and scan targets. %s\n", budgetStr)
+		fmt.Fprintf(&b, "Access: read all captured traffic; send targeted requests and Intruder attacks. %s\n", budgetStr)
 	} else {
 		b.WriteString("Access: read-only. You can inspect captured state but not change it or send requests.\n")
 	}
@@ -373,7 +400,24 @@ func (s *Server) getScope() toolResult {
 	} else if o.Mask {
 		b.WriteString("Secrets are masked as [[VEXAR_SECRET_n]]; send them back unchanged and VEXAR substitutes the real values.\n")
 	}
-	return textResult("%s", b.String())
+	res := textResult("%s", b.String())
+	res.StructuredContent = map[string]any{
+		"enabled":              cfg.Enabled,
+		"advanced":             cfg.Advanced,
+		"hosts":                hosts,
+		"include":              cfg.Include,
+		"exclude":              cfg.Exclude,
+		"access_level":         o.Level,
+		"sent":                 s.Sent(),
+		"budget":               s.budget(o),
+		"budget_left":          budgetLeft,
+		"unlimited_budget":     o.UnlimitedBudget,
+		"allow_all_scope":      o.AllowAllScope,
+		"allow_scope_mutation": o.AllowScopeMutation,
+		"full_raw":             o.FullRaw,
+		"mask":                 o.Mask,
+	}
+	return res
 }
 
 func (s *Server) repeaterTab(id int64) (*repeater.Tab, bool) {
@@ -446,7 +490,7 @@ func (s *Server) createRepeaterTab(args json.RawMessage) toolResult {
 	if !ok {
 		return errorResult("flow #%d not found", a.FromFlow)
 	}
-	if msg, ok := s.allowed(f.Host); !ok {
+	if msg, ok := s.allowedURL(f.Scheme, f.Host, f.Path); !ok {
 		return errorResult("%s", msg)
 	}
 	t := s.deps.Repeater.NewTab(strings.TrimSpace(a.Name), f.Scheme, f.Host, f.Request.Raw)
@@ -482,7 +526,7 @@ func (s *Server) updateRepeaterRequest(args json.RawMessage) toolResult {
 	if msg, ok := s.allowed(a.Host); !ok {
 		return errorResult("%s", msg)
 	}
-	if !s.deps.Repeater.Update(a.ID, a.Scheme, a.Host, []byte(s.secrets.unmask(a.Raw))) {
+	if !s.deps.Repeater.Update(a.ID, a.Scheme, a.Host, normalizeRaw(s.secrets.unmask(a.Raw))) {
 		return errorResult("Repeater tab #%d not found", a.ID)
 	}
 	if s.deps.OnRepeaterChanged != nil {

@@ -113,6 +113,8 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   const [crawlProg, setCrawlProg] = useState<CrawlProgress | null>(null);
   const [discBaseUrl, setDiscBaseUrl] = useState("https://example.com/");
   const [discPreset, setDiscPreset] = useState("common");
+  const [discCustomPaths, setDiscCustomPaths] = useState("");
+  const [discExtensions, setDiscExtensions] = useState("");
   const [discHits, setDiscHits] = useState<DiscoveryHit[]>([]);
   const [discBusy, setDiscBusy] = useState(false);
   const [gqlText, setGqlText] = useState("");
@@ -483,24 +485,44 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
               )}
             </div>
             <div className="row wrap" style={{ gap: 8, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
-              <input className="mono grow" value={discBaseUrl} onChange={(e) => setDiscBaseUrl(e.target.value)} placeholder="Content Discovery Base URL" />
+              <input className="mono grow" value={discBaseUrl} onChange={(e) => setDiscBaseUrl(e.target.value)} placeholder="Content Discovery Base URL (e.g. https://target.local/)" />
+              {selected && origin(selected) + "/" !== discBaseUrl && (
+                <button
+                  type="button"
+                  onClick={() => setDiscBaseUrl(origin(selected) + "/")}
+                  title={`Set Base URL to selected site (${origin(selected)}/)`}
+                >
+                  Use Selected Site
+                </button>
+              )}
               <SelectMenu
                 ariaLabel="Content discovery preset"
                 value={discPreset}
                 options={[
-                  { value: "common", label: "Common API / Config Paths" },
-                  { value: "actuator", label: "Spring / Actuator / OpenAPI" },
+                  { value: "common", label: "Common Web / Config (~100)" },
+                  { value: "api", label: "REST & GraphQL APIs (~35)" },
+                  { value: "actuator", label: "Spring Actuator / Docs" },
+                  { value: "files", label: "Backups, Secrets & Configs" },
                 ]}
                 onChange={setDiscPreset}
               />
               <button
-                disabled={discBusy}
+                className="primary"
+                disabled={discBusy || !discBaseUrl.trim()}
                 onClick={async () => {
                   setDiscBusy(true);
                   try {
-                    const hits = await api.runContentDiscovery({ baseUrl: discBaseUrl, preset: discPreset, concurrency: 6 });
+                    const customPaths = discCustomPaths.split(/[\n,]+/).map((p) => p.trim()).filter(Boolean);
+                    const extensions = discExtensions.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+                    const hits = await api.runContentDiscovery({
+                      baseUrl: discBaseUrl.trim(),
+                      preset: discPreset,
+                      customPaths: customPaths.length ? customPaths : undefined,
+                      extensions: extensions.length ? extensions : undefined,
+                      concurrency: 6,
+                    });
                     setDiscHits(hits);
-                    notify(`Content Discovery found ${hits.length} path(s).`, "ok");
+                    notify(`Content Discovery found ${hits.length} path(s).`, hits.length > 0 ? "ok" : "info");
                   } catch (e: any) {
                     notify(String(e?.message ?? e), "error");
                   } finally {
@@ -511,12 +533,50 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                 {discBusy ? "Probing…" : "Run Content Discovery"}
               </button>
             </div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <input
+                className="mono grow"
+                value={discCustomPaths}
+                onChange={(e) => setDiscCustomPaths(e.target.value)}
+                placeholder="Extra custom paths (optional, comma-separated: admin/users, internal/metrics)"
+              />
+              <input
+                className="mono"
+                style={{ width: 210 }}
+                value={discExtensions}
+                onChange={(e) => setDiscExtensions(e.target.value)}
+                placeholder="Extensions (.bak, .json, .old)"
+              />
+            </div>
             {discHits.length > 0 && (
-              <div className="row wrap" style={{ gap: 6 }}>
-                {discHits.slice(0, 12).map((h, i) => (
-                  <span key={i} className="pill mono">{h.statusCode} {h.path} ({h.length}B)</span>
-                ))}
-              </div>
+              <table className="race-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 70 }}>Status</th>
+                    <th>Path</th>
+                    <th style={{ width: 90 }}>Size</th>
+                    <th style={{ width: 160 }}>Content-Type</th>
+                    <th style={{ width: 80 }}>Time</th>
+                    <th style={{ width: 90 }}>Flow</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {discHits.map((h, i) => (
+                    <tr key={`${h.path}-${i}`}>
+                      <td><span className={`pill mono ${statusClass(h.statusCode)}`}>{h.statusCode}</span></td>
+                      <td className="mono" style={{ wordBreak: "break-all" }}>{h.path}</td>
+                      <td className="mono dim">{h.length.toLocaleString()} B</td>
+                      <td className="mono dim">{h.contentType || "—"}</td>
+                      <td className="mono dim">{h.durationMs} ms</td>
+                      <td>
+                        {h.flowId ? (
+                          <button onClick={() => onSendToRepeater(h.flowId!)}>Repeater #{h.flowId}</button>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </div>
 
