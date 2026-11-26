@@ -191,3 +191,37 @@ func TestRaceSinglePacketH2WithBody(t *testing.T) {
 		t.Errorf("server received %d requests, want 3", count.Load())
 	}
 }
+
+func TestRaceSinglePacketH2LargeBodyWindowUpdate(t *testing.T) {
+	largeBody := strings.Repeat("VEXAR-H2-WIN-", 10000) // ~130 KiB > 64 KiB initial window
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, largeBody)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	u, _ := url.Parse(server.URL)
+	engine := NewEngine(true)
+	targets := make([]Target, 2)
+	for i := range 2 {
+		targets[i] = Target{
+			ID:     int64(i + 1),
+			Scheme: "https",
+			Host:   u.Host,
+			Raw:    fmt.Appendf(nil, "GET /large?i=%d HTTP/1.1\r\nHost: %s\r\n\r\n", i, u.Host),
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	flows, err := engine.SendRace(ctx, targets, "single_packet")
+	if err != nil {
+		t.Fatalf("SendRace large body failed: %v", err)
+	}
+	for i, f := range flows {
+		if f.Error != "" || len(f.Response.Body) != len(largeBody) {
+			t.Fatalf("flow %d err=%q len=%d want=%d", i, f.Error, len(f.Response.Body), len(largeBody))
+		}
+	}
+}

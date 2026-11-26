@@ -66,12 +66,14 @@ type Store struct {
 	// monotonicIDs lets paged reads avoid sorting normal capture traffic.
 	monotonicIDs bool
 
-	hotLimit    int
-	spoolDir    string
-	spoolFile   *os.File
-	spoolSize   int64
-	compressedN int
-	spooledN    int
+	hotLimit       int
+	spoolDir       string
+	spoolFile      *os.File
+	spoolSize      int64
+	spoolDeadBytes int64
+	compressedN    int
+	spooledN       int
+	backend        FlowBackend
 
 	// listeners are notified (id) whenever a flow is added.
 	listeners  []func(int64)
@@ -93,6 +95,13 @@ func New(max int) *Store {
 	}
 }
 
+// AttachBackend binds a persistent storage backend (such as storage.DB).
+func (s *Store) AttachBackend(b FlowBackend) {
+	s.mu.Lock()
+	s.backend = b
+	s.mu.Unlock()
+}
+
 // Configure updates retention and payload spooling policy at runtime.
 func (s *Store) Configure(maxFlows, hotFlows int, spoolDir string) {
 	if maxFlows <= 0 {
@@ -110,10 +119,15 @@ func (s *Store) Configure(maxFlows, hotFlows int, spoolDir string) {
 	s.mu.Lock()
 	s.max = maxFlows
 	s.hotLimit = hotFlows
-	if spoolDir != "" && spoolDir != s.spoolDir {
+	if spoolDir != s.spoolDir {
+		s.rehydrateSpooledToCompLocked()
 		s.closeSpoolLocked()
 		s.spoolDir = spoolDir
+		if spoolDir != "" {
+			go CleanupOrphanSpools(spoolDir, 0)
+		}
 	}
+	pruned := false
 	for len(s.order) > s.max {
 		oldest := s.order[0]
 		s.order = s.order[1:]
@@ -121,9 +135,16 @@ func (s *Store) Configure(maxFlows, hotFlows int, spoolDir string) {
 			s.unaccountLocked(rec)
 		}
 		delete(s.byID, oldest)
+		pruned = true
 	}
 	s.demoteColdLocked()
+	s.compactSpoolLocked()
+	b := s.backend
+	limit := s.max
 	s.mu.Unlock()
+	if pruned && b != nil {
+		_ = b.PruneOldest(limit)
+	}
 }
 
 // Stats returns live counts of total, hot, compressed, and disk-spooled flows.
@@ -142,11 +163,16 @@ func (s *Store) Stats() StoreStats {
 	}
 }
 
-// Close closes and removes any temporary disk spool file owned by this store.
+// Close closes and removes any temporary disk spool file owned by this store,
+// flushing any attached persistent backend.
 func (s *Store) Close() {
 	s.mu.Lock()
 	s.closeSpoolLocked()
+	b := s.backend
 	s.mu.Unlock()
+	if b != nil {
+		b.Flush()
+	}
 }
 
 func (s *Store) closeSpoolLocked() {
@@ -156,7 +182,73 @@ func (s *Store) closeSpoolLocked() {
 		_ = os.Remove(name)
 		s.spoolFile = nil
 		s.spoolSize = 0
+		s.spoolDeadBytes = 0
 	}
+}
+
+func (s *Store) rehydrateSpooledToCompLocked() {
+	if s.spoolFile == nil {
+		return
+	}
+	for _, id := range s.order {
+		rec := s.byID[id]
+		if rec == nil || rec.spoolLen <= 0 || rec.spoolOff < 0 {
+			continue
+		}
+		buf := make([]byte, rec.spoolLen)
+		if _, err := s.spoolFile.ReadAt(buf, rec.spoolOff); err == nil {
+			rec.compGZ = buf
+			s.compressedN++
+		}
+		rec.spoolOff = -1
+		rec.spoolLen = 0
+		s.spooledN--
+	}
+	s.spoolDeadBytes = 0
+}
+
+func (s *Store) compactSpoolLocked() {
+	if s.spoolFile == nil || s.spoolDir == "" {
+		return
+	}
+	if s.spoolDeadBytes < 32<<20 || s.spoolDeadBytes*2 < s.spoolSize {
+		return
+	}
+	next, err := os.CreateTemp(s.spoolDir, "vexar-spool-*.bin")
+	if err != nil {
+		return
+	}
+	var newSize int64
+	buf := make([]byte, 0, 64<<10)
+	for _, id := range s.order {
+		rec := s.byID[id]
+		if rec == nil || rec.spoolLen <= 0 || rec.spoolOff < 0 {
+			continue
+		}
+		if cap(buf) < int(rec.spoolLen) {
+			buf = make([]byte, rec.spoolLen)
+		} else {
+			buf = buf[:rec.spoolLen]
+		}
+		if _, err := s.spoolFile.ReadAt(buf, rec.spoolOff); err != nil {
+			continue
+		}
+		n, err := next.Write(buf)
+		if err != nil || n != len(buf) {
+			_ = next.Close()
+			_ = os.Remove(next.Name())
+			return
+		}
+		rec.spoolOff = newSize
+		newSize += int64(n)
+	}
+	old := s.spoolFile
+	oldName := old.Name()
+	s.spoolFile = next
+	s.spoolSize = newSize
+	s.spoolDeadBytes = 0
+	_ = old.Close()
+	_ = os.Remove(oldName)
 }
 
 func (s *Store) unaccountLocked(rec *flowRecord) {
@@ -165,6 +257,7 @@ func (s *Store) unaccountLocked(rec *flowRecord) {
 	}
 	if rec.spoolLen > 0 {
 		s.spooledN--
+		s.spoolDeadBytes += int64(rec.spoolLen)
 	} else if len(rec.compGZ) > 0 {
 		s.compressedN--
 	}
@@ -217,7 +310,13 @@ func (s *Store) Add(f *proxy.Flow) {
 		hasParams: flowHasParams(f),
 		spoolOff:  -1,
 	}
+	var pruned bool
+	var maxCap int
+	var snap *proxy.Flow
 	s.mu.Lock()
+	if s.backend != nil {
+		snap = cloneFlow(f)
+	}
 	if prev, exists := s.byID[f.ID]; !exists {
 		if len(s.order) > 0 && f.ID < s.order[len(s.order)-1] {
 			s.monotonicIDs = false
@@ -234,12 +333,24 @@ func (s *Store) Add(f *proxy.Flow) {
 			s.unaccountLocked(old)
 		}
 		delete(s.byID, oldest)
+		pruned = true
 	}
 	s.demoteColdLocked()
+	if pruned {
+		s.compactSpoolLocked()
+	}
+	b := s.backend
+	maxCap = s.max
 	listeners := make([]func(int64), len(s.listeners))
 	copy(listeners, s.listeners)
 	s.mu.Unlock()
 
+	if b != nil && snap != nil {
+		b.EnqueueFlow(snap)
+		if pruned {
+			_ = b.PruneOldest(maxCap)
+		}
+	}
 	for _, fn := range listeners {
 		fn(f.ID)
 	}
@@ -356,12 +467,26 @@ func unpackPayloads(gz []byte) (reqRaw, reqBody, respRaw, respBody []byte, ok bo
 	return reqRaw, reqBody, respRaw, respBody, ok1 && ok2 && ok3 && ok4
 }
 
+func cloneFlow(f *proxy.Flow) *proxy.Flow {
+	if f == nil {
+		return nil
+	}
+	cp := *f
+	cp.Request.Headers = f.Request.Headers.Clone()
+	cp.Request.Raw = append([]byte(nil), f.Request.Raw...)
+	cp.Request.Body = append([]byte(nil), f.Request.Body...)
+	cp.Response.Headers = f.Response.Headers.Clone()
+	cp.Response.Raw = append([]byte(nil), f.Response.Raw...)
+	cp.Response.Body = append([]byte(nil), f.Response.Body...)
+	return &cp
+}
+
 func (s *Store) materializeLocked(rec *flowRecord) *proxy.Flow {
 	if rec == nil || rec.flow == nil {
 		return nil
 	}
 	if len(rec.compGZ) == 0 && rec.spoolLen <= 0 {
-		return rec.flow
+		return cloneFlow(rec.flow)
 	}
 	var gz []byte
 	if rec.spoolLen > 0 && s.spoolFile != nil {
@@ -405,12 +530,20 @@ func (s *Store) Snapshot() []*proxy.Flow {
 // Get returns the full flow for id, transparently rehydrating compressed or spooled bodies.
 func (s *Store) Get(id int64) (*proxy.Flow, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	rec, ok := s.byID[id]
-	if !ok || rec == nil {
-		return nil, false
+	b := s.backend
+	var f *proxy.Flow
+	if ok && rec != nil {
+		f = s.materializeLocked(rec)
 	}
-	return s.materializeLocked(rec), true
+	s.mu.RUnlock()
+	if f != nil {
+		return f, true
+	}
+	if b != nil {
+		return b.GetFlow(id)
+	}
+	return nil, false
 }
 
 // Len reports the number of retained flows.
@@ -429,20 +562,29 @@ func (s *Store) Clear() {
 	s.compressedN = 0
 	s.spooledN = 0
 	s.closeSpoolLocked()
+	b := s.backend
 	s.mu.Unlock()
+	if b != nil {
+		_ = b.ClearFlows()
+	}
 }
 
 // Annotate sets a flow's user comment and highlight colour. Empty strings
 // clear the field. It returns false for unknown IDs.
 func (s *Store) Annotate(id int64, comment, highlight string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, ok := s.byID[id]
 	if !ok || rec == nil || rec.flow == nil {
+		s.mu.Unlock()
 		return false
 	}
 	rec.flow.Comment, rec.flow.Highlight = comment, highlight
 	rec.entry.Comment, rec.entry.Highlight = comment, highlight
+	b := s.backend
+	s.mu.Unlock()
+	if b != nil {
+		b.UpdateAnnotation(id, comment, highlight)
+	}
 	return true
 }
 
@@ -486,6 +628,8 @@ type Filter struct {
 	Bambda                   string
 	CustomColScript          string
 	Deduplicate              bool
+	SortBy                   string
+	SortDir                  string
 	parsedQuery              QueryPredicate
 	compiledBambda           *CompiledBambda
 }
@@ -763,6 +907,16 @@ func minInt(a, b int) int {
 	return b
 }
 
+func cmpInt64(a, b int64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
 // Page is a bounded projection of matching history plus the total match count.
 type Page struct {
 	Entries []Entry `json:"entries"`
@@ -787,11 +941,30 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 		seenDedup = make(map[string]bool)
 	}
 
+	var ftsSet map[int64]bool
+	s.mu.RLock()
+	b := s.backend
+	s.mu.RUnlock()
+	if b != nil && filter.SearchBodies && len([]rune(strings.TrimSpace(filter.Text))) >= 3 {
+		if ids, err := b.SearchFlowIDsFTS(filter.Text, 50000); err == nil && ids != nil {
+			ftsSet = make(map[int64]bool, len(ids))
+			for _, id := range ids {
+				ftsSet[id] = true
+			}
+		}
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.monotonicIDs {
+	sortBy := strings.ToLower(strings.TrimSpace(filter.SortBy))
+	sortDir := strings.ToLower(strings.TrimSpace(filter.SortDir))
+	customSort := (sortBy != "" && sortBy != "id") || sortDir == "asc"
+	if s.monotonicIDs && !customSort {
 		page := Page{Entries: make([]Entry, 0, limit)}
 		for _, v := range slices.Backward(s.order) {
+			if ftsSet != nil && !ftsSet[v] {
+				continue
+			}
 			wantEntry := page.Total >= offset && len(page.Entries) < limit
 			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, wantEntry, seenDedup); ok {
 				if wantEntry {
@@ -802,8 +975,58 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 		}
 		return page
 	}
+	if customSort {
+		matched := make([]Entry, 0, minInt(limit*4, len(s.order)))
+		for _, v := range slices.Backward(s.order) {
+			if ftsSet != nil && !ftsSet[v] {
+				continue
+			}
+			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, true, seenDedup); ok {
+				matched = append(matched, e)
+			}
+		}
+		asc := sortDir == "asc"
+		sort.SliceStable(matched, func(i, j int) bool {
+			a, b := matched[i], matched[j]
+			var cmp int
+			switch sortBy {
+			case "method":
+				cmp = strings.Compare(strings.ToUpper(a.Method), strings.ToUpper(b.Method))
+			case "host":
+				cmp = strings.Compare(strings.ToLower(a.Host), strings.ToLower(b.Host))
+			case "path":
+				cmp = strings.Compare(a.Path, b.Path)
+			case "status", "statuscode", "status_code":
+				cmp = cmpInt64(int64(a.StatusCode), int64(b.StatusCode))
+			case "length":
+				cmp = cmpInt64(int64(a.Length), int64(b.Length))
+			case "time", "duration", "durationms":
+				cmp = cmpInt64(a.DurationMs, b.DurationMs)
+			default:
+				cmp = cmpInt64(a.ID, b.ID)
+			}
+			if cmp == 0 {
+				cmp = cmpInt64(a.ID, b.ID)
+			}
+			if asc {
+				return cmp < 0
+			}
+			return cmp > 0
+		})
+		end := minInt(offset+limit, len(matched))
+		var slice []Entry
+		if offset < len(matched) {
+			slice = matched[offset:end]
+		} else {
+			slice = []Entry{}
+		}
+		return Page{Entries: slice, Total: len(matched)}
+	}
 	recs := make([]*flowRecord, 0, len(s.order))
 	for _, id := range s.order {
+		if ftsSet != nil && !ftsSet[id] {
+			continue
+		}
 		if rec := s.byID[id]; rec != nil && rec.flow != nil {
 			recs = append(recs, rec)
 		}

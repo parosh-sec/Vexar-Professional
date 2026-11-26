@@ -37,6 +37,7 @@ type Config struct {
 	Concurrency      int      `json:"concurrency"`
 	InsecureUpstream bool     `json:"insecureUpstream"`
 	UpstreamProxy    string   `json:"upstreamProxy,omitempty"`
+	BeforeSend       func() bool `json:"-"`
 }
 
 // Hit represents one non-soft-404 discovered path.
@@ -90,6 +91,9 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 
 	basePath := strings.TrimRight(u.Path, "/")
 	probePath := func(rel string) *proxy.Flow {
+		if cfg.BeforeSend != nil && !cfg.BeforeSend() {
+			return nil
+		}
 		fullPath := basePath + "/" + rel
 		raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-Discovery/1.0\r\nAccept: */*\r\n\r\n", fullPath, u.Host)
 		return sender.Send(ctx, raw, u.Scheme, u.Host)

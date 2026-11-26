@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -53,7 +52,8 @@ func (p *Proxy) tunnelPassThrough(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clientConn.Close()
 
-	upConn, err := net.DialTimeout("tcp", r.Host, 15*time.Second)
+	targetAddr := ensureHostPort(r.Host, "https")
+	upConn, err := DialUpstreamContext(r.Context(), targetAddr, p.cfg.UpstreamProxy, 15*time.Second)
 	if err != nil {
 		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 		return
@@ -101,22 +101,4 @@ func (p *Proxy) serveTunnelH2(conn net.Conn, authority string) {
 			writeCapturedResponse(hw, f)
 		}),
 	})
-}
-
-func loadClientCertificates(configs []ClientCertConfig) ([]tls.Certificate, error) {
-	if len(configs) == 0 {
-		return nil, nil
-	}
-	out := make([]tls.Certificate, 0, len(configs))
-	for _, cfg := range configs {
-		if strings.TrimSpace(cfg.CertPEM) == "" || strings.TrimSpace(cfg.KeyPEM) == "" {
-			continue
-		}
-		cert, err := tls.X509KeyPair([]byte(cfg.CertPEM), []byte(cfg.KeyPEM))
-		if err != nil {
-			return nil, fmt.Errorf("proxy: invalid mTLS cert for %q: %w", cfg.HostPattern, err)
-		}
-		out = append(out, cert)
-	}
-	return out, nil
 }

@@ -22,23 +22,19 @@ import {
 import { exportFlowsToCurl } from "../lib/httpMessage";
 import RawMessage from "./RawMessage";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import HistoryTable from "./history/HistoryTable";
+import { HistoryFilterPopover, HistoryQueryBars } from "./history/HistoryFilterBar";
 import EmptyState from "./EmptyState";
 import { notify } from "../lib/toast";
+import { confirmDialog, promptDialog } from "../lib/dialogs";
 import { useCoalescedRefresh } from "../lib/coalesce";
+import { getRowFromBlocks, mergeAndPruneBlocks, missingBlocksForRange, VIRTUAL_BLOCK_SIZE } from "../lib/historyWindow";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
 
-function statusClass(code: number): string {
-  if (code >= 500) return "status-5";
-  if (code >= 400) return "status-4";
-  if (code >= 300) return "status-3";
-  if (code >= 200) return "status-2";
-  return "";
-}
-
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const DEFAULT_PAGE_SIZE = 500;
-const PAGE_SIZE_OPTIONS = [200, 500, 1000, 2000];
+const PAGE_SIZE_OPTIONS = [0, 200, 500, 2000, 10000];
 const PAGE_SIZE_KEY = "vexar.history.pageSize";
 
 function loadPageSize(): number {
@@ -50,10 +46,6 @@ function loadPageSize(): number {
 }
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
-
-function highlightColor(h?: string): string | undefined {
-  return h && (HIGHLIGHTS as string[]).includes(h) ? h : undefined;
-}
 
 interface FilterPreset {
   name: string;
@@ -235,11 +227,16 @@ export default function HistoryView({
     }
   });
 
-  // Multi-selection & paging state
+  // Multi-selection, sorting & sliding virtual window / paging state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
   const [pageSize, setPageSize] = useState<number>(loadPageSize);
   const [page, setPage] = useState(0);
+  const [sortBy, setSortBy] = useState<string>("id");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [blockCache, setBlockCache] = useState<Map<number, Entry[]>>(() => new Map());
+  const inflightBlocksRef = useRef<Set<number>>(new Set());
+  const queryVersionRef = useRef(0);
   const dirtyRef = useRef(false);
   const visibleRef = useRef(isVisible);
   visibleRef.current = isVisible;
@@ -248,6 +245,7 @@ export default function HistoryView({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [batchExportOpen, setBatchExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
 
   const filterInput = useRef<HTMLInputElement>(null);
   const filterPopover = useRef<HTMLDivElement>(null);
@@ -262,6 +260,16 @@ export default function HistoryView({
       .filter((n) => Number.isFinite(n) && n > 0);
 
   const refresh = useCoalescedRefresh(async () => {
+    const ver = ++queryVersionRef.current;
+    if (pageSize === 0) {
+      const result = await api.listHistoryPage({ ...queryRef.current, offset: 0, limit: VIRTUAL_BLOCK_SIZE });
+      if (queryVersionRef.current !== ver) return;
+      inflightBlocksRef.current.clear();
+      setTotal(result.total);
+      setRows(result.entries || []);
+      setBlockCache(new Map([[0, result.entries || []]]));
+      return;
+    }
     const result = await api.listHistoryPage(queryRef.current);
     setRows(result.entries || []);
     setTotal(result.total);
@@ -269,6 +277,37 @@ export default function HistoryView({
       setPage(Math.max(0, Math.ceil(result.total / pageSize) - 1));
     }
   });
+
+  const handleVisibleRangeChange = (startIdx: number, endIdx: number) => {
+    if (pageSize !== 0 || total === 0) return;
+    const anchorBlock = Math.floor(((startIdx + endIdx) / 2) / VIRTUAL_BLOCK_SIZE);
+    const missing = missingBlocksForRange(startIdx, endIdx, total, blockCache, VIRTUAL_BLOCK_SIZE);
+    const ver = queryVersionRef.current;
+    for (const blk of missing) {
+      if (inflightBlocksRef.current.has(blk)) continue;
+      inflightBlocksRef.current.add(blk);
+      void api
+        .listHistoryPage({ ...queryRef.current, offset: blk * VIRTUAL_BLOCK_SIZE, limit: VIRTUAL_BLOCK_SIZE })
+        .then((res) => {
+          if (queryVersionRef.current !== ver) return;
+          setBlockCache((prev) => mergeAndPruneBlocks(prev, blk, res.entries || [], anchorBlock));
+          setTotal(res.total);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inflightBlocksRef.current.delete(blk);
+        });
+    }
+  };
+
+  const toggleSort = (col: string) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortBy(col);
+      setSortDir(col === "id" ? "desc" : "asc");
+    }
+  };
 
   useEffect(() => {
     api.getScope().then(setScope).catch(() => { });
@@ -292,14 +331,19 @@ export default function HistoryView({
     bambda: bambdaErr ? "" : bambda,
     customColScript: bambdaErr ? "" : customColScript,
     deduplicate,
-    offset: page * pageSize, limit: pageSize,
+    sortBy,
+    sortDir,
+    offset: pageSize === 0 ? 0 : page * pageSize,
+    limit: pageSize === 0 ? VIRTUAL_BLOCK_SIZE : pageSize,
   };
+  const virtualRowAt = pageSize === 0 ? (idx: number) => getRowFromBlocks(blockCache, idx, VIRTUAL_BLOCK_SIZE) : undefined;
   const visibleRows = rows;
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const effectivePageSize = pageSize === 0 ? VIRTUAL_BLOCK_SIZE : pageSize;
+  const pageCount = Math.max(1, Math.ceil(total / effectivePageSize));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = rows;
 
-  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [pageSize, filter, httpql, bambda, customColScript, deduplicate, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
+  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [pageSize, sortBy, sortDir, filter, httpql, bambda, customColScript, deduplicate, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
   useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
 
   const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
@@ -378,11 +422,15 @@ export default function HistoryView({
         return;
       }
       notify(`Preparing export for ${ids.length} flows…`, "ok");
+      setExportProgress({ done: 0, total: ids.length });
       const flows: FlowView[] = [];
-      for (const id of ids) {
+      for (let i = 0; i < ids.length; i++) {
         try {
-          flows.push(await api.getFlow(id));
+          flows.push(await api.getFlow(ids[i]));
         } catch { }
+        if ((i + 1) % 25 === 0 || i + 1 === ids.length) {
+          setExportProgress({ done: i + 1, total: ids.length });
+        }
       }
       if (format === "har") {
         downloadFile(`vexar-export-${ts}.har`, exportFlowsToHAR(flows), "application/json");
@@ -401,6 +449,7 @@ export default function HistoryView({
       notify(`Export failed: ${e?.message ?? e}`, "error");
     } finally {
       setExportBusy(false);
+      setExportProgress(null);
     }
   };
 
@@ -621,7 +670,7 @@ export default function HistoryView({
         return;
       }
       const host = hostOf(flow.host);
-      if (!confirm(`${host} isn't one of your targets, and VEXAR only scans targets.\n\nAdd ${host} as a target and scan? Only do this for sites you're allowed to test.`)) {
+      if (!(await confirmDialog(`${host} isn't one of your targets, and VEXAR only scans targets.\n\nAdd ${host} as a target and scan? Only do this for sites you're allowed to test.`, { title: "Add Scan Target", confirmLabel: "Add Target & Scan" }))) {
         return;
       }
       try {
@@ -650,8 +699,8 @@ export default function HistoryView({
     }
   };
 
-  const savePreset = () => {
-    const name = prompt("Name this filter preset:");
+  const savePreset = async () => {
+    const name = await promptDialog("Name this filter preset:", "", { title: "Save Filter Preset" });
     if (!name?.trim()) return;
     const next = [
       ...presets.filter((p) => p.name !== name.trim()),
@@ -816,7 +865,7 @@ export default function HistoryView({
 
   const promptComment = async (id: number) => {
     const row = rows.find((r) => r.id === id);
-    const text = prompt("Enter note/comment for flow #" + id + ":", row?.comment ?? "");
+    const text = await promptDialog("Enter note/comment for flow #" + id + ":", row?.comment ?? "", { title: "Flow Note" });
     if (text === null) return;
     try {
       await api.annotateFlow(id, text.trim(), row?.highlight ?? "");
@@ -918,11 +967,12 @@ export default function HistoryView({
         label: "Active scan+ (aggressive)",
         icon: "alert",
         danger: true,
-        onClick: () => {
+        onClick: async () => {
           if (
-            !confirm(
-              "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?"
-            )
+            !(await confirmDialog(
+              "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?",
+              { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true }
+            ))
           )
             return;
           void scanFromMenu(ctx.id, true);
@@ -1036,272 +1086,161 @@ export default function HistoryView({
             <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
             <span>▾</span>
           </button>
-          {filtersOpen &&
-            createPortal(
-              <>
-                <div className="popover-scrim" aria-hidden="true" onClick={() => setFiltersOpen(false)} />
-                <div
-                  ref={filterPopoverPanel}
-                  id="history-filters"
-                  className="history-filter-popover"
-                  role="dialog"
-                  aria-label="Proxy History filters"
-                  style={{ top: filterPos.top, left: filterPos.left, maxHeight: filterPos.maxHeight }}
-                >
-              <div className="history-filter-heading">
-                <div><strong>Filter History</strong><span>Results update as you change options.</span></div>
-                <button type="button" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>×</button>
-              </div>
-              <div className="history-filter-content">
-                <section className="history-filter-section">
-                  <h4>Search</h4>
-                  <label className="history-filter-field">Host, Path, Method, or Body Text
-                    <input placeholder="Enter a host, path, method, or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-                  </label>
-                  <label className="history-filter-option">
-                    <input type="checkbox" checked={searchBodies} onChange={(e) => setSearchBodies(e.target.checked)} />
-                    Include Request and Response Bodies
-                  </label>
-                </section>
-                <section className="history-filter-section">
-                  <h4>Request Method</h4>
-                  <div className="history-method-options" role="group" aria-label="Request method">
-                    {["", ...METHODS].map((m) => (
-                      <button key={m || "all"} type="button" className={method === m ? "active" : ""} aria-pressed={method === m} onClick={() => setMethod(m)}>
-                        {m || "All Methods"}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-                <section className="history-filter-section">
-                  <h4>Response Status</h4>
-                  <div className="history-filter-range">
-                    <label className="history-filter-field">Minimum Status
-                      <input type="number" min="100" max="599" placeholder="100" value={statusMin} onChange={(e) => setStatusMin(e.target.value)} />
-                    </label>
-                    <label className="history-filter-field">Maximum Status
-                      <input type="number" min="100" max="599" placeholder="599" value={statusMax} onChange={(e) => setStatusMax(e.target.value)} />
-                    </label>
-                  </div>
-                  <label className="history-filter-field">Hide Status Codes
-                    <input placeholder="Example: 304, 404" value={hideStatus} onChange={(e) => setHideStatus(e.target.value)} />
-                  </label>
-                  <span className="history-filter-hint">Separate codes with commas.</span>
-                </section>
-                <section className="history-filter-section">
-                  <h4>Response Size and Time</h4>
-                  <div className="history-filter-range">
-                    <label className="history-filter-field">Minimum Wire Body (bytes)
-                      <input type="number" min="0" placeholder="Any" value={lengthMin} onChange={(e) => setLengthMin(e.target.value)} />
-                    </label>
-                    <label className="history-filter-field">Maximum Wire Body (bytes)
-                      <input type="number" min="0" placeholder="Any" value={lengthMax} onChange={(e) => setLengthMax(e.target.value)} />
-                    </label>
-                    <label className="history-filter-field">Minimum Time (ms)
-                      <input type="number" min="0" placeholder="Any" value={durationMin} onChange={(e) => setDurationMin(e.target.value)} />
-                    </label>
-                    <label className="history-filter-field">Maximum Time (ms)
-                      <input type="number" min="0" placeholder="Any" value={durationMax} onChange={(e) => setDurationMax(e.target.value)} />
-                    </label>
-                  </div>
-                  <label className="history-filter-field">MIME Type
-                    <input placeholder="Example: application/json" value={mime} onChange={(e) => setMime(e.target.value)} />
-                  </label>
-                  <label className="history-filter-field">Path Extension
-                    <input placeholder="Example: js or .json" value={extension} onChange={(e) => setExtension(e.target.value)} />
-                  </label>
-                  <label className="history-filter-option"><input type="checkbox" checked={hasParameters} onChange={(e) => setHasParameters(e.target.checked)} /> Requests With Parameters</label>
-                  <label className="history-filter-option"><input type="checkbox" checked={annotated} onChange={(e) => setAnnotated(e.target.checked)} /> Highlighted or Commented</label>
-                  <label className="history-filter-option"><input type="checkbox" checked={edited} onChange={(e) => setEdited(e.target.checked)} /> Edited by Intercept or Match/Replace</label>
-                  <label className="history-filter-field">Proxy Listener
-                    <input placeholder="Example: 127.0.0.1:8080" value={listener} onChange={(e) => setListener(e.target.value)} />
-                  </label>
-                </section>
-                <section className="history-filter-section">
-                  <h4>Scope</h4>
-                  <label className="history-filter-option">
-                    <input type="checkbox" checked={inScopeOnly} disabled={targetHosts.length === 0} onChange={(e) => {
-                      setInScopeOnly(e.target.checked);
-                      try { localStorage.setItem("vexar.history.inScope", e.target.checked ? "1" : "0"); } catch {}
-                    }} />
-                    In Scope Only {targetHosts.length > 0 ? `(${targetHosts.length} hosts)` : ""}
-                  </label>
-                  {targetHosts.length === 0 && <span className="history-filter-hint">Add hosts in Scope settings to enable this filter.</span>}
-                </section>
-                <section className="history-filter-section">
-                  <h4>Saved Filters</h4>
-                  <div className="history-filter-presets">
-                    <SelectMenu
-                      ariaLabel="Apply saved filter"
-                      value=""
-                      placeholder="Select a saved filter…"
-                      options={presets.map((p) => ({ value: p.name, label: p.name }))}
-                      onChange={(val) => {
-                        const preset = presets.find((p) => p.name === val);
-                        if (preset) applyPreset(preset);
-                      }}
-                    />
-                    <button type="button" onClick={savePreset}>Save Current</button>
-                  </div>
-                  {presets.length > 0 && <div className="history-saved-filter-list">
-                    {presets.map((p) => <span key={p.name} className="pill">{p.name}<button type="button" title={`Delete ${p.name}`} aria-label={`Delete ${p.name}`} onClick={() => deletePreset(p.name)}>×</button></span>)}
-                  </div>}
-                </section>
-              </div>
-              <div className="history-filter-footer">
-                <button type="button" onClick={() => {
-                  setFilter(""); setMethod(""); setHideStatus(""); setSearchBodies(false); setInScopeOnly(false);
-                  setStatusMin(""); setStatusMax(""); setLengthMin(""); setLengthMax(""); setDurationMin(""); setDurationMax(""); setMime(""); setExtension(""); setHasParameters(false); setAnnotated(false); setEdited(false); setListener("");
-                  try { localStorage.setItem("vexar.history.inScope", "0"); } catch {}
-                }}>Reset Filters</button>
-                <button type="button" className="primary" onClick={() => setFiltersOpen(false)}>Done</button>
-              </div>
-              </div>
-            </>,
-            document.body
-          )}
+          <HistoryFilterPopover
+            filtersOpen={filtersOpen}
+            setFiltersOpen={setFiltersOpen}
+            filterPopoverPanel={filterPopoverPanel}
+            filterPos={filterPos}
+            filter={filter}
+            setFilter={setFilter}
+            searchBodies={searchBodies}
+            setSearchBodies={setSearchBodies}
+            method={method}
+            setMethod={setMethod}
+            methods={METHODS}
+            statusMin={statusMin}
+            setStatusMin={setStatusMin}
+            statusMax={statusMax}
+            setStatusMax={setStatusMax}
+            hideStatus={hideStatus}
+            setHideStatus={setHideStatus}
+            lengthMin={lengthMin}
+            setLengthMin={setLengthMin}
+            lengthMax={lengthMax}
+            setLengthMax={setLengthMax}
+            durationMin={durationMin}
+            setDurationMin={setDurationMin}
+            durationMax={durationMax}
+            setDurationMax={setDurationMax}
+            mime={mime}
+            setMime={setMime}
+            extension={extension}
+            setExtension={setExtension}
+            hasParameters={hasParameters}
+            setHasParameters={setHasParameters}
+            annotated={annotated}
+            setAnnotated={setAnnotated}
+            edited={edited}
+            setEdited={setEdited}
+            listener={listener}
+            setListener={setListener}
+            inScopeOnly={inScopeOnly}
+            setInScopeOnly={setInScopeOnly}
+            targetHosts={targetHosts}
+            presets={presets}
+            applyPreset={applyPreset}
+            savePreset={savePreset}
+            deletePreset={deletePreset}
+            httpqlOpen={httpqlOpen}
+            httpql={httpql}
+            setHttpql={setHttpql}
+            httpqlErr={httpqlErr}
+            bambdaOpen={bambdaOpen}
+            bambda={bambda}
+            setBambda={setBambda}
+            customColScript={customColScript}
+            setCustomColScript={setCustomColScript}
+            bambdaErr={bambdaErr}
+            bambdaAutoOpen={bambdaAutoOpen}
+            onToggleBambdaAuto={() => {
+              const next = !bambdaAutoOpen;
+              setBambdaAutoOpen(next);
+              if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
+            }}
+            bambdaRules={bambdaRules}
+            setBambdaRules={setBambdaRules}
+            bambdaRuleErr={bambdaRuleErr}
+            onSaveBambdaRules={async () => {
+              setBambdaRuleErr("");
+              try {
+                await api.setBambdaRules(bambdaRules);
+                notify("Saved Bambda auto-tag rules.", "ok");
+              } catch (e: any) {
+                setBambdaRuleErr(String(e?.message ?? e));
+              }
+            }}
+          />
         </div>
         <span className="history-result-count">{total.toLocaleString()} Flows</span>
-        {httpqlOpen && (
-          <div className="row wrap" style={{ width: "100%", gap: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
-            <input
-              className="mono grow"
-              placeholder='HTTPQL query, e.g. req.method:POST AND resp.code>=400 AND -req.ext:.js'
-              value={httpql}
-              onChange={(e) => setHttpql(e.target.value)}
-              style={{ fontSize: 12, padding: "4px 8px" }}
-            />
-            {httpqlErr && <span className="err-text" style={{ fontSize: 11 }}>{httpqlErr}</span>}
-            <button style={{ fontSize: 11 }} onClick={() => setHttpql("-req.ext:.css -req.ext:.js -req.ext:.png -req.ext:.svg -req.ext:.woff2")}>
-              Hide Assets
-            </button>
-            <button style={{ fontSize: 11 }} onClick={() => setHttpql("resp.mime:json")}>
-              JSON
-            </button>
-            <button style={{ fontSize: 11 }} onClick={() => setHttpql("resp.code>=400")}>
-              Errors
-            </button>
-            <button style={{ fontSize: 11 }} onClick={() => setHttpql("(req.method:POST OR req.method:PUT OR req.method:PATCH)")}>
-              Mutating
-            </button>
-            {httpql && <button style={{ fontSize: 11 }} onClick={() => setHttpql("")}>Clear</button>}
-          </div>
-        )}
-        {bambdaOpen && (
-          <div className="history-bambda-bar row wrap">
-            <label className="field" style={{ flex: "2 1 320px" }}>
-              <span style={{ fontWeight: 600, fontSize: 12 }}>Bambda Filter JS</span>
-              <input
-                className="mono"
-                style={{ borderColor: bambdaErr ? "var(--err)" : undefined }}
-                placeholder='e.statusCode >= 500 || e.path.includes("admin")'
-                spellCheck={false}
-                value={bambda}
-                onChange={(e) => setBambda(e.target.value)}
-              />
-            </label>
-            <label className="field" style={{ flex: "1 1 240px" }}>
-              <span style={{ fontWeight: 600, fontSize: 12 }}>Custom Column JS</span>
-              <input
-                className="mono"
-                style={{ borderColor: bambdaErr ? "var(--err)" : undefined }}
-                placeholder='e.reqHeader("X-Request-Id")'
-                spellCheck={false}
-                value={customColScript}
-                onChange={(e) => setCustomColScript(e.target.value)}
-              />
-            </label>
-            {bambdaErr && <span className="err-text" style={{ fontSize: 11.5, alignSelf: "flex-end", paddingBottom: 6 }}>{bambdaErr}</span>}
-            {(bambda || customColScript) && (
-              <button style={{ alignSelf: "flex-end" }} onClick={() => { setBambda(""); setCustomColScript(""); }}>Clear</button>
-            )}
-            <button
-              style={{ alignSelf: "flex-end" }}
-              onClick={() => {
-                const next = !bambdaAutoOpen;
-                setBambdaAutoOpen(next);
-                if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
-              }}
-              title="Manage passive Bambda JavaScript rules that automatically highlight & comment incoming traffic"
-            >
-              Auto-Tag Rules ({bambdaRules.filter((r) => r.enabled).length})
-            </button>
-            {bambdaAutoOpen && (
-              <div className="split-v" style={{ width: "100%", marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)", gap: 6 }}>
-                <div className="row" style={{ gap: 8 }}>
-                  <b style={{ fontSize: 12 }}>Passive Bambda Auto-Tag Rules</b>
-                  <span className="dim" style={{ fontSize: 11.5 }}>Auto-highlight and tag new flows as they arrive.</span>
-                  <span className="grow" />
-                  <button
-                    onClick={() => setBambdaRules((prev) => [...prev, { id: `b-${Date.now()}`, name: "New Auto-Tag", enabled: true, script: "flow.statusCode >= 500", highlight: "red", comment: "5xx error" }])}
-                  >
-                    + Rule
-                  </button>
-                  <button
-                    className="primary"
-                    onClick={async () => {
-                      setBambdaRuleErr("");
-                      try {
-                        await api.setBambdaRules(bambdaRules);
-                        notify("Saved Bambda auto-tag rules.", "ok");
-                      } catch (e: any) {
-                        setBambdaRuleErr(String(e?.message ?? e));
-                      }
-                    }}
-                  >
-                    Save Auto-Tags
-                  </button>
-                </div>
-                {bambdaRuleErr && <div className="err-text" style={{ fontSize: 11.5 }}>{bambdaRuleErr}</div>}
-                {bambdaRules.map((rule, idx) => (
-                  <div key={rule.id || idx} className="row wrap" style={{ gap: 6 }}>
-                    <input
-                      type="checkbox"
-                      checked={rule.enabled}
-                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, enabled: e.target.checked } : r)))}
-                    />
-                    <input
-                      value={rule.name}
-                      placeholder="Rule name"
-                      style={{ width: 130 }}
-                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
-                    />
-                    <input
-                      className="mono grow"
-                      value={rule.script}
-                      placeholder='flow.statusCode >= 500 && flow.path.includes("/api/")'
-                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, script: e.target.value } : r)))}
-                    />
-                    <select
-                      value={rule.highlight || ""}
-                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, highlight: e.target.value } : r)))}
-                    >
-                      <option value="">No color</option>
-                      <option value="red">Red</option>
-                      <option value="orange">Orange</option>
-                      <option value="yellow">Yellow</option>
-                      <option value="green">Green</option>
-                      <option value="blue">Blue</option>
-                      <option value="purple">Purple</option>
-                    </select>
-                    <input
-                      value={rule.comment || ""}
-                      placeholder="Auto note"
-                      style={{ width: 130 }}
-                      onChange={(e) => setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, comment: e.target.value } : r)))}
-                    />
-                    <button className="danger" onClick={() => setBambdaRules((prev) => prev.filter((_, i) => i !== idx))}>✕</button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        <HistoryQueryBars
+          filtersOpen={filtersOpen}
+          setFiltersOpen={setFiltersOpen}
+          filterPopoverPanel={filterPopoverPanel}
+          filterPos={filterPos}
+          filter={filter}
+          setFilter={setFilter}
+          searchBodies={searchBodies}
+          setSearchBodies={setSearchBodies}
+          method={method}
+          setMethod={setMethod}
+          methods={METHODS}
+          statusMin={statusMin}
+          setStatusMin={setStatusMin}
+          statusMax={statusMax}
+          setStatusMax={setStatusMax}
+          hideStatus={hideStatus}
+          setHideStatus={setHideStatus}
+          lengthMin={lengthMin}
+          setLengthMin={setLengthMin}
+          lengthMax={lengthMax}
+          setLengthMax={setLengthMax}
+          durationMin={durationMin}
+          setDurationMin={setDurationMin}
+          durationMax={durationMax}
+          setDurationMax={setDurationMax}
+          mime={mime}
+          setMime={setMime}
+          extension={extension}
+          setExtension={setExtension}
+          hasParameters={hasParameters}
+          setHasParameters={setHasParameters}
+          annotated={annotated}
+          setAnnotated={setAnnotated}
+          edited={edited}
+          setEdited={setEdited}
+          listener={listener}
+          setListener={setListener}
+          inScopeOnly={inScopeOnly}
+          setInScopeOnly={setInScopeOnly}
+          targetHosts={targetHosts}
+          presets={presets}
+          applyPreset={applyPreset}
+          savePreset={savePreset}
+          deletePreset={deletePreset}
+          httpqlOpen={httpqlOpen}
+          httpql={httpql}
+          setHttpql={setHttpql}
+          httpqlErr={httpqlErr}
+          bambdaOpen={bambdaOpen}
+          bambda={bambda}
+          setBambda={setBambda}
+          customColScript={customColScript}
+          setCustomColScript={setCustomColScript}
+          bambdaErr={bambdaErr}
+          bambdaAutoOpen={bambdaAutoOpen}
+          onToggleBambdaAuto={() => {
+            const next = !bambdaAutoOpen;
+            setBambdaAutoOpen(next);
+            if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
+          }}
+          bambdaRules={bambdaRules}
+          setBambdaRules={setBambdaRules}
+          bambdaRuleErr={bambdaRuleErr}
+          onSaveBambdaRules={async () => {
+            setBambdaRuleErr("");
+            try {
+              await api.setBambdaRules(bambdaRules);
+              notify("Saved Bambda auto-tag rules.", "ok");
+            } catch (e: any) {
+              setBambdaRuleErr(String(e?.message ?? e));
+            }
+          }}
+        />
         <div className="row history-page-controls" style={{ gap: 6 }}>
           <SelectMenu
             ariaLabel="Rows per page"
             value={String(pageSize)}
-            options={PAGE_SIZE_OPTIONS.map((sz) => ({ value: String(sz), label: `${sz}/pg` }))}
+            options={PAGE_SIZE_OPTIONS.map((sz) => ({ value: String(sz), label: sz === 0 ? "Virtual (100k+)" : `${sz}/pg` }))}
             onChange={(val) => {
               const next = Number(val);
               if (PAGE_SIZE_OPTIONS.includes(next)) {
@@ -1310,7 +1249,7 @@ export default function HistoryView({
               }
             }}
           />
-          {total > pageSize && (
+          {pageSize > 0 && total > pageSize && (
             <>
               <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
               <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
@@ -1334,8 +1273,8 @@ export default function HistoryView({
         <button
           className="history-action"
           title="Remove all Proxy History entries"
-          onClick={() => {
-            if (confirm("Clear all Proxy History? This cannot be undone.")) {
+          onClick={async () => {
+            if (await confirmDialog("Clear all Proxy History? This cannot be undone.", { title: "Clear History", confirmLabel: "Clear All", danger: true })) {
               void api.clearHistory().then(() => {
                 setSelectedIds(new Set());
                 setSelected(null);
@@ -1355,7 +1294,7 @@ export default function HistoryView({
             disabled={exportBusy || total === 0}
           >
             <Icon name="download" size={13} />
-            <span>Export ▾</span>
+            <span>{exportProgress ? `Exporting ${exportProgress.done}/${exportProgress.total}` : "Export ▾"}</span>
           </button>
           {exportMenuOpen && (
             <div className="export-menu" onMouseLeave={() => setExportMenuOpen(false)}>
@@ -1471,112 +1410,24 @@ export default function HistoryView({
         storageKey={`history.${layout}`}
         initialSize={layout === "vertical" ? 48 : 42}
         first={
-          <div className="table-scroll-container">
-            <table className="hist-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 34, textAlign: "center" }}>
-                    <input
-                      type="checkbox"
-                      className="hist-checkbox"
-                      checked={
-                        pageRows.length > 0 &&
-                        pageRows.every((r) => selectedIds.has(r.id))
-                      }
-                      ref={(el) => {
-                        if (el) {
-                          const all =
-                            pageRows.length > 0 &&
-                            pageRows.every((r) => selectedIds.has(r.id));
-                          const some =
-                            pageRows.some((r) => selectedIds.has(r.id)) && !all;
-                          el.indeterminate = some;
-                        }
-                      }}
-                      onChange={toggleSelectAll}
-                      title="Select / Deselect this page"
-                    />
-                  </th>
-                  <th style={{ width: 44 }}>#</th>
-                  <th style={{ width: 84 }}>Method</th>
-                  <th style={{ width: 170 }}>Host</th>
-                  <th>Path</th>
-                  <th style={{ width: 68 }}>Status</th>
-                  <th style={{ width: 75 }}>Length</th>
-                  <th style={{ width: 68 }}>Time</th>
-                  {customColScript && <th style={{ width: 120 }}>Custom</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {pageRows.map((r, idx) => (
-                  <tr
-                    key={r.id}
-                    className={[(selId === r.id ? "sel" : ""), (selectedIds.has(r.id) ? "row-checked" : ""), (highlightColor(r.highlight) ? `history-highlight-${r.highlight}` : "")].filter(Boolean).join(" ")}
-                    onClick={() => select(r.id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      void select(r.id);
-                      setCtx({ x: e.clientX, y: e.clientY, id: r.id });
-                    }}
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") select(r.id);
-                    }}
-                    title={r.comment || `${r.method} ${r.host}${r.path}`}
-                  >
-                    <td
-                      style={{ width: 34, textAlign: "center" }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleSelect(r.id, idx, e.shiftKey);
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        className="hist-checkbox"
-                        checked={selectedIds.has(r.id)}
-                        onChange={() => { }}
-                      />
-                    </td>
-                    <td className="dim">{r.id}</td>
-                    <td className="method">
-                      {r.method}
-                      {r.highlight === "ai" ? (
-                        <span className="ai-tag" title={r.comment || "Sent through MCP"}>
-                          MCP
-                        </span>
-                      ) : null}
-                      {r.comment && r.highlight !== "ai" && (
-                        <span className="dim" title={r.comment}>
-                          {" *"}
-                        </span>
-                      )}
-                    </td>
-                    <td title={r.host}>{r.host}</td>
-                    <td title={r.path}>{r.path}</td>
-                    <td className={statusClass(r.statusCode)}>
-                      {r.error ? "ERR" : r.statusCode || "—"}
-                    </td>
-                    <td className="dim">{r.length}</td>
-                    <td className="dim">{r.durationMs}ms</td>
-                    {customColScript && <td className="mono dim" title={r.customCol || ""}>{r.customCol || "—"}</td>}
-                  </tr>
-                ))}
-                {total === 0 && (
-                  <tr>
-                    <td colSpan={customColScript ? 9 : 8}>
-                      <EmptyState icon="globe" title="No traffic matches filter">
-                        {inScopeOnly
-                          ? "No traffic captured matches the current in-scope targets. Try unchecking 'In-scope only' or adding more target domains in Settings."
-                          : "Start the proxy and route a browser through it. Requests appear here as soon as they arrive."}
-                      </EmptyState>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          <HistoryTable
+            rows={pageRows}
+            rowAt={virtualRowAt}
+            virtualMode={pageSize === 0}
+            total={total}
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onSortChange={toggleSort}
+            onVisibleRangeChange={handleVisibleRangeChange}
+            selectedIds={selectedIds}
+            selId={selId}
+            customColScript={customColScript}
+            inScopeOnly={inScopeOnly}
+            onSelect={select}
+            onContextMenu={setCtx}
+            onToggleSelect={toggleSelect}
+            onToggleSelectAll={toggleSelectAll}
+          />
         }
         second={
           view ? (
@@ -1652,12 +1503,13 @@ export default function HistoryView({
                       <button
                         className="danger"
                         style={{ justifyContent: "flex-start" }}
-                        onClick={() => {
+                        onClick={async () => {
                           setScanMenuOpen(false);
                           if (
-                            !confirm(
-                              "Aggressive scan also sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?"
-                            )
+                            !(await confirmDialog(
+                              "Aggressive scan also sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?",
+                              { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true }
+                            ))
                           )
                             return;
                           activeScan(view, true);
@@ -1758,7 +1610,7 @@ export default function HistoryView({
                 direction="horizontal"
                 storageKey="history.reqres"
                 initialSize={50}
-                first={<RawMessage title="Request" value={view.requestRaw} />}
+                first={<RawMessage title="Request" value={view.requestRaw} rawBase64={view.reqRawBase64} isBinary={view.isBinaryReq} />}
                 second={
                   <RawMessage
                     title={
@@ -1768,6 +1620,8 @@ export default function HistoryView({
                         (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
                     }
                     value={view.error ? view.error : view.responseRaw}
+                    rawBase64={view.error ? undefined : view.respRawBase64}
+                    isBinary={view.error ? false : view.isBinaryResp}
                   />
                 }
               />

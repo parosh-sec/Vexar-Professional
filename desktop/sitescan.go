@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/apischema"
 	"github.com/vexar/vexar/internal/proxy"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -210,7 +212,8 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 			cancel()
 		}()
 		scanned, found, scanErrs := 0, 0, 0
-		requests, limited := 0, false
+		var requests atomic.Int64
+		var limited atomic.Bool
 		var errSample string
 		for _, f := range flows {
 			if ctx.Err() != nil || !a.isScanGeneration(generation) {
@@ -222,28 +225,40 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 			a.logScan("site", f.ID, "Probing "+f.Method+" "+f.URL)
 			netCfg := a.GetNetworkSettings()
 			res, runErr := activescan.Run(ctx, activescan.Config{
-				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
+				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw, FlowID: f.ID,
 				InsecureUpstream: netCfg.InsecureUpstream, UpstreamProxy: netCfg.UpstreamProxy,
 				Middleware: a.outboundMiddleware(),
 				Aggressive: opts.Aggressive,
-				Plus: opts.Plus, PlusHosts: plusHosts,
+				Plus:       opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 				EnabledChecks: opts.EnabledChecks,
+				OASTGenerator: func(id int64, ruleID string) string {
+					if a.oastClient != nil {
+						return a.oastClient.GeneratePayload(id, ruleID)
+					}
+					return ""
+				},
+				CanaryTracker: a.scanner.TrackCanary,
 				BeforeSend: func() bool {
 					if !a.isScanGeneration(generation) {
 						return false
 					}
-					if requests >= opts.MaxRequests {
-						limited = true
+					if requests.Load() >= int64(opts.MaxRequests) {
+						limited.Store(true)
 						return false
 					}
 					if !gate.BeforeSend(ctx, f.Host, time.Duration(opts.RateLimitMs)*time.Millisecond) {
 						return false
 					}
-					requests++
+					n := requests.Add(1)
+					if n > int64(opts.MaxRequests) {
+						requests.Add(-1)
+						limited.Store(true)
+						return false
+					}
 					a.siteScanMu.Lock()
 					if a.siteScanJob == jobHandle {
-						a.siteScanJob.Requests = requests
+						a.siteScanJob.Requests = int(n)
 					}
 					a.siteScanMu.Unlock()
 					return true
@@ -279,20 +294,21 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 			a.setSiteScanProgress(jobHandle, &SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found,
 			})
-			if limited {
-				a.logScan("site", 0, fmt.Sprintf("Request budget reached after %d sends", requests))
+			if limited.Load() {
+				a.logScan("site", 0, fmt.Sprintf("Request budget reached after %d sends", requests.Load()))
 				break
 			}
 		}
 		a.siteScanMu.Lock()
 		stopped := a.siteScanStopped || ctx.Err() != nil
+		limReached := limited.Load()
 		if a.siteScanJob == jobHandle {
 			a.siteScanJob.Done, a.siteScanJob.Found, a.siteScanJob.Errors = scanned, found, scanErrs
 			a.siteScanJob.FinishedAt = time.Now().UnixMilli()
 			switch {
 			case stopped:
 				a.siteScanJob.Status = "stopped"
-			case limited:
+			case limReached:
 				a.siteScanJob.Status = "limited"
 			case scanErrs > 0:
 				a.siteScanJob.Status = "completed with errors"
@@ -308,7 +324,7 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 		if !a.isScanGeneration(generation) {
 			return
 		}
-		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Limited: limited, Errors: scanErrs, ErrorSample: errSample})
+		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Limited: limReached, Errors: scanErrs, ErrorSample: errSample})
 		a.logScan("site", 0, fmt.Sprintf("Audit %s: %d requests, %d findings, %d errors", map[bool]string{true: "stopped", false: "finished"}[stopped], scanned, found, scanErrs))
 	}()
 	return nil
@@ -413,4 +429,55 @@ func (a *App) emit(event string, data any) {
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, event, data)
 	}
+}
+
+// SiteScanFromSchema imports an OpenAPI or GraphQL schema JSON into seed flows
+// and launches an active scan across the parsed endpoints for an authorized target.
+func (a *App) SiteScanFromSchema(schemaJSON string, isGraphQL bool, endpointURL string, opts SiteScanOptions) (int, error) {
+	if err := activescan.ValidateCheckSelection(opts.EnabledChecks, opts.Aggressive, opts.Plus); err != nil {
+		return 0, err
+	}
+	var (
+		seeds []apischema.Seed
+		err   error
+	)
+	if isGraphQL {
+		seeds, err = apischema.ParseGraphQL(schemaJSON, endpointURL)
+	} else {
+		seeds, err = apischema.ParseOpenAPI(schemaJSON)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(seeds) == 0 {
+		return 0, errors.New("schema produced zero API request seeds")
+	}
+	if err := a.checkTarget(seeds[0].Host); err != nil {
+		return 0, err
+	}
+	var seeded int
+	for _, s := range seeds {
+		if a.checkTarget(s.Host) != nil {
+			continue
+		}
+		fl := &proxy.Flow{
+			Scheme: s.Scheme,
+			Host:   s.Host,
+			Method: s.Method,
+			URL:    s.URL,
+			Path:   s.URL,
+			Request: proxy.Message{
+				Raw: []byte(s.Raw),
+			},
+		}
+		a.store.Add(fl)
+		seeded++
+	}
+	if seeded == 0 {
+		return 0, errors.New("no schema seeds matched an authorized scope target")
+	}
+	if err := a.ScanSite(seeds[0].Host, opts); err != nil {
+		return seeded, err
+	}
+	return seeded, nil
 }

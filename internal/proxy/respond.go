@@ -27,14 +27,22 @@ func writeCapturedResponse(w http.ResponseWriter, f *Flow) {
 	if status == 0 {
 		status = http.StatusOK
 	}
-	if f.Response.Truncated && f.responseStream != nil {
-		// The stored body is only the inspected prefix; stream the complete
-		// upstream payload so the client receives what the server sent.
+	if (f.Response.Truncated || f.IsStreaming) && f.responseStream != nil {
+		// The stored body is only the inspected prefix (or SSE live stream);
+		// stream chunks downstream immediately with flushing.
 		if f.Response.ContentLength >= 0 {
 			dst.Set("Content-Length", fmt.Sprintf("%d", f.Response.ContentLength))
 		}
 		w.WriteHeader(status)
-		_, _ = io.Copy(w, f.responseStream)
+		fl, _ := w.(http.Flusher)
+		if fl != nil {
+			fl.Flush()
+		}
+		_, _ = copyStreamFlushing(w, f.responseStream, func() {
+			if fl != nil {
+				fl.Flush()
+			}
+		})
 		_ = f.responseStream.Close()
 		return
 	}
@@ -43,13 +51,39 @@ func writeCapturedResponse(w http.ResponseWriter, f *Flow) {
 	_, _ = w.Write(f.Response.Body)
 }
 
+func copyStreamFlushing(dst io.Writer, src io.Reader, flush func()) (int64, error) {
+	buf := make([]byte, 32<<10)
+	var total int64
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			wn, werr := dst.Write(buf[:n])
+			total += int64(wn)
+			if werr != nil {
+				return total, werr
+			}
+			if wn != n {
+				return total, io.ErrShortWrite
+			}
+			if flush != nil {
+				flush()
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return total, nil
+			}
+			return total, rerr
+		}
+	}
+}
+
 // writeCapturedResponseConn writes a captured response directly onto a raw
 // (decrypted-tunnel) connection. f.Response.Raw is already a well-formed
 // HTTP/1.1 message with a corrected Content-Length, but it only holds the
-// stored prefix; truncated responses are relayed as a head plus their live
-// body stream.
+// stored prefix; truncated or streaming responses relay their live stream.
 func writeCapturedResponseConn(conn net.Conn, f *Flow) error {
-	if !f.Response.Truncated || f.responseStream == nil {
+	if (!f.Response.Truncated && !f.IsStreaming) || f.responseStream == nil {
 		_, err := conn.Write(f.Response.Raw)
 		return err
 	}
@@ -77,7 +111,7 @@ func writeCapturedResponseConn(conn net.Conn, f *Flow) error {
 		_ = f.responseStream.Close()
 		return err
 	}
-	_, err := io.Copy(conn, f.responseStream)
+	_, err := copyStreamFlushing(conn, f.responseStream, nil)
 	_ = f.responseStream.Close()
 	return err
 }

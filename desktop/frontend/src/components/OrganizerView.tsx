@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, on, OrganizerItem } from "../lib/api";
+import { confirmDialog } from "../lib/dialogs";
 import { notify } from "../lib/toast";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
@@ -115,8 +116,8 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
         {items.length > 0 && (
           <button
             className="danger"
-            onClick={() => {
-              if (confirm("Clear all organizer items?")) {
+            onClick={async () => {
+              if (await confirmDialog("Clear all organizer items?", { title: "Clear Organizer", confirmLabel: "Clear All", danger: true })) {
                 api.organizerClear().then(() => {
                   setItems([]);
                   setSelectedId(null);

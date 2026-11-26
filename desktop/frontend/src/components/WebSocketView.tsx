@@ -21,9 +21,12 @@ export default function WebSocketView() {
   const [heldDraft, setHeldDraft] = useState("");
   const [heldOpcode, setHeldOpcode] = useState<"text" | "binary">("text");
   const [fuzzerOpen, setFuzzerOpen] = useState(false);
+  const [fuzzTemplateMode, setFuzzTemplateMode] = useState(false);
+  const [fuzzTemplate, setFuzzTemplate] = useState('{"action":"§fuzz§"}');
   const [fuzzList, setFuzzList] = useState("{\"ping\":1}\n{\"admin\":true}\n{\"id\":-1}");
   const [fuzzDelay, setFuzzDelay] = useState(50);
   const [fuzzBusy, setFuzzBusy] = useState(false);
+  const [hexPatchDraft, setHexPatchDraft] = useState("");
 
   const refresh = async () => {
     const list = await api.getWSSessions();
@@ -168,13 +171,31 @@ export default function WebSocketView() {
     if (list.length === 0) return;
     setFuzzBusy(true);
     try {
-      const count = await api.sendWSBatch(sel.id, replayOpcode, list, fuzzDelay);
+      const count = fuzzTemplateMode
+        ? await api.sendWSBatchFuzz(sel.id, replayOpcode, fuzzTemplate, list, fuzzDelay)
+        : await api.sendWSBatch(sel.id, replayOpcode, list, fuzzDelay);
       notify(`Sent ${count} WebSocket frames.`, "ok");
     } catch (e: any) {
       notify(`WS fuzz failed: ${e?.message ?? e}`, "error");
     } finally {
       setFuzzBusy(false);
     }
+  };
+
+  const applyHexPatchToComposer = () => {
+    const clean = hexPatchDraft.replace(/[^0-9a-fA-F]/g, "");
+    if (!clean || clean.length % 2 !== 0) {
+      notify("Enter even-length hex bytes (e.g. 08 96 01 12 04 74 65 73 74).", "warn");
+      return;
+    }
+    const bytes = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    }
+    const b64 = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+    setReplayOpcode("binary");
+    setReplayPayload(b64);
+    notify(`Loaded ${bytes.length} patched binary bytes into Composer.`, "ok");
   };
 
   return (
@@ -401,6 +422,30 @@ export default function WebSocketView() {
                     value={renderFormattedPayload(selFrame)}
                     style={{ resize: "none", padding: 12, minHeight: 80, flex: 1 }}
                   />
+                  {formatView === "hex" && (
+                    <div className="toolbar" style={{ gap: 6, borderTop: "1px solid var(--border)" }}>
+                      <span className="dim" style={{ fontSize: 11 }}>Binary Hex Patch:</span>
+                      <input
+                        className="mono grow"
+                        value={hexPatchDraft}
+                        onChange={(e) => setHexPatchDraft(e.target.value)}
+                        placeholder={Array.from(frameBytes(selFrame).slice(0, 24), (b) => b.toString(16).padStart(2, "0")).join(" ")}
+                        style={{ fontSize: 11 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const hex = Array.from(frameBytes(selFrame), (b) => b.toString(16).padStart(2, "0")).join(" ");
+                          setHexPatchDraft(hex);
+                        }}
+                      >
+                        Load Frame Hex
+                      </button>
+                      <button type="button" className="primary" onClick={applyHexPatchToComposer}>
+                        Patch → Binary Composer
+                      </button>
+                    </div>
+                  )}
                   <div className="toolbar" style={{ gap: 8 }}>
                     <b>Send frame</b>
                     <select value={replayOpcode} onChange={(e) => setReplayOpcode(e.target.value as "text" | "binary")}>
@@ -425,7 +470,7 @@ export default function WebSocketView() {
                   </div>
                   {fuzzerOpen ? (
                     <div className="split-v" style={{ gap: 6, padding: 8 }}>
-                      <div className="row" style={{ gap: 8 }}>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                         <label className="row" style={{ gap: 6, fontSize: 11.5 }}>
                           <span className="dim">Delay (ms):</span>
                           <input
@@ -436,8 +481,27 @@ export default function WebSocketView() {
                             style={{ width: 70 }}
                           />
                         </label>
-                        <span className="dim" style={{ fontSize: 11 }}>One frame payload per line</span>
+                        <label className="row" style={{ gap: 5, fontSize: 11.5 }}>
+                          <input
+                            type="checkbox"
+                            checked={fuzzTemplateMode}
+                            onChange={(e) => setFuzzTemplateMode(e.target.checked)}
+                          />
+                          <span>§Template§ mode</span>
+                        </label>
+                        <span className="dim" style={{ fontSize: 11 }}>
+                          {fuzzTemplateMode ? "Replaces §...§ markers in template with each line" : "One frame payload per line"}
+                        </span>
                       </div>
+                      {fuzzTemplateMode && (
+                        <input
+                          className="mono"
+                          value={fuzzTemplate}
+                          onChange={(e) => setFuzzTemplate(e.target.value)}
+                          placeholder='{"action":"§fuzz§"}'
+                          style={{ fontSize: 11.5 }}
+                        />
+                      )}
                       <textarea
                         className="mono pane"
                         rows={4}

@@ -1,0 +1,607 @@
+package crawler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+
+	"github.com/vexar/vexar/internal/cert"
+	"github.com/vexar/vexar/internal/launcher"
+	"golang.org/x/net/websocket"
+)
+
+// DOMFinding represents a runtime client-side / SPA vulnerability lead detected
+// inside headless Chromium via instrumented DOM sources/sinks or postMessage hooks.
+type DOMFinding struct {
+	Severity string `json:"severity"`
+	Kind     string `json:"kind"` // "dom_xss" | "postmessage" | "prototype_pollution"
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
+	URL      string `json:"url"`
+	Source   string `json:"source,omitempty"`
+	Sink     string `json:"sink,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
+const domTaintBootstrapJS = `(function(){
+  if (window.__vexarBootstrapped) return;
+  window.__vexarBootstrapped = true;
+  window.__vexarDiscovered = window.__vexarDiscovered || [];
+  window.__vexarFindings = window.__vexarFindings || [];
+
+  var pushRoute = function(r) {
+    if (typeof r === "string" && r && window.__vexarDiscovered.indexOf(r) === -1) {
+      window.__vexarDiscovered.push(r);
+    }
+  };
+  var report = function(payload) {
+    try {
+      window.__vexarFindings.push(payload);
+      if (typeof window.__vexar_taint_report === "function") {
+        window.__vexar_taint_report(JSON.stringify(payload));
+      }
+    } catch (_) {}
+  };
+
+  try {
+    var origPush = history.pushState;
+    history.pushState = function(s, t, u) { if (u) pushRoute(String(u)); return origPush.apply(this, arguments); };
+    var origRepl = history.replaceState;
+    history.replaceState = function(s, t, u) { if (u) pushRoute(String(u)); return origRepl.apply(this, arguments); };
+    window.addEventListener("hashchange", function(){ pushRoute(location.href); });
+    var origFetch = window.fetch;
+    if (origFetch) {
+      window.fetch = function(input) {
+        try { pushRoute(typeof input === "string" ? input : (input && input.url) || ""); } catch(_){}
+        return origFetch.apply(this, arguments);
+      };
+    }
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(m, u) {
+      try { if (typeof u === "string") pushRoute(u); } catch(_){}
+      return origOpen.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  var sourceTokens = function() {
+    var vals = [];
+    try {
+      if (location.search) vals.push({ src: "location.search", raw: location.search });
+      if (location.hash) vals.push({ src: "location.hash", raw: location.hash });
+      if (document.referrer) vals.push({ src: "document.referrer", raw: document.referrer });
+      if (window.name) vals.push({ src: "window.name", raw: window.name });
+      var sp = new URLSearchParams(location.search);
+      sp.forEach(function(v, k) { if (v && v.length >= 4) vals.push({ src: "query:" + k, raw: v }); });
+    } catch (_) {}
+    vals.push({ src: "canary", raw: "vxdom771" });
+    return vals;
+  };
+
+  var checkSinkValue = function(sink, val) {
+    if (typeof val !== "string" || !val) return;
+    var sources = sourceTokens();
+    for (var i = 0; i < sources.length; i++) {
+      var s = sources[i];
+      if (s.raw && s.raw.length >= 4 && val.indexOf(s.raw) !== -1) {
+        var st = "";
+        try { st = String((new Error()).stack || "").split("\n").slice(1, 4).join(" | "); } catch (_) {}
+        report({
+          severity: "high",
+          kind: "dom_xss",
+          title: "Runtime DOM-XSS source-to-sink flow (" + s.src + " -> " + sink + ")",
+          detail: "Tainted client data from " + s.src + " flowed directly into " + sink + ".",
+          url: location.href,
+          source: s.src,
+          sink: sink,
+          evidence: String(val).slice(0, 140) + (st ? " [" + st.slice(0, 120) + "]" : "")
+        });
+        break;
+      }
+    }
+  };
+
+  try {
+    var innerDesc = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    if (innerDesc && innerDesc.set) {
+      Object.defineProperty(Element.prototype, "innerHTML", {
+        configurable: true, enumerable: true, get: innerDesc.get,
+        set: function(v) { checkSinkValue("Element.innerHTML", v); return innerDesc.set.call(this, v); }
+      });
+    }
+    var outerDesc = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML");
+    if (outerDesc && outerDesc.set) {
+      Object.defineProperty(Element.prototype, "outerHTML", {
+        configurable: true, enumerable: true, get: outerDesc.get,
+        set: function(v) { checkSinkValue("Element.outerHTML", v); return outerDesc.set.call(this, v); }
+      });
+    }
+    var origInsertAdj = Element.prototype.insertAdjacentHTML;
+    if (origInsertAdj) {
+      Element.prototype.insertAdjacentHTML = function(pos, html) {
+        checkSinkValue("Element.insertAdjacentHTML", html);
+        return origInsertAdj.call(this, pos, html);
+      };
+    }
+    if (typeof Range !== "undefined" && Range.prototype.createContextualFragment) {
+      var origFrag = Range.prototype.createContextualFragment;
+      Range.prototype.createContextualFragment = function(html) {
+        checkSinkValue("Range.createContextualFragment", html);
+        return origFrag.call(this, html);
+      };
+    }
+  } catch (_) {}
+
+  try {
+    var origWrite = document.write;
+    document.write = function() { for (var i = 0; i < arguments.length; i++) checkSinkValue("document.write", arguments[i]); return origWrite.apply(this, arguments); };
+    var origWriteln = document.writeln;
+    document.writeln = function() { for (var i = 0; i < arguments.length; i++) checkSinkValue("document.writeln", arguments[i]); return origWriteln.apply(this, arguments); };
+    var origEval = window.eval;
+    window.eval = function(code) { checkSinkValue("eval", code); return origEval.call(window, code); };
+    var origSetTimeout = window.setTimeout;
+    window.setTimeout = function(fn) {
+      if (typeof fn === "string") checkSinkValue("setTimeout", fn);
+      return origSetTimeout.apply(window, arguments);
+    };
+    var origSetInterval = window.setInterval;
+    window.setInterval = function(fn) {
+      if (typeof fn === "string") checkSinkValue("setInterval", fn);
+      return origSetInterval.apply(window, arguments);
+    };
+    if (typeof Location !== "undefined" && Location.prototype) {
+      var origAssign = Location.prototype.assign;
+      if (origAssign) {
+        Location.prototype.assign = function(u) { checkSinkValue("location.assign", String(u)); return origAssign.apply(this, arguments); };
+      }
+      var origReplace = Location.prototype.replace;
+      if (origReplace) {
+        Location.prototype.replace = function(u) { checkSinkValue("location.replace", String(u)); return origReplace.apply(this, arguments); };
+      }
+    }
+  } catch (_) {}
+
+  try {
+    var origAddListener = window.addEventListener;
+    window.addEventListener = function(type, listener, opts) {
+      if (type === "message" && typeof listener === "function") {
+        var fnSrc = "";
+        try { fnSrc = Function.prototype.toString.call(listener); } catch (_) {}
+        if (fnSrc && fnSrc.indexOf("origin") === -1) {
+          report({
+            severity: "medium",
+            kind: "postmessage",
+            title: "window.postMessage handler lacks explicit origin validation",
+            detail: "Registered postMessage listener does not appear to inspect event.origin before processing message data.",
+            url: location.href,
+            source: "window.postMessage",
+            sink: "message listener",
+            evidence: fnSrc.slice(0, 180)
+          });
+        }
+      }
+      return origAddListener.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  window.__vexarCheckProtoPollution = function() {
+    var hitKey = "";
+    if (Object.prototype.hasOwnProperty.call(Object.prototype, "vexar_pp_canary")) hitKey = "vexar_pp_canary";
+    else if (Object.prototype.hasOwnProperty.call(Object.prototype, "vxpp")) hitKey = "vxpp";
+    if (hitKey) {
+      report({
+        severity: "high",
+        kind: "prototype_pollution",
+        title: "Client-side Prototype Pollution detected on Object.prototype",
+        detail: "Canary key " + hitKey + " polluted Object.prototype directly during page evaluation.",
+        url: location.href,
+        source: "URL/hash query",
+        sink: "Object.prototype",
+        evidence: "Object.prototype.hasOwnProperty('" + hitKey + "') === true"
+      });
+      try { delete Object.prototype[hitKey]; } catch (_) {}
+    }
+  };
+})();`
+
+type cdpEnvelope struct {
+	ID     int64           `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+}
+
+type cdpBrowser struct {
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	profileDir   string
+	wsURL        string
+	ws           *websocket.Conn
+	seq          int64
+	enableTaint  bool
+	inflight     map[string]bool
+	lastActivity time.Time
+	loadFired    bool
+	findings     []DOMFinding
+	msgCh        chan cdpEnvelope
+	doneCh       chan struct{}
+}
+
+func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*cdpBrowser, error) {
+	b, err := launcher.Find()
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	profileDir, err := os.MkdirTemp("", "vexar-crawl-*")
+	if err != nil {
+		return nil, err
+	}
+	args := []string{
+		"--headless=new",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-gpu",
+		"--user-data-dir=" + profileDir,
+		fmt.Sprintf("--remote-debugging-port=%d", port),
+		"--remote-allow-origins=http://127.0.0.1",
+		"--proxy-server=http://" + launcher.LocalAddr(proxyAddr),
+		"--proxy-bypass-list=<-loopback>",
+	}
+	if ca != nil {
+		if keys, err := launcher.TrustedKeys(ca); err == nil && keys != "" {
+			args = append(args, "--ignore-certificate-errors-spki-list="+keys)
+		}
+	}
+	args = append(args, "about:blank")
+	cmd := exec.Command(b.Path, args...)
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(profileDir)
+		return nil, err
+	}
+
+	var wsURL string
+	client := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
+		if err == nil {
+			var pages []struct {
+				Type                 string `json:"type"`
+				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&pages)
+			_ = resp.Body.Close()
+			for _, p := range pages {
+				if p.Type == "page" && p.WebSocketDebuggerURL != "" {
+					wsURL = p.WebSocketDebuggerURL
+					break
+				}
+			}
+			if wsURL != "" {
+				break
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if wsURL == "" {
+		_ = cmd.Process.Kill()
+		_ = os.RemoveAll(profileDir)
+		return nil, errors.New("crawler: CDP debugger port did not become ready")
+	}
+
+	ws, err := websocket.Dial(wsURL, "", "http://127.0.0.1")
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		_ = os.RemoveAll(profileDir)
+		return nil, err
+	}
+
+	sess := &cdpBrowser{
+		cmd:          cmd,
+		profileDir:   profileDir,
+		wsURL:        wsURL,
+		ws:           ws,
+		enableTaint:  enableTaint,
+		inflight:     make(map[string]bool),
+		lastActivity: time.Now(),
+		msgCh:        make(chan cdpEnvelope, 128),
+		doneCh:       make(chan struct{}),
+	}
+	go sess.readLoop()
+	if err := sess.initSession(); err != nil {
+		sess.close()
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (c *cdpBrowser) readLoop() {
+	defer close(c.doneCh)
+	for {
+		var raw string
+		if err := websocket.Message.Receive(c.ws, &raw); err != nil {
+			return
+		}
+		var env cdpEnvelope
+		if json.Unmarshal([]byte(raw), &env) != nil {
+			continue
+		}
+		select {
+		case c.msgCh <- env:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (c *cdpBrowser) close() {
+	if c.ws != nil {
+		_ = c.ws.Close()
+		c.ws = nil
+	}
+	if c.doneCh != nil {
+		select {
+		case <-c.doneCh:
+		case <-time.After(1 * time.Second):
+		}
+	}
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+		_, _ = c.cmd.Process.Wait()
+	}
+	if c.profileDir != "" {
+		_ = os.RemoveAll(c.profileDir)
+	}
+}
+
+func (c *cdpBrowser) sendCommand(method string, params map[string]any) (int64, error) {
+	c.seq++
+	id := c.seq
+	payload, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	if err := websocket.Message.Send(c.ws, string(payload)); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (c *cdpBrowser) waitCommand(ctx context.Context, targetID int64, timeout time.Duration) (json.RawMessage, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.doneCh:
+			return nil, errors.New("crawler: CDP connection closed")
+		case <-timer.C:
+			return nil, errors.New("crawler: CDP command timed out")
+		case env := <-c.msgCh:
+			if env.Method != "" {
+				c.handleCDPEvent(env.Method, env.Params)
+			}
+			if env.ID == targetID && targetID > 0 {
+				return env.Result, nil
+			}
+		}
+	}
+}
+
+func (c *cdpBrowser) handleCDPEvent(method string, params json.RawMessage) {
+	switch method {
+	case "Page.loadEventFired":
+		c.loadFired = true
+		c.lastActivity = time.Now()
+	case "Network.requestWillBeSent":
+		var p struct {
+			RequestID string `json:"requestId"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.RequestID != "" {
+			c.inflight[p.RequestID] = true
+			c.lastActivity = time.Now()
+		}
+	case "Network.loadingFinished", "Network.loadingFailed":
+		var p struct {
+			RequestID string `json:"requestId"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.RequestID != "" {
+			delete(c.inflight, p.RequestID)
+			c.lastActivity = time.Now()
+		}
+	case "Runtime.bindingCalled":
+		var p struct {
+			Name    string `json:"name"`
+			Payload string `json:"payload"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Name == "__vexar_taint_report" {
+			var df DOMFinding
+			if json.Unmarshal([]byte(p.Payload), &df) == nil && df.Title != "" {
+				c.findings = append(c.findings, df)
+			}
+		}
+	}
+}
+
+func (c *cdpBrowser) initSession() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	for _, cmd := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"Page.enable", nil},
+		{"Runtime.enable", nil},
+		{"Network.enable", nil},
+	} {
+		id, err := c.sendCommand(cmd.method, cmd.params)
+		if err != nil {
+			return err
+		}
+		if _, err := c.waitCommand(ctx, id, 4*time.Second); err != nil {
+			return err
+		}
+	}
+	if c.enableTaint {
+		if id, err := c.sendCommand("Runtime.addBinding", map[string]any{"name": "__vexar_taint_report"}); err == nil {
+			_, _ = c.waitCommand(ctx, id, 3*time.Second)
+		}
+		if id, err := c.sendCommand("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": domTaintBootstrapJS}); err == nil {
+			_, _ = c.waitCommand(ctx, id, 3*time.Second)
+		}
+	}
+	return nil
+}
+
+func (c *cdpBrowser) waitNetworkIdle(ctx context.Context, maxWait, quietWindow time.Duration) {
+	maxTimer := time.NewTimer(maxWait)
+	defer maxTimer.Stop()
+	tick := time.NewTicker(40 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.doneCh:
+			return
+		case <-maxTimer.C:
+			return
+		case env := <-c.msgCh:
+			if env.Method != "" {
+				c.handleCDPEvent(env.Method, env.Params)
+			}
+		case <-tick.C:
+			if c.loadFired && len(c.inflight) == 0 && time.Since(c.lastActivity) >= quietWindow {
+				return
+			}
+		}
+	}
+}
+
+func (c *cdpBrowser) visit(ctx context.Context, targetURL string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ws == nil {
+		return nil
+	}
+	clear(c.inflight)
+	c.loadFired = false
+	c.lastActivity = time.Now()
+
+	navTarget := targetURL
+	if c.enableTaint {
+		if u, err := url.Parse(targetURL); err == nil {
+			q := u.Query()
+			if !q.Has("vxdom") {
+				q.Set("vxdom", "vxdom771")
+			}
+			if !q.Has("__proto__[vexar_pp_canary]") {
+				q.Set("__proto__[vexar_pp_canary]", "1")
+			}
+			u.RawQuery = q.Encode()
+			if u.Fragment == "" {
+				u.Fragment = "__proto__[vxpp]=1&constructor[prototype][vxpp]=1"
+			}
+			navTarget = u.String()
+		}
+	}
+
+	navID, err := c.sendCommand("Page.navigate", map[string]any{"url": navTarget})
+	if err != nil {
+		return nil
+	}
+	if _, err := c.waitCommand(ctx, navID, 8*time.Second); err != nil {
+		return nil
+	}
+	c.waitNetworkIdle(ctx, 2500*time.Millisecond, 250*time.Millisecond)
+
+	expr := `(function(){
+      if (typeof window.__vexarCheckProtoPollution === "function") window.__vexarCheckProtoPollution();
+      var dangerous = /(logout|signout|sign[-_ ]?out|log[-_ ]?out|delete|remove|destroy|deactivate|reset)/i;
+      var domSig = function() {
+        var b = document.body;
+        return (b ? b.children.length + ":" + b.innerHTML.length : "0") + "|" + location.pathname + location.hash;
+      };
+      var seenStates = new Set([domSig()]);
+      var triggers = document.querySelectorAll('a[href^="#"], button[data-route], [data-nav]');
+      for (var i = 0; i < Math.min(triggers.length, 6); i++) {
+        var el = triggers[i];
+        var label = (el.textContent || "") + " " + (el.id || "") + " " + (el.getAttribute("href") || "") + " " + (el.className || "");
+        if (dangerous.test(label)) continue;
+        try {
+          el.click();
+          var sig = domSig();
+          if (seenStates.has(sig)) continue;
+          seenStates.add(sig);
+        } catch(_) {}
+      }
+      var found = new Set(window.__vexarDiscovered || []);
+      document.querySelectorAll('a[href],form[action],script[src],iframe[src]').forEach(function(e){
+        var v = e.href || e.action || e.src;
+        if (v) found.add(v);
+      });
+      var outFindings = window.__vexarFindings || [];
+      return JSON.stringify({ links: Array.from(found), findings: outFindings });
+    })()`
+	evalID, err := c.sendCommand("Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return nil
+	}
+	rawRes, err := c.waitCommand(ctx, evalID, 4*time.Second)
+	if err != nil {
+		return nil
+	}
+	var reply struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(rawRes, &reply) != nil || reply.Result.Value == "" {
+		return nil
+	}
+	var payload struct {
+		Links    []string     `json:"links"`
+		Findings []DOMFinding `json:"findings"`
+	}
+	if json.Unmarshal([]byte(reply.Result.Value), &payload) == nil {
+		for _, df := range payload.Findings {
+			c.findings = append(c.findings, df)
+		}
+		return payload.Links
+	}
+	return nil
+}
+
+func (c *cdpBrowser) drainFindings() []DOMFinding {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.findings) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(c.findings))
+	var out []DOMFinding
+	for _, f := range c.findings {
+		key := f.Kind + "|" + f.Title + "|" + f.URL
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, f)
+	}
+	return out
+}

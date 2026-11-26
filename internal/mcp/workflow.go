@@ -97,7 +97,7 @@ func (s *Server) listScanActivity(args json.RawMessage) toolResult {
 	}
 	end := min(a.Offset+a.Limit, total)
 	items := append([]ScanActivity{}, all[a.Offset:end]...)
-	if s.opts().Mask {
+	if s.maskingEnabled() {
 		for i := range items {
 			items[i].Message = s.secrets.maskPayload(items[i].Message)
 		}
@@ -153,8 +153,8 @@ func (s *Server) getScanExchange(args json.RawMessage) toolResult {
 	}
 	meta := map[string]any{"id": e.ID, "source": e.Source, "flow_id": e.FlowID, "check": e.Check, "method": e.Method, "url": s.maskTarget(e.URL), "status_code": e.StatusCode, "duration_ms": e.DurationMs, "request_bytes": e.RequestBytes, "response_bytes": e.ResponseBytes, "error": e.Error, "request_truncated": e.RequestTruncated, "response_truncated": e.ResponseTruncated}
 	if s.maskingEnabled() {
-		meta["request"] = s.secrets.maskPayload(e.RequestRaw)
-		meta["response"] = s.secrets.maskPayload(e.ResponseRaw)
+		meta["request"] = wrapUntrustedBlock("SCAN_REQUEST", s.secrets.maskPayload(e.RequestRaw))
+		meta["response"] = wrapUntrustedBlock("SCAN_RESPONSE", s.secrets.maskPayload(e.ResponseRaw))
 	} else {
 		meta["request_base64"] = base64.StdEncoding.EncodeToString([]byte(e.RequestRaw))
 		meta["response_base64"] = base64.StdEncoding.EncodeToString([]byte(e.ResponseRaw))

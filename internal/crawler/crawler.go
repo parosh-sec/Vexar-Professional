@@ -5,26 +5,18 @@ package crawler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/vexar/vexar/internal/cert"
-	"github.com/vexar/vexar/internal/launcher"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/scope"
 	"golang.org/x/net/html"
-	"golang.org/x/net/websocket"
 )
 
 // Config configures a crawl job.
@@ -34,6 +26,7 @@ type Config struct {
 	MaxPages         int    `json:"maxPages"`
 	Concurrency      int    `json:"concurrency"`
 	UseBrowser       bool   `json:"useBrowser"`
+	DisableDOMTaint  bool   `json:"disableDomTaint,omitempty"`
 	InsecureUpstream bool   `json:"insecureUpstream"`
 	UpstreamProxy    string `json:"upstreamProxy,omitempty"`
 	ProxyAddr        string `json:"proxyAddr,omitempty"` // needed for headless Chromium mode
@@ -41,6 +34,7 @@ type Config struct {
 	ScopeInclude     []scope.Rule `json:"-"`
 	ScopeExclude     []scope.Rule `json:"-"`
 	AllowedHost      string       `json:"-"` // fallback same-host bound if no scope rules
+	BeforeSend       func() bool  `json:"-"`
 }
 
 // Progress reports live crawler state.
@@ -56,9 +50,10 @@ type Progress struct {
 
 // Result summarizes a completed crawl.
 type Result struct {
-	Visited int      `json:"visited"`
-	URLs    []string `json:"urls"`
-	Mode    string   `json:"mode"`
+	Visited  int          `json:"visited"`
+	URLs     []string     `json:"urls"`
+	Mode     string       `json:"mode"`
+	Findings []DOMFinding `json:"findings,omitempty"`
 }
 
 var jsEndpointRe = regexp.MustCompile(`(?:["'\x60])((?:https?://|/)[^"'\x60\s<>]{2,140})(?:["'\x60])`)
@@ -97,7 +92,7 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	mode := "http-spider"
 	var cdpSession *cdpBrowser
 	if cfg.UseBrowser && cfg.ProxyAddr != "" {
-		if b, bErr := startHeadlessCDP(cfg.CA, cfg.ProxyAddr); bErr == nil {
+		if b, bErr := startHeadlessCDP(cfg.CA, cfg.ProxyAddr, !cfg.DisableDOMTaint); bErr == nil {
 			cdpSession = b
 			mode = "browser-cdp"
 			defer cdpSession.close()
@@ -169,6 +164,9 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 			wg.Add(1)
 			go func(target item) {
 				defer wg.Done()
+				if cfg.BeforeSend != nil && !cfg.BeforeSend() {
+					return
+				}
 				var links []string
 				if cdpSession != nil {
 					links = cdpSession.visit(ctx, target.url)
@@ -198,7 +196,11 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	}
 
 	emit("", "completed")
-	return Result{Visited: visited, URLs: discovered, Mode: mode}, nil
+	var domFindings []DOMFinding
+	if cdpSession != nil {
+		domFindings = cdpSession.drainFindings()
+	}
+	return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: domFindings}, nil
 }
 
 func visitViaSender(ctx context.Context, sender *proxy.Sender, targetURL string, onFlow func(*proxy.Flow)) []string {
@@ -279,149 +281,4 @@ func resolveCandidateURL(base *url.URL, raw string) string {
 	}
 	resolved.Fragment = ""
 	return resolved.String()
-}
-
-type cdpBrowser struct {
-	cmd        *exec.Cmd
-	profileDir string
-	wsURL      string
-	seq        int64
-}
-
-func startHeadlessCDP(ca *cert.Authority, proxyAddr string) (*cdpBrowser, error) {
-	b, err := launcher.Find()
-	if err != nil {
-		return nil, err
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
-	profileDir, err := os.MkdirTemp("", "vexar-crawl-*")
-	if err != nil {
-		return nil, err
-	}
-	args := []string{
-		"--headless=new",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-gpu",
-		"--user-data-dir=" + profileDir,
-		fmt.Sprintf("--remote-debugging-port=%d", port),
-		"--proxy-server=http://" + proxyAddr,
-		"--proxy-bypass-list=<-loopback>",
-	}
-	if ca != nil {
-		if keys, err := launcher.TrustedKeys(ca); err == nil && keys != "" {
-			args = append(args, "--ignore-certificate-errors-spki-list="+keys)
-		}
-	}
-	args = append(args, "about:blank")
-	cmd := exec.Command(b.Path, args...)
-	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(profileDir)
-		return nil, err
-	}
-
-	var wsURL string
-	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
-		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
-		if err == nil {
-			var pages []struct {
-				Type                 string `json:"type"`
-				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-			}
-			_ = json.NewDecoder(resp.Body).Decode(&pages)
-			_ = resp.Body.Close()
-			for _, p := range pages {
-				if p.Type == "page" && p.WebSocketDebuggerURL != "" {
-					wsURL = p.WebSocketDebuggerURL
-					break
-				}
-			}
-			if wsURL != "" {
-				break
-			}
-		}
-		time.Sleep(150 * time.Millisecond)
-	}
-	if wsURL == "" {
-		_ = cmd.Process.Kill()
-		_ = os.RemoveAll(profileDir)
-		return nil, errors.New("crawler: CDP debugger port did not become ready")
-	}
-	return &cdpBrowser{cmd: cmd, profileDir: profileDir, wsURL: wsURL}, nil
-}
-
-func (c *cdpBrowser) close() {
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-		_, _ = c.cmd.Process.Wait()
-	}
-	if c.profileDir != "" {
-		_ = os.RemoveAll(c.profileDir)
-	}
-}
-
-func (c *cdpBrowser) visit(ctx context.Context, targetURL string) []string {
-	ws, err := websocket.Dial(c.wsURL, "", "http://127.0.0.1")
-	if err != nil {
-		return nil
-	}
-	defer ws.Close()
-	_ = ws.SetDeadline(time.Now().Add(10 * time.Second))
-
-	sendCmd := func(method string, params map[string]any) {
-		c.seq++
-		payload, _ := json.Marshal(map[string]any{"id": c.seq, "method": method, "params": params})
-		_, _ = ws.Write(payload)
-	}
-	sendCmd("Page.enable", nil)
-	sendCmd("Runtime.enable", nil)
-	sendCmd("Page.navigate", map[string]any{"url": targetURL})
-
-	// Allow network/DOM hydration settle window within context.
-	wait := time.NewTimer(900 * time.Millisecond)
-	select {
-	case <-ctx.Done():
-		wait.Stop()
-		return nil
-	case <-wait.C:
-	}
-
-	c.seq++
-	evalID := c.seq
-	expr := `JSON.stringify([...document.querySelectorAll('a[href],form[action],script[src],iframe[src]')].map(e=>e.href||e.action||e.src).filter(Boolean))`
-	msg, _ := json.Marshal(map[string]any{"id": evalID, "method": "Runtime.evaluate", "params": map[string]any{"expression": expr, "returnByValue": true}})
-	_, _ = ws.Write(msg)
-
-	buf := make([]byte, 128<<10)
-	for {
-		n, err := ws.Read(buf)
-		if err != nil {
-			if err != io.EOF {
-				break
-			}
-			break
-		}
-		var reply struct {
-			ID     int64 `json:"id"`
-			Result struct {
-				Result struct {
-					Value string `json:"value"`
-				} `json:"result"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(buf[:n], &reply) == nil && reply.ID == evalID && reply.Result.Result.Value != "" {
-			var links []string
-			_ = json.Unmarshal([]byte(reply.Result.Result.Value), &links)
-			return links
-		}
-	}
-	return nil
 }

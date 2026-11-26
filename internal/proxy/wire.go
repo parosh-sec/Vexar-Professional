@@ -78,22 +78,28 @@ type SendOptions struct {
 	TimeoutMs       int    `json:"timeoutMs,omitempty"`
 	Tool            string `json:"tool,omitempty"`
 	SkipMiddleware  bool   `json:"skipMiddleware,omitempty"`
+	SkipSession     bool   `json:"skipSession,omitempty"`
 }
 
 // SenderMiddleware intercepts outbound Sender requests and responses (Cookie Jar,
 // Session Handling Macros, Match & Replace, and Tamper).
 type SenderMiddleware struct {
-	PrepareRequest func(tool, scheme, host string, raw []byte) ([]byte, bool, error)
-	OnResponse     func(tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow) *Flow
+	PrepareRequest    func(tool, scheme, host string, raw []byte) ([]byte, bool, error)
+	PrepareRequestCtx func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error)
+	OnResponse        func(tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow) *Flow
+	OnResponseCtx     func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow, skipSession bool) *Flow
 }
 
 // Sender issues one-off requests outside the intercepting listener, used by
-// the repeater and intruder. Each Send is independent and fully buffered.
+// the repeater and intruder. Transports are cached per protocol mode.
 type Sender struct {
-	cfg    SenderConfig
-	client *http.Client
-	mwMu   sync.RWMutex
-	mw     *SenderMiddleware
+	cfg     SenderConfig
+	client  *http.Client
+	trMu    sync.Mutex
+	trCache map[string]*http.Transport
+	certEnt []clientCertEntry
+	mwMu    sync.RWMutex
+	mw      *SenderMiddleware
 }
 
 // SenderConfig tunes a Sender.
@@ -101,6 +107,7 @@ type SenderConfig struct {
 	Timeout          time.Duration
 	InsecureUpstream bool
 	UpstreamProxy    string
+	ClientCerts      []ClientCertConfig
 	Tool             string
 	Middleware       *SenderMiddleware
 	// FollowRedirects, when false (the default), returns 3xx responses as-is
@@ -108,10 +115,12 @@ type SenderConfig struct {
 	FollowRedirects bool
 }
 
-func buildTransport(cfg SenderConfig, protocol string) *http.Transport {
+func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry) *http.Transport {
 	tr := &http.Transport{
 		ForceAttemptHTTP2:   protocol != "http1",
 		TLSHandshakeTimeout: 15 * time.Second,
+		MaxIdleConns:        64,
+		IdleConnTimeout:     60 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureUpstream, //nolint:gosec // deliberate for testing
 			MinVersion:         tls.VersionTLS10,
@@ -121,6 +130,9 @@ func buildTransport(cfg SenderConfig, protocol string) *http.Transport {
 		tr.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
 	}
 	_ = configureUpstreamTransport(tr, cfg.UpstreamProxy)
+	if len(entries) > 0 {
+		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, entries, protocol == "http1")
+	}
 	return tr
 }
 
@@ -131,7 +143,8 @@ func NewSender(cfg SenderConfig) *Sender {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 30 * time.Second
 	}
-	tr := buildTransport(cfg, "auto")
+	entries, _ := parseClientCertEntries(cfg.ClientCerts)
+	tr := buildTransport(cfg, "auto", entries)
 	client := &http.Client{
 		Timeout:   cfg.Timeout,
 		Transport: tr,
@@ -141,7 +154,13 @@ func NewSender(cfg SenderConfig) *Sender {
 			return http.ErrUseLastResponse
 		}
 	}
-	return &Sender{cfg: cfg, client: client, mw: cfg.Middleware}
+	return &Sender{
+		cfg:     cfg,
+		client:  client,
+		trCache: map[string]*http.Transport{"auto": tr},
+		certEnt: entries,
+		mw:      cfg.Middleware,
+	}
 }
 
 // SetMiddleware installs or clears outbound request/response hooks.
@@ -184,7 +203,17 @@ func (s *Sender) clientForOptions(opts SendOptions) (*http.Client, func()) {
 	if proto == "auto" && opts.FollowRedirects == s.cfg.FollowRedirects && opts.TimeoutMs <= 0 {
 		return s.client, func() {}
 	}
-	tr := buildTransport(s.cfg, proto)
+	s.trMu.Lock()
+	if s.trCache == nil {
+		s.trCache = make(map[string]*http.Transport)
+	}
+	tr, ok := s.trCache[proto]
+	if !ok {
+		tr = buildTransport(s.cfg, proto, s.certEnt)
+		s.trCache[proto] = tr
+	}
+	s.trMu.Unlock()
+
 	timeout := s.cfg.Timeout
 	if opts.TimeoutMs > 0 {
 		timeout = time.Duration(opts.TimeoutMs) * time.Millisecond
@@ -198,7 +227,7 @@ func (s *Sender) clientForOptions(opts SendOptions) (*http.Client, func()) {
 			return http.ErrUseLastResponse
 		}
 	}
-	return client, tr.CloseIdleConnections
+	return client, func() {}
 }
 
 func withTimingTrace(ctx context.Context, timings *FlowTimings, start time.Time) context.Context {
@@ -245,8 +274,17 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 			opts.Tool = s.cfg.Tool
 		}
 		mw = s.middleware()
-		if mw != nil && mw.PrepareRequest != nil {
-			nextRaw, drop, err := mw.PrepareRequest(opts.Tool, scheme, host, raw)
+		if mw != nil && (mw.PrepareRequestCtx != nil || mw.PrepareRequest != nil) {
+			var (
+				nextRaw []byte
+				drop    bool
+				err     error
+			)
+			if mw.PrepareRequestCtx != nil {
+				nextRaw, drop, err = mw.PrepareRequestCtx(ctx, opts.Tool, scheme, host, raw, opts.SkipSession)
+			} else if !opts.SkipSession {
+				nextRaw, drop, err = mw.PrepareRequest(opts.Tool, scheme, host, raw)
+			}
 			if err != nil {
 				f.Error = "middleware: " + err.Error()
 				f.Duration = time.Since(start).Milliseconds()
@@ -257,20 +295,33 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 				f.Duration = time.Since(start).Milliseconds()
 				return f
 			}
-			raw = nextRaw
+			if len(nextRaw) > 0 {
+				raw = nextRaw
+			}
 		}
 	}
 
-	if strings.EqualFold(opts.Protocol, "raw") {
-		res := s.sendRawWire(ctx, raw, scheme, host, opts, start, timings, f)
-		if mw != nil && mw.OnResponse != nil {
-			res = mw.OnResponse(opts.Tool, scheme, host, raw, res, func(retryRaw []byte) *Flow {
-				ro := opts
-				ro.SkipMiddleware = true
-				return s.send(ctx, retryRaw, scheme, host, pinned, ro)
-			})
+	applyOnResponse := func(cur *Flow) *Flow {
+		if mw == nil || (mw.OnResponseCtx == nil && mw.OnResponse == nil) {
+			return cur
 		}
-		return res
+		retry := func(retryRaw []byte) *Flow {
+			ro := opts
+			ro.SkipSession = true
+			return s.send(ctx, retryRaw, scheme, host, pinned, ro)
+		}
+		if mw.OnResponseCtx != nil {
+			return mw.OnResponseCtx(ctx, opts.Tool, scheme, host, raw, cur, retry, opts.SkipSession)
+		}
+		if opts.SkipSession {
+			return cur
+		}
+		return mw.OnResponse(opts.Tool, scheme, host, raw, cur, retry)
+	}
+
+	if strings.EqualFold(opts.Protocol, "raw") || (opts.PreserveCL && !strings.EqualFold(opts.Protocol, "http2")) {
+		res := s.sendRawWire(ctx, raw, scheme, host, opts, start, timings, f)
+		return applyOnResponse(res)
 	}
 
 	req, err := ParseRawRequest(raw, scheme, host)
@@ -329,25 +380,11 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 	f.Duration = time.Since(start).Milliseconds()
 	timings.Total = f.Duration
 	f.Timings = timings
-	if mw != nil && mw.OnResponse != nil {
-		f = mw.OnResponse(opts.Tool, scheme, host, raw, f, func(retryRaw []byte) *Flow {
-			ro := opts
-			ro.SkipMiddleware = true
-			return s.send(ctx, retryRaw, scheme, host, pinned, ro)
-		})
-	}
-	return f
+	return applyOnResponse(f)
 }
 
 func (s *Sender) sendRawWire(ctx context.Context, raw []byte, scheme, host string, opts SendOptions, start time.Time, timings *FlowTimings, f *Flow) *Flow {
-	targetAddr := host
-	if !strings.Contains(targetAddr, ":") {
-		if strings.EqualFold(scheme, "https") {
-			targetAddr += ":443"
-		} else {
-			targetAddr += ":80"
-		}
-	}
+	targetAddr := ensureHostPort(host, scheme)
 
 	// Best-effort metadata extraction while preserving exact wire bytes.
 	if parsed, err := ParseRawRequest(raw, scheme, host); err == nil {
@@ -391,31 +428,28 @@ func (s *Sender) sendRawWire(ctx context.Context, raw []byte, scheme, host strin
 		timeout = 30 * time.Second
 	}
 	dialStart := time.Now()
-	dialer := &net.Dialer{Timeout: timeout}
 	var conn net.Conn
 	var err error
+	rawConn, derr := DialUpstreamContext(ctx, targetAddr, s.cfg.UpstreamProxy, timeout)
+	timings.Connect = time.Since(dialStart).Milliseconds()
+	if derr != nil {
+		f.Error = derr.Error()
+		f.Duration = time.Since(start).Milliseconds()
+		timings.Total = f.Duration
+		f.Timings = timings
+		return f
+	}
 	if strings.EqualFold(scheme, "https") {
-		tcpConn, derr := dialer.DialContext(ctx, "tcp", targetAddr)
-		timings.Connect = time.Since(dialStart).Milliseconds()
-		if derr != nil {
-			f.Error = derr.Error()
-			f.Duration = time.Since(start).Milliseconds()
-			timings.Total = f.Duration
-			f.Timings = timings
-			return f
-		}
-		sniHost := host
-		if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
-			sniHost = h
-		}
+		sniHost := hostOnly(host)
 		tlsStart := time.Now()
-		tlsConn := tls.Client(tcpConn, &tls.Config{
+		tlsConn := tls.Client(rawConn, &tls.Config{
 			ServerName:         sniHost,
 			InsecureSkipVerify: s.cfg.InsecureUpstream, //nolint:gosec
 			MinVersion:         tls.VersionTLS10,
+			Certificates:       certificatesForHost(s.certEnt, host),
 		})
 		if err = tlsConn.HandshakeContext(ctx); err != nil {
-			_ = tcpConn.Close()
+			_ = rawConn.Close()
 			f.Error = err.Error()
 			f.Duration = time.Since(start).Milliseconds()
 			timings.Total = f.Duration
@@ -425,16 +459,17 @@ func (s *Sender) sendRawWire(ctx context.Context, raw []byte, scheme, host strin
 		timings.TLS = time.Since(tlsStart).Milliseconds()
 		conn = tlsConn
 	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", targetAddr)
-		timings.Connect = time.Since(dialStart).Milliseconds()
-		if err != nil {
-			f.Error = err.Error()
-			f.Duration = time.Since(start).Milliseconds()
-			timings.Total = f.Duration
-			f.Timings = timings
-			return f
-		}
+		conn = rawConn
 	}
+	doneCtx := make(chan struct{})
+	defer close(doneCtx)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-doneCtx:
+		}
+	}()
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 

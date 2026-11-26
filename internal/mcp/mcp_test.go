@@ -132,8 +132,8 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 59 {
-		t.Fatalf("tools = %d, want 59", len(tools))
+	if len(tools) != 64 {
+		t.Fatalf("tools = %d, want 64", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)

@@ -84,8 +84,8 @@ func TestLoadClientCertificates(t *testing.T) {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 
-	certs, err := loadClientCertificates([]ClientCertConfig{{HostPattern: "*", CertPEM: string(certPEM), KeyPEM: string(keyPEM)}})
+	certs, err := parseClientCertEntries([]ClientCertConfig{{HostPattern: "*", CertPEM: string(certPEM), KeyPEM: string(keyPEM)}})
 	if err != nil || len(certs) != 1 {
-		t.Fatalf("loadClientCertificates: len=%d err=%v", len(certs), err)
+		t.Fatalf("parseClientCertEntries: len=%d err=%v", len(certs), err)
 	}
 }

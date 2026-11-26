@@ -115,45 +115,66 @@ func pathOnly(p string) string {
 	return p
 }
 
+const maxPathDepth = 16
+
 // splitPath breaks "/api/users/42" into ["api","users","42"], dropping empty
-// segments so a trailing slash doesn't create a blank node.
+// segments so a trailing slash doesn't create a blank node, capped at maxPathDepth.
 func splitPath(p string) []string {
 	p = strings.Trim(p, "/")
 	if p == "" {
 		return nil
 	}
-	return strings.Split(p, "/")
+	parts := strings.Split(p, "/")
+	if len(parts) > maxPathDepth {
+		collapsed := strings.Join(parts[maxPathDepth-1:], "/")
+		parts = append(parts[:maxPathDepth-1], collapsed)
+	}
+	return parts
 }
+
+const (
+	maxSiteMapHosts        = 250
+	maxSiteMapNodesPerHost = 2500
+)
 
 // Index maintains an incremental, concurrency-safe site map tree updated per
 // flow in O(path depth) rather than rebuilding from the full history store.
 type Index struct {
-	mu    sync.RWMutex
-	roots map[string]*Node
+	mu        sync.RWMutex
+	roots     map[string]*Node
+	hostOrder []string
+	nodeCount map[string]int
 }
 
 // NewIndex returns an empty incremental site map index.
 func NewIndex() *Index {
-	return &Index{roots: map[string]*Node{}}
+	return &Index{
+		roots:     map[string]*Node{},
+		nodeCount: map[string]int{},
+	}
 }
 
 // Clear resets all indexed nodes.
 func (idx *Index) Clear() {
 	idx.mu.Lock()
 	idx.roots = map[string]*Node{}
+	idx.hostOrder = nil
+	idx.nodeCount = map[string]int{}
 	idx.mu.Unlock()
 }
 
-// Rebuild replaces the index from a flow snapshot.
+// Rebuild replaces the index from a flow snapshot bounded by host/node caps.
 func (idx *Index) Rebuild(flows []*proxy.Flow) {
-	next := map[string]*Node{}
+	tmp := NewIndex()
 	for _, f := range flows {
 		if f != nil {
-			insertRoot(next, f)
+			tmp.addLocked(f)
 		}
 	}
 	idx.mu.Lock()
-	idx.roots = next
+	idx.roots = tmp.roots
+	idx.hostOrder = tmp.hostOrder
+	idx.nodeCount = tmp.nodeCount
 	idx.mu.Unlock()
 }
 
@@ -163,11 +184,73 @@ func (idx *Index) Add(f *proxy.Flow) {
 		return
 	}
 	idx.mu.Lock()
+	idx.addLocked(f)
+	idx.mu.Unlock()
+}
+
+func (idx *Index) addLocked(f *proxy.Flow) {
 	if idx.roots == nil {
 		idx.roots = map[string]*Node{}
 	}
+	if idx.nodeCount == nil {
+		idx.nodeCount = map[string]int{}
+	}
+	hostKey := f.Scheme + "://" + f.Host
+	if _, exists := idx.roots[hostKey]; !exists {
+		for len(idx.hostOrder) >= maxSiteMapHosts {
+			evict := idx.hostOrder[0]
+			idx.hostOrder = idx.hostOrder[1:]
+			delete(idx.roots, evict)
+			delete(idx.nodeCount, evict)
+		}
+		idx.hostOrder = append(idx.hostOrder, hostKey)
+	}
+	if idx.nodeCount[hostKey] >= maxSiteMapNodesPerHost {
+		if root := idx.roots[hostKey]; root != nil {
+			root.Count++
+		}
+		return
+	}
+	beforeNodes := 0
+	if root := idx.roots[hostKey]; root != nil {
+		beforeNodes = countNodes(root)
+	}
 	insertRoot(idx.roots, f)
-	idx.mu.Unlock()
+	if root := idx.roots[hostKey]; root != nil && beforeNodes == 0 {
+		idx.nodeCount[hostKey] = countNodes(root)
+	} else if root != nil {
+		idx.nodeCount[hostKey] += max(0, countNodes(root)-beforeNodes)
+	}
+}
+
+func countNodes(n *Node) int {
+	if n == nil {
+		return 0
+	}
+	total := 1
+	for _, c := range n.Children {
+		total += countNodes(c)
+	}
+	return total
+}
+
+// PruneToHosts removes sitemap hosts no longer present in retained history.
+func (idx *Index) PruneToHosts(activeHostKeys map[string]bool) {
+	if idx == nil {
+		return
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	kept := idx.hostOrder[:0]
+	for _, k := range idx.hostOrder {
+		if activeHostKeys[k] {
+			kept = append(kept, k)
+		} else {
+			delete(idx.roots, k)
+			delete(idx.nodeCount, k)
+		}
+	}
+	idx.hostOrder = kept
 }
 
 // Roots returns a sorted snapshot of the tree, optionally filtered by URL scope.

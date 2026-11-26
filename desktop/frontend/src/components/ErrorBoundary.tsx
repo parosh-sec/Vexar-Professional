@@ -45,9 +45,9 @@ export default class ErrorBoundary extends Component<Props, State> {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            background: "#1c1d22",
-            color: "#f0f2f5",
-            fontFamily: "system-ui, -apple-system, sans-serif",
+            background: "var(--bg, #1c1d22)",
+            color: "var(--text, #f0f2f5)",
+            fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
             padding: 24,
           }}
         >
@@ -55,32 +55,32 @@ export default class ErrorBoundary extends Component<Props, State> {
             style={{
               maxWidth: 600,
               width: "100%",
-              background: "#24262d",
-              border: "1px solid #383c48",
-              borderRadius: 8,
+              background: "var(--bg-elev-1, #24262d)",
+              border: "1px solid var(--border, #383c48)",
+              borderRadius: "var(--radius-lg, 8px)",
               padding: 24,
-              boxShadow: "0 12px 36px rgba(0,0,0,0.4)",
+              boxShadow: "0 12px 36px rgba(0,0,0,0.35)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
-              <span style={{ fontSize: 22, color: "#e05d26" }}>⚠️</span>
+              <span style={{ fontSize: 20, color: "var(--accent, #e05d26)", fontWeight: 700 }}>!</span>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
                 VEXAR Interface Recovered
               </h2>
             </div>
-            <p style={{ margin: "0 0 16px", color: "#9aa0ac", fontSize: 13, lineHeight: 1.5 }}>
+            <p style={{ margin: "0 0 16px", color: "var(--text-dim, #9aa0ac)", fontSize: 13, lineHeight: 1.5 }}>
               A UI rendering error occurred. The application caught it to prevent a blank window.
             </p>
             {this.state.error && (
               <pre
                 style={{
-                  background: "#16171b",
-                  border: "1px solid #383c48",
+                  background: "var(--bg-elev-2, #16171b)",
+                  border: "1px solid var(--border, #383c48)",
                   borderRadius: 4,
                   padding: 12,
                   fontSize: 11,
-                  fontFamily: "ui-monospace, monospace",
-                  color: "#ff7733",
+                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                  color: "var(--err, #ff7733)",
                   overflowX: "auto",
                   maxHeight: 180,
                   margin: "0 0 16px",
@@ -96,7 +96,7 @@ export default class ErrorBoundary extends Component<Props, State> {
               <button
                 onClick={this.handleReload}
                 style={{
-                  background: "#e05d26",
+                  background: "var(--accent, #e05d26)",
                   color: "#ffffff",
                   border: "none",
                   borderRadius: 4,
@@ -111,9 +111,9 @@ export default class ErrorBoundary extends Component<Props, State> {
               <button
                 onClick={this.handleReset}
                 style={{
-                  background: "#2c2f38",
-                  color: "#f0f2f5",
-                  border: "1px solid #383c48",
+                  background: "var(--bg-elev-3, #2c2f38)",
+                  color: "var(--text, #f0f2f5)",
+                  border: "1px solid var(--border, #383c48)",
                   borderRadius: 4,
                   padding: "8px 16px",
                   cursor: "pointer",

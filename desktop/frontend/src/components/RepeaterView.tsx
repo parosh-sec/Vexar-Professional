@@ -12,6 +12,8 @@ import SelectMenu from "./SelectMenu";
 import { toHexDump } from "../lib/codec";
 import { convertBodyFormat, convertHttpMethod, updateRawContentLength } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
+import { promptDialog } from "../lib/dialogs";
+import { isTypingTarget } from "../lib/shortcuts";
 
 interface LocalTab {
   id: number;
@@ -19,6 +21,8 @@ interface LocalTab {
   scheme: string;
   host: string;
   raw: string;
+  rawBase64?: string;
+  isBinary?: boolean;
   response: FlowView | null;
   prevResponse: FlowView | null;
   sending: boolean;
@@ -43,7 +47,7 @@ interface RaceResultItem {
 }
 
 interface Props {
-  pending: number[];
+  pending: (number | RepeaterTab)[];
   clearPending: () => void;
   isVisible: boolean;
   onWorkspaceChange: (tabs: RepeaterTab[]) => void;
@@ -166,12 +170,23 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     );
   }, [tabs, onWorkspaceChange]);
 
+  useEffect(() => {
+    const activeTab = tabs.find((t) => t.id === active);
+    if (!activeTab || activeTab.sending || activeTab.isBinary) return;
+    const timer = window.setTimeout(() => {
+      void api.repeaterUpdate(activeTab.id, activeTab.scheme, activeTab.host, activeTab.raw).catch(() => {});
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [active, tabs]);
+
   const toLocalTab = (t: RepeaterTab & { response?: FlowView | null; prevResponse?: FlowView | null }, fallbackGroup = "Default"): LocalTab => ({
     id: t.id,
     name: t.name,
     scheme: t.scheme,
     host: t.host,
     raw: t.raw,
+    rawBase64: t.rawBase64,
+    isBinary: t.isBinary,
     group: t.group || fallbackGroup,
     response: t.response ?? null,
     prevResponse: t.prevResponse ?? null,
@@ -217,14 +232,43 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   useEffect(() => {
     if (pending.length === 0) return;
     (async () => {
-      const created: LocalTab[] = [];
-      for (const flowId of pending) {
-        const t: RepeaterTab = await api.repeaterFromFlow(flowId);
-        created.push(toLocalTab(t, activeGroup === "All" ? "Default" : activeGroup));
+      try {
+        const created: LocalTab[] = [];
+        let refreshNeeded = false;
+        const grp = activeGroup === "All" ? "Default" : activeGroup;
+        for (const item of pending) {
+          if (typeof item !== "number") {
+            created.push(toLocalTab(item, grp));
+            continue;
+          }
+          if (item <= 0) {
+            refreshNeeded = true;
+            continue;
+          }
+          const t: RepeaterTab = await api.repeaterFromFlow(item);
+          created.push(toLocalTab(t, grp));
+        }
+        if (created.length) {
+          setTabs((prev) => {
+            const next = [...prev];
+            for (const c of created) {
+              if (!next.some((x) => x.id === c.id)) next.push(c);
+            }
+            return next;
+          });
+          setActive(created[created.length - 1].id);
+        }
+        if (refreshNeeded && created.length === 0) {
+          const loaded = await api.getRepeaterWorkspace();
+          const refreshed = loaded.map((t) => toLocalTab(t));
+          setTabs(refreshed);
+          if (refreshed.length) setActive(refreshed[refreshed.length - 1].id);
+        }
+      } catch (e: any) {
+        notify(`Could not open in Repeater: ${e?.message ?? e}`, "error");
+      } finally {
+        clearPending();
       }
-      setTabs((prev) => [...prev, ...created]);
-      if (created.length) setActive(created[created.length - 1].id);
-      clearPending();
     })();
   }, [pending, clearPending, activeGroup]);
 
@@ -383,7 +427,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   };
 
   const duplicateTabWithPrompt = async (t: LocalTab) => {
-    const input = prompt("How many duplicates? (1 for single copy, or enter a number for batch)", "1");
+    const input = await promptDialog("How many duplicates? (1 for single copy, or enter a number for batch)", "1", { title: "Duplicate Tab" });
     if (input === null) return;
     const n = parseInt(input.trim(), 10);
     if (!n || n < 1) return;
@@ -424,8 +468,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     notify(`Closed ${others.length} other tabs`, "info");
   };
 
-  const createNewGroup = () => {
-    const name = prompt("Enter a new group name (e.g. 'Checkout Race', 'Auth Bypass'):");
+  const createNewGroup = async () => {
+    const name = await promptDialog("Enter a new group name (e.g. 'Checkout Race', 'Auth Bypass'):", "", { title: "New Tab Group" });
     if (!name) return;
     const trimmed = name.trim();
     if (!trimmed) return;
@@ -596,8 +640,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         }
       }
 
-      // Duplicate tab: Ctrl+D / Ctrl+Shift+D
-      if (key === "d") {
+      // Duplicate tab: Ctrl+D / Ctrl+Shift+D (guard editable focus)
+      if (key === "d" && !isTypingTarget(e.target)) {
         if (cur) {
           e.preventDefault();
           if (e.shiftKey) {
@@ -609,8 +653,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         }
       }
 
-      // Close tab: Ctrl+W
-      if (key === "w" && !e.shiftKey) {
+      // Close tab: Ctrl+W (guard editable focus)
+      if (key === "w" && !e.shiftKey && !isTypingTarget(e.target)) {
         if (cur) {
           e.preventDefault();
           close(cur.id);
@@ -703,16 +747,41 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         </div>
 
         {/* Tab List Strip */}
-        <div className="rep-tabs">
-          {visibleTabs.map((t) => {
+        <div className="rep-tabs" role="tablist" aria-label="Repeater request tabs">
+          {visibleTabs.map((t, idx) => {
             const color = getGroupColor(t.group);
+            const isSelected = active === t.id;
             return (
               <div
                 key={t.id}
-                className={"rep-tab" + (active === t.id ? " active" : "")}
+                role="tab"
+                tabIndex={isSelected ? 0 : -1}
+                aria-selected={isSelected}
+                className={"rep-tab" + (isSelected ? " active" : "")}
                 onClick={() => {
                   setActive(t.id);
                   setShowDiff(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                    if (editingTabId === t.id) return;
+                    e.preventDefault();
+                    const dir = e.key === "ArrowRight" ? 1 : -1;
+                    const nextIdx = (idx + dir + visibleTabs.length) % visibleTabs.length;
+                    const nextTab = visibleTabs[nextIdx];
+                    if (nextTab) {
+                      setActive(nextTab.id);
+                      setShowDiff(false);
+                      const parent = e.currentTarget.parentElement;
+                      const tabEls = parent?.querySelectorAll<HTMLElement>('[role="tab"]');
+                      tabEls?.[nextIdx]?.focus();
+                    }
+                  } else if (e.key === "Enter" || e.key === " ") {
+                    if (editingTabId === t.id) return;
+                    e.preventDefault();
+                    setActive(t.id);
+                    setShowDiff(false);
+                  }
                 }}
                 onDoubleClick={() => {
                   setEditingTabId(t.id);
@@ -924,7 +993,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
                   <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
 
-                  <div style={{ padding: "8px 14px", display: "flex", flexDirection: "column", gap: 6, background: "rgba(0,0,0,0.18)" }}>
+                  <div style={{ padding: "8px 14px", display: "flex", flexDirection: "column", gap: 6, background: "var(--bg-elev-2)" }}>
                     <span className="dim" style={{ fontSize: 10.5, fontWeight: 600 }}>Duplicate tabs:</span>
                     <div className="row" style={{ gap: 6 }}>
                       <button
@@ -1178,11 +1247,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   <RawMessage
                     title="Request"
                     value={viewingHistory && selectedSend ? selectedSend.requestRaw : cur.raw}
+                    rawBase64={viewingHistory && selectedSend ? selectedSend.reqRawBase64 : cur.rawBase64}
+                    isBinary={viewingHistory && selectedSend ? selectedSend.isBinaryReq : cur.isBinary}
                     editable={!viewingHistory}
                     onChange={!viewingHistory ? (v) => {
                       const oldHost = requestHost(cur.raw);
                       const nextHost = requestHost(v);
                       patch(cur.id, { raw: v,
+                        rawBase64: undefined,
+                        isBinary: false,
                         host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host });
                     } : undefined}
                   />
@@ -1195,6 +1268,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                         toolbarPrefix={responseModes}
                         toolbarSuffix={responseMeta}
                         value={displayedResponseText}
+                        rawBase64={displayedResponse?.respRawBase64}
+                        isBinary={displayedResponse?.isBinaryResp}
                         placeholder="Send the request to see the response."
                       />
                     )}

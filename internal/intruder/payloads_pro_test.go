@@ -41,4 +41,14 @@ func TestProcessorStepsAndGenerators(t *testing.T) {
 	if f := (PayloadSpec{FrobberSource: "ab"}).Generate(); !slices.Equal(f, []string{"bb", "ac"}) {
 		t.Fatalf("frobber = %v", f)
 	}
+
+	nulls := (PayloadSpec{NullCount: 4}).Generate()
+	if !slices.Equal(nulls, []string{"", "", "", ""}) {
+		t.Fatalf("null payloads = %v", nulls)
+	}
+
+	blocks := (PayloadSpec{CharBlocks: &CharBlocksSpec{Char: "A", Start: 1, End: 5, Step: 2}}).Generate()
+	if !slices.Equal(blocks, []string{"A", "AAA", "AAAAA"}) {
+		t.Fatalf("char blocks = %v", blocks)
+	}
 }

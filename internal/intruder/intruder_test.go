@@ -520,3 +520,41 @@ func TestRecursiveChaining(t *testing.T) {
 		t.Errorf("result 2 payload = %q, want tok-stage-3", results[2].Payloads[0])
 	}
 }
+
+func TestIntruderSinglePacketDispatchesBurst(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("burst-ok:" + r.URL.Query().Get("p")))
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	tmpl, err := Parse([]byte("GET /?p=§seed§ HTTP/1.1\r\nHost: "+u.Host+"\r\n\r\n"), DefaultMarker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := NewAttack(tmpl, Config{
+		Type:             Sniper,
+		Scheme:           "https",
+		Host:             u.Host,
+		Payloads:         [][]string{{"one", "two", "three"}},
+		Concurrency:      3,
+		Protocol:         "single_packet",
+		InsecureUpstream: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []Result
+	for r := range att.Run(context.Background()) {
+		results = append(results, r)
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+	for _, r := range results {
+		if r.Error != "" || r.StatusCode != 200 {
+			t.Fatalf("unexpected single_packet failure: %+v", r)
+		}
+	}
+}

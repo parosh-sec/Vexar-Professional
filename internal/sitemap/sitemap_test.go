@@ -88,3 +88,26 @@ func TestMostRecentWins(t *testing.T) {
 		t.Fatalf("count = %d, want 2", a.Count)
 	}
 }
+
+func TestIndexBoundsHostsNodesAndDepth(t *testing.T) {
+	idx := NewIndex()
+	for i := 1; i <= maxSiteMapHosts+25; i++ {
+		idx.Add(mk(int64(i), "https", "host"+string(rune('a'+(i%26)))+string(rune('a'+((i/26)%26)))+".test", "/deep/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/16/17/18", "GET", 200))
+	}
+	roots := idx.Roots(nil)
+	if len(roots) > maxSiteMapHosts {
+		t.Fatalf("hosts = %d, want <= %d", len(roots), maxSiteMapHosts)
+	}
+	// Verify path depth cap collapses tail beyond maxPathDepth.
+	depth := 0
+	for n := roots[0]; n != nil; {
+		depth++
+		if len(n.Children) == 0 {
+			break
+		}
+		n = n.Children[0]
+	}
+	if depth > maxPathDepth+1 {
+		t.Fatalf("path depth = %d, want <= %d", depth, maxPathDepth+1)
+	}
+}

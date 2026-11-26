@@ -98,8 +98,8 @@ func (a *App) restoreScanState(compressed []byte) error {
 		if len(state.Jobs) > 2000 || len(state.Activity) > 5000 || len(state.Traffic) > scanTrafficMaxLimit || len(state.Profiles) > 30 {
 			return fmt.Errorf("scan state has too many records")
 		}
-		if len(state.Intruder.Results) > 50000 || len(state.Intruder.Flows) > 5000 {
-			return fmt.Errorf("intruder state has too many records")
+		if len(state.Intruder.Flows) > 5000 {
+			return fmt.Errorf("intruder state has too many flow copies")
 		}
 		for _, result := range state.Intruder.Results {
 			if result.Flow != nil {

@@ -49,6 +49,20 @@ func ExportReport(findings []Finding, format string) (string, error) {
 		return b.String(), nil
 
 	case "sarif":
+		type sarifRule struct {
+			ID               string `json:"id"`
+			Name             string `json:"name"`
+			ShortDescription struct {
+				Text string `json:"text"`
+			} `json:"shortDescription"`
+			DefaultConfiguration struct {
+				Level string `json:"level"`
+			} `json:"defaultConfiguration"`
+			Properties struct {
+				Tags             []string `json:"tags,omitempty"`
+				SecuritySeverity string   `json:"security-severity,omitempty"`
+			} `json:"properties"`
+		}
 		type sarifLoc struct {
 			PhysicalLocation struct {
 				ArtifactLocation struct {
@@ -62,20 +76,47 @@ func ExportReport(findings []Finding, format string) (string, error) {
 			Message struct {
 				Text string `json:"text"`
 			} `json:"message"`
-			Locations []sarifLoc `json:"locations"`
+			Locations           []sarifLoc        `json:"locations"`
+			PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
+			Properties          map[string]any    `json:"properties,omitempty"`
 		}
+		ruleSeen := make(map[string]bool)
+		rules := make([]sarifRule, 0)
 		results := make([]sarifResult, 0, len(findings))
 		for _, f := range findings {
 			ruleID := f.RuleID
 			if ruleID == "" {
 				ruleID = fmt.Sprintf("VEXAR-%d", f.ID)
 			}
+			cwe := inferCWE(ruleID, f.Title)
 			lvl := "note"
+			secScore := "1.0"
 			switch f.Severity {
+			case Critical:
+				lvl = "error"
+				secScore = "9.5"
 			case High:
 				lvl = "error"
+				secScore = "8.0"
 			case Medium:
 				lvl = "warning"
+				secScore = "5.5"
+			case Low:
+				secScore = "3.0"
+			}
+			if !ruleSeen[ruleID] {
+				ruleSeen[ruleID] = true
+				var sr sarifRule
+				sr.ID = ruleID
+				sr.Name = f.Title
+				sr.ShortDescription.Text = f.Title
+				sr.DefaultConfiguration.Level = lvl
+				sr.Properties.Tags = []string{"security"}
+				sr.Properties.SecuritySeverity = secScore
+				if cwe != "" {
+					sr.Properties.Tags = append(sr.Properties.Tags, cwe)
+				}
+				rules = append(rules, sr)
 			}
 			var r sarifResult
 			r.RuleID = ruleID
@@ -84,6 +125,33 @@ func ExportReport(findings []Finding, format string) (string, error) {
 			var loc sarifLoc
 			loc.PhysicalLocation.ArtifactLocation.URI = f.URL
 			r.Locations = []sarifLoc{loc}
+			r.PartialFingerprints = map[string]string{
+				"vexar/v1": fmt.Sprintf("%s|%s|%s", ruleID, f.Host, f.URL),
+			}
+			props := map[string]any{
+				"severity": f.Severity,
+				"host":     f.Host,
+				"flowId":   f.FlowID,
+			}
+			if cwe != "" {
+				props["cwe"] = cwe
+			}
+			if f.Confidence != "" {
+				props["confidence"] = f.Confidence
+			}
+			if f.ScanTrafficID > 0 {
+				props["scanTrafficId"] = f.ScanTrafficID
+			}
+			if len(f.EvidenceIDs) > 0 {
+				props["evidenceIds"] = f.EvidenceIDs
+			}
+			if f.Status != "" {
+				props["status"] = f.Status
+			}
+			if f.Occurrences > 1 {
+				props["occurrences"] = f.Occurrences
+			}
+			r.Properties = props
 			results = append(results, r)
 		}
 		doc := map[string]any{
@@ -94,7 +162,8 @@ func ExportReport(findings []Finding, format string) (string, error) {
 					"tool": map[string]any{
 						"driver": map[string]any{
 							"name":    "VEXAR Professional",
-							"version": "2.0.0",
+							"version": "2.2.0",
+							"rules":   rules,
 						},
 					},
 					"results": results,
@@ -111,6 +180,56 @@ func ExportReport(findings []Finding, format string) (string, error) {
 
 	default:
 		return "", fmt.Errorf("unsupported export format %q (use html, markdown, or sarif)", format)
+	}
+}
+
+func inferCWE(ruleID, title string) string {
+	s := strings.ToLower(ruleID + " " + title)
+	switch {
+	case strings.Contains(s, "sql"):
+		return "CWE-89"
+	case strings.Contains(s, "nosql"):
+		return "CWE-943"
+	case strings.Contains(s, "xss") || strings.Contains(s, "reflected"):
+		return "CWE-79"
+	case strings.Contains(s, "command") || strings.Contains(s, "rce"):
+		return "CWE-78"
+	case strings.Contains(s, "template") || strings.Contains(s, "ssti"):
+		return "CWE-1336"
+	case strings.Contains(s, "traversal") || strings.Contains(s, "lfi"):
+		return "CWE-22"
+	case strings.Contains(s, "ssrf"):
+		return "CWE-918"
+	case strings.Contains(s, "xxe") || strings.Contains(s, "xml"):
+		return "CWE-611"
+	case strings.Contains(s, "crlf"):
+		return "CWE-113"
+	case strings.Contains(s, "cors"):
+		return "CWE-942"
+	case strings.Contains(s, "redirect"):
+		return "CWE-601"
+	case strings.Contains(s, "jwt"):
+		return "CWE-347"
+	case strings.Contains(s, "oauth"):
+		return "CWE-352"
+	case strings.Contains(s, "smuggl"):
+		return "CWE-444"
+	case strings.Contains(s, "cache"):
+		return "CWE-444"
+	case strings.Contains(s, "idor") || strings.Contains(s, "bola"):
+		return "CWE-639"
+	case strings.Contains(s, "prototype"):
+		return "CWE-1321"
+	case strings.Contains(s, "cswsh") || strings.Contains(s, "websocket"):
+		return "CWE-1385"
+	case strings.Contains(s, "host"):
+		return "CWE-640"
+	case strings.Contains(s, "session") || strings.Contains(s, "entropy"):
+		return "CWE-330"
+	case strings.Contains(s, "query string") || strings.Contains(s, "url"):
+		return "CWE-598"
+	default:
+		return ""
 	}
 }
 

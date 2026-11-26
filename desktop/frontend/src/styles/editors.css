@@ -1,0 +1,398 @@
+/* ---- Raw Message Editor & HTTP Syntax Highlighting ---- */
+.msg {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+.msg-head {
+  padding: 6px 10px;
+  background: var(--bg-elev-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.msg textarea {
+  flex: 1;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  resize: none;
+  font-family: var(--editor-font-family, var(--mono));
+  font-size: var(--editor-font-size, 12px);
+  line-height: 1.55;
+  padding: 12px;
+  white-space: pre;
+  overflow: auto;
+  color: var(--text);
+  background: var(--editor-bg);
+}
+
+.msg textarea:focus {
+  box-shadow: none;
+  border-color: transparent;
+}
+
+.http-highlight-view {
+  flex: 1;
+  margin: 0;
+  overflow: auto;
+  font-family: var(--editor-font-family, var(--mono));
+  font-size: var(--editor-font-size, 12px);
+  line-height: var(--editor-line-height, 1.5);
+  padding: 12px;
+  background: var(--editor-bg);
+  white-space: var(--editor-white-space, pre-wrap);
+  word-break: var(--editor-word-break, break-all);
+  tab-size: var(--editor-tab-size, 2);
+}
+
+.http-line {
+  min-height: 18px;
+}
+
+.tok-method-get {
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.tok-method-post {
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.tok-method-put {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.tok-method-delete {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.tok-method-patch {
+  color: #c084fc;
+  font-weight: 700;
+}
+
+.tok-method-other {
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.tok-path {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.tok-query-val {
+  color: #7dd3fc;
+}
+
+.tok-version {
+  color: var(--text-muted);
+}
+
+.tok-status-2xx {
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.tok-status-3xx {
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.tok-status-4xx {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.tok-status-5xx {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.tok-status-other {
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.tok-header-key {
+  color: #60a5fa;
+  font-weight: 600;
+}
+
+.tok-header-colon {
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.tok-header-val {
+  color: var(--text);
+}
+
+.tok-token-val {
+  color: #fb923c;
+}
+
+.tok-header-host {
+  color: #5eead4;
+}
+
+.tok-payload {
+  color: #facc15;
+  background: rgba(250, 204, 21, .16);
+}
+
+.tok-body-text {
+  color: #c4b5fd;
+}
+
+.http-exact-view .tok-header-colon {
+  margin-right: 0;
+}
+
+[data-theme="light"] .tok-method-get {
+  color: #0369a1;
+}
+
+[data-theme="light"] .tok-method-post {
+  color: #15803d;
+}
+
+[data-theme="light"] .tok-method-put {
+  color: #b45309;
+}
+
+[data-theme="light"] .tok-method-delete {
+  color: #b91c1c;
+}
+
+[data-theme="light"] .tok-method-patch {
+  color: #7e22ce;
+}
+
+[data-theme="light"] .tok-method-other {
+  color: #334155;
+}
+
+[data-theme="light"] .tok-query-val {
+  color: #0284c7;
+}
+
+[data-theme="light"] .tok-status-2xx {
+  color: #15803d;
+}
+
+[data-theme="light"] .tok-status-3xx {
+  color: #0369a1;
+}
+
+[data-theme="light"] .tok-status-4xx {
+  color: #b45309;
+}
+
+[data-theme="light"] .tok-status-5xx {
+  color: #b91c1c;
+}
+
+[data-theme="light"] .tok-status-other {
+  color: #334155;
+}
+
+[data-theme="light"] .tok-header-key {
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .tok-token-val {
+  color: #c2410c;
+}
+
+[data-theme="light"] .tok-header-host {
+  color: #0f766e;
+}
+
+[data-theme="light"] .tok-payload {
+  color: #854d0e;
+  background: #fef3c7;
+}
+
+[data-theme="light"] .tok-body-text {
+  color: #5b21b6;
+}
+
+[data-theme="light"] .tok-json-key {
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .tok-json-str {
+  color: #15803d;
+}
+
+[data-theme="light"] .tok-json-num {
+  color: #c2410c;
+}
+
+[data-theme="light"] .tok-json-bool {
+  color: #be185d;
+}
+
+[data-theme="light"] .tok-json-null {
+  color: #b91c1c;
+}
+
+.http-body-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 8px;
+  color: var(--text-muted);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  user-select: none;
+}
+
+.http-body-divider::before,
+.http-body-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.tok-json-key {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.tok-json-str {
+  color: #86efac;
+}
+
+.tok-json-num {
+  color: #fdba74;
+}
+
+.tok-json-bool {
+  color: #f472b6;
+  font-weight: 600;
+}
+
+.tok-json-null {
+  color: #f87171;
+  font-weight: 600;
+}
+
+.tok-json-punct {
+  color: var(--text-muted);
+}
+
+.http-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-elev-2);
+  border-bottom: 1px solid var(--border);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+}
+
+.http-search-input {
+  padding: 2px 6px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  width: clamp(90px, 25%, 240px);
+  min-width: 0;
+}
+
+.http-search-option {
+  min-width: 27px;
+  padding: 2px 4px;
+  font-family: var(--mono);
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  line-height: 16px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.http-search-option.active {
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.http-search-count {
+  min-width: 62px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.http-search-nav {
+  min-width: 22px;
+  padding: 1px 4px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  line-height: 17px;
+}
+
+mark.http-match {
+  background: rgba(250, 204, 21, 0.4);
+  color: inherit;
+  border-radius: 2px;
+}
+
+mark.http-match.active {
+  background: #facc15;
+  color: #171717;
+  outline: 1px solid #a16207;
+}
+
+
+/* ---- CodeMirror 6 HTTP/Body Editor & Binary Guard ---- */
+.cm-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--editor-bg);
+}
+.cm-host .cm-editor {
+  height: 100%;
+  outline: none;
+}
+.cm-empty-placeholder {
+  position: absolute;
+  top: 10px;
+  left: 44px;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.binary-guard-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--warn-subtle);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.hex-viewer-pane {
+  background: var(--editor-bg);
+  color: var(--text);
+  user-select: text;
+}

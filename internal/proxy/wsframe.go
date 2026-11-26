@@ -46,7 +46,60 @@ type WSFrame struct {
 	Opcode    WSOpcode `json:"opcode"`
 	Final     bool     `json:"final"`
 	Masked    bool     `json:"masked"`
+	Edited    bool     `json:"edited,omitempty"`
 	Payload   []byte   `json:"-"`
+}
+
+// wsMessageAssembler reassembles RFC 6455 fragmented data frames (FIN=0 + WSOpContinuation)
+// into a single logical WSFrame for inspection while preserving control frames inline.
+type wsMessageAssembler struct {
+	active bool
+	opcode WSOpcode
+	masked bool
+	buf    bytes.Buffer
+}
+
+func (a *wsMessageAssembler) Feed(f WSFrame) (WSFrame, bool) {
+	if f.Opcode&0x08 != 0 {
+		return f, true
+	}
+	if f.Opcode != WSOpContinuation {
+		if f.Final {
+			a.reset()
+			return f, true
+		}
+		a.active = true
+		a.opcode = f.Opcode
+		a.masked = f.Masked
+		a.buf.Reset()
+		a.buf.Write(f.Payload)
+		return WSFrame{}, false
+	}
+	if !a.active {
+		return f, true
+	}
+	if a.buf.Len()+len(f.Payload) <= maxWSFramePayload {
+		a.buf.Write(f.Payload)
+	}
+	if !f.Final {
+		return WSFrame{}, false
+	}
+	out := WSFrame{
+		Direction: f.Direction,
+		Opcode:    a.opcode,
+		Final:     true,
+		Masked:    a.masked,
+		Payload:   append([]byte(nil), a.buf.Bytes()...),
+	}
+	a.reset()
+	return out, true
+}
+
+func (a *wsMessageAssembler) reset() {
+	a.active = false
+	a.opcode = 0
+	a.masked = false
+	a.buf.Reset()
 }
 
 // maxWSFramePayload bounds how large a single frame's payload we will buffer

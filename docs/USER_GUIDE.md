@@ -71,18 +71,17 @@ In the **Proxy History** view, filter traffic via:
 Repeater lets you modify HTTP requests and analyze server responses iteratively.
 
 ### Core Capabilities
-- **Multi-Tab Workspaces**: Organize testing sessions across named tabs and colored category groups (*Auth Flow*, *Exploit*, *Bypass*, *Race Test*).
+- **Multi-Tab Workspaces**: Organize testing sessions across named tabs and colored category groups (*Auth Flow*, *Exploit*, *Bypass*, *Race Test*) with CodeMirror 6 HTTP/JSON/HTML/XML/JS syntax highlighting, inline Find/Replace/Regex (`Ctrl+F`), `\r\n` CRLF fidelity, and a Hex + ASCII binary guard.
 - **Keyboard Shortcuts**: Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> (<kbd>Cmd</kbd> + <kbd>Enter</kbd> on macOS) to instantly send requests.
 - **Response Format Views**:
   - **Raw**: Exact byte stream including HTTP headers and payload.
   - **Headers**: Structured header table.
-  - **Hex**: Offset hex dump with ASCII sidebar.
-  - **Preview**: Rendered visual preview for HTML and images.
+  - **Hex**: Offset hex dump with ASCII sidebar from exact captured wire bytes (`rawBase64`).
+  - **Preview**: Rendered visual preview for HTML responses inside a sandboxed frame.
 
-### Parallel Race Condition Testing
+### Parallel & Single-Packet Race Condition Testing
 - Group related requests into a tab group (e.g., `Race Test`).
-- Open the send dropdown and select **Send Group (In Parallel)**.
-- VEXAR starts group requests concurrently over separate HTTP/1.1 connections. Scheduling and network delays vary, so this is not a single-packet race test.
+- Open the send dropdown and select **Send Group (In Parallel)** or **H2 Single-Packet Attack** (`single_packet`), synchronizing final HTTP/2 frames over a single TCP connection with `TCP_NODELAY`.
 
 ---
 

@@ -220,3 +220,75 @@ func TestAnnotateSetsAndClears(t *testing.T) {
 		t.Fatal("Annotate accepted an unknown ID")
 	}
 }
+
+func TestConcurrentHotGetAndDemoteHasNoRace(t *testing.T) {
+	s := New(500)
+	s.Configure(500, 100, "")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := int64(1); i <= 250; i++ {
+			f := mkFlow(i, "POST", "example.com", "/submit", 200)
+			f.Request.Raw = []byte(strings.Repeat("A", 1024))
+			f.Response.Raw = []byte(strings.Repeat("B", 1024))
+			s.Add(f)
+		}
+	}()
+	for range 100 {
+		for _, fl := range s.Snapshot() {
+			_ = len(fl.Request.Raw) + len(fl.Response.Raw)
+		}
+	}
+	<-done
+}
+
+func TestConfigureDisableSpoolPreservesPayloads(t *testing.T) {
+	dir := t.TempDir()
+	s := New(500)
+	defer s.Close()
+	s.Configure(500, 100, dir)
+	for i := int64(1); i <= 160; i++ {
+		f := mkFlow(i, "POST", "example.com", "/spool", 200)
+		f.Request.Raw = []byte("POST /spool HTTP/1.1\r\n\r\n" + strings.Repeat("Z", 1024))
+		f.Response.Raw = []byte("HTTP/1.1 200 OK\r\n\r\n" + strings.Repeat("Y", 1024))
+		s.Add(f)
+	}
+	if st := s.Stats(); st.Spooled == 0 {
+		t.Fatalf("expected spooled entries, got %+v", st)
+	}
+	// Disable disk spool cleanly; spooled payloads must be preserved in compressed RAM.
+	s.Configure(500, 100, "")
+	if st := s.Stats(); st.Spooled != 0 || st.Compressed == 0 {
+		t.Fatalf("expected rehydrated compressed entries after disabling spool, got %+v", st)
+	}
+	got, ok := s.Get(1)
+	if !ok || !strings.Contains(string(got.Response.Raw), "YYYY") {
+		t.Fatalf("lost flow 1 payload after disabling spool: ok=%v len=%d", ok, len(got.Response.Raw))
+	}
+}
+
+func TestStoreListPageSorting(t *testing.T) {
+	s := New(0)
+	f1 := mkFlow(1, "POST", "z.example.com", "/b", 500)
+	f1.Response.Body = []byte("a")
+	f2 := mkFlow(2, "GET", "a.example.com", "/a", 200)
+	f2.Response.Body = []byte("long_body")
+	f3 := mkFlow(3, "DELETE", "m.example.com", "/c", 302)
+	f3.Response.Body = []byte("mid")
+	s.Add(f1)
+	s.Add(f2)
+	s.Add(f3)
+
+	byStatus := s.ListPage(Filter{SortBy: "status", SortDir: "asc"}, 0, 10)
+	if byStatus.Total != 3 || byStatus.Entries[0].StatusCode != 200 || byStatus.Entries[2].StatusCode != 500 {
+		t.Fatalf("sort status asc mismatch: %+v", byStatus.Entries)
+	}
+	byHost := s.ListPage(Filter{SortBy: "host", SortDir: "asc"}, 0, 10)
+	if byHost.Entries[0].Host != "a.example.com" || byHost.Entries[2].Host != "z.example.com" {
+		t.Fatalf("sort host asc mismatch: %+v", byHost.Entries)
+	}
+	byLen := s.ListPage(Filter{SortBy: "length", SortDir: "desc"}, 0, 10)
+	if byLen.Entries[0].ID != 2 || byLen.Entries[2].ID != 1 {
+		t.Fatalf("sort length desc mismatch: %+v", byLen.Entries)
+	}
+}

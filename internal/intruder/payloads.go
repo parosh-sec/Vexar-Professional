@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // ProcessorStep represents an ordered, parameterized payload transformation or skip rule.
@@ -35,6 +36,29 @@ type UsernameGenSpec struct {
 	Last  string `json:"last"`
 }
 
+// BruteForceSpec generates lexicographic character permutations of lengths MinLen..MaxLen.
+type BruteForceSpec struct {
+	Charset string `json:"charset"`
+	MinLen  int    `json:"minLen"`
+	MaxLen  int    `json:"maxLen"`
+}
+
+// DateRangeSpec generates formatted date strings from From to To stepping StepDays.
+type DateRangeSpec struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Format   string `json:"format,omitempty"` // YYYY-MM-DD (default), DD/MM/YYYY, MM/DD/YYYY
+	StepDays int    `json:"stepDays,omitempty"`
+}
+
+// CharBlocksSpec generates repeated-character length blocks (e.g. A, AA, AAA...) for buffer/length fuzzing.
+type CharBlocksSpec struct {
+	Char  string `json:"char"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+	Step  int    `json:"step"`
+}
+
 // PayloadSpec describes how to produce one payload set, either from an explicit
 // list or by generating a numeric range.
 type PayloadSpec struct {
@@ -48,6 +72,14 @@ type PayloadSpec struct {
 	FrobberSource string `json:"frobberSource,omitempty"`
 	// UsernameGen builds permutations from first + last names.
 	UsernameGen *UsernameGenSpec `json:"usernameGen,omitempty"`
+	// BruteForce generates charset permutations across MinLen..MaxLen.
+	BruteForce *BruteForceSpec `json:"bruteForce,omitempty"`
+	// Dates generates sequential formatted dates.
+	Dates *DateRangeSpec `json:"dates,omitempty"`
+	// NullCount repeats empty payloads NullCount times for timing/baseline scans.
+	NullCount int `json:"nullCount,omitempty"`
+	// CharBlocks generates increasing blocks of Char from Start..End stepping Step.
+	CharBlocks *CharBlocksSpec `json:"charBlocks,omitempty"`
 	// Processors are applied in order to every generated payload.
 	Processors []Processor `json:"processors,omitempty"`
 	// ProcessorSteps are ordered parameterized transformations or skip rules.
@@ -97,20 +129,118 @@ func (s PayloadSpec) Generate() []string {
 		base = expandFrobber(s.FrobberSource)
 	case s.UsernameGen != nil:
 		base = expandUsernames(*s.UsernameGen)
+	case s.BruteForce != nil:
+		base = expandBruteForce(*s.BruteForce)
+	case s.Dates != nil:
+		base = expandDateRange(*s.Dates)
+	case s.NullCount > 0:
+		base = expandNullPayloads(s.NullCount)
+	case s.CharBlocks != nil:
+		base = expandCharBlocks(*s.CharBlocks)
 	default:
 		base = append(base, s.List...)
 	}
 	if len(s.Processors) == 0 && len(s.ProcessorSteps) == 0 {
 		return base
 	}
+	compiledSteps := compileProcessorSteps(s.ProcessorSteps)
 	out := make([]string, 0, len(base))
 	for _, v := range base {
 		cur := ApplyProcessors(v, s.Processors)
 		var skip bool
-		cur, skip = ApplyProcessorSteps(cur, s.ProcessorSteps)
+		cur, skip = applyCompiledSteps(cur, compiledSteps)
 		if !skip {
 			out = append(out, cur)
 		}
+	}
+	return out
+}
+
+func expandBruteForce(spec BruteForceSpec) []string {
+	charset := spec.Charset
+	if charset == "" {
+		charset = "abcdefghijklmnopqrstuvwxyz0123456789"
+	}
+	minL := max(1, spec.MinLen)
+	maxL := min(5, max(minL, spec.MaxLen))
+	runes := []rune(charset)
+	if len(runes) == 0 {
+		return nil
+	}
+	const maxBrute = 100_000
+	var out []string
+	var walk func(prefix []rune, target int)
+	walk = func(prefix []rune, target int) {
+		if len(out) >= maxBrute {
+			return
+		}
+		if len(prefix) == target {
+			out = append(out, string(prefix))
+			return
+		}
+		for _, ch := range runes {
+			if len(out) >= maxBrute {
+				return
+			}
+			walk(append(prefix, ch), target)
+		}
+	}
+	for l := minL; l <= maxL && len(out) < maxBrute; l++ {
+		walk(make([]rune, 0, l), l)
+	}
+	return out
+}
+
+func expandDateRange(spec DateRangeSpec) []string {
+	start, err := time.Parse("2006-01-02", strings.TrimSpace(spec.From))
+	if err != nil {
+		start = time.Now().UTC()
+	}
+	end, err := time.Parse("2006-01-02", strings.TrimSpace(spec.To))
+	if err != nil {
+		end = start.AddDate(0, 0, 30)
+	}
+	if end.Before(start) {
+		return nil
+	}
+	step := max(1, spec.StepDays)
+	const maxDates = 50_000
+	var out []string
+	for cur := start; !cur.After(end) && len(out) < maxDates; cur = cur.AddDate(0, 0, step) {
+		switch spec.Format {
+		case "DD/MM/YYYY":
+			out = append(out, cur.Format("02/01/2006"))
+		case "MM/DD/YYYY":
+			out = append(out, cur.Format("01/02/2006"))
+		default:
+			out = append(out, cur.Format("2006-01-02"))
+		}
+	}
+	return out
+}
+
+func expandNullPayloads(n int) []string {
+	if n <= 0 {
+		return nil
+	}
+	if n > 50_000 {
+		n = 50_000
+	}
+	return make([]string, n)
+}
+
+func expandCharBlocks(spec CharBlocksSpec) []string {
+	ch := spec.Char
+	if ch == "" {
+		ch = "A"
+	}
+	step := max(1, spec.Step)
+	start := max(0, spec.Start)
+	end := min(65536, max(start, spec.End))
+	const maxItems = 50_000
+	var out []string
+	for n := start; n <= end && len(out) < maxItems; n += step {
+		out = append(out, strings.Repeat(ch, n))
 	}
 	return out
 }
@@ -187,10 +317,31 @@ func expandUsernames(u UsernameGenSpec) []string {
 	return out
 }
 
+type compiledStep struct {
+	step ProcessorStep
+	re   *regexp.Regexp
+}
+
+func compileProcessorSteps(steps []ProcessorStep) []compiledStep {
+	out := make([]compiledStep, len(steps))
+	for i, st := range steps {
+		out[i].step = st
+		if (st.Op == "regex_replace" || st.Op == "skip_regex") && st.Arg1 != "" {
+			out[i].re, _ = regexp.Compile(st.Arg1)
+		}
+	}
+	return out
+}
+
 // ApplyProcessorSteps applies ordered parameterized transforms and returns skip=true
 // if a skip_regex rule matches.
 func ApplyProcessorSteps(value string, steps []ProcessorStep) (string, bool) {
-	for _, st := range steps {
+	return applyCompiledSteps(value, compileProcessorSteps(steps))
+}
+
+func applyCompiledSteps(value string, steps []compiledStep) (string, bool) {
+	for _, cs := range steps {
+		st := cs.step
 		switch st.Op {
 		case "prefix":
 			value = st.Arg1 + value
@@ -199,18 +350,16 @@ func ApplyProcessorSteps(value string, steps []ProcessorStep) (string, bool) {
 		case "replace":
 			value = strings.ReplaceAll(value, st.Arg1, st.Arg2)
 		case "regex_replace":
-			if re, err := regexp.Compile(st.Arg1); err == nil {
-				value = re.ReplaceAllString(value, st.Arg2)
+			if cs.re != nil {
+				value = cs.re.ReplaceAllString(value, st.Arg2)
 			}
 		case "hmac_sha256":
 			mac := hmac.New(sha256.New, []byte(st.Arg1))
 			mac.Write([]byte(value))
 			value = hex.EncodeToString(mac.Sum(nil))
 		case "skip_regex":
-			if st.Arg1 != "" {
-				if re, err := regexp.Compile(st.Arg1); err == nil && re.MatchString(value) {
-					return "", true
-				}
+			if cs.re != nil && cs.re.MatchString(value) {
+				return "", true
 			}
 		case "url_key":
 			var b strings.Builder

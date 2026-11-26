@@ -1,0 +1,337 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"sort"
+
+	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/har"
+	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/project"
+	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/repeater"
+	"github.com/vexar/vexar/internal/rules"
+	"github.com/vexar/vexar/internal/tamper"
+	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// ExportHAR prompts for a location and writes the captured history as a HAR
+// 1.2 archive. A cancelled dialog is a no-op.
+func (a *App) ExportHAR() error {
+	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
+		Title:           "Export HAR",
+		DefaultFilename: "vexar-export.har",
+		Filters:         []wruntime.FileFilter{{DisplayName: "HAR archive (*.har)", Pattern: "*.har"}},
+	})
+	if err != nil || path == "" {
+		return err
+	}
+	data, err := har.Marshal(a.store.Snapshot(), appVersion)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+// SaveProject prompts for a location and writes flows, rules, findings and
+// scope to a project file. A cancelled dialog is a no-op.
+func (a *App) SaveProject() error {
+	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
+		Title:           "Save VEXAR project",
+		DefaultFilename: "session.vexar.db",
+		Filters: []wruntime.FileFilter{
+			{DisplayName: "VEXAR SQLite workspace (*.vexar.db)", Pattern: "*.vexar.db"},
+			{DisplayName: "Compressed VEXAR project (*.vexar.gz)", Pattern: "*.vexar.gz"},
+			{DisplayName: "VEXAR JSON project (*.json)", Pattern: "*.json"},
+		},
+	})
+	if err != nil || path == "" {
+		return err
+	}
+	return a.saveProjectTo(path)
+}
+
+// SaveProjectWithWorkspace first captures unsent Repeater edits from the UI.
+func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
+	tabs := make([]*repeater.Tab, 0, len(workspace))
+	for _, t := range workspace {
+		tabs = append(tabs, &repeater.Tab{
+			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
+			Raw: []byte(t.Raw), Group: t.Group,
+			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
+		})
+	}
+	a.rep.Sync(tabs)
+	return a.SaveProject()
+}
+
+func (a *App) saveProjectTo(path string) error {
+	if isSQLiteProjectPath(path) {
+		return a.saveSQLiteWorkspace(path)
+	}
+	file, err := a.buildProjectFile(true)
+	if err != nil {
+		return err
+	}
+	return project.Save(path, file)
+}
+
+func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
+	var dtos []project.FlowDTO
+	if includeFlows {
+		flows := a.store.Snapshot()
+		dtos = make([]project.FlowDTO, 0, len(flows))
+		for _, f := range flows {
+			dtos = append(dtos, project.FromFlow(f))
+		}
+	}
+	sc := a.GetScope()
+	repTabs := a.rep.Tabs()
+	sort.Slice(repTabs, func(i, j int) bool { return repTabs[i].ID < repTabs[j].ID })
+	repDTOs := make([]project.RepeaterDTO, 0, len(repTabs))
+	for _, t := range repTabs {
+		d := project.RepeaterDTO{
+			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
+			Raw: t.Raw, Group: t.Group,
+			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
+		}
+		for _, sent := range t.History {
+			d.History = append(d.History, project.FromFlow(sent))
+		}
+		repDTOs = append(repDTOs, d)
+	}
+	scanState, err := a.snapshotScanState()
+	if err != nil {
+		return project.File{}, err
+	}
+	a.interceptRulesMu.RLock()
+	iRules := append([]proxy.InterceptRule(nil), a.interceptRules...)
+	a.interceptRulesMu.RUnlock()
+	var tamperLib []tamper.ScriptItem
+	var tamperScript string
+	var tamperEnabled bool
+	if a.tamperEngine != nil {
+		tamperLib = a.tamperEngine.Library()
+		tamperScript, tamperEnabled = a.tamperEngine.GetScript()
+	}
+	var oastPayloads []oast.PayloadRecord
+	if a.oastClient != nil {
+		oastPayloads = a.oastClient.Payloads()
+	}
+	var wsDTOs []project.WSSessionDTO
+	if a.ws != nil {
+		wsList := a.ws.List()
+		wsDTOs = make([]project.WSSessionDTO, 0, len(wsList))
+		for _, sess := range wsList {
+			sd := project.WSSessionDTO{
+				ID: sess.ID, Host: sess.Host, URL: sess.URL, Open: sess.Open,
+				OpenedAt: sess.OpenedAt, ClosedAt: sess.ClosedAt,
+				Frames: make([]project.WSFrameDTO, 0, len(sess.Frames)),
+			}
+			for _, fr := range sess.Frames {
+				sd.Frames = append(sd.Frames, project.WSFrameDTO{
+					Direction: fr.Direction, Opcode: fr.Opcode, Final: fr.Final, Masked: fr.Masked,
+					Length: fr.Length, Text: fr.Text, IsText: fr.IsText, DataBase64: fr.DataBase64,
+					Truncated: fr.Truncated, At: fr.At,
+				})
+			}
+			wsDTOs = append(wsDTOs, sd)
+		}
+	}
+	sessEng := a.ensureSession()
+	return project.File{
+		Version:          appVersion,
+		Flows:            dtos,
+		Rules:            a.rules.List(),
+		Findings:         a.scanner.Findings(),
+		Repeater:         repDTOs,
+		ScanState:        scanState,
+		ScopeOn:          sc.Enabled,
+		ScopeAdvanced:    sc.Advanced,
+		ScopeHosts:       sc.Hosts,
+		ScopeInclude:     sc.Include,
+		ScopeExclude:     sc.Exclude,
+		Organizer:        a.ensureOrg().Snapshot(),
+		InterceptRules:   iRules,
+		CustomScanRules:  a.scanner.CustomRules(),
+		BChecks:          activescan.GetBChecks(),
+		BambdaRules:      a.store.AutoTagRules(),
+		TamperLibrary:    tamperLib,
+		TamperScript:     tamperScript,
+		TamperEnabled:    tamperEnabled,
+		SessionRules:     sessEng.Rules(),
+		Cookies:          sessEng.Jar().Cookies(),
+		CookieJarEnabled: sessEng.Jar().Enabled(),
+		OASTPayloads:     oastPayloads,
+		WSSessions:       wsDTOs,
+	}, nil
+}
+
+// LoadProject prompts for a project file, replaces the current session with
+// its contents, and tells the frontend to refresh. A cancelled dialog is a
+// no-op.
+func (a *App) LoadProject() (bool, error) {
+	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
+		Title:   "Open VEXAR project",
+		Filters: []wruntime.FileFilter{{DisplayName: "VEXAR project (*.vexar.db, *.vexar.gz, *.json)", Pattern: "*.vexar.db;*.db;*.vexar.gz;*.vexar;*.json"}},
+	})
+	if err != nil || path == "" {
+		return false, err
+	}
+	if err := a.loadProjectFrom(path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) loadProjectFrom(path string) error {
+	if isSQLiteProjectPath(path) {
+		return a.loadSQLiteWorkspace(path)
+	}
+	f, err := project.Load(path)
+	if err != nil {
+		return err
+	}
+	validatedRules := rules.NewSet()
+	if err := validatedRules.Replace(f.Rules); err != nil {
+		return fmt.Errorf("load project rules: %w", err)
+	}
+	if err := a.restoreScanState(f.ScanState); err != nil {
+		return err
+	}
+	a.suppressEvents.Store(true)
+	a.store.Clear()
+	if a.siteMap != nil {
+		a.siteMap.Clear()
+	}
+	a.scanner.Clear()
+	// Restore flows without triggering per-flow UI floods or redundant passive scans.
+	for _, fl := range f.FlowList() {
+		a.store.Add(fl)
+		if a.siteMap != nil {
+			a.siteMap.Add(fl)
+		}
+	}
+	a.suppressEvents.Store(false)
+	if err := a.applyProjectMetadata(f); err != nil {
+		return err
+	}
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "project:loaded", len(f.Flows))
+	}
+	return nil
+}
+
+func (a *App) applyProjectMetadata(f project.File) error {
+	a.scanner.Restore(f.Findings)
+	a.ensureOrg().Restore(f.Organizer)
+	repTabs := make([]*repeater.Tab, 0, len(f.Repeater))
+	for _, d := range f.Repeater {
+		t := &repeater.Tab{
+			ID: d.ID, Name: d.Name, Scheme: d.Scheme, Host: d.Host,
+			Raw: d.Raw, Group: d.Group,
+			Notes: d.Notes, Protocol: d.Protocol, FollowRedirects: d.FollowRedirects, PreserveCL: d.PreserveCL,
+		}
+		for _, sent := range d.History {
+			t.History = append(t.History, sent.ToFlow())
+		}
+		repTabs = append(repTabs, t)
+	}
+	a.rep.Restore(repTabs)
+	if err := a.rules.Replace(f.Rules); err != nil {
+		return fmt.Errorf("load project rules: %w", err)
+	}
+	a.SetScope(ScopeConfig{
+		Enabled:  f.ScopeOn,
+		Advanced: f.ScopeAdvanced,
+		Hosts:    f.ScopeHosts,
+		Include:  f.ScopeInclude,
+		Exclude:  f.ScopeExclude,
+	})
+	if err := a.SetInterceptRules(f.InterceptRules); err != nil {
+		return fmt.Errorf("load intercept rules: %w", err)
+	}
+	if err := a.scanner.SetCustomRules(f.CustomScanRules); err != nil {
+		return fmt.Errorf("load custom scan rules: %w", err)
+	}
+	if err := activescan.SetBChecks(f.BChecks); err != nil {
+		return fmt.Errorf("load bchecks: %w", err)
+	}
+	if err := a.store.SetAutoTagRules(f.BambdaRules); err != nil {
+		return fmt.Errorf("load bambda rules: %w", err)
+	}
+	if a.tamperEngine != nil {
+		if err := a.tamperEngine.SetScript(f.TamperScript); err != nil {
+			return fmt.Errorf("load tamper script: %w", err)
+		}
+		a.tamperEngine.SetLibrary(f.TamperLibrary)
+		a.tamperEngine.SetEnabled(f.TamperEnabled)
+	}
+	sessEng := a.ensureSession()
+	if err := sessEng.SetRules(f.SessionRules); err != nil {
+		return fmt.Errorf("load session rules: %w", err)
+	}
+	sessEng.Jar().SetCookies(f.Cookies)
+	sessEng.Jar().SetEnabled(f.CookieJarEnabled)
+	if a.oastClient != nil {
+		a.oastClient.RestorePayloads(f.OASTPayloads)
+	}
+	if a.ws != nil {
+		restoredWS := make([]WSSession, 0, len(f.WSSessions))
+		for _, sd := range f.WSSessions {
+			s := WSSession{
+				ID: sd.ID, Host: sd.Host, URL: sd.URL, Open: sd.Open,
+				OpenedAt: sd.OpenedAt, ClosedAt: sd.ClosedAt,
+				Frames: make([]WSFrameView, 0, len(sd.Frames)),
+			}
+			for _, fr := range sd.Frames {
+				s.Frames = append(s.Frames, WSFrameView{
+					Direction: fr.Direction, Opcode: fr.Opcode, Final: fr.Final, Masked: fr.Masked,
+					Length: fr.Length, Text: fr.Text, IsText: fr.IsText, DataBase64: fr.DataBase64,
+					Truncated: fr.Truncated, At: fr.At,
+				})
+			}
+			restoredWS = append(restoredWS, s)
+		}
+		a.ws.Restore(restoredWS)
+	}
+	return nil
+}
+
+// ImportHAR prompts for a HAR file and loads its entries into the history,
+// replacing the current capture (a HAR has no rules/scope of its own). The
+// scanner re-inspects imported flows. A cancelled dialog is a no-op.
+func (a *App) ImportHAR() error {
+	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
+		Title:   "Import HAR",
+		Filters: []wruntime.FileFilter{{DisplayName: "HAR archive (*.har, *.json)", Pattern: "*.har;*.json"}},
+	})
+	if err != nil || path == "" {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	flows, err := har.Unmarshal(data)
+	if err != nil {
+		return err
+	}
+	a.store.Clear()
+	if a.siteMap != nil {
+		a.siteMap.Clear()
+	}
+	a.scanner.Clear()
+	a.rep.Restore(nil)
+	for _, fl := range flows {
+		a.store.Add(fl)
+		if a.siteMap != nil {
+			a.siteMap.Add(fl)
+		}
+	}
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
+	}
+	return nil
+}

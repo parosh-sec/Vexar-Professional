@@ -12,7 +12,8 @@ import (
 )
 
 // checkCachePoisoning probes unkeyed cache poisoning headers alongside a
-// unique cache-buster parameter so real shared caches are never polluted.
+// unique cache-buster parameter so real shared caches are never polluted, and
+// verifies against a cache-busted negative control without forwarding headers.
 func (r *runner) checkCachePoisoning() {
 	canary := fmt.Sprintf("vxcp-%d", time.Now().UnixNano()%1000000)
 	req := r.req.Clone(context.Background())
@@ -31,16 +32,59 @@ func (r *runner) checkCachePoisoning() {
 	}
 	probeID := *r.evidenceID
 	bodyLower := strings.ToLower(f.Response.DecodedBodyString())
-	if strings.Contains(bodyLower, canary) && !strings.Contains(r.baseLower, canary) {
-		r.add(scanner.Medium, "Unkeyed header reflected with cache-buster",
-			"One or more unkeyed forwarding headers ("+canary+") reflected into the response body on a cache-busted request; verify whether a caching layer stores those headers.")
-		r.confirm("Unique marker reflected when unkeyed forwarding headers were sent.", r.baselineID, probeID)
+	loc := strings.ToLower(f.Response.Headers.Get("Location"))
+	inBody := strings.Contains(bodyLower, canary) && !strings.Contains(r.baseLower, canary)
+	inLoc := strings.Contains(loc, canary)
+	if !inBody && !inLoc {
 		return
 	}
-	if loc := strings.ToLower(f.Response.Headers.Get("Location")); strings.Contains(loc, canary) {
-		r.add(scanner.Medium, "Unkeyed header reflected in Location redirect",
-			"Forwarded host/URL header reflected in the Location response header ("+loc+").")
-		r.confirm("Redirect Location reflected unkeyed forwarding header.", r.baselineID, probeID)
+
+	// Negative control: send a DIFFERENT fresh cache-buster WITHOUT poisoned headers.
+	ctrlReq := r.req.Clone(context.Background())
+	ctrlQ := ctrlReq.URL.Query()
+	ctrlQ.Set("vexar_cb", canary+"-ctrl")
+	ctrlReq.URL.RawQuery = ctrlQ.Encode()
+	ctrlFlow := r.dispatch(proxy.SerializeRequest(ctrlReq, r.reqBody), false)
+	ctrlID := *r.evidenceID
+	if ctrlFlow == nil {
+		return
+	}
+	ctrlBodyReflected := strings.Contains(strings.ToLower(ctrlFlow.Response.DecodedBodyString()), canary)
+	ctrlLocReflected := strings.Contains(strings.ToLower(ctrlFlow.Response.Headers.Get("Location")), canary)
+	if (inBody && ctrlBodyReflected) || (!inBody && inLoc && ctrlLocReflected) {
+		return
+	}
+
+	// Cache-hit persistence confirmation: replay SAME cache-buster key cleanly WITHOUT poisoned headers.
+	hitReq := r.req.Clone(context.Background())
+	hitQ := hitReq.URL.Query()
+	hitQ.Set("vexar_cb", canary)
+	hitReq.URL.RawQuery = hitQ.Encode()
+	hitFlow := r.dispatch(proxy.SerializeRequest(hitReq, r.reqBody), false)
+	hitID := *r.evidenceID
+	persisted := false
+	if hitFlow != nil && hitFlow.Error == "" {
+		hitBody := strings.ToLower(hitFlow.Response.DecodedBodyString())
+		hitLoc := strings.ToLower(hitFlow.Response.Headers.Get("Location"))
+		persisted = strings.Contains(hitBody, canary) || strings.Contains(hitLoc, canary)
+	}
+
+	if persisted {
+		r.add(scanner.High, "Verified Web Cache Poisoning (persisted in cache)",
+			"Unkeyed forwarding headers poisoned cached response for cache-buster "+canary+" and persisted into a subsequent clean request without forwarding headers.")
+		r.confirm("Follow-up clean request returned cached canary injected only via unkeyed headers.", r.baselineID, probeID, ctrlID, hitID)
+		return
+	}
+	if inBody {
+		r.add(scanner.Medium, "Unkeyed header reflected with cache-buster (not persisted in cache)",
+			"One or more unkeyed forwarding headers ("+canary+") reflected into the response body on a cache-busted request while absent from the clean control; clean cache-hit check did not serve poisoned content.")
+		r.confirm("Unique marker reflected when unkeyed forwarding headers were sent and absent from the clean control.", r.baselineID, ctrlID, probeID)
+		return
+	}
+	if inLoc {
+		r.add(scanner.Medium, "Unkeyed header reflected in Location redirect (not persisted in cache)",
+			"Forwarded host/URL header reflected in the Location response header ("+loc+") and not on the clean control.")
+		r.confirm("Redirect Location reflected unkeyed forwarding header while clean control did not.", r.baselineID, ctrlID, probeID)
 	}
 }
 
@@ -94,6 +138,20 @@ func (r *runner) checkGraphQL() {
 			r.confirm("Invalid field probe returned schema suggestion hints.", r.baselineID, *r.evidenceID)
 		}
 	}
+
+	// Probe GraphQL query alias batching (rate-limit/cost-limit bypass vector).
+	aliasReq := r.req.Clone(context.Background())
+	aliasReq.Method = http.MethodPost
+	aliasReq.Header.Set("Content-Type", "application/json")
+	aliasBody := []byte(`{"query":"{ vx0:__typename vx1:__typename vx2:__typename }"}`)
+	if af := r.dispatch(proxy.SerializeRequest(aliasReq, aliasBody), false); af != nil && af.Error == "" {
+		ab := af.Response.DecodedBodyString()
+		if af.StatusCode >= 200 && af.StatusCode < 300 && strings.Contains(ab, `"vx0"`) && strings.Contains(ab, `"vx2"`) {
+			r.add(scanner.Low, "GraphQL alias batching accepted",
+				"The GraphQL endpoint executed multiple aliased fields inside a single query without alias limits.")
+			r.confirm("Aliased GraphQL query returned vx0..vx2 results.", r.baselineID, *r.evidenceID)
+		}
+	}
 }
 
 // checkOAuth inspects OAuth/OIDC authorization endpoints for CSRF state omission,
@@ -128,6 +186,11 @@ func (r *runner) checkOAuth() {
 	}
 
 	if strings.EqualFold(q.Get("response_type"), "code") {
+		if strings.TrimSpace(q.Get("code_challenge")) == "" {
+			r.add(scanner.Low, "OAuth authorization_code request missing PKCE code_challenge",
+				"Authorization code flow request omitted code_challenge; verify whether PKCE is enforced server-side.")
+			r.confirm("OAuth code flow lacked PKCE code_challenge parameter.", r.baselineID, r.baselineID)
+		}
 		tokReq := r.req.Clone(context.Background())
 		tq := tokReq.URL.Query()
 		tq.Set("response_type", "token")
@@ -145,31 +208,46 @@ func (r *runner) checkOAuth() {
 	}
 }
 
-// checkSmuggling runs bounded detection-only TE obfuscation / timing differential checks
+// checkSmuggling runs bounded detection-only CL.TE / TE.CL obfuscation differential checks
 // (opt-in Aggressive only). Sends non-destructive requests over raw wire preserving headers.
 func (r *runner) checkSmuggling() {
-	// Differential Transfer-Encoding obfuscation timing/400 test via Raw mode.
-	raw := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\nTransfer-encoding: cow\r\n\r\n1\r\nZ\r\nQ",
-		r.req.URL.RequestURI(), r.cfg.Host)
-	if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
-		return
+	probes := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "CL.TE obfuscation",
+			raw: fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\nTransfer-encoding: cow\r\n\r\n1\r\nZ\r\nQ",
+				r.req.URL.RequestURI(), r.cfg.Host),
+		},
+		{
+			name: "TE.CL prefix",
+			raw: fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nG",
+				r.req.URL.RequestURI(), r.cfg.Host),
+		},
 	}
-	f := r.sender.SendWithOptions(r.ctx, []byte(raw), r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{
-		Protocol:   "raw",
-		PreserveCL: true,
-		TimeoutMs:  3500,
-		Tool:       "scanner",
-	})
-	var evID int64
-	if r.cfg.OnExchange != nil {
-		evID = r.cfg.OnExchange(*r.checkLabel, []byte(raw), f)
-	}
-	if f == nil {
-		return
-	}
-	if strings.Contains(strings.ToLower(f.Error), "timeout") || strings.Contains(strings.ToLower(f.Error), "deadline") || f.Duration >= 3000 && r.baseDur < 500 {
-		r.add(scanner.High, "Potential HTTP request smuggling desync behavior (TE obfuscation)",
-			fmt.Sprintf("Ambiguous Transfer-Encoding probe incurred anomalous %dms timeout vs %dms baseline; inspect manually for proxy/backend desynchronization.", f.Duration, r.baseDur))
-		r.confirm("TE obfuscation probe hung/timed out compared to fast baseline.", r.baselineID, evID)
+	for _, p := range probes {
+		if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
+			return
+		}
+		f := r.sender.SendWithOptions(r.ctx, []byte(p.raw), r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{
+			Protocol:   "raw",
+			PreserveCL: true,
+			TimeoutMs:  3500,
+			Tool:       "scanner",
+		})
+		var evID int64
+		if r.cfg.OnExchange != nil {
+			evID = r.cfg.OnExchange(*r.checkLabel, []byte(p.raw), f)
+		}
+		if f == nil {
+			continue
+		}
+		if strings.Contains(strings.ToLower(f.Error), "timeout") || strings.Contains(strings.ToLower(f.Error), "deadline") || f.Duration >= 3000 && r.baseDur < 500 {
+			r.add(scanner.High, "Potential HTTP request smuggling desync behavior ("+p.name+")",
+				fmt.Sprintf("Ambiguous %s probe incurred anomalous %dms timeout vs %dms baseline; inspect manually for proxy/backend desynchronization.", p.name, f.Duration, r.baseDur))
+			r.confirm(p.name+" probe hung/timed out compared to fast baseline.", r.baselineID, evID)
+			return
+		}
 	}
 }

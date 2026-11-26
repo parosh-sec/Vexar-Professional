@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,11 +58,13 @@ type Proxy struct {
 	ca          *cert.Authority
 	interceptor *Interceptor
 	transport   *http.Transport
+	certEntries []clientCertEntry
 
-	mu       sync.Mutex
-	listener net.Listener
-	server   *http.Server
-	running  bool
+	mu        sync.Mutex
+	listener  net.Listener
+	plainChan *chanListener
+	server    *http.Server
+	running   bool
 	// serveErr holds the background Serve failure, if any (a clean Shutdown
 	// reports http.ErrServerClosed and is not stored). Read via ServeErr().
 	serveErr error
@@ -104,7 +107,7 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:8080"
 	}
-	clientCerts, certErr := loadClientCertificates(cfg.ClientCerts)
+	certEntries, certErr := parseClientCertEntries(cfg.ClientCerts)
 	if certErr != nil {
 		return nil, certErr
 	}
@@ -118,11 +121,13 @@ func New(cfg Config) (*Proxy, error) {
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureUpstream, //nolint:gosec // deliberate for interception
 			MinVersion:         tls.VersionTLS10,
-			Certificates:       clientCerts,
 		},
 	}
 	if err := configureUpstreamTransport(tr, cfg.UpstreamProxy); err != nil {
 		return nil, err
+	}
+	if len(certEntries) > 0 {
+		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, certEntries, !cfg.EnableHTTP2)
 	}
 	p := &Proxy{
 		cfg:           cfg,
@@ -130,6 +135,7 @@ func New(cfg Config) (*Proxy, error) {
 		interceptor:   newInterceptor(),
 		wsInterceptor: newWSInterceptor(),
 		transport:     tr,
+		certEntries:   certEntries,
 	}
 	return p, nil
 }
@@ -338,13 +344,26 @@ func (p *Proxy) Start() error {
 	}
 	p.running = true
 	p.serveErr = nil
-	go func() {
-		if err := p.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			p.mu.Lock()
-			p.serveErr = err
-			p.mu.Unlock()
-		}
-	}()
+	if p.cfg.InvisibleProxy {
+		plainLn := newChanListener(ln.Addr())
+		p.plainChan = plainLn
+		go p.serveInvisibleAccept(ln, plainLn)
+		go func() {
+			if err := p.server.Serve(plainLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				p.mu.Lock()
+				p.serveErr = err
+				p.mu.Unlock()
+			}
+		}()
+	} else {
+		go func() {
+			if err := p.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				p.mu.Lock()
+				p.serveErr = err
+				p.mu.Unlock()
+			}
+		}()
+	}
 	return nil
 }
 
@@ -352,10 +371,20 @@ func (p *Proxy) Start() error {
 func (p *Proxy) Stop(ctx context.Context) error {
 	p.mu.Lock()
 	srv := p.server
+	ln := p.listener
+	plainLn := p.plainChan
+	p.plainChan = nil
 	p.running = false
 	p.mu.Unlock()
+	p.closeAllWS()
 	if srv == nil {
 		return nil
+	}
+	if plainLn != nil {
+		_ = plainLn.Close()
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	// Release any paused transactions first. A held request blocks inside
 	// hold() with its handler goroutine still running, so a graceful
@@ -508,12 +537,16 @@ func (p *Proxy) serveTunnel(conn net.Conn, authority, scheme string) {
 			return // client closed the tunnel or sent garbage
 		}
 		req.URL.Scheme = scheme
-		req.URL.Host = authority
+		auth := authority
+		if auth == "" && req.Host != "" {
+			auth = req.Host
+		}
+		req.URL.Host = auth
 		if req.Host == "" {
-			req.Host = authority
+			req.Host = auth
 		}
 
-		if isBuiltinAuthority(authority) {
+		if isBuiltinAuthority(auth) {
 			if err := p.serveBuiltinTunnel(conn, req); err != nil || req.Close {
 				return
 			}
@@ -524,11 +557,11 @@ func (p *Proxy) serveTunnel(conn net.Conn, authority, scheme string) {
 			// Bridging takes over the connection for its remaining lifetime;
 			// once it returns there is nothing left to read further requests
 			// from, so the tunnel's request loop ends here.
-			p.handleWebSocketTunnel(conn, br, req, authority, scheme)
+			p.handleWebSocketTunnel(conn, br, req, auth, scheme)
 			return
 		}
 
-		f := p.roundTrip(scheme, authority, req)
+		f := p.roundTrip(scheme, auth, req)
 		if f == nil {
 			return // dropped: tear the tunnel down
 		}
@@ -563,33 +596,35 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	rawReq := requestToRaw(req, reqBody)
 	editedExchange := false
 
-	// Match-and-replace on the outbound request.
-	if rewritten := p.applyRewrite("request", host, rawReq); !bytes.Equal(rewritten, rawReq) {
-		if edited, err := rawToRequest(rewritten, scheme, authority); err == nil {
-			req = edited
-			reqBody, reqBodyErr = captureBody(&req.Body)
-			reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
-			rawReq = rewritten
-			editedExchange = true
-		}
-	}
-
-	// Programmatic tamper scripting on the outbound request.
-	p.tamperMu.RLock()
-	reqTamper := p.requestTamperer
-	p.tamperMu.RUnlock()
-	if reqTamper != nil {
-		newRaw, drop, err := reqTamper(rawReq, scheme, authority)
-		if drop {
-			return nil
-		}
-		if err == nil && !bytes.Equal(newRaw, rawReq) {
-			if edited, perr := rawToRequest(newRaw, scheme, authority); perr == nil {
+	// Match-and-replace on the outbound request (only rewrite body when full payload is in memory).
+	if !reqTruncated {
+		if rewritten := p.applyRewrite("request", host, rawReq); !bytes.Equal(rewritten, rawReq) {
+			if edited, err := rawToRequest(rewritten, scheme, authority); err == nil {
 				req = edited
 				reqBody, reqBodyErr = captureBody(&req.Body)
 				reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
-				rawReq = newRaw
+				rawReq = rewritten
 				editedExchange = true
+			}
+		}
+
+		// Programmatic tamper scripting on the outbound request.
+		p.tamperMu.RLock()
+		reqTamper := p.requestTamperer
+		p.tamperMu.RUnlock()
+		if reqTamper != nil {
+			newRaw, drop, err := reqTamper(rawReq, scheme, authority)
+			if drop {
+				return nil
+			}
+			if err == nil && !bytes.Equal(newRaw, rawReq) {
+				if edited, perr := rawToRequest(newRaw, scheme, authority); perr == nil {
+					req = edited
+					reqBody, reqBodyErr = captureBody(&req.Body)
+					reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
+					rawReq = newRaw
+					editedExchange = true
+				}
 			}
 		}
 	}
@@ -604,7 +639,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	if res.Decision == DecisionDrop {
 		return nil
 	}
-	if res.EditedRaw != nil {
+	if res.EditedRaw != nil && !reqTruncated {
 		edited, err := rawToRequest(res.EditedRaw, scheme, authority)
 		if err == nil {
 			req = edited
@@ -651,6 +686,24 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 		return f
 	}
 
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		f.StatusCode = resp.StatusCode
+		f.IsStreaming = true
+		f.responseClose = resp.Close
+		f.responseStream = resp.Body
+		f.responseProto = resp.Proto
+		f.responseStatus = resp.Status
+		f.Response = Message{
+			Raw: responseToRaw(resp, []byte("(SSE live stream)")), Headers: resp.Header.Clone(),
+			Body: []byte{}, ContentLength: -1, Proto: resp.Proto,
+		}
+		f.Duration = time.Since(start).Milliseconds()
+		if recording {
+			p.emit(f)
+		}
+		return f
+	}
+
 	respBody, respBodyErr := captureBody(&resp.Body)
 	respTruncated := errors.Is(respBodyErr, errBodyTooLarge)
 	if respBodyErr != nil && !respTruncated && f.Error == "" {
@@ -658,37 +711,11 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	}
 	rawResp := responseToRaw(resp, respBody)
 
-	// Match-and-replace on the inbound response.
-	if rewritten := p.applyRewrite("response", host, rawResp); !bytes.Equal(rewritten, rawResp) {
-		if edited, perr := rawToResponse(rewritten, outReq); perr == nil {
-			eb, cerr := captureBody(&edited.Body)
-			respTruncated = errors.Is(cerr, errBodyTooLarge)
-			if resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-			resp, respBody = edited, eb
-			if cerr != nil && !respTruncated && f.Error == "" {
-				f.Error = "response body: " + cerr.Error()
-			}
-			rawResp = rewritten
-			f.Edited = true
-		}
-	}
-
-	// Programmatic tamper scripting on the inbound response.
-	p.tamperMu.RLock()
-	respTamper := p.responseTamperer
-	p.tamperMu.RUnlock()
-	if respTamper != nil {
-		newRaw, _, _, _, drop, err := respTamper(rawResp, resp.StatusCode, resp.Header, respBody)
-		if drop {
-			if resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-			return nil
-		}
-		if err == nil && !bytes.Equal(newRaw, rawResp) {
-			if edited, perr := rawToResponse(newRaw, outReq); perr == nil {
+	// Guard against destructive raw replacement when body exceeded capture limit.
+	if !respTruncated {
+		// Match-and-replace on the inbound response.
+		if rewritten := p.applyRewrite("response", host, rawResp); !bytes.Equal(rewritten, rawResp) {
+			if edited, perr := rawToResponse(rewritten, outReq); perr == nil {
 				eb, cerr := captureBody(&edited.Body)
 				respTruncated = errors.Is(cerr, errBodyTooLarge)
 				if resp.Body != nil {
@@ -698,8 +725,37 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 				if cerr != nil && !respTruncated && f.Error == "" {
 					f.Error = "response body: " + cerr.Error()
 				}
-				rawResp = newRaw
+				rawResp = rewritten
 				f.Edited = true
+			}
+		}
+
+		// Programmatic tamper scripting on the inbound response.
+		p.tamperMu.RLock()
+		respTamper := p.responseTamperer
+		p.tamperMu.RUnlock()
+		if respTamper != nil {
+			newRaw, _, _, _, drop, err := respTamper(rawResp, resp.StatusCode, resp.Header, respBody)
+			if drop {
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				return nil
+			}
+			if err == nil && !bytes.Equal(newRaw, rawResp) {
+				if edited, perr := rawToResponse(newRaw, outReq); perr == nil {
+					eb, cerr := captureBody(&edited.Body)
+					respTruncated = errors.Is(cerr, errBodyTooLarge)
+					if resp.Body != nil {
+						_ = resp.Body.Close()
+					}
+					resp, respBody = edited, eb
+					if cerr != nil && !respTruncated && f.Error == "" {
+						f.Error = "response body: " + cerr.Error()
+					}
+					rawResp = newRaw
+					f.Edited = true
+				}
 			}
 		}
 	}
@@ -712,7 +768,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 		}
 		return nil
 	}
-	if res.EditedRaw != nil {
+	if res.EditedRaw != nil && !respTruncated {
 		if edited, perr := rawToResponse(res.EditedRaw, outReq); perr == nil {
 			eb, cerr := captureBody(&edited.Body)
 			respTruncated = errors.Is(cerr, errBodyTooLarge)

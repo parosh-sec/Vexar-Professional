@@ -130,6 +130,11 @@ func (a *App) StartExtraListener(addr string, invisible, enableHTTP2 bool) error
 	rulesSnapshot := append([]proxy.InterceptRule(nil), a.interceptRules...)
 	a.interceptRulesMu.RUnlock()
 	_ = p.Interceptor().SetRules(rulesSnapshot)
+	if a.proxy != nil {
+		p.Interceptor().SetEnabled(a.proxy.Interceptor().Enabled())
+		p.Interceptor().SetInterceptResponses(a.proxy.Interceptor().ResponsesEnabled())
+		p.WSInterceptor().SetEnabled(a.proxy.WSInterceptor().Enabled())
+	}
 	if a.ws != nil {
 		p.OnWSOpen(a.ws.onOpen)
 		p.OnWSFrame(a.ws.onFrame)

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, SingleScanOptions, StoredCookie, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
+import { confirmDialog } from "../lib/dialogs";
 import { ThemePicker } from "./ThemeToggle";
 import {
   ACCENT_PRESETS,
@@ -181,9 +182,10 @@ export default function SettingsView() {
 
   const handleRegenerate = async () => {
     if (
-      !confirm(
-        "Regenerate the VEXAR Root Certificate Authority?\n\nWarning: This generates a new private key and root certificate. All previously signed certificates will become untrusted, and you will need to re-install/trust the new root CA in your browser and operating system.\n\nAre you sure you want to proceed?"
-      )
+      !(await confirmDialog(
+        "Regenerate the VEXAR Root Certificate Authority?\n\nWarning: This generates a new private key and root certificate. All previously signed certificates will become untrusted, and you will need to re-install/trust the new root CA in your browser and operating system.\n\nAre you sure you want to proceed?",
+        { title: "Regenerate Root CA", confirmLabel: "Regenerate CA", danger: true }
+      ))
     ) {
       return;
     }

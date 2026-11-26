@@ -152,6 +152,8 @@ type Options struct {
 	TrustedSPKI string
 	// StartURL is opened in the first tab.
 	StartURL string
+	// RemoteDebuggingPort, when > 0, exposes Chromium CDP on 127.0.0.1:port for runtime DOM instrumentation.
+	RemoteDebuggingPort int
 }
 
 // Args builds the browser command line for o.
@@ -169,6 +171,12 @@ func Args(o Options) []string {
 		"--disable-component-update",
 		"--disable-sync",
 		"--disable-default-apps",
+	}
+	if o.RemoteDebuggingPort > 0 {
+		args = append(args,
+			fmt.Sprintf("--remote-debugging-port=%d", o.RemoteDebuggingPort),
+			"--remote-allow-origins=http://127.0.0.1",
+		)
 	}
 	if o.TrustedSPKI != "" {
 		// Honoured only together with --user-data-dir, and only for these keys,

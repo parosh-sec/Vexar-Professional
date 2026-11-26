@@ -14,10 +14,14 @@ import (
 // placeholders before traffic is shown to an AI assistant, and swaps them back
 // when the assistant sends a request that contains them. The same value always
 // gets the same placeholder, so the assistant can still correlate requests.
+const maxSecretsCap = 10000
+
 type secretBox struct {
 	mu      sync.Mutex
+	seq     uint64
 	byValue map[string]string
 	byKey   map[string]string
+	order   []string
 }
 
 func newSecretBox() *secretBox {
@@ -35,9 +39,19 @@ func (b *secretBox) mask(v string) string {
 	if k, ok := b.byValue[v]; ok {
 		return k
 	}
-	k := fmt.Sprintf("[[VEXAR_SECRET_%d]]", len(b.byKey)+1)
+	for len(b.order) >= maxSecretsCap {
+		oldestKey := b.order[0]
+		b.order = b.order[1:]
+		if oldestVal, ok := b.byKey[oldestKey]; ok {
+			delete(b.byValue, oldestVal)
+			delete(b.byKey, oldestKey)
+		}
+	}
+	b.seq++
+	k := fmt.Sprintf("[[VEXAR_SECRET_%d]]", b.seq)
 	b.byValue[v] = k
 	b.byKey[k] = v
+	b.order = append(b.order, k)
 	return k
 }
 

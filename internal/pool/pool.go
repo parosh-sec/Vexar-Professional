@@ -58,25 +58,34 @@ func (l *Limiter) Acquire(ctx context.Context) bool {
 		return false
 	case l.sem <- struct{}{}:
 	}
-	if l.minGap > 0 {
-		l.mu.Lock()
-		now := time.Now()
-		waitUntil := l.nextSlot
-		if waitUntil.Before(now) {
-			waitUntil = now
-		}
-		l.nextSlot = waitUntil.Add(l.minGap)
-		delay := time.Until(waitUntil)
-		l.mu.Unlock()
-		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				<-l.sem
-				return false
-			case <-timer.C:
-			}
+	if !l.Pace(ctx) {
+		<-l.sem
+		return false
+	}
+	return true
+}
+
+// Pace enforces the configured RPS spacing for an already-held concurrency slot.
+func (l *Limiter) Pace(ctx context.Context) bool {
+	if l == nil || l.minGap <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	now := time.Now()
+	waitUntil := l.nextSlot
+	if waitUntil.Before(now) {
+		waitUntil = now
+	}
+	l.nextSlot = waitUntil.Add(l.minGap)
+	delay := time.Until(waitUntil)
+	l.mu.Unlock()
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
 		}
 	}
 	return true

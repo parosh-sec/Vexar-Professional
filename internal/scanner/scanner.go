@@ -6,6 +6,8 @@
 package scanner
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
@@ -18,10 +20,11 @@ import (
 type Severity string
 
 const (
-	Info   Severity = "info"
-	Low    Severity = "low"
-	Medium Severity = "medium"
-	High   Severity = "high"
+	Info     Severity = "info"
+	Low      Severity = "low"
+	Medium   Severity = "medium"
+	High     Severity = "high"
+	Critical Severity = "critical"
 )
 
 // Finding is one detected issue.
@@ -58,13 +61,44 @@ const (
 	StatusFalsePos  Status = "false-positive"
 )
 
+type trackedCanary struct {
+	sourceURL string
+	param     string
+}
+
 // Scanner accumulates de-duplicated findings across inspected flows.
 type Scanner struct {
-	mu       sync.Mutex
-	seq      int64
-	seen     map[string]*Finding
-	findings []*Finding
-	onFind   func(Finding)
+	mu          sync.Mutex
+	seq         int64
+	seen        map[string]*Finding
+	findings    []*Finding
+	onFind      func(Finding)
+	canaries    map[string]trackedCanary
+	canaryOrder []string
+}
+
+const maxTrackedCanaries = 4096
+
+// TrackCanary records a unique benign canary token sent in an active probe so
+// passive inspection can detect second-order / stored reflection in other flows.
+func (s *Scanner) TrackCanary(token, sourceURL, param string) {
+	if token == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.canaries == nil {
+		s.canaries = make(map[string]trackedCanary)
+	}
+	if _, exists := s.canaries[token]; !exists {
+		if len(s.canaryOrder) >= maxTrackedCanaries {
+			evict := s.canaryOrder[0]
+			s.canaryOrder = s.canaryOrder[1:]
+			delete(s.canaries, evict)
+		}
+		s.canaryOrder = append(s.canaryOrder, token)
+	}
+	s.canaries[token] = trackedCanary{sourceURL: sourceURL, param: param}
 }
 
 // New returns an empty scanner.
@@ -96,6 +130,26 @@ func (s *Scanner) Inspect(f *proxy.Flow) {
 		return
 	}
 	cands := runChecks(f)
+	s.mu.Lock()
+	hasCanaries := len(s.canaries) > 0
+	s.mu.Unlock()
+	if hasCanaries && f.Response.Body != nil {
+		ct := strings.ToLower(f.Response.Headers.Get("Content-Type"))
+		if strings.Contains(ct, "html") || strings.Contains(ct, "javascript") || strings.Contains(ct, "xml") {
+			bodyStr := f.Response.DecodedBodyString()
+			s.mu.Lock()
+			for tok, info := range s.canaries {
+				if info.sourceURL != f.URL && strings.Contains(bodyStr, tok) {
+					cands = append(cands, candidate{
+						High,
+						"Potential stored XSS (canary reflected across flow)",
+						"Canary token " + tok + " injected via parameter '" + info.param + "' at " + info.sourceURL + " appeared on " + f.URL + ".",
+					})
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
 	if len(cands) == 0 {
 		return
 	}
@@ -331,7 +385,30 @@ func (s *Scanner) Restore(saved []Finding) {
 	}
 }
 
-var versionRe = regexp.MustCompile(`\d+(\.\d+)+`)
+var (
+	versionRe   = regexp.MustCompile(`\d+(\.\d+)+`)
+	urlTokenRe  = regexp.MustCompile(`(?i)(?:^|[?&])(?:jwt|token|access_token|id_token|refresh_token|api_key|apikey|secret|session_id)=([^&#\s]+)`)
+)
+
+func shannonEntropy(s string) float64 {
+	if len(s) == 0 {
+		return 0
+	}
+	var counts [256]int
+	for i := 0; i < len(s); i++ {
+		counts[s[i]]++
+	}
+	var ent float64
+	n := float64(len(s))
+	for _, c := range counts {
+		if c == 0 {
+			continue
+		}
+		p := float64(c) / n
+		ent -= p * math.Log2(p)
+	}
+	return ent
+}
 
 // runChecks is the passive rule set. Each returns zero or more candidates.
 func runChecks(f *proxy.Flow) []candidate {
@@ -366,6 +443,27 @@ func runChecks(f *proxy.Flow) []candidate {
 			out = append(out, candidate{Low, "Cookie without Secure",
 				"A Set-Cookie over HTTPS is missing the Secure flag: " + c.Name})
 		}
+		if c.SameSite == http.SameSiteNoneMode && !c.Secure {
+			out = append(out, candidate{Medium, "Cookie with SameSite=None without Secure",
+				"Set-Cookie sets SameSite=None without the Secure flag: " + c.Name})
+		} else if (c.SameSite == 0 || c.SameSite == http.SameSiteDefaultMode) && isSessionCookieName(c.Name) {
+			out = append(out, candidate{Low, "Cookie without explicit SameSite",
+				"Session-like Set-Cookie lacks SameSite attribute: " + c.Name})
+		}
+		if isSessionCookieName(c.Name) && c.Value != "" && (len(c.Value) < 12 || shannonEntropy(c.Value) < 2.6) {
+			out = append(out, candidate{Medium, "Weak or low-entropy session cookie value",
+				fmt.Sprintf("Session-like cookie %s has short length (%d) or low entropy (%.2f bits/char); check PRNG/signing strength.", c.Name, len(c.Value), shannonEntropy(c.Value))})
+		}
+	}
+	if m := urlTokenRe.FindStringSubmatch(f.Path); len(m) > 1 && len(m[1]) >= 8 {
+		out = append(out, candidate{High, "Sensitive credential or token in URL query string",
+			"A token/credential parameter appears in the request URL query string, which may leak via browser history, server logs, and Referer headers."})
+	}
+	if f.StatusCode == http.StatusSwitchingProtocols &&
+		strings.EqualFold(strings.TrimSpace(h.Get("Upgrade")), "websocket") &&
+		f.Request.Headers.Get("Cookie") != "" && f.Request.Headers.Get("Origin") != "" {
+		out = append(out, candidate{Low, "WebSocket handshake uses cookie authentication",
+			"WebSocket upgrade authenticated via cookies; verify server enforces Origin allowlisting to prevent CSWSH."})
 	}
 	if acao := h.Get("Access-Control-Allow-Origin"); acao == "*" {
 		out = append(out, candidate{Info, "Permissive CORS",
@@ -388,4 +486,14 @@ func hostOnly(authority string) string {
 		return authority[:i]
 	}
 	return authority
+}
+
+func isSessionCookieName(name string) bool {
+	l := strings.ToLower(name)
+	for _, k := range []string{"sess", "sid", "token", "auth", "jwt", "jsessionid", "phpsessid"} {
+		if strings.Contains(l, k) {
+			return true
+		}
+	}
+	return false
 }

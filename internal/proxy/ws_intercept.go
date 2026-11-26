@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"sync"
 	"sync/atomic"
 )
@@ -113,7 +114,12 @@ func (w *WSInterceptor) Hold(sessionID int64, host, rawURL string, f WSFrame) (f
 	if op == 0 {
 		op = f.Opcode
 	}
-	return true, true, op, res.payload
+	outPayload := res.payload
+	if outPayload == nil {
+		outPayload = f.Payload
+	}
+	edited := op != f.Opcode || !bytes.Equal(outPayload, f.Payload)
+	return true, edited, op, outPayload
 }
 
 // Resolve resumes a held WebSocket frame with forward/drop and optional edited payload/opcode.

@@ -1,30 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
 import { applyFontSize, FontSize, getFontSize } from "./lib/theme";
 import { isTypingTarget } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
 import HistoryView from "./components/HistoryView";
-import ComparerView from "./components/ComparerView";
-import JwtView from "./components/JwtView";
-import DecoderView from "./components/DecoderView";
-import InterceptView from "./components/InterceptView";
-import RepeaterView from "./components/RepeaterView";
-import IntruderView from "./components/IntruderView";
-import RulesView from "./components/RulesView";
-import TamperView from "./components/TamperView";
-import OASTView from "./components/OASTView";
-import ScannerView from "./components/ScannerView";
-import WebSocketView from "./components/WebSocketView";
-import SiteMapView from "./components/SiteMapView";
-import SettingsView from "./components/SettingsView";
-import OrganizerView from "./components/OrganizerView";
-import AIView from "./components/AIView";
+const ComparerView = lazy(() => import("./components/ComparerView"));
+const JwtView = lazy(() => import("./components/JwtView"));
+const DecoderView = lazy(() => import("./components/DecoderView"));
+const InterceptView = lazy(() => import("./components/InterceptView"));
+const RepeaterView = lazy(() => import("./components/RepeaterView"));
+const IntruderView = lazy(() => import("./components/IntruderView"));
+const RulesView = lazy(() => import("./components/RulesView"));
+const TamperView = lazy(() => import("./components/TamperView"));
+const OASTView = lazy(() => import("./components/OASTView"));
+const ScannerView = lazy(() => import("./components/ScannerView"));
+const WebSocketView = lazy(() => import("./components/WebSocketView"));
+const SiteMapView = lazy(() => import("./components/SiteMapView"));
+const SettingsView = lazy(() => import("./components/SettingsView"));
+const OrganizerView = lazy(() => import("./components/OrganizerView"));
+const AIView = lazy(() => import("./components/AIView"));
 import Icon, { IconName } from "./components/Icon";
 import Sidebar, { NavItem } from "./components/Sidebar";
 import { ThemeToggle } from "./components/ThemeToggle";
 import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
 import StartSession from "./components/StartSession";
+import { DialogHost } from "./lib/dialogs";
 
 type TabKey =
   | "history"
@@ -93,7 +94,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const refreshHeld = () => api.getPendingHeld().then((held) => setQueueCount(held.length)).catch(() => {});
+    const refreshHeld = () => api.getPendingHeld().then((held) => setQueueCount(held.length)).catch(() => { });
     refreshHeld();
     return on("intercept:hold", refreshHeld);
   }, []);
@@ -149,15 +150,15 @@ export default function App() {
     };
   }, []);
 
-  // Cross-tab hand-offs from History / Findings.
-  const [repeaterQueue, setRepeaterQueue] = useState<number[]>([]);
+  // Cross-tab hand-offs from History / Findings / Intercept.
+  const [repeaterQueue, setRepeaterQueue] = useState<(number | RepeaterTab)[]>([]);
   const [repeaterWorkspace, setRepeaterWorkspace] = useState<RepeaterTab[]>([]);
   const [intruderSeed, setIntruderSeed] = useState<FlowView | null>(null);
   const [focusFlow, setFocusFlow] = useState<number | null>(null);
 
   useEffect(() => {
-    api.getMCPStatus().then(setAi).catch(() => {});
-    api.getTrustStatus().then(setTrust).catch(() => {});
+    api.getMCPStatus().then(setAi).catch(() => { });
+    api.getTrustStatus().then(setTrust).catch(() => { });
     // Installing or removing the certificate in CA / Settings updates the banner.
     return on("trust:status", (t: TrustStatus) => setTrust(t));
   }, []);
@@ -226,6 +227,10 @@ export default function App() {
     setRepeaterQueue((q) => [...q, flowId]);
     setTab("repeater");
   }, []);
+  const openRepeaterTab = useCallback((repTab: RepeaterTab) => {
+    setRepeaterQueue((q) => [...q, repTab]);
+    setTab("repeater");
+  }, []);
   const sendToIntruder = useCallback((flow: FlowView) => {
     setIntruderSeed(flow);
     setTab("intruder");
@@ -263,9 +268,17 @@ export default function App() {
     notify(`Intercept ${next ? "enabled" : "disabled"}.`, next ? "info" : "ok");
   }, [intercepting]);
 
-  // Global keyboard shortcuts.
+  // Global keyboard shortcuts with ref to prevent stale state closures.
+  const shortcutStateRef = useRef({
+    tab,
+    toggleSidebar,
+    toggleIntercept,
+  });
+  shortcutStateRef.current = { tab, toggleSidebar, toggleIntercept };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const state = shortcutStateRef.current;
       const mod = e.metaKey || e.ctrlKey;
       if (e.key === "?" && !mod && !isTypingTarget(e.target)) {
         e.preventDefault();
@@ -285,7 +298,6 @@ export default function App() {
         return;
       }
       if (key === "r" && !e.shiftKey) {
-        // Prevent browser page reload on Ctrl+R, route to Repeater action
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("vexar:send-to-repeater"));
         return;
@@ -297,16 +309,16 @@ export default function App() {
       }
       if (key === "b" && !e.shiftKey) {
         e.preventDefault();
-        toggleSidebar();
+        state.toggleSidebar();
         return;
       }
       if (key === "t" && !e.shiftKey) {
         e.preventDefault();
-        void toggleIntercept();
+        void state.toggleIntercept();
         return;
       }
       if (e.code === "Space" || e.key === " ") {
-        if (tab === "intercept") {
+        if (state.tab === "intercept") {
           e.preventDefault();
           window.dispatchEvent(new CustomEvent("vexar:intercept-forward"));
           return;
@@ -340,8 +352,11 @@ export default function App() {
       }
       const n = Number(e.key);
       if (!e.shiftKey && Number.isInteger(n) && n >= 1 && n <= 9) {
-        e.preventDefault();
-        setTab(TABS[n - 1].key);
+        const match = PRIMARY_NAV.find((p) => p.shortcut === `Ctrl+${n}`) || PRIMARY_NAV[n - 1];
+        if (match) {
+          e.preventDefault();
+          setTab(match.key);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -356,229 +371,233 @@ export default function App() {
           onOpen={(listener, startProxy) => void enterSession(listener, startProxy, true)} />
       ) : (
         <>
-      {trust?.supported && !trust.trusted && !trustLater && (
-        <div className="trust-banner">
-          <Icon name="shield" size={16} />
-          <span className="grow">
-            <b>HTTPS isn't trusted yet.</b> Your own browser shows certificate
-            warnings until this computer trusts VEXAR's certificate. (Open
-            browser works without it.)
-            {trustErr && <span className="err-text"> {trustErr}</span>}
-          </span>
-          <button className="primary" disabled={trustBusy} onClick={trustCA}>
-            {trustBusy ? "Waiting for authorisation…" : "Trust certificate"}
-          </button>
-          <button disabled={trustBusy} onClick={() => setTrustLater(true)}>
-            Not now
-          </button>
-        </div>
-      )}
-
-      <header className="app-header">
-        <div className="app-header-left">
-          <button
-            type="button"
-            className={`sidebar-toggle-btn${sidebarOpen ? " active" : ""}`}
-            onClick={toggleSidebar}
-            title={sidebarOpen ? "Close Navigation Menu (Ctrl+B)" : "Open Navigation Menu (Ctrl+B)"}
-            aria-label="Toggle Navigation Menu"
-          >
-            <Icon name="menu" size={16} />
-          </button>
-          <div className="app-header-brand" title="VEXAR Professional">
-            <span className="app-header-brand-name">VEXAR</span>
-            <span className="app-header-brand-badge">PRO</span>
-          </div>
-          <div className="app-header-divider" />
-          {tabOverflow.left && (
-            <button
-              type="button"
-              className="header-scroll-btn"
-              aria-label="Scroll navigation tabs left"
-              title="Scroll tabs left"
-              onClick={() => quickTabsRef.current?.scrollBy({ left: -180, behavior: "smooth" })}
-            >
-              <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
-                <Icon name="chevron-right" size={13} />
+          {trust?.supported && !trust.trusted && !trustLater && (
+            <div className="trust-banner">
+              <Icon name="shield" size={16} />
+              <span className="grow">
+                <b>HTTPS isn't trusted yet.</b> Your own browser shows certificate
+                warnings until this computer trusts VEXAR's certificate. (Open
+                browser works without it.)
+                {trustErr && <span className="err-text"> {trustErr}</span>}
               </span>
-            </button>
-          )}
-          <div className="app-header-quick-tabs" ref={quickTabsRef}>
-            {PRIMARY_NAV.map((p) => {
-              const isAct = tab === p.key;
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  className={`header-tab-pill${isAct ? " active" : ""}`}
-                  onClick={() => setTab(p.key)}
-                  title={p.shortcut ? `${p.label} (${p.shortcut})` : p.label}
-                >
-                  <Icon name={p.icon} size={14} />
-                  <span>{p.label}</span>
-                  {p.key === "intercept" && queueCount > 0 ? (
-                    <span className="badge">{queueCount}</span>
-                  ) : null}
-                </button>
-              );
-            })}
-            {!PRIMARY_NAV.some((p) => p.key === tab) && !(tab === "ai" && ai?.running) && (
-              <div className="header-tab-pill active">
-                <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={14} />
-                <span>{TABS.find((t) => t.key === tab)?.label || "Tool"}</span>
-              </div>
-            )}
-          </div>
-          {tabOverflow.right && (
-            <button
-              type="button"
-              className="header-scroll-btn"
-              aria-label="Scroll navigation tabs right"
-              title="Scroll tabs right"
-              onClick={() => quickTabsRef.current?.scrollBy({ left: 180, behavior: "smooth" })}
-            >
-              <Icon name="chevron-right" size={13} />
-            </button>
-          )}
-        </div>
-
-        <div className="app-header-actions">
-          {ai?.running && (
-            <button
-              type="button"
-              className={`workspace-mcp-btn${tab === "ai" ? " active" : ""}`}
-              title="MCP server is active - click to manage AI Agent settings"
-              onClick={() => setTab("ai")}
-            >
-              <span className="status-dot on" />
-              <span>MCP Active</span>
-            </button>
-          )}
-          <button
-            className="workspace-proxy-btn"
-            title={`${status.running ? "Stop" : "Start"} proxy (${status.addr})`}
-            onClick={() => void run("Proxy", toggleProxy)}
-          >
-            <span className={"status-dot" + (status.running ? " on" : "")} />
-            <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
-          </button>
-          <button
-            className="workspace-browser-btn"
-            disabled={!!busy}
-            title="Open browser through VEXAR"
-            onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}
-          >
-            <Icon name="globe" size={15} /><span className="workspace-browser-label">Browser</span>
-          </button>
-          <details className="project-menu" ref={projectMenuRef}>
-            <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={18} /></summary>
-            <div className="project-menu-popover">
-              <strong>Project</strong>
-              <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
-              <button onClick={() => void projectAction("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}><Icon name="save" size={14} />Save project</button>
-              <button onClick={() => void projectAction("Import HAR", api.importHAR)}><Icon name="upload" size={14} />Import HAR</button>
-              <button onClick={() => void projectAction("Export HAR", api.exportHAR)}><Icon name="download" size={14} />Export HAR</button>
-              <div className="project-menu-divider" />
-              <label htmlFor="workspace-listener">Proxy listener</label>
-              <input id="workspace-listener" className="mono" value={addr} disabled={status.running}
-                onChange={(e) => setAddr(e.target.value)} />
-              <button onClick={() => void projectAction("Proxy", toggleProxy)}>
-                <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
+              <button className="primary" disabled={trustBusy} onClick={trustCA}>
+                {trustBusy ? "Waiting for authorisation…" : "Trust certificate"}
               </button>
-              <div className="project-menu-divider" />
-              <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
-              <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
-              <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
+              <button disabled={trustBusy} onClick={() => setTrustLater(true)}>
+                Not now
+              </button>
             </div>
-          </details>
-        </div>
-      </header>
+          )}
 
-      <div className="app-body">
-        <Sidebar
-          items={tabs}
-          active={tab}
-          onSelect={setTab}
-          isOpen={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-          onOpenHelp={() => setHelpOpen(true)}
-        />
-        <main className="content">
-          <div style={{ display: tab === "history" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <HistoryView
-              onSendToRepeater={sendToRepeater}
-              onSendToIntruder={sendToIntruder}
-              onOpenScanner={() => setTab("findings")}
-              onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
-              focusFlow={focusFlow}
-              clearFocus={() => setFocusFlow(null)}
-              isVisible={tab === "history"}
+          <header className="app-header">
+            <div className="app-header-left">
+              <button
+                type="button"
+                className={`sidebar-toggle-btn${sidebarOpen ? " active" : ""}`}
+                onClick={toggleSidebar}
+                title={sidebarOpen ? "Close Navigation Menu (Ctrl+B)" : "Open Navigation Menu (Ctrl+B)"}
+                aria-label="Toggle Navigation Menu"
+              >
+                <Icon name="menu" size={16} />
+              </button>
+              <div className="app-header-brand" title="VEXAR Professional">
+                <span className="app-header-brand-name">VEXAR</span>
+                <span className="app-header-brand-badge">PRO</span>
+              </div>
+              <div className="app-header-divider" />
+              {tabOverflow.left && (
+                <button
+                  type="button"
+                  className="header-scroll-btn"
+                  aria-label="Scroll navigation tabs left"
+                  title="Scroll tabs left"
+                  onClick={() => quickTabsRef.current?.scrollBy({ left: -180, behavior: "smooth" })}
+                >
+                  <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
+                    <Icon name="chevron-right" size={13} />
+                  </span>
+                </button>
+              )}
+              <div className="app-header-quick-tabs" ref={quickTabsRef}>
+                {PRIMARY_NAV.map((p) => {
+                  const isAct = tab === p.key;
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      className={`header-tab-pill${isAct ? " active" : ""}`}
+                      onClick={() => setTab(p.key)}
+                      title={p.shortcut ? `${p.label} (${p.shortcut})` : p.label}
+                    >
+                      <Icon name={p.icon} size={14} />
+                      <span>{p.label}</span>
+                      {p.key === "intercept" && queueCount > 0 ? (
+                        <span className="badge">{queueCount}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+                {!PRIMARY_NAV.some((p) => p.key === tab) && !(tab === "ai" && ai?.running) && (
+                  <div className="header-tab-pill active">
+                    <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={14} />
+                    <span>{TABS.find((t) => t.key === tab)?.label || "Tool"}</span>
+                  </div>
+                )}
+              </div>
+              {tabOverflow.right && (
+                <button
+                  type="button"
+                  className="header-scroll-btn"
+                  aria-label="Scroll navigation tabs right"
+                  title="Scroll tabs right"
+                  onClick={() => quickTabsRef.current?.scrollBy({ left: 180, behavior: "smooth" })}
+                >
+                  <Icon name="chevron-right" size={13} />
+                </button>
+              )}
+            </div>
+
+            <div className="app-header-actions">
+              {ai?.running && (
+                <button
+                  type="button"
+                  className={`workspace-mcp-btn${tab === "ai" ? " active" : ""}`}
+                  title="MCP server is active - click to manage AI Agent settings"
+                  onClick={() => setTab("ai")}
+                >
+                  <span className="status-dot on" />
+                  <span>MCP Active</span>
+                </button>
+              )}
+              <button
+                className="workspace-proxy-btn"
+                title={`${status.running ? "Stop" : "Start"} proxy (${status.addr})`}
+                onClick={() => void run("Proxy", toggleProxy)}
+              >
+                <span className={"status-dot" + (status.running ? " on" : "")} />
+                <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
+              </button>
+              <button
+                className="workspace-browser-btn"
+                disabled={!!busy}
+                title="Open browser through VEXAR"
+                onClick={() => void run("Open browser", async () => void (await api.openBrowser()))}
+              >
+                <Icon name="globe" size={15} /><span className="workspace-browser-label">Browser</span>
+              </button>
+              <details className="project-menu" ref={projectMenuRef}>
+                <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={18} /></summary>
+                <div className="project-menu-popover">
+                  <strong>Project</strong>
+                  <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
+                  <button onClick={() => void projectAction("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}><Icon name="save" size={14} />Save project</button>
+                  <button onClick={() => void projectAction("Import HAR", api.importHAR)}><Icon name="upload" size={14} />Import HAR</button>
+                  <button onClick={() => void projectAction("Export HAR", api.exportHAR)}><Icon name="download" size={14} />Export HAR</button>
+                  <div className="project-menu-divider" />
+                  <label htmlFor="workspace-listener">Proxy listener</label>
+                  <input id="workspace-listener" className="mono" value={addr} disabled={status.running}
+                    onChange={(e) => setAddr(e.target.value)} />
+                  <button onClick={() => void projectAction("Proxy", toggleProxy)}>
+                    <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
+                  </button>
+                  <div className="project-menu-divider" />
+                  <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
+                  <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
+                  <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
+                </div>
+              </details>
+            </div>
+          </header>
+
+          <div className="app-body">
+            <Sidebar
+              items={tabs}
+              active={tab}
+              onSelect={setTab}
+              isOpen={sidebarOpen}
+              onClose={() => setSidebarOpen(false)}
+              onOpenHelp={() => setHelpOpen(true)}
             />
+            <main className="content">
+              <Suspense fallback={<div className="pad dim">Loading workspace module…</div>}>
+                <div style={{ display: tab === "history" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <HistoryView
+                  onSendToRepeater={sendToRepeater}
+                  onSendToIntruder={sendToIntruder}
+                  onOpenScanner={() => setTab("findings")}
+                  onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
+                  focusFlow={focusFlow}
+                  clearFocus={() => setFocusFlow(null)}
+                  isVisible={tab === "history"}
+                />
+              </div>
+              <div style={{ display: tab === "intercept" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <InterceptView
+                  intercepting={intercepting}
+                  setIntercepting={setIntercepting}
+                  onQueueChange={setQueueCount}
+                  onSendToRepeater={sendToRepeater}
+                  onOpenRepeaterTab={openRepeaterTab}
+                  onSendToIntruder={sendToIntruder}
+                />
+              </div>
+              <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <RepeaterView
+                  pending={repeaterQueue}
+                  clearPending={() => setRepeaterQueue([])}
+                  isVisible={tab === "repeater"}
+                  onWorkspaceChange={setRepeaterWorkspace}
+                  onSendToIntruder={sendToIntruder}
+                />
+              </div>
+              <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
+              </div>
+              <div style={{ display: tab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <ScannerView onOpenFlow={openFlow} onOpenScope={() => setTab("sitemap")} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
+              </div>
+              <div style={{ display: tab === "oast" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <OASTView />
+              </div>
+              <div style={{ display: tab === "tamper" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <TamperView />
+              </div>
+              <div style={{ display: tab === "websocket" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <WebSocketView />
+              </div>
+              <div style={{ display: tab === "sitemap" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} />
+              </div>
+              <div style={{ display: tab === "organizer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />
+              </div>
+              <div style={{ display: tab === "comparer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <ComparerView />
+              </div>
+              <div style={{ display: tab === "jwt" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <JwtView />
+              </div>
+              <div style={{ display: tab === "decoder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <DecoderView />
+              </div>
+              <div style={{ display: tab === "rules" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <RulesView />
+              </div>
+              <div style={{ display: tab === "ai" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />
+              </div>
+              <div style={{ display: tab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
+                <SettingsView />
+              </div>
+              </Suspense>
+            </main>
           </div>
-          <div style={{ display: tab === "intercept" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <InterceptView
-              intercepting={intercepting}
-              setIntercepting={setIntercepting}
-              onQueueChange={setQueueCount}
-              onSendToRepeater={sendToRepeater}
-              onSendToIntruder={sendToIntruder}
-            />
-          </div>
-          <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <RepeaterView
-              pending={repeaterQueue}
-              clearPending={() => setRepeaterQueue([])}
-              isVisible={tab === "repeater"}
-              onWorkspaceChange={setRepeaterWorkspace}
-              onSendToIntruder={sendToIntruder}
-            />
-          </div>
-          <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
-          </div>
-          <div style={{ display: tab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <ScannerView onOpenFlow={openFlow} onOpenScope={() => setTab("sitemap")} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
-          </div>
-          <div style={{ display: tab === "oast" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <OASTView />
-          </div>
-          <div style={{ display: tab === "tamper" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <TamperView />
-          </div>
-          <div style={{ display: tab === "websocket" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <WebSocketView />
-          </div>
-          <div style={{ display: tab === "sitemap" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} />
-          </div>
-          <div style={{ display: tab === "organizer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />
-          </div>
-          <div style={{ display: tab === "comparer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <ComparerView />
-          </div>
-          <div style={{ display: tab === "jwt" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <JwtView />
-          </div>
-          <div style={{ display: tab === "decoder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <DecoderView />
-          </div>
-          <div style={{ display: tab === "rules" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <RulesView />
-          </div>
-          <div style={{ display: tab === "ai" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />
-          </div>
-          <div style={{ display: tab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-            <SettingsView />
-          </div>
-        </main>
-      </div>
         </>
       )}
 
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       <Toaster />
+      <DialogHost />
     </div>
   );
 }

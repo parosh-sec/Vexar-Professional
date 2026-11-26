@@ -165,6 +165,10 @@ func (a *App) SetNetworkSettings(s NetworkSettings) (NetworkSettings, error) {
 	a.clientCerts = append([]proxy.ClientCertConfig(nil), s.ClientCerts...)
 	a.rep.SetInsecureUpstream(s.InsecureUpstream)
 	a.rep.SetUpstreamProxy(s.UpstreamProxy)
+	if a.raceEngine != nil {
+		a.raceEngine.InsecureUpstream = s.InsecureUpstream
+		a.raceEngine.UpstreamProxy = s.UpstreamProxy
+	}
 	if a.sessionEngine != nil {
 		a.sessionEngine.UpdateNetwork(s.InsecureUpstream, s.UpstreamProxy)
 	}

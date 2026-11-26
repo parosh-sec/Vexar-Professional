@@ -29,6 +29,7 @@ import (
 	"github.com/vexar/vexar/internal/launcher"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
+	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
@@ -36,6 +37,7 @@ import (
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
+	"github.com/vexar/vexar/internal/sitemap"
 	"github.com/vexar/vexar/internal/tamper"
 )
 
@@ -68,6 +70,8 @@ func main() {
 		failOn   = flag.String("fail-on", "", "with -scan: exit non-zero (2) if finding >= severity (info|low|medium|high|critical)")
 		scanAggr = flag.Bool("scan-aggressive", false, "with -scan: include aggressive active checks")
 		scanPlus = flag.Bool("scan-plus", false, "with -scan: include ActiveScan++ probes")
+		specFile = flag.String("spec", "", "with -scan: OpenAPI/Swagger or GraphQL JSON schema file to seed endpoints")
+		specGQL  = flag.Bool("graphql", false, "with -spec: treat schema file as GraphQL introspection JSON")
 		browser  = flag.Bool("browser", false, "open Chrome/Edge/Brave in a dedicated profile already routed through the proxy")
 		scopeArg = flag.String("scope", "", "comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test")
 		aiFlag   = flag.Bool("mcp", false, "let AI assistants use VEXAR over MCP on 127.0.0.1:8765")
@@ -113,19 +117,50 @@ func main() {
 	sessEng := session.NewEngine(*insecure, *upstream)
 	sessEng.Jar().SetEnabled(*jarOn)
 	cliMW := &proxy.SenderMiddleware{
-		PrepareRequest: func(tool, scheme, host string, raw []byte) ([]byte, bool, error) {
-			cur := sessEng.PrepareRequest(tool, scheme, host, raw)
+		PrepareRequestCtx: func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error) {
+			cur := raw
+			if !skipSession {
+				cur = sessEng.PrepareRequestCtx(ctx, tool, scheme, host, cur)
+			}
 			cur = ruleSet.Apply(rules.PhaseRequest, host, cur)
 			return tamperEng.ToolProcessRequest(tool, cur, scheme, host)
 		},
-		OnResponse: func(tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
-			return sessEng.ProcessResponse(tool, scheme, host, reqRaw, f, retryFn)
+		OnResponseCtx: func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow, skipSession bool) *proxy.Flow {
+			if skipSession {
+				return f
+			}
+			return sessEng.ProcessResponseCtx(ctx, tool, scheme, host, reqRaw, f, retryFn)
 		},
+	}
+
+	oastStore := oast.NewStore(1000)
+	oastClient, _ := oast.NewClient(oast.DefaultConfig(), oastStore)
+	if oastClient != nil {
+		oastStore.Subscribe(func(it oast.Interaction) {
+			var host, fullURL string
+			if it.FlowID > 0 {
+				if fl, ok := store.Get(it.FlowID); ok {
+					host = fl.Host
+					fullURL = fl.URL
+				}
+			}
+			_ = scanner.PromoteOASTCallback(findings, host, fullURL, scanner.OASTCallback{
+				FlowID:        it.FlowID,
+				RuleID:        it.RuleID,
+				Protocol:      string(it.Protocol),
+				RemoteAddr:    it.RemoteAddr,
+				CorrelationID: it.CorrelationID,
+				QName:         it.QName,
+				RawQuery:      it.RawQuery,
+			})
+		})
 	}
 
 	if *scanURL != "" {
 		code, err := runOneShotCIScan(context.Background(), ciScanConfig{
 			TargetURL:  *scanURL,
+			SpecPath:   *specFile,
+			GraphQL:    *specGQL,
 			Export:     *expFmt,
 			OutPath:    *outPath,
 			FailOn:     *failOn,
@@ -134,6 +169,7 @@ func main() {
 			Insecure:   *insecure,
 			Upstream:   *upstream,
 			Middleware: cliMW,
+			OASTClient: oastClient,
 		})
 		if err != nil {
 			fatal("%v", err)
@@ -146,10 +182,10 @@ func main() {
 		rep.SetUpstreamProxy(*upstream)
 	}
 	rep.SetMiddleware(cliMW)
-	oastStore := oast.NewStore(1000)
-	oastClient, _ := oast.NewClient(oast.DefaultConfig(), oastStore)
 	raceEng := race.NewEngine(*insecure)
+	raceEng.UpstreamProxy = *upstream
 	ws := newWebSocketCapture()
+	siteMap := sitemap.NewIndex()
 	store.Subscribe(func(id int64) {
 		if f, ok := store.Get(id); ok {
 			findings.Inspect(f)
@@ -165,6 +201,7 @@ func main() {
 		if err := loadCLIProject(*projFile, store, findings, rep, ruleSet, sessEng, tamperEng, &scopeMu, &scopeCfg); err != nil {
 			fatal("loading project %s: %v", *projFile, err)
 		}
+		siteMap.Rebuild(store.Snapshot())
 	}
 
 	p, err := proxy.New(proxy.Config{Addr: *addr, CA: ca, InsecureUpstream: *insecure, UpstreamProxy: *upstream})
@@ -172,7 +209,9 @@ func main() {
 		fatal("creating proxy: %v", err)
 	}
 	p.SetRewriter(func(phase, host string, raw []byte) []byte { return ruleSet.Apply(rules.Phase(phase), host, raw) })
-	p.SetWSRewriter(func(phase, host string, payload []byte) []byte { return ruleSet.Apply(rules.Phase(phase), host, payload) })
+	p.SetWSRewriter(func(phase, host string, payload []byte) []byte {
+		return ruleSet.Apply(rules.Phase(phase), host, payload)
+	})
 	p.SetTamperHooks(tamperEng.AsHooks())
 	p.SetScope(func(host string) bool {
 		scopeMu.RLock()
@@ -182,6 +221,7 @@ func main() {
 	})
 	p.OnFlow(func(f *proxy.Flow) {
 		store.Add(f)
+		siteMap.Add(f)
 		printFlow(f)
 	})
 	p.OnWSOpen(ws.onOpen)
@@ -205,7 +245,7 @@ func main() {
 	}
 
 	if *aiFlag {
-		startMCP(*caDir, p, store, findings, rep, ruleSet, sessEng, ws, &scopeMu, &scopeCfg, oastClient, raceEng, tamperEng, cliMW, *upstream, *insecure, *aiRead, *aiMask && !*aiRaw && !*aiFull, *aiFull, *aiBudget, *aiUnlim || *aiFull, *aiAll)
+		startMCP(*caDir, p, store, siteMap, findings, rep, ruleSet, sessEng, ws, &scopeMu, &scopeCfg, oastClient, raceEng, tamperEng, cliMW, *upstream, *insecure, *aiRead, *aiMask && !*aiRaw && !*aiFull, *aiFull, *aiBudget, *aiUnlim || *aiFull, *aiAll)
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -228,7 +268,7 @@ func main() {
 // startMCP serves the AI assistant endpoint for this session and prints how
 // to connect Claude Code/Desktop and Opencode (remote HTTP + local stdio).
 func startMCP(
-	dir string, p *proxy.Proxy, store *history.Store, findings *scanner.Scanner, rep *repeater.Repeater,
+	dir string, p *proxy.Proxy, store *history.Store, siteMap *sitemap.Index, findings *scanner.Scanner, rep *repeater.Repeater,
 	ruleSet *rules.Set, sessEng *session.Engine,
 	ws *webSocketCapture, scopeMu *sync.RWMutex, scopeCfg *scope.Config,
 	oastClient *oast.Client, raceEng *race.Engine, tamperEng *tamper.Engine,
@@ -255,17 +295,33 @@ func startMCP(
 	var intrMu sync.Mutex
 	var intrStatus = "idle"
 	var intrResults []mcp.IntruderResultSummary
+	var intrTotal int
+	var intrCancel context.CancelFunc
+	cliOrg := organizer.New()
 
 	srv := mcp.NewServer(mcp.Deps{
-		Store:      store,
-		Scanner:    findings,
-		Repeater:   rep,
-		WebSockets: ws.list,
+		Store:        store,
+		SiteMapRoots: siteMap.Roots,
+		Scanner:      findings,
+		Repeater:     rep,
+		WebSockets:   ws.list,
 		Scope: func() func(string) bool {
 			scopeMu.RLock()
 			hosts := append([]string(nil), scopeCfg.Hosts...)
 			scopeMu.RUnlock()
 			return scope.Matcher(hosts)
+		},
+		URLScope: func(scheme, authority, path string) bool {
+			scopeMu.RLock()
+			cfg := *scopeCfg
+			scopeMu.RUnlock()
+			if len(cfg.Include) == 0 && len(cfg.Exclude) == 0 {
+				if len(cfg.Hosts) == 0 {
+					return false
+				}
+				return scope.Matcher(cfg.Hosts)(hostOnlyCLI(authority))
+			}
+			return scope.URLMatcher(cfg.Include, cfg.Exclude)(scheme, authority, path)
 		},
 		ScopeHosts: func() []string {
 			scopeMu.RLock()
@@ -282,6 +338,64 @@ func startMCP(
 				Middleware:       mw,
 			})
 			return sender.Send(context.Background(), raw, scheme, host)
+		},
+		SendCtx: func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow {
+			sender := proxy.NewSender(proxy.SenderConfig{
+				InsecureUpstream: insecure,
+				UpstreamProxy:    upstream,
+				Middleware:       mw,
+			})
+			return sender.Send(ctx, raw, scheme, host)
+		},
+		ListOrganizer: cliOrg.Snapshot,
+		AddOrganizer: func(flowID int64, title, priority, notes string) (organizer.Item, error) {
+			f, ok := store.Get(flowID)
+			if !ok {
+				return organizer.Item{}, fmt.Errorf("flow %d not found", flowID)
+			}
+			if title == "" {
+				title = f.Method + " " + f.Path
+			}
+			return cliOrg.Add(organizer.Item{
+				FlowID: flowID, URL: f.URL, Method: f.Method,
+				StatusCode: f.StatusCode, Title: title, Priority: priority, Status: "todo", Notes: notes,
+			}), nil
+		},
+		SetWSIntercept: p.WSInterceptor().SetEnabled,
+		GetWSIntercept: p.WSInterceptor().Enabled,
+		GetPendingWSFrames: func() []mcp.HeldWSFrame {
+			pending := p.WSInterceptor().Pending()
+			out := make([]mcp.HeldWSFrame, 0, len(pending))
+			for _, h := range pending {
+				out = append(out, mcp.HeldWSFrame{
+					ID: h.ID, SessionID: h.SessionID, Direction: h.Direction,
+					Host: h.Host, URL: h.URL, Opcode: h.Opcode, Text: string(h.Payload),
+				})
+			}
+			return out
+		},
+		ResolveHeldWSFrame: func(id int64, forward bool, opcode, dataBase64 string) error {
+			if !forward {
+				p.WSInterceptor().Resolve(id, false, 0, nil)
+				return nil
+			}
+			var payload []byte
+			if dataBase64 != "" {
+				dec, err := base64.StdEncoding.DecodeString(dataBase64)
+				if err != nil {
+					return err
+				}
+				payload = dec
+			}
+			var op proxy.WSOpcode
+			switch opcode {
+			case "text":
+				op = proxy.WSOpText
+			case "binary":
+				op = proxy.WSOpBinary
+			}
+			p.WSInterceptor().Resolve(id, true, op, payload)
+			return nil
 		},
 		ListRules: ruleSet.List,
 		AddRule: func(rule rules.Rule) error {
@@ -319,7 +433,7 @@ func startMCP(
 			}
 			return p.SendWebSocketFrame(sessionID, op, payload)
 		},
-		Version:             "cli",
+		Version: "cli",
 		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
 			if oastClient == nil {
 				return "", fmt.Errorf("oast client unavailable")
@@ -399,40 +513,66 @@ func startMCP(
 			if err != nil {
 				return 0, err
 			}
+			ictx, icancel := context.WithCancel(context.Background())
 			intrMu.Lock()
+			if intrCancel != nil {
+				intrCancel()
+			}
+			intrCancel = icancel
 			intrStatus = "running"
 			intrResults = nil
+			intrTotal = 0
 			intrMu.Unlock()
+			const maxCLIIntruderResults = 10000
 			go func() {
-				for res := range att.Run(context.Background()) {
+				defer icancel()
+				for res := range att.Run(ictx) {
 					intrMu.Lock()
-					intrResults = append(intrResults, mcp.IntruderResultSummary{
-						Index: res.Index, Payloads: res.Payloads, StatusCode: res.StatusCode,
-						Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched, Error: res.Error,
-					})
+					intrTotal++
+					if len(intrResults) < maxCLIIntruderResults {
+						intrResults = append(intrResults, mcp.IntruderResultSummary{
+							Index: res.Index, Payloads: res.Payloads, StatusCode: res.StatusCode,
+							Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched, Error: res.Error,
+						})
+					}
 					intrMu.Unlock()
 				}
 				intrMu.Lock()
-				intrStatus = "completed"
+				if ictx.Err() != nil {
+					intrStatus = "stopped"
+				} else {
+					intrStatus = "completed"
+				}
 				intrMu.Unlock()
 			}()
 			return att.Count(), nil
 		},
+		StopIntruder: func() {
+			intrMu.Lock()
+			cancel := intrCancel
+			if cancel != nil {
+				intrStatus = "stopped"
+			}
+			intrMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+		},
 		GetIntruderResults: func(offset, limit int) (string, int, []mcp.IntruderResultSummary) {
 			intrMu.Lock()
 			defer intrMu.Unlock()
-			total := len(intrResults)
+			retained := len(intrResults)
 			if offset < 0 {
 				offset = 0
 			}
-			if offset > total {
-				offset = total
+			if offset > retained {
+				offset = retained
 			}
 			if limit <= 0 {
 				limit = 50
 			}
-			end := min(offset+limit, total)
-			return intrStatus, total, append([]mcp.IntruderResultSummary(nil), intrResults[offset:end]...)
+			end := min(offset+limit, retained)
+			return intrStatus, max(intrTotal, retained), append([]mcp.IntruderResultSummary(nil), intrResults[offset:end]...)
 		},
 		StartLocalOAST: func(httpAddr, dnsAddr string, statusCode int, body string) (string, error) {
 			if oastClient == nil {
@@ -445,19 +585,25 @@ func startMCP(
 			})
 			return st.HTTPAddr, err
 		},
+		ProxyAddr: func() string { return p.Addr() },
+		CA: func() *cert.Authority {
+			caLoaded, _ := cert.NewAuthority(dir)
+			return caLoaded
+		}(),
 	}, func() mcp.Options {
 		// AllowDelete is a persisted user setting, not a session flag: the
 		// desktop app (or a hand-edited mcp.json) decides whether assistants
 		// may send DELETE.
 		return mcp.Options{
-			Level:           cfg.Level,
-			Mask:            cfg.Mask,
-			FullRaw:         cfg.FullRaw,
-			Budget:          cfg.Budget,
-			UnlimitedBudget: cfg.UnlimitedBudget,
-			MaxBodyBytes:    cfg.MaxBodyBytes,
-			AllowDelete:     cfg.AllowDelete,
-			AllowAllScope:   cfg.AllowAllScope,
+			Level:              cfg.Level,
+			Mask:               cfg.Mask,
+			FullRaw:            cfg.FullRaw,
+			Budget:             cfg.Budget,
+			UnlimitedBudget:    cfg.UnlimitedBudget,
+			MaxBodyBytes:       cfg.MaxBodyBytes,
+			AllowDelete:        cfg.AllowDelete,
+			AllowAllScope:      cfg.AllowAllScope,
+			AllowScopeMutation: cfg.AllowScopeMutation,
 		}
 	})
 	if err := (&mcp.Service{Server: srv}).Start(cfg.Addr, cfg.Token); err != nil {
@@ -520,6 +666,13 @@ func defaultCADir() string {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func hostOnlyCLI(authority string) string {
+	if i := strings.LastIndex(authority, ":"); i > 0 && !strings.Contains(authority[i:], "]") {
+		return authority[:i]
+	}
+	return authority
 }
 
 func fatal(format string, args ...any) {

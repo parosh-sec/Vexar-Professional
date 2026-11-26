@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -19,7 +20,25 @@ import (
 type wsLiveWriter struct {
 	mu        sync.Mutex
 	writer    io.Writer
+	closeFn   func()
 	host, url string
+}
+
+func (p *Proxy) closeAllWS() {
+	if p.wsInterceptor != nil {
+		p.wsInterceptor.ForwardAll()
+	}
+	p.wsMu.RLock()
+	fns := make([]func(), 0, len(p.wsWriters))
+	for _, w := range p.wsWriters {
+		if w != nil && w.closeFn != nil {
+			fns = append(fns, w.closeFn)
+		}
+	}
+	p.wsMu.RUnlock()
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 func (w *wsLiveWriter) Write(data []byte) (int, error) {
@@ -86,9 +105,15 @@ func pipeAndCaptureIntercept(
 	interceptFrame func(WSFrame) (forward bool, modified bool, opcode WSOpcode, payload []byte),
 	onFrame func(WSFrame),
 ) {
+	var assembler wsMessageAssembler
+	var fragRaw [][]byte
 	for {
 		raw, frame, err := readWSFrame(src)
 		if err != nil {
+			for _, fr := range fragRaw {
+				_, _ = dst.Write(fr)
+			}
+			fragRaw = nil
 			if len(raw) > 0 {
 				if _, werr := dst.Write(raw); werr != nil {
 					return
@@ -100,26 +125,44 @@ func pipeAndCaptureIntercept(
 			return
 		}
 		frame.Direction = direction
-		forward, modified, editOp, editPayload := true, false, frame.Opcode, frame.Payload
+		assembled, ready := assembler.Feed(frame)
+		if !ready {
+			if len(raw) > 0 {
+				fragRaw = append(fragRaw, raw)
+			}
+			continue
+		}
+		pendingRaws := fragRaw
+		fragRaw = nil
+
+		forward, modified, editOp, editPayload := true, false, assembled.Opcode, assembled.Payload
 		if interceptFrame != nil {
-			forward, modified, editOp, editPayload = interceptFrame(frame)
+			forward, modified, editOp, editPayload = interceptFrame(assembled)
 		}
 		if !forward {
 			continue
 		}
 		if modified {
-			if werr := writeWSFrame(dst, editOp, frame.Masked, editPayload); werr != nil {
+			if werr := writeWSFrame(dst, editOp, assembled.Masked, editPayload); werr != nil {
 				return
 			}
-			frame.Opcode = editOp
-			frame.Payload = editPayload
-		} else if len(raw) > 0 {
-			if _, werr := dst.Write(raw); werr != nil {
-				return
+			assembled.Opcode = editOp
+			assembled.Payload = editPayload
+			assembled.Edited = true
+		} else {
+			for _, fr := range pendingRaws {
+				if _, werr := dst.Write(fr); werr != nil {
+					return
+				}
+			}
+			if len(raw) > 0 {
+				if _, werr := dst.Write(raw); werr != nil {
+					return
+				}
 			}
 		}
 		if onFrame != nil {
-			onFrame(frame)
+			onFrame(assembled)
 		}
 	}
 }
@@ -177,11 +220,8 @@ func (p *Proxy) handleWebSocketPlain(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clientConn.Close()
 
-	host := r.Host
-	if _, _, splitErr := net.SplitHostPort(host); splitErr != nil {
-		host = net.JoinHostPort(host, "80")
-	}
-	upstream, err := net.DialTimeout("tcp", host, 15*time.Second)
+	host := ensureHostPort(r.Host, "ws")
+	upstream, err := DialUpstreamContext(r.Context(), host, p.cfg.UpstreamProxy, 15*time.Second)
 	if err != nil {
 		writeRawError(clientConn, "websocket upstream dial failed: "+err.Error())
 		return
@@ -206,12 +246,25 @@ func (p *Proxy) handleWebSocketTunnel(conn net.Conn, br *bufio.Reader, req *http
 	wsScheme := "ws"
 	if scheme == "https" {
 		wsScheme = "wss"
-		upstream, err = tls.Dial("tcp", authority, &tls.Config{
+	}
+	dialAddr := ensureHostPort(authority, wsScheme)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rawConn, err := DialUpstreamContext(ctx, dialAddr, p.cfg.UpstreamProxy, 15*time.Second)
+	if err == nil && scheme == "https" {
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			ServerName:         hostOnly(authority),
 			InsecureSkipVerify: p.cfg.InsecureUpstream, //nolint:gosec // deliberate for interception
 			MinVersion:         tls.VersionTLS10,
+			Certificates:       certificatesForHost(p.certEntries, authority),
 		})
-	} else {
-		upstream, err = net.DialTimeout("tcp", authority, 15*time.Second)
+		if err = tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+		} else {
+			upstream = tlsConn
+		}
+	} else if err == nil {
+		upstream = rawConn
 	}
 	if err != nil {
 		writeRawError(conn, "websocket upstream dial failed: "+err.Error())
@@ -256,7 +309,15 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	url := scheme + "://" + authority + req.URL.RequestURI()
 	id := nextFlowID()
 	host := authority
-	writer := &wsLiveWriter{writer: upstream, host: host, url: url}
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = upstream.Close()
+			closeClient()
+		})
+	}
+
+	writer := &wsLiveWriter{writer: upstream, closeFn: closeBoth, host: host, url: url}
 	p.wsMu.Lock()
 	if p.wsWriters == nil {
 		p.wsWriters = make(map[int64]*wsLiveWriter)
@@ -287,14 +348,6 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 			return true, true, f.Opcode, f.Payload
 		}
 		return true, false, f.Opcode, nil
-	}
-
-	var closeOnce sync.Once
-	closeBoth := func() {
-		closeOnce.Do(func() {
-			_ = upstream.Close()
-			closeClient()
-		})
 	}
 
 	var wg sync.WaitGroup

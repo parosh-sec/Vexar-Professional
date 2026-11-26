@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, on, HeldView, ArmedIntercept, InterceptRule, ProxyStatus, FlowView } from "../lib/api";
+import { api, on, HeldView, ArmedIntercept, InterceptRule, ProxyStatus, FlowView, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
@@ -13,6 +13,7 @@ interface Props {
   setIntercepting: (v: boolean) => void;
   onQueueChange: (n: number) => void;
   onSendToRepeater?: (flowId: number) => void;
+  onOpenRepeaterTab?: (tab: RepeaterTab) => void;
   onSendToIntruder?: (flow: FlowView) => void;
 }
 
@@ -21,6 +22,7 @@ export default function InterceptView({
   setIntercepting,
   onQueueChange,
   onSendToRepeater,
+  onOpenRepeaterTab,
   onSendToIntruder,
 }: Props) {
   const [queue, setQueue] = useState<HeldView[]>([]);
@@ -108,8 +110,10 @@ export default function InterceptView({
     if (!current) return;
     try {
       const scheme = current.url.startsWith("http://") ? "http" : "https";
-      await api.repeaterNewTab(scheme, current.host, draft || current.raw);
-      if (onSendToRepeater) {
+      const created = await api.repeaterNewTab(scheme, current.host, draft || current.raw);
+      if (onOpenRepeaterTab) {
+        onOpenRepeaterTab(created);
+      } else if (onSendToRepeater) {
         onSendToRepeater(-1);
       }
       notify(`Intercepted request to ${current.host} sent to Repeater.`, "ok");

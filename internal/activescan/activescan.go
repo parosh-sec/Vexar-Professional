@@ -22,11 +22,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/pool"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/scanner"
 )
@@ -79,16 +82,20 @@ type Config struct {
 	FlowID int64
 	// OASTGenerator, when non-nil, generates correlated out-of-band test domains.
 	OASTGenerator func(flowID int64, ruleID string) string
+	// CanaryTracker, when non-nil, records unique reflection tokens to detect second-order stored XSS.
+	CanaryTracker func(token, sourceURL, param string)
 	// UpstreamProxy, when set, routes scanner traffic through an HTTP/SOCKS5 upstream proxy.
 	UpstreamProxy string
 	// Middleware intercepts scanner requests/responses (Cookie Jar, Session Rules, Tamper, Match & Replace).
 	Middleware *proxy.SenderMiddleware
 	// BChecks supplies custom declarative active checks for this scan (defaults to global registry).
 	BChecks []BCheck
+	// Pool configures worker concurrency and per-second rate limiting (default 8 workers).
+	Pool pool.Spec
 }
 
 var checkModes = map[string]string{
-	"reflection": "standard", "sql_error": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "graphql": "standard", "oauth": "standard",
+	"reflection": "standard", "sql_error": "standard", "nosqli": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "cache_deception": "standard", "graphql": "standard", "oauth": "standard", "xxe": "standard", "ws_cswsh": "standard", "sspp": "standard",
 	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive", "oast_blind": "aggressive", "smuggling": "aggressive",
 	"plus_host": "plus", "plus_request": "plus", "plus_param": "plus",
 }
@@ -213,7 +220,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		}
 	}
 	perPoint := 0
-	for _, key := range []string{"reflection", "sql_error", "traversal", "redirect", "ssti", "crlf"} {
+	for _, key := range []string{"reflection", "sql_error", "nosqli", "traversal", "redirect", "ssti", "crlf"} {
 		if enabled(key) {
 			perPoint++
 		}
@@ -229,20 +236,10 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		perPoint++
 	}
 	total := 1 + len(points)*perPoint
-	if enabled("cors") {
-		total++
-	}
-	if enabled("jwt") {
-		total++
-	}
-	if enabled("cache_poison") {
-		total++
-	}
-	if enabled("graphql") {
-		total++
-	}
-	if enabled("oauth") {
-		total++
+	for _, key := range []string{"cors", "jwt", "cache_poison", "cache_deception", "graphql", "oauth", "xxe", "ws_cswsh"} {
+		if enabled(key) {
+			total++
+		}
 	}
 	if cfg.Aggressive && enabled("smuggling") {
 		total++
@@ -255,15 +252,60 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 			total++
 		}
 	}
+	var (
+		beforeMu sync.Mutex
+		exMu     sync.Mutex
+		oastMu   sync.Mutex
+		progMu   sync.Mutex
+		canaryMu sync.Mutex
+	)
+	if orig := cfg.CanaryTracker; orig != nil {
+		cfg.CanaryTracker = func(token, sourceURL, param string) {
+			canaryMu.Lock()
+			defer canaryMu.Unlock()
+			orig(token, sourceURL, param)
+		}
+	}
+	if orig := cfg.BeforeSend; orig != nil {
+		cfg.BeforeSend = func() bool {
+			beforeMu.Lock()
+			defer beforeMu.Unlock()
+			return orig()
+		}
+	}
+	if orig := cfg.OnExchange; orig != nil {
+		cfg.OnExchange = func(check string, raw []byte, flow *proxy.Flow) int64 {
+			exMu.Lock()
+			defer exMu.Unlock()
+			return orig(check, raw, flow)
+		}
+	}
+	if orig := cfg.OASTGenerator; orig != nil {
+		cfg.OASTGenerator = func(flowID int64, ruleID string) string {
+			oastMu.Lock()
+			defer oastMu.Unlock()
+			return orig(flowID, ruleID)
+		}
+	}
+	if orig := cfg.OnProgress; orig != nil {
+		cfg.OnProgress = func(done, tot int, label string) {
+			progMu.Lock()
+			defer progMu.Unlock()
+			orig(done, tot, label)
+		}
+	}
+
 	step := 0
+	var mu sync.Mutex
 	currentCheck := "Baseline request"
 	var currentTrafficID int64
 	progress := func(label string) {
+		mu.Lock()
 		step++
-		currentCheck = label
-		currentTrafficID = 0
+		s := step
+		mu.Unlock()
 		if cfg.OnProgress != nil {
-			cfg.OnProgress(step, total, label)
+			cfg.OnProgress(s, total, label)
 		}
 	}
 	if cfg.OnProgress != nil {
@@ -300,93 +342,160 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		baselineID: currentTrafficID,
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
+	r.baseBBody = r.baseBody
+	if cfg.Aggressive && enabled("boolean_sql") {
+		if b2 := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host); b2 != nil && b2.Error == "" {
+			r.baseBBody = b2.Response.DecodedBodyString()
+		}
+	}
 	progress("Baseline response received")
 
+	poolSpec := cfg.Pool
+	if poolSpec.Concurrency <= 0 {
+		poolSpec.Concurrency = 8
+	}
+	lim := pool.NewLimiter(poolSpec)
+
+	type scanTask struct {
+		label string
+		fn    func(sub *runner)
+	}
+	var tasks []scanTask
+	enqueue := func(label string, fn func(sub *runner)) {
+		tasks = append(tasks, scanTask{label: label, fn: fn})
+	}
+
 	if enabled("cors") {
-		progress("Checking CORS origin reflection")
-		r.checkCORS()
+		enqueue("Checking CORS origin reflection", func(sub *runner) { sub.checkCORS() })
 	}
 	if enabled("jwt") {
-		progress("Checking JWT alg=none handling")
-		r.checkJWT()
+		enqueue("Checking JWT signature verification", func(sub *runner) { sub.checkJWT() })
 	}
 	if enabled("cache_poison") {
-		progress("Checking unkeyed header cache reflection")
-		r.checkCachePoisoning()
+		enqueue("Checking unkeyed header cache reflection", func(sub *runner) { sub.checkCachePoisoning() })
+	}
+	if enabled("cache_deception") {
+		enqueue("Checking path-confusion cache deception", func(sub *runner) { sub.checkCacheDeception() })
+	}
+	if enabled("xxe") {
+		enqueue("Checking XML external/internal entity handling", func(sub *runner) { sub.checkXXE() })
+	}
+	if enabled("ws_cswsh") {
+		enqueue("Checking WebSocket handshake security", func(sub *runner) { sub.checkWSCSWSH() })
+	}
+	if enabled("sspp") {
+		enqueue("Checking server-side prototype pollution", func(sub *runner) { sub.checkServerProtoPollution() })
 	}
 	if enabled("graphql") {
-		progress("Checking GraphQL introspection, batching & hints")
-		r.checkGraphQL()
+		enqueue("Checking GraphQL introspection, batching & hints", func(sub *runner) { sub.checkGraphQL() })
 	}
 	if enabled("oauth") {
-		progress("Checking OAuth / OIDC parameters")
-		r.checkOAuth()
+		enqueue("Checking OAuth / OIDC parameters", func(sub *runner) { sub.checkOAuth() })
 	}
 	if cfg.Aggressive && enabled("smuggling") {
-		progress("Checking HTTP request smuggling desync behavior")
-		r.checkSmuggling()
+		enqueue("Checking HTTP request smuggling desync behavior", func(sub *runner) { sub.checkSmuggling() })
 	}
-	r.runBChecks()
+	enqueue("Running custom BChecks", func(sub *runner) { sub.runBChecks() })
 	if cfg.Plus && enabled("plus_host") {
-		progress("Checking host-level ActiveScan++ rules")
-		r.plusHost()
+		enqueue("Checking host-level ActiveScan++ rules", func(sub *runner) { sub.plusHost() })
 	}
 	if cfg.Plus && enabled("plus_request") {
-		progress("Checking request-level ActiveScan++ rules")
-		r.plusRequest()
+		enqueue("Checking request-level ActiveScan++ rules", func(sub *runner) { sub.plusRequest() })
 	}
-	for _, ip := range points {
-		if ctx.Err() != nil {
-			break
-		}
+	for _, point := range points {
+		ip := point
 		if enabled("reflection") {
-			progress("Checking reflection: " + ip.where + " " + ip.label)
-			r.checkReflection(ip)
+			enqueue("Checking reflection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkReflection(ip) })
 		}
 		if enabled("sql_error") {
-			progress("Checking SQL errors: " + ip.where + " " + ip.label)
-			r.checkSQLError(ip)
+			enqueue("Checking SQL errors: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkSQLError(ip) })
+		}
+		if enabled("nosqli") {
+			enqueue("Checking NoSQL injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkNoSQLi(ip) })
 		}
 		if enabled("traversal") {
-			progress("Checking path traversal: " + ip.where + " " + ip.label)
-			r.checkTraversal(ip)
+			enqueue("Checking path traversal: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkTraversal(ip) })
 		}
 		if enabled("redirect") {
-			progress("Checking redirects: " + ip.where + " " + ip.label)
-			r.checkOpenRedirect(ip)
+			enqueue("Checking redirects: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkOpenRedirect(ip) })
 		}
 		if enabled("ssti") {
-			progress("Checking template injection: " + ip.where + " " + ip.label)
-			r.checkSSTI(ip)
+			enqueue("Checking template injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkSSTI(ip) })
 		}
 		if enabled("crlf") {
-			progress("Checking header injection: " + ip.where + " " + ip.label)
-			r.checkCRLF(ip)
+			enqueue("Checking header injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkCRLF(ip) })
 		}
 		if cfg.Aggressive {
 			if enabled("boolean_sql") {
-				progress("Checking boolean SQL behavior: " + ip.where + " " + ip.label)
-				r.checkBooleanSQL(ip)
+				enqueue("Checking boolean SQL behavior: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkBooleanSQL(ip) })
 			}
 			if enabled("timing") {
-				progress("Checking timing behavior: " + ip.where + " " + ip.label)
-				r.checkTimeBased(ip)
+				enqueue("Checking timing behavior: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkTimeBased(ip) })
 			}
 			if enabled("ssrf") {
-				progress("Checking SSRF behavior: " + ip.where + " " + ip.label)
-				r.checkSSRF(ip)
+				enqueue("Checking SSRF behavior: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkSSRF(ip) })
 			}
 			if enabled("oast_blind") && cfg.OASTGenerator != nil {
-				progress("Probing blind out-of-band interaction: " + ip.where + " " + ip.label)
-				r.checkBlindOAST(ip)
+				enqueue("Probing blind out-of-band interaction: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkBlindOAST(ip) })
 			}
 		}
 		if cfg.Plus && enabled("plus_param") {
-			progress("Checking ActiveScan++ parameter rules: " + ip.where + " " + ip.label)
-			r.plusParam(ip)
+			enqueue("Checking ActiveScan++ parameter rules: "+ip.where+" "+ip.label, func(sub *runner) { sub.plusParam(ip) })
+		}
+	}
+
+	taskFindings := make([][]scanner.Finding, len(tasks))
+	var wg sync.WaitGroup
+	for idx, t := range tasks {
+		if ctx.Err() != nil {
+			break
+		}
+		if !lim.Acquire(ctx) {
+			break
+		}
+		wg.Add(1)
+		go func(i int, task scanTask) {
+			defer lim.Release()
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			progress(task.label)
+			sub := r.fork(task.label)
+			task.fn(sub)
+			taskFindings[i] = sub.findings
+		}(idx, t)
+	}
+	wg.Wait()
+	for _, list := range taskFindings {
+		for _, f := range list {
+			r.seq++
+			f.ID = r.seq
+			r.findings = append(r.findings, f)
 		}
 	}
 	return r.findings, nil
+}
+
+func (r *runner) fork(label string) *runner {
+	l := label
+	var ev int64
+	return &runner{
+		ctx:        r.ctx,
+		sender:     r.sender,
+		cfg:        r.cfg,
+		checkLabel: &l,
+		evidenceID: &ev,
+		req:        r.req,
+		reqBody:    r.reqBody,
+		base:       r.base,
+		baseURL:    r.baseURL,
+		baseBody:   r.baseBody,
+		baseBBody:  r.baseBBody,
+		baseLower:  r.baseLower,
+		baseDur:    r.baseDur,
+		baselineID: r.baselineID,
+	}
 }
 
 // runner carries per-scan state across the checks.
@@ -401,6 +510,7 @@ type runner struct {
 	base       *proxy.Flow // the baseline exchange
 	baseURL    string
 	baseBody   string
+	baseBBody  string
 	baseLower  string
 	baseDur    int64 // baseline round-trip in milliseconds
 	baselineID int64
@@ -478,16 +588,44 @@ func (r *runner) sendRaw(ip insertionPoint, encoded string) *proxy.Flow {
 	return r.dispatch(ip.buildRaw(encoded), false)
 }
 
+func classifyReflectionContext(body, token string) string {
+	idx := strings.Index(body, token)
+	if idx < 0 {
+		return "unknown"
+	}
+	before := strings.ToLower(body[max(0, idx-256):idx])
+	lastScriptOpen := strings.LastIndex(before, "<script")
+	lastScriptClose := strings.LastIndex(before, "</script")
+	if lastScriptOpen > lastScriptClose {
+		return "script"
+	}
+	lastLT := strings.LastIndexByte(before, '<')
+	lastGT := strings.LastIndexByte(before, '>')
+	if lastLT > lastGT {
+		return "attribute"
+	}
+	return "html"
+}
+
 func (r *runner) checkReflection(ip insertionPoint) {
 	// A benign marker plus the characters that matter for HTML/JS contexts. This
 	// is not a working script — we only observe whether the server encodes them.
-	special := reflectionToken + `"'<>`
+	canary := ""
+	if r.cfg.CanaryTracker != nil {
+		canary = fmt.Sprintf("vxcan%d%x", r.cfg.FlowID, time.Now().UnixNano()&0xffff)
+		r.cfg.CanaryTracker(canary, r.baseURL, ip.label)
+	}
+	marker := reflectionToken
+	if canary != "" {
+		marker = canary + reflectionToken
+	}
+	special := marker + `"'<>`
 	f := r.send(ip, special)
 	if f == nil {
 		return
 	}
 	body := f.Response.DecodedBodyString()
-	if !strings.Contains(body, reflectionToken) {
+	if !strings.Contains(body, marker) {
 		return
 	}
 	r.add(scanner.Info, "Reflected input in "+ip.label,
@@ -495,8 +633,20 @@ func (r *runner) checkReflection(ip insertionPoint) {
 	r.findings[len(r.findings)-1].Kind = "observation"
 	contentType := strings.ToLower(f.Response.Headers.Get("Content-Type"))
 	if strings.Contains(contentType, "text/html") && strings.Contains(body, special) {
-		r.add(scanner.Low, "Possible reflected XSS in "+ip.label,
-			"Characters < > \" ' injected via "+ip.where+" parameter '"+ip.label+"' appear unescaped in HTML. This is an unverified lead; inspect the output context and test execution.")
+		ctxKind := classifyReflectionContext(body, marker)
+		switch ctxKind {
+		case "script":
+			r.add(scanner.High, "Possible reflected XSS in "+ip.label+" (script context)",
+				"Unencoded quotes and angle brackets from "+ip.where+" parameter '"+ip.label+"' reflected inside a <script> block; verify execution risk.")
+			r.confirm("Unescaped quotes/brackets reflected inside inline script context.", r.baselineID, *r.evidenceID)
+		case "attribute":
+			r.add(scanner.Medium, "Possible reflected XSS in "+ip.label+" (HTML attribute context)",
+				"Unencoded attribute quote/tag delimiters from "+ip.where+" parameter '"+ip.label+"' reflected inside an HTML tag attribute.")
+			r.confirm("Unescaped quote delimiters reflected inside an HTML tag attribute.", r.baselineID, *r.evidenceID)
+		default:
+			r.add(scanner.Low, "Possible reflected XSS in "+ip.label,
+				"Characters < > \" ' injected via "+ip.where+" parameter '"+ip.label+"' appear unescaped in HTML. This is an unverified lead; inspect the output context and test execution.")
+		}
 	}
 }
 
@@ -529,16 +679,36 @@ func (r *runner) checkSQLError(ip insertionPoint) {
 }
 
 func (r *runner) checkTraversal(ip insertionPoint) {
-	for _, probe := range []string{
-		"../../../../../../etc/passwd",
-		"..\\..\\..\\..\\..\\..\\windows\\win.ini",
-	} {
-		f := r.send(ip, probe)
+	if r.cfg.OASTGenerator != nil {
+		if d := r.cfg.OASTGenerator(r.cfg.FlowID, "rfi"); d != "" {
+			r.send(ip, "http://"+d+"/vexar-rfi.txt")
+		}
+	}
+	type travProbe struct {
+		val  string
+		raw  bool
+		sigs []string
+	}
+	probes := []travProbe{
+		{val: "../../../../../../etc/passwd", sigs: lfiSignatures},
+		{val: "....//....//....//etc/passwd", sigs: lfiSignatures},
+		{val: "..%2f..%2f..%2fetc%2fpasswd", raw: true, sigs: lfiSignatures},
+		{val: "..\\..\\..\\..\\..\\..\\windows\\win.ini", sigs: lfiSignatures},
+		{val: "/proc/self/environ", sigs: []string{"path=/", "home=/"}},
+		{val: "php://filter/convert.base64-encode/resource=index.php", sigs: []string{"pd9wa", "pcfet0"}},
+	}
+	for _, p := range probes {
+		var f *proxy.Flow
+		if p.raw {
+			f = r.sendRaw(ip, p.val)
+		} else {
+			f = r.send(ip, p.val)
+		}
 		if f == nil {
 			continue
 		}
 		lower := strings.ToLower(f.Response.DecodedBodyString())
-		for _, sig := range lfiSignatures {
+		for _, sig := range p.sigs {
 			if strings.Contains(lower, sig) && !strings.Contains(r.baseLower, sig) {
 				probeID := *r.evidenceID
 				control := r.send(ip, ip.orig+"x")
@@ -546,13 +716,22 @@ func (r *runner) checkTraversal(ip insertionPoint) {
 					continue
 				}
 				controlID := *r.evidenceID
-				repeat := r.send(ip, probe)
+				var repeat *proxy.Flow
+				if p.raw {
+					repeat = r.sendRaw(ip, p.val)
+				} else {
+					repeat = r.send(ip, p.val)
+				}
 				if repeat == nil || !strings.Contains(strings.ToLower(repeat.Response.DecodedBodyString()), sig) {
 					continue
 				}
-				r.add(scanner.High, "Possible path traversal in "+ip.label,
-					"A traversal sequence in "+ip.where+" parameter '"+ip.label+"' repeatedly returned a system-file signature ("+sig+") absent from the baseline and benign control; verify manually.")
-				r.confirm("System-file signature appeared twice on the traversal probe and not on baseline or benign control.", probeID, controlID, *r.evidenceID)
+				titlePrefix := "Possible path traversal in "
+				if strings.HasPrefix(p.val, "php://") || strings.HasPrefix(p.val, "/proc/") {
+					titlePrefix = "Possible file inclusion (LFI) in "
+				}
+				r.add(scanner.High, titlePrefix+ip.label,
+					"A traversal/LFI payload in "+ip.where+" parameter '"+ip.label+"' repeatedly returned a file signature ("+sig+") absent from the baseline and benign control; verify manually.")
+				r.confirm("File inclusion signature appeared twice on probe and not on baseline or benign control.", probeID, controlID, *r.evidenceID)
 				return
 			}
 		}
@@ -560,7 +739,12 @@ func (r *runner) checkTraversal(ip insertionPoint) {
 }
 
 func (r *runner) checkOpenRedirect(ip insertionPoint) {
-	for _, probe := range []string{"https://" + oobHost + "/", "//" + oobHost + "/"} {
+	for _, probe := range []string{
+		"https://" + oobHost + "/",
+		"//" + oobHost + "/",
+		"/\\" + oobHost + "/",
+		"https://target.invalid@" + oobHost + "/",
+	} {
 		f := r.send(ip, probe)
 		if f == nil {
 			continue
@@ -587,7 +771,8 @@ func (r *runner) checkOpenRedirect(ip insertionPoint) {
 }
 
 func redirectHost(location string) string {
-	parsed, err := url.Parse(location)
+	norm := strings.ReplaceAll(strings.TrimSpace(location), "\\", "/")
+	parsed, err := url.Parse(norm)
 	if err != nil || parsed.Host == "" {
 		return ""
 	}
@@ -598,7 +783,7 @@ func redirectHost(location string) string {
 }
 
 func (r *runner) checkSSTI(ip insertionPoint) {
-	for _, probe := range []string{"${991*991}", "{{991*991}}", "#{991*991}"} {
+	for _, probe := range []string{"${991*991}", "{{991*991}}", "#{991*991}", "<%= 991*991 %>", "*{991*991}", "@(991*991)"} {
 		f := r.send(ip, probe)
 		if f == nil {
 			continue
@@ -652,21 +837,59 @@ func (r *runner) checkCRLF(ip insertionPoint) {
 }
 
 func (r *runner) checkBooleanSQL(ip insertionPoint) {
+	// Require dual baseline stability first so inherently non-deterministic endpoints don't trigger false positives.
+	if !similarNormalized(r.baseBody, r.baseBBody) {
+		return
+	}
 	tf := r.send(ip, ip.orig+"' AND '1'='1")
 	ff := r.send(ip, ip.orig+"' AND '1'='2")
 	if tf == nil || ff == nil {
 		return
 	}
 	tb, fb := tf.Response.DecodedBodyString(), ff.Response.DecodedBodyString()
-	// A boolean-injectable parameter makes the always-true response resemble the
-	// baseline while the always-false response differs materially.
-	if similarLen(tb, r.baseBody) && !similarLen(fb, r.baseBody) && !similarLen(tb, fb) {
-		r.add(scanner.High, "Possible boolean-based SQL injection in "+ip.label,
-			"True and false SQL conditions in "+ip.where+" parameter '"+ip.label+"' produced materially different responses; verify manually.")
+	// A boolean-injectable parameter makes the always-true response match both
+	// normalized baselines while the always-false response differs.
+	if similarNormalized(tb, r.baseBody) && similarNormalized(tb, r.baseBBody) && !similarNormalized(fb, r.baseBody) && !similarNormalized(tb, fb) {
+		probeID := *r.evidenceID
+		tf2 := r.send(ip, ip.orig+"' AND '1'='1")
+		ff2 := r.send(ip, ip.orig+"' AND '1'='2")
+		if tf2 == nil || ff2 == nil {
+			return
+		}
+		tb2, fb2 := tf2.Response.DecodedBodyString(), ff2.Response.DecodedBodyString()
+		if similarNormalized(tb2, r.baseBody) && !similarNormalized(fb2, r.baseBody) && !similarNormalized(tb2, fb2) {
+			r.add(scanner.High, "Possible boolean-based SQL injection in "+ip.label,
+				"True and false SQL conditions in "+ip.where+" parameter '"+ip.label+"' reproducibly produced materially different responses; verify manually.")
+			r.confirm("Boolean true/false SQL conditions diverged repeatedly after dual-baseline noise filtering.", probeID, *r.evidenceID)
+		}
 	}
 }
 
 func (r *runner) checkTimeBased(ip insertionPoint) {
+	// Fast inline command-evaluation check (non-time): does shell evaluate $((991*991))?
+	for _, expr := range []string{ip.orig + "; echo $((991*991))", "$(echo $((991*991)))", "| echo $((991*991))"} {
+		cf := r.send(ip, expr)
+		if cf == nil {
+			continue
+		}
+		body := cf.Response.DecodedBodyString()
+		if strings.Contains(body, sstiResult) && !strings.Contains(r.baseLower, sstiResult) && !strings.Contains(body, "991*991") {
+			probeID := *r.evidenceID
+			ctrl := r.send(ip, ip.orig+"x")
+			if ctrl != nil && !strings.Contains(ctrl.Response.DecodedBodyString(), sstiResult) {
+				r.add(scanner.High, "Possible OS command injection in "+ip.label,
+					"An inline shell arithmetic command in "+ip.where+" parameter '"+ip.label+"' evaluated and returned "+sstiResult+".")
+				r.confirm("Inline shell expression evaluated to 982081 on probe and was absent on baseline and benign control.", probeID, *r.evidenceID)
+				return
+			}
+		}
+	}
+	if r.cfg.OASTGenerator != nil {
+		if d := r.cfg.OASTGenerator(r.cfg.FlowID, "cmdi"); d != "" {
+			r.send(ip, ip.orig+"; nslookup "+d)
+		}
+	}
+
 	// Only meaningful when the baseline is fast enough for a delay to stand out.
 	if r.baseDur > 2000 {
 		return
@@ -677,6 +900,9 @@ func (r *runner) checkTimeBased(ip insertionPoint) {
 	sqlProbes := []string{
 		fmt.Sprintf("%s' AND SLEEP(%d)-- -", ip.orig, secs),
 		fmt.Sprintf("%s'; WAITFOR DELAY '0:0:%d'-- -", ip.orig, secs),
+		fmt.Sprintf("%s' AND 1=(SELECT 1 FROM pg_sleep(%d))-- -", ip.orig, secs),
+		fmt.Sprintf("%s' AND 1=(CASE WHEN randomblob(30000000) THEN 1 ELSE 1 END)-- -", ip.orig),
+		fmt.Sprintf("%s' AND DBMS_PIPE.RECEIVE_MESSAGE('v',%d)=1-- -", ip.orig, secs),
 	}
 	if r.confirmDelay(ip, sqlProbes, thresholdMs) {
 		r.add(scanner.High, "Possible time-based SQL injection in "+ip.label,
@@ -774,9 +1000,9 @@ func collectPoints(baseReq *http.Request, baseBody []byte, max int) []insertionP
 		var root any
 		if json.Unmarshal(baseBody, &root) == nil {
 			var paths [][]any
-			collectJSONStringPaths(root, nil, &paths)
+			collectJSONLeafPaths(root, nil, &paths)
 			for _, p := range paths {
-				orig, _ := getJSONPath(root, p).(string)
+				orig := jsonScalarString(getJSONPath(root, p))
 				pts = append(pts, insertionPoint{
 					label: jsonPathLabel(p), where: "json", orig: orig,
 					build: func(value string) []byte {
@@ -813,9 +1039,9 @@ func rawQuery(values url.Values, target, encoded string) string {
 
 // ---- JSON path helpers -----------------------------------------------------
 
-// collectJSONStringPaths records the path to every string leaf, descending maps
-// (keys sorted for determinism) and arrays.
-func collectJSONStringPaths(node any, prefix []any, out *[][]any) {
+// collectJSONLeafPaths records the path to every string, number, and boolean leaf,
+// descending maps (keys sorted for determinism) and arrays.
+func collectJSONLeafPaths(node any, prefix []any, out *[][]any) {
 	switch v := node.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(v))
@@ -824,14 +1050,33 @@ func collectJSONStringPaths(node any, prefix []any, out *[][]any) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			collectJSONStringPaths(v[k], appendSeg(prefix, k), out)
+			collectJSONLeafPaths(v[k], appendSeg(prefix, k), out)
 		}
 	case []any:
 		for i, e := range v {
-			collectJSONStringPaths(e, appendSeg(prefix, i), out)
+			collectJSONLeafPaths(e, appendSeg(prefix, i), out)
 		}
-	case string:
+	case string, float64, bool:
 		*out = append(*out, appendSeg(prefix))
+	}
+}
+
+func jsonScalarString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		if x == float64(int64(x)) {
+			return fmt.Sprintf("%d", int64(x))
+		}
+		return fmt.Sprintf("%v", x)
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	default:
+		return ""
 	}
 }
 
@@ -912,6 +1157,59 @@ func jsonPathLabel(path []any) string {
 }
 
 // ---- misc helpers ----------------------------------------------------------
+
+var (
+	dynUUIDRe   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	dynISORe    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?`)
+	dynHexRe    = regexp.MustCompile(`(?i)\b[0-9a-f]{16,}\b`)
+	dynDigitsRe = regexp.MustCompile(`\b\d{6,}\b`)
+)
+
+func normalizeDynamicBody(s string) string {
+	s = dynUUIDRe.ReplaceAllString(s, "<UUID>")
+	s = dynISORe.ReplaceAllString(s, "<TS>")
+	s = dynHexRe.ReplaceAllString(s, "<HEX>")
+	s = dynDigitsRe.ReplaceAllString(s, "<NUM>")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func similarNormalized(a, b string) bool {
+	na, nb := normalizeDynamicBody(a), normalizeDynamicBody(b)
+	if na == nb {
+		return true
+	}
+	la, lb := len(na), len(nb)
+	diff := la - lb
+	if diff < 0 {
+		diff = -diff
+	}
+	maxL := max(la, lb)
+	tol := max(maxL/20, 4)
+	if diff > tol {
+		return false
+	}
+	fa, fb := strings.Fields(na), strings.Fields(nb)
+	if len(fa) == 0 && len(fb) == 0 {
+		return true
+	}
+	setA := make(map[string]struct{}, len(fa))
+	for _, tok := range fa {
+		setA[tok] = struct{}{}
+	}
+	shared := 0
+	setB := make(map[string]struct{}, len(fb))
+	for _, tok := range fb {
+		setB[tok] = struct{}{}
+		if _, ok := setA[tok]; ok {
+			shared++
+		}
+	}
+	union := len(setA) + len(setB) - shared
+	if union == 0 {
+		return true
+	}
+	return float64(shared)/float64(union) >= 0.85
+}
 
 // similarLen reports whether two bodies are close in size (within 5%, or 32
 // bytes for small bodies) — a cheap stand-in for response equivalence.

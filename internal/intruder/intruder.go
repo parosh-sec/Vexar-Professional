@@ -438,7 +438,7 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 		var baseStatus, baseLen int
 		startIdx := 0
 		if a.cfg.IncludeBaseline {
-			baseRes := a.dispatch(ctx, job{index: 0, values: a.tmpl.BaseValues()})
+			baseRes := a.dispatch(ctx, job{index: 0, values: a.tmpl.BaseValues()}, nil)
 			baseRes.IsBaseline = true
 			hasBaseline = true
 			baseStatus = baseRes.StatusCode
@@ -476,7 +476,7 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 					vals[chain.TargetPos] = chainedVal
 				}
 				j.values = vals
-				res := a.dispatch(ctx, j)
+				res := a.dispatch(ctx, j, nil)
 				annotateBaseline(&res)
 
 				if chain.ExtractIndex >= 0 && chain.ExtractIndex < len(res.ExtractedValues) {
@@ -512,14 +512,18 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 						Raw:    a.tmpl.Render(bj.values),
 					}
 				}
-				flows, _ := raceEng.SendRace(ctx, targets, "single-packet")
+				flows, raceErr := raceEng.SendRace(ctx, targets, "single_packet")
 				for i, bj := range batch {
 					var fl *proxy.Flow
 					if i < len(flows) {
 						fl = flows[i]
 					}
 					if fl == nil {
-						fl = &proxy.Flow{Scheme: a.cfg.Scheme, Host: a.cfg.Host, Error: "no response in burst"}
+						errMsg := "no response in burst"
+						if raceErr != nil {
+							errMsg = "single_packet burst failed: " + raceErr.Error()
+						}
+						fl = &proxy.Flow{Scheme: a.cfg.Scheme, Host: a.cfg.Host, Error: errMsg}
 					}
 					res := a.resultFromFlow(bj, fl)
 					annotateBaseline(&res)
@@ -565,7 +569,7 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 			go func(j job) {
 				defer wg.Done()
 				defer lim.Release()
-				res := a.dispatch(ctx, j)
+				res := a.dispatch(ctx, j, lim)
 				annotateBaseline(&res)
 				select {
 				case out <- res:
@@ -685,7 +689,7 @@ func (a *Attack) Truncated() bool {
 	return a.truncated
 }
 
-func (a *Attack) dispatch(ctx context.Context, j job) Result {
+func (a *Attack) dispatch(ctx context.Context, j job, lim *pool.Limiter) Result {
 	raw := a.tmpl.Render(j.values)
 	opts := proxy.SendOptions{
 		Protocol:        a.cfg.Protocol,
@@ -704,6 +708,9 @@ retryLoop:
 			timer.Stop()
 			break retryLoop
 		case <-timer.C:
+		}
+		if lim != nil && !lim.Pace(ctx) {
+			break retryLoop
 		}
 	}
 	return a.resultFromFlow(j, f)

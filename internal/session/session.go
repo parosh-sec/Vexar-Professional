@@ -363,10 +363,21 @@ func (e *Engine) SetRules(in []Rule) error {
 
 // PrepareRequest applies matching before_send macros and injects Cookie Jar entries.
 func (e *Engine) PrepareRequest(tool, scheme, host string, raw []byte) []byte {
+	return e.PrepareRequestCtx(context.Background(), tool, scheme, host, raw)
+}
+
+// PrepareRequestCtx applies matching before_send macros and injects Cookie Jar entries using ctx.
+func (e *Engine) PrepareRequestCtx(ctx context.Context, tool, scheme, host string, raw []byte) []byte {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cur := append([]byte(nil), raw...)
 	rules := e.matchingRules(tool, host, "before_send")
 	for _, r := range rules {
-		updated, err := e.executeMacro(context.Background(), r.Macro, cur)
+		if ctx.Err() != nil {
+			break
+		}
+		updated, err := e.executeMacro(ctx, r.Macro, cur)
 		if err == nil && len(updated) > 0 {
 			cur = updated
 		}
@@ -377,21 +388,32 @@ func (e *Engine) PrepareRequest(tool, scheme, host string, raw []byte) []byte {
 
 // ProcessResponse captures Set-Cookie headers and runs on_status recovery macros (at most once).
 func (e *Engine) ProcessResponse(tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
+	return e.ProcessResponseCtx(context.Background(), tool, scheme, host, reqRaw, f, retryFn)
+}
+
+// ProcessResponseCtx captures Set-Cookie headers and runs on_status recovery macros using ctx.
+func (e *Engine) ProcessResponseCtx(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
 	if f == nil {
 		return f
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if len(f.Response.Headers) > 0 {
 		e.jar.CaptureFromResponse(scheme, host, f.Response.Headers)
 	}
-	if retryFn == nil {
+	if retryFn == nil || ctx.Err() != nil {
 		return f
 	}
 	rules := e.matchingRules(tool, host, "on_status")
 	for _, r := range rules {
+		if ctx.Err() != nil {
+			break
+		}
 		if !ruleMatchesResponse(r, f) {
 			continue
 		}
-		updated, err := e.executeMacro(context.Background(), r.Macro, reqRaw)
+		updated, err := e.executeMacro(ctx, r.Macro, reqRaw)
 		if err != nil || len(updated) == 0 {
 			continue
 		}

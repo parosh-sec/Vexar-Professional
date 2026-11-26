@@ -1,9 +1,11 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { api, on, TamperLogEntry, TamperScriptItem, copyText } from "../lib/api";
 import { notify } from "../lib/toast";
+import { promptDialog } from "../lib/dialogs";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
+import LazyCodeEditor, { CodeEditorHandle } from "./LazyCodeEditor";
 
 const DEFAULT_SCRIPT = `// VEXAR JavaScript Tamper Script
 // Programmatic request/response transformation engine for security testing
@@ -209,8 +211,7 @@ export default function TamperView() {
   const [library, setLibrary] = useState<TamperScriptItem[]>([]);
   const [selectedLibId, setSelectedLibId] = useState<string>("");
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<CodeEditorHandle | null>(null);
   const consoleBottomRef = useRef<HTMLDivElement | null>(null);
   const templatesMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -265,13 +266,6 @@ export default function TamperView() {
     return unsub;
   }, []);
 
-  // Synchronize gutter scroll with textarea
-  const handleScroll = useCallback(() => {
-    if (textareaRef.current && gutterRef.current) {
-      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
-    }
-  }, []);
-
   // Auto-scroll console if enabled
   useEffect(() => {
     if (autoScroll && consoleBottomRef.current) {
@@ -279,23 +273,20 @@ export default function TamperView() {
     }
   }, [logs, autoScroll]);
 
-  // Update cursor position
-  const updateCursorPosition = () => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    const pos = ta.selectionStart;
-    const textBefore = ta.value.substring(0, pos);
-    const lines = textBefore.split("\n");
-    const line = lines.length;
-    const col = lines[lines.length - 1].length + 1;
-    setCursorPos({ line, col });
+  const updateCursorFromEditor = () => {
+    const pos = editorRef.current?.selectionStart ?? 0;
+    const before = script.slice(0, pos);
+    const lines = before.split("\n");
+    setCursorPos({ line: lines.length, col: lines[lines.length - 1].length + 1 });
   };
 
-  const handleScriptChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value;
+  const handleScriptChange = (val: string) => {
     setScript(val);
     localStorage.setItem("vexar_tamper_draft", val);
-    updateCursorPosition();
+    const pos = editorRef.current?.selectionStart ?? val.length;
+    const before = val.slice(0, pos);
+    const lines = before.split("\n");
+    setCursorPos({ line: lines.length, col: lines[lines.length - 1].length + 1 });
   };
 
   const handleSave = async (enableNow = enabled) => {
@@ -382,22 +373,7 @@ export default function TamperView() {
       void handleSave(enabled);
       return;
     }
-    // Handle tab key in code editor
-    if (e.key === "Tab") {
-      e.preventDefault();
-      const ta = textareaRef.current;
-      if (!ta) return;
-      const start = ta.selectionStart;
-      const end = ta.selectionEnd;
-      const val = ta.value;
-      const next = val.substring(0, start) + "  " + val.substring(end);
-      setScript(next);
-      localStorage.setItem("vexar_tamper_draft", next);
-      setTimeout(() => {
-        ta.selectionStart = ta.selectionEnd = start + 2;
-        updateCursorPosition();
-      }, 0);
-    }
+    setTimeout(updateCursorFromEditor, 0);
   };
 
   const scriptLines = useMemo(() => script.split("\n"), [script]);
@@ -441,7 +417,7 @@ export default function TamperView() {
           type="button"
           className="btn-subtle"
           onClick={async () => {
-            const name = prompt("Name this script in Tamper Library:", "Custom Script");
+            const name = await promptDialog("Name this script in Tamper Library:", "Custom Script", { title: "Save Tamper Script" });
             if (!name?.trim()) return;
             const item: TamperScriptItem = {
               id: selectedLibId || `tamper-${Date.now()}`,
@@ -494,79 +470,19 @@ export default function TamperView() {
         </button>
       </div>
 
-      {/* Editor Body with Gutter */}
+      {/* CodeMirror 6 JavaScript Editor */}
       <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", position: "relative", background: "var(--bg)" }}>
-        {/* Line Numbers Gutter */}
-        <div
-          ref={gutterRef}
-          style={{
-            width: 48,
-            minWidth: 48,
-            height: "100%",
-            overflow: "hidden",
-            userSelect: "none",
-            textAlign: "right",
-            padding: "10px 8px 10px 0",
-            fontFamily: "var(--editor-font-family, var(--mono))",
-            fontSize: 12,
-            lineHeight: "20px",
-            background: "var(--bg-elev)",
-            borderRight: "1px solid var(--border)",
-            color: "var(--text-dim)",
-            boxSizing: "border-box",
-          }}
-        >
-          {scriptLines.map((_, i) => {
-            const lineNum = i + 1;
-            const isCurrent = lineNum === cursorPos.line;
-            return (
-              <div
-                key={i}
-                style={{
-                  height: 20,
-                  color: isCurrent ? "var(--accent)" : "inherit",
-                  fontWeight: isCurrent ? 700 : 400,
-                }}
-              >
-                {lineNum}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Textarea */}
-        <textarea
-          ref={textareaRef}
+        <LazyCodeEditor
+          ref={editorRef}
           value={script}
+          language="javascript"
+          editLineEndings="lf"
+          wordWrap={false}
+          editable
           onChange={handleScriptChange}
-          onKeyDown={handleKeyDown}
-          onScroll={handleScroll}
-          onClick={updateCursorPosition}
-          onKeyUp={updateCursorPosition}
-          onSelect={updateCursorPosition}
-          spellCheck={false}
-          className="mono"
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: "100%",
-            padding: "10px 12px",
-            margin: 0,
-            border: "none",
-            outline: "none",
-            boxShadow: "none",
-            resize: "none",
-            background: "transparent",
-            color: "var(--text)",
-            fontSize: 12,
-            lineHeight: "20px",
-            fontFamily: "var(--editor-font-family, var(--mono))",
-            boxSizing: "border-box",
-            whiteSpace: "pre",
-            overflowWrap: "normal",
-            overflowX: "auto",
-          }}
+          ariaLabel="JavaScript Tamper script editor"
           placeholder="Enter JavaScript tamper script..."
+          editorAttributes={{ onKeyDown: handleKeyDown }}
         />
       </div>
 

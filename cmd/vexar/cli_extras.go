@@ -9,7 +9,9 @@ import (
 	"sync"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/apischema"
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/repeater"
@@ -169,6 +171,9 @@ type ciScanConfig struct {
 	Insecure   bool
 	Upstream   string
 	Middleware *proxy.SenderMiddleware
+	SpecPath   string
+	GraphQL    bool
+	OASTClient *oast.Client
 }
 
 func runOneShotCIScan(ctx context.Context, cfg ciScanConfig) (int, error) {
@@ -176,35 +181,93 @@ func runOneShotCIScan(ctx context.Context, cfg ciScanConfig) (int, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return 1, fmt.Errorf("invalid -scan URL %q", cfg.TargetURL)
 	}
-	reqPath := u.RequestURI()
-	if reqPath == "" {
-		reqPath = "/"
-	}
-	raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-CI/2.0\r\nAccept: */*\r\n\r\n", reqPath, u.Host)
-
 	sc := scanner.New()
-	activeFindings, err := activescan.Run(ctx, activescan.Config{
-		Scheme:           u.Scheme,
-		Host:             u.Host,
-		Raw:              raw,
-		InsecureUpstream: cfg.Insecure,
-		UpstreamProxy:    cfg.Upstream,
-		Aggressive:       cfg.Aggressive,
-		Plus:             cfg.Plus,
-		Middleware:       cfg.Middleware,
-		OnExchange: func(_ string, _ []byte, f *proxy.Flow) int64 {
-			if f != nil {
-				sc.Inspect(f)
-				return f.ID
-			}
-			return 0
-		},
-	})
-	if err != nil {
-		return 1, fmt.Errorf("active scan failed: %w", err)
+	var oastGen func(int64, string) string
+	if cfg.OASTClient != nil {
+		_ = cfg.OASTClient.Start()
+		defer cfg.OASTClient.Stop()
+		cfg.OASTClient.Store().Subscribe(func(it oast.Interaction) {
+			_ = scanner.PromoteOASTCallback(sc, u.Host, cfg.TargetURL, scanner.OASTCallback{
+				FlowID:        it.FlowID,
+				RuleID:        it.RuleID,
+				Protocol:      string(it.Protocol),
+				RemoteAddr:    it.RemoteAddr,
+				CorrelationID: it.CorrelationID,
+				QName:         it.QName,
+				RawQuery:      it.RawQuery,
+			})
+		})
+		oastGen = func(flowID int64, ruleID string) string {
+			return cfg.OASTClient.GeneratePayload(flowID, ruleID)
+		}
 	}
-	for _, af := range activeFindings {
-		sc.Add(af)
+
+	type targetReq struct {
+		scheme string
+		host   string
+		raw    []byte
+	}
+	var targets []targetReq
+	if cfg.SpecPath != "" {
+		specBytes, err := os.ReadFile(cfg.SpecPath)
+		if err != nil {
+			return 1, fmt.Errorf("read -spec %s: %w", cfg.SpecPath, err)
+		}
+		var seeds []apischema.Seed
+		if cfg.GraphQL {
+			seeds, err = apischema.ParseGraphQL(string(specBytes), cfg.TargetURL)
+		} else {
+			seeds, err = apischema.ParseOpenAPI(string(specBytes))
+		}
+		if err != nil {
+			return 1, fmt.Errorf("parse -spec %s: %w", cfg.SpecPath, err)
+		}
+		for _, s := range seeds {
+			scheme, host := s.Scheme, s.Host
+			if scheme == "" {
+				scheme = u.Scheme
+			}
+			if host == "" {
+				host = u.Host
+			}
+			targets = append(targets, targetReq{scheme: scheme, host: host, raw: []byte(s.Raw)})
+		}
+	}
+	if len(targets) == 0 {
+		reqPath := u.RequestURI()
+		if reqPath == "" {
+			reqPath = "/"
+		}
+		raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-CI/2.0\r\nAccept: */*\r\n\r\n", reqPath, u.Host)
+		targets = append(targets, targetReq{scheme: u.Scheme, host: u.Host, raw: raw})
+	}
+
+	for _, t := range targets {
+		activeFindings, err := activescan.Run(ctx, activescan.Config{
+			Scheme:           t.scheme,
+			Host:             t.host,
+			Raw:              t.raw,
+			InsecureUpstream: cfg.Insecure,
+			UpstreamProxy:    cfg.Upstream,
+			Aggressive:       cfg.Aggressive,
+			Plus:             cfg.Plus,
+			Middleware:       cfg.Middleware,
+			OASTGenerator:    oastGen,
+			CanaryTracker:    sc.TrackCanary,
+			OnExchange: func(_ string, _ []byte, f *proxy.Flow) int64 {
+				if f != nil {
+					sc.Inspect(f)
+					return f.ID
+				}
+				return 0
+			},
+		})
+		if err != nil {
+			return 1, fmt.Errorf("active scan failed: %w", err)
+		}
+		for _, af := range activeFindings {
+			sc.Add(af)
+		}
 	}
 
 	all := sc.Findings()

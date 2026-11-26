@@ -20,15 +20,14 @@ import (
 
 	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/cert"
+	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/diff"
-	"github.com/vexar/vexar/internal/har"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/pool"
-	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
@@ -37,6 +36,7 @@ import (
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
 	"github.com/vexar/vexar/internal/sitemap"
+	"github.com/vexar/vexar/internal/storage"
 	"github.com/vexar/vexar/internal/tamper"
 	"github.com/vexar/vexar/internal/trust"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -53,6 +53,8 @@ type App struct {
 	ca      *cert.Authority
 	store   *history.Store
 	siteMap *sitemap.Index
+	dbMu    sync.Mutex
+	db      *storage.DB
 	rep     *repeater.Repeater
 
 	mu               sync.Mutex
@@ -80,6 +82,8 @@ type App struct {
 	intruderOrder      []int
 	intruderFlowLimit  int
 	intruderResults    []intruder.Result
+	intruderRunID      int64
+	intruderTotal      int
 	intruderConfig     IntruderConfig
 	intruderStatus     string
 	intruderGeneration int64
@@ -140,6 +144,11 @@ type App struct {
 	raceEngine            *race.Engine
 	tamperEngine          *tamper.Engine
 	sessionEngine         *session.Engine
+
+	suppressEvents atomic.Bool
+	crawlMu        sync.Mutex
+	crawlCancel    context.CancelFunc
+	crawlProgress  crawler.Progress
 }
 
 // activeScanHandle identifies one single-flow scan so a stale completion
@@ -196,9 +205,13 @@ func NewApp() (*App, error) {
 		activeScanJobs:    map[int64]*ActiveScanJob{},
 		repCancels:        map[int64]context.CancelFunc{},
 		oastClient:        oastClient,
-		raceEngine:        race.NewEngine(network.InsecureUpstream),
-		tamperEngine:      tamper.NewEngine(),
-		sessionEngine:     session.NewEngine(network.InsecureUpstream, network.UpstreamProxy),
+		raceEngine: func() *race.Engine {
+			re := race.NewEngine(network.InsecureUpstream)
+			re.UpstreamProxy = network.UpstreamProxy
+			return re
+		}(),
+		tamperEngine:  tamper.NewEngine(),
+		sessionEngine: session.NewEngine(network.InsecureUpstream, network.UpstreamProxy),
 	}
 	app.applyPerformanceSettings(perf)
 	app.rep.SetMiddleware(app.outboundMiddleware())
@@ -210,17 +223,23 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.store != nil {
 		a.store.Close()
 	}
+	a.closeWorkspaceDB()
 }
 
 // startup is invoked by Wails once the frontend is ready.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.store.Subscribe(func(id int64) {
+		if a.suppressEvents.Load() {
+			return
+		}
 		if f, ok := a.store.Get(id); ok {
 			if a.siteMap != nil {
 				a.siteMap.Add(f)
 			}
-			wruntime.EventsEmit(a.ctx, "proxy:flow", toEntryView(f))
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "proxy:flow", toEntryView(f))
+			}
 			a.scanner.Inspect(f)
 		}
 	})
@@ -232,7 +251,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	if a.oastClient != nil {
 		a.oastClient.Store().Subscribe(func(interaction oast.Interaction) {
-			wruntime.EventsEmit(a.ctx, "oast:interaction", interaction)
+			a.handleOASTInteraction(interaction)
 		})
 		_ = a.oastClient.Start()
 	}
@@ -241,6 +260,7 @@ func (a *App) startup(ctx context.Context) {
 			wruntime.EventsEmit(a.ctx, "tamper:log", entry)
 		})
 	}
+	a.initWorkspaceDB()
 	a.initMCP()
 }
 
@@ -315,7 +335,9 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	a.running = true
 	a.addr = p.Addr()
 	if addr != "" {
-		_ = saveNetworkSettings(networkSettingsPath(), NetworkSettings{ListenerAddr: addr, InsecureUpstream: a.insecureUpstream, UpstreamProxy: a.upstreamProxy})
+		netCfg := a.GetNetworkSettings()
+		netCfg.ListenerAddr = addr
+		_ = saveNetworkSettings(networkSettingsPath(), netCfg)
 	}
 	return ProxyStatus{Running: true, Addr: a.addr}, nil
 }
@@ -840,6 +862,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 			}
 			return ""
 		},
+		CanaryTracker: a.scanner.TrackCanary,
 		BeforeSend: func() bool {
 			if !a.isScanGeneration(generation) {
 				return false
@@ -1150,299 +1173,30 @@ func (a *App) SendWSBatch(sessionID int64, opcode string, payloads []string, del
 	return sent, nil
 }
 
-// ---- Export & project ------------------------------------------------------
-
-// ExportHAR prompts for a location and writes the captured history as a HAR
-// 1.2 archive. A cancelled dialog is a no-op.
-func (a *App) ExportHAR() error {
-	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
-		Title:           "Export HAR",
-		DefaultFilename: "vexar-export.har",
-		Filters:         []wruntime.FileFilter{{DisplayName: "HAR archive (*.har)", Pattern: "*.har"}},
-	})
-	if err != nil || path == "" {
-		return err
+// SendWSBatchFuzz replaces §...§ markers (or raw §) inside template for each payload and sends over WebSocket.
+func (a *App) SendWSBatchFuzz(sessionID int64, opcode, template string, payloads []string, delayMs int) (int, error) {
+	if template == "" {
+		return a.SendWSBatch(sessionID, opcode, payloads, delayMs)
 	}
-	data, err := har.Marshal(a.store.Snapshot(), appVersion)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o644)
-}
-
-// SaveProject prompts for a location and writes flows, rules, findings and
-// scope to a project file. A cancelled dialog is a no-op.
-func (a *App) SaveProject() error {
-	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
-		Title:           "Save VEXAR project",
-		DefaultFilename: "session.vexar.gz",
-		Filters: []wruntime.FileFilter{
-			{DisplayName: "Compressed VEXAR project (*.vexar.gz)", Pattern: "*.vexar.gz"},
-			{DisplayName: "VEXAR JSON project (*.json)", Pattern: "*.json"},
-		},
-	})
-	if err != nil || path == "" {
-		return err
-	}
-	return a.saveProjectTo(path)
-}
-
-// SaveProjectWithWorkspace first captures unsent Repeater edits from the UI.
-func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
-	tabs := make([]*repeater.Tab, 0, len(workspace))
-	for _, t := range workspace {
-		tabs = append(tabs, &repeater.Tab{
-			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
-			Raw: []byte(t.Raw), Group: t.Group,
-			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
-		})
-	}
-	a.rep.Sync(tabs)
-	return a.SaveProject()
-}
-
-func (a *App) saveProjectTo(path string) error {
-	flows := a.store.Snapshot()
-	dtos := make([]project.FlowDTO, 0, len(flows))
-	for _, f := range flows {
-		dtos = append(dtos, project.FromFlow(f))
-	}
-	sc := a.GetScope()
-	repTabs := a.rep.Tabs()
-	sort.Slice(repTabs, func(i, j int) bool { return repTabs[i].ID < repTabs[j].ID })
-	repDTOs := make([]project.RepeaterDTO, 0, len(repTabs))
-	for _, t := range repTabs {
-		d := project.RepeaterDTO{
-			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
-			Raw: t.Raw, Group: t.Group,
-			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
-		}
-		for _, sent := range t.History {
-			d.History = append(d.History, project.FromFlow(sent))
-		}
-		repDTOs = append(repDTOs, d)
-	}
-	scanState, err := a.snapshotScanState()
-	if err != nil {
-		return err
-	}
-	a.interceptRulesMu.RLock()
-	iRules := append([]proxy.InterceptRule(nil), a.interceptRules...)
-	a.interceptRulesMu.RUnlock()
-	var tamperLib []tamper.ScriptItem
-	var tamperScript string
-	var tamperEnabled bool
-	if a.tamperEngine != nil {
-		tamperLib = a.tamperEngine.Library()
-		tamperScript, tamperEnabled = a.tamperEngine.GetScript()
-	}
-	var oastPayloads []oast.PayloadRecord
-	if a.oastClient != nil {
-		oastPayloads = a.oastClient.Payloads()
-	}
-	var wsDTOs []project.WSSessionDTO
-	if a.ws != nil {
-		wsList := a.ws.List()
-		wsDTOs = make([]project.WSSessionDTO, 0, len(wsList))
-		for _, sess := range wsList {
-			sd := project.WSSessionDTO{
-				ID: sess.ID, Host: sess.Host, URL: sess.URL, Open: sess.Open,
-				OpenedAt: sess.OpenedAt, ClosedAt: sess.ClosedAt,
-				Frames: make([]project.WSFrameDTO, 0, len(sess.Frames)),
-			}
-			for _, fr := range sess.Frames {
-				sd.Frames = append(sd.Frames, project.WSFrameDTO{
-					Direction: fr.Direction, Opcode: fr.Opcode, Final: fr.Final, Masked: fr.Masked,
-					Length: fr.Length, Text: fr.Text, IsText: fr.IsText, DataBase64: fr.DataBase64,
-					Truncated: fr.Truncated, At: fr.At,
-				})
-			}
-			wsDTOs = append(wsDTOs, sd)
+	expanded := make([]string, 0, len(payloads))
+	start := strings.Index(template, "§")
+	end := -1
+	if start >= 0 {
+		if rel := strings.Index(template[start+len("§"):], "§"); rel >= 0 {
+			end = start + len("§") + rel + len("§")
 		}
 	}
-	sessEng := a.ensureSession()
-	return project.Save(path, project.File{
-		Version:          appVersion,
-		Flows:            dtos,
-		Rules:            a.rules.List(),
-		Findings:         a.scanner.Findings(),
-		Repeater:         repDTOs,
-		ScanState:        scanState,
-		ScopeOn:          sc.Enabled,
-		ScopeAdvanced:    sc.Advanced,
-		ScopeHosts:       sc.Hosts,
-		ScopeInclude:     sc.Include,
-		ScopeExclude:     sc.Exclude,
-		Organizer:        a.ensureOrg().Snapshot(),
-		InterceptRules:   iRules,
-		CustomScanRules:  a.scanner.CustomRules(),
-		BChecks:          activescan.GetBChecks(),
-		BambdaRules:      a.store.AutoTagRules(),
-		TamperLibrary:    tamperLib,
-		TamperScript:     tamperScript,
-		TamperEnabled:    tamperEnabled,
-		SessionRules:     sessEng.Rules(),
-		Cookies:          sessEng.Jar().Cookies(),
-		CookieJarEnabled: sessEng.Jar().Enabled(),
-		OASTPayloads:     oastPayloads,
-		WSSessions:       wsDTOs,
-	})
-}
-
-// LoadProject prompts for a project file, replaces the current session with
-// its contents, and tells the frontend to refresh. A cancelled dialog is a
-// no-op.
-func (a *App) LoadProject() (bool, error) {
-	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
-		Title:   "Open VEXAR project",
-		Filters: []wruntime.FileFilter{{DisplayName: "VEXAR project (*.vexar.gz, *.json)", Pattern: "*.vexar.gz;*.vexar;*.json"}},
-	})
-	if err != nil || path == "" {
-		return false, err
-	}
-	if err := a.loadProjectFrom(path); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (a *App) loadProjectFrom(path string) error {
-	f, err := project.Load(path)
-	if err != nil {
-		return err
-	}
-	validatedRules := rules.NewSet()
-	if err := validatedRules.Replace(f.Rules); err != nil {
-		return fmt.Errorf("load project rules: %w", err)
-	}
-	if err := a.restoreScanState(f.ScanState); err != nil {
-		return err
-	}
-	a.store.Clear()
-	if a.siteMap != nil {
-		a.siteMap.Clear()
-	}
-	a.scanner.Clear()
-	// Re-inspecting each loaded flow regenerates findings deterministically.
-	for _, fl := range f.FlowList() {
-		a.store.Add(fl)
-		if a.siteMap != nil {
-			a.siteMap.Add(fl)
+	for _, p := range payloads {
+		switch {
+		case start >= 0 && end > start:
+			expanded = append(expanded, template[:start]+p+template[end:])
+		case start >= 0:
+			expanded = append(expanded, strings.ReplaceAll(template, "§", p))
+		default:
+			expanded = append(expanded, template+p)
 		}
 	}
-	a.scanner.Restore(f.Findings)
-	a.ensureOrg().Restore(f.Organizer)
-	repTabs := make([]*repeater.Tab, 0, len(f.Repeater))
-	for _, d := range f.Repeater {
-		t := &repeater.Tab{
-			ID: d.ID, Name: d.Name, Scheme: d.Scheme, Host: d.Host,
-			Raw: d.Raw, Group: d.Group,
-			Notes: d.Notes, Protocol: d.Protocol, FollowRedirects: d.FollowRedirects, PreserveCL: d.PreserveCL,
-		}
-		for _, sent := range d.History {
-			t.History = append(t.History, sent.ToFlow())
-		}
-		repTabs = append(repTabs, t)
-	}
-	a.rep.Restore(repTabs)
-	if err := a.rules.Replace(f.Rules); err != nil {
-		return fmt.Errorf("load project rules: %w", err)
-	}
-	a.SetScope(ScopeConfig{
-		Enabled:  f.ScopeOn,
-		Advanced: f.ScopeAdvanced,
-		Hosts:    f.ScopeHosts,
-		Include:  f.ScopeInclude,
-		Exclude:  f.ScopeExclude,
-	})
-	if len(f.InterceptRules) > 0 {
-		_ = a.SetInterceptRules(f.InterceptRules)
-	}
-	if len(f.CustomScanRules) > 0 {
-		_ = a.scanner.SetCustomRules(f.CustomScanRules)
-	}
-	if len(f.BChecks) > 0 {
-		_ = activescan.SetBChecks(f.BChecks)
-	}
-	if len(f.BambdaRules) > 0 {
-		_ = a.store.SetAutoTagRules(f.BambdaRules)
-	}
-	if a.tamperEngine != nil {
-		if f.TamperScript != "" {
-			_ = a.tamperEngine.SetScript(f.TamperScript)
-		}
-		if len(f.TamperLibrary) > 0 {
-			_ = a.tamperEngine.SetLibrary(f.TamperLibrary)
-		}
-		a.tamperEngine.SetEnabled(f.TamperEnabled)
-	}
-	sessEng := a.ensureSession()
-	_ = sessEng.SetRules(f.SessionRules)
-	sessEng.Jar().SetCookies(f.Cookies)
-	sessEng.Jar().SetEnabled(f.CookieJarEnabled)
-	if a.oastClient != nil && len(f.OASTPayloads) > 0 {
-		a.oastClient.RestorePayloads(f.OASTPayloads)
-	}
-	if a.ws != nil && len(f.WSSessions) > 0 {
-		restoredWS := make([]WSSession, 0, len(f.WSSessions))
-		for _, sd := range f.WSSessions {
-			s := WSSession{
-				ID: sd.ID, Host: sd.Host, URL: sd.URL, Open: sd.Open,
-				OpenedAt: sd.OpenedAt, ClosedAt: sd.ClosedAt,
-				Frames: make([]WSFrameView, 0, len(sd.Frames)),
-			}
-			for _, fr := range sd.Frames {
-				s.Frames = append(s.Frames, WSFrameView{
-					Direction: fr.Direction, Opcode: fr.Opcode, Final: fr.Final, Masked: fr.Masked,
-					Length: fr.Length, Text: fr.Text, IsText: fr.IsText, DataBase64: fr.DataBase64,
-					Truncated: fr.Truncated, At: fr.At,
-				})
-			}
-			restoredWS = append(restoredWS, s)
-		}
-		a.ws.Restore(restoredWS)
-	}
-	if a.ctx != nil {
-		wruntime.EventsEmit(a.ctx, "project:loaded", len(f.Flows))
-	}
-	return nil
-}
-
-// ImportHAR prompts for a HAR file and loads its entries into the history,
-// replacing the current capture (a HAR has no rules/scope of its own). The
-// scanner re-inspects imported flows. A cancelled dialog is a no-op.
-func (a *App) ImportHAR() error {
-	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
-		Title:   "Import HAR",
-		Filters: []wruntime.FileFilter{{DisplayName: "HAR archive (*.har, *.json)", Pattern: "*.har;*.json"}},
-	})
-	if err != nil || path == "" {
-		return err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	flows, err := har.Unmarshal(data)
-	if err != nil {
-		return err
-	}
-	a.store.Clear()
-	if a.siteMap != nil {
-		a.siteMap.Clear()
-	}
-	a.scanner.Clear()
-	a.rep.Restore(nil)
-	for _, fl := range flows {
-		a.store.Add(fl)
-		if a.siteMap != nil {
-			a.siteMap.Add(fl)
-		}
-	}
-	if a.ctx != nil {
-		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
-	}
-	return nil
+	return a.SendWSBatch(sessionID, opcode, expanded, delayMs)
 }
 
 // ---- Site map ---------------------------------------------------------------
@@ -1537,6 +1291,8 @@ type HistoryQuery struct {
 	Bambda          string   `json:"bambda,omitempty"`
 	CustomColScript string   `json:"customColScript,omitempty"`
 	Deduplicate     bool     `json:"deduplicate,omitempty"`
+	SortBy          string   `json:"sortBy,omitempty"`
+	SortDir         string   `json:"sortDir,omitempty"`
 	Offset          int      `json:"offset"`
 	Limit           int      `json:"limit"`
 }
@@ -1583,6 +1339,7 @@ func historyFilter(q HistoryQuery) history.Filter {
 		Extension: q.Extension, HasParameters: q.HasParameters, Annotated: q.Annotated,
 		Edited: q.Edited, Listener: q.Listener, Query: q.Query,
 		Bambda: q.Bambda, CustomColScript: q.CustomColScript, Deduplicate: q.Deduplicate,
+		SortBy: q.SortBy, SortDir: q.SortDir,
 	}
 }
 
@@ -1786,520 +1543,21 @@ func (a *App) OrganizerClear() {
 	a.ensureOrg().Clear()
 }
 
-// ---- Repeater --------------------------------------------------------------
-
-// RepeaterTabView is a repeater tab as the frontend sees it. Raw must be a
-// string: encoding/json would serialise repeater.Tab's []byte as base64.
-type RepeaterTabView struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	Scheme          string `json:"scheme"`
-	Host            string `json:"host"`
-	Raw             string `json:"raw"`
-	Group           string `json:"group"`
-	Notes           string `json:"notes,omitempty"`
-	Protocol        string `json:"protocol,omitempty"`
-	FollowRedirects bool   `json:"followRedirects,omitempty"`
-	PreserveCL      bool   `json:"preserveCL,omitempty"`
-}
-
-func toRepeaterTabView(t *repeater.Tab) *RepeaterTabView {
-	return &RepeaterTabView{
-		ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host, Raw: string(t.Raw), Group: t.Group,
-		Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
-	}
-}
-
-// RepeaterWorkspaceTabView includes the latest two responses for the editor.
-type RepeaterWorkspaceTabView struct {
-	RepeaterTabView
-	Response     *FlowView `json:"response,omitempty"`
-	PrevResponse *FlowView `json:"prevResponse,omitempty"`
-}
-
-// GetRepeaterWorkspace returns tabs restored from the open project.
-func (a *App) GetRepeaterWorkspace() []RepeaterWorkspaceTabView {
-	tabs := a.rep.Tabs()
-	sort.Slice(tabs, func(i, j int) bool { return tabs[i].ID < tabs[j].ID })
-	out := make([]RepeaterWorkspaceTabView, 0, len(tabs))
-	for _, t := range tabs {
-		v := RepeaterWorkspaceTabView{RepeaterTabView: *toRepeaterTabView(t)}
-		if n := len(t.History); n > 0 {
-			v.Response = toFlowView(t.History[n-1])
-			if n > 1 {
-				v.PrevResponse = toFlowView(t.History[n-2])
-			}
-		}
-		out = append(out, v)
-	}
-	return out
-}
-
-type RepeaterSendSummary struct {
-	Index      int    `json:"index"`
-	StatusCode int    `json:"statusCode"`
-	Length     int    `json:"length"`
-	DurationMs int64  `json:"durationMs"`
-	Method     string `json:"method"`
-	Path       string `json:"path"`
-	Error      string `json:"error,omitempty"`
-}
-
-type RepeaterSendPage struct {
-	Summaries []RepeaterSendSummary `json:"summaries"`
-	Total     int                   `json:"total"`
-	Offset    int                   `json:"offset"`
-}
-
-func (a *App) GetRepeaterSendPage(id int64, offset, limit int) RepeaterSendPage {
-	flows := a.rep.History(id)
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	if offset < 0 {
-		offset = ((len(flows) - 1) / limit) * limit
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > len(flows) {
-		offset = len(flows)
-	}
-	end := min(offset+limit, len(flows))
-	out := RepeaterSendPage{Summaries: make([]RepeaterSendSummary, 0, end-offset), Total: len(flows), Offset: offset}
-	for i := offset; i < end; i++ {
-		f := flows[i]
-		out.Summaries = append(out.Summaries, RepeaterSendSummary{Index: i, StatusCode: f.StatusCode, Length: len(f.Response.Body), DurationMs: f.Duration, Method: f.Method, Path: f.Path, Error: f.Error})
-	}
-	return out
-}
-
-func (a *App) GetRepeaterSendSummaries(id int64) []RepeaterSendSummary {
-	flows := a.rep.History(id)
-	out := make([]RepeaterSendSummary, 0, len(flows))
-	for i, f := range flows {
-		out = append(out, RepeaterSendSummary{Index: i, StatusCode: f.StatusCode,
-			Length: len(f.Response.Body), DurationMs: f.Duration, Method: f.Method,
-			Path: f.Path, Error: f.Error})
-	}
-	return out
-}
-
-func (a *App) GetRepeaterSend(id int64, index int) (*FlowView, error) {
-	f, ok := a.rep.HistoryAt(id, index)
-	if !ok {
-		return nil, fmt.Errorf("repeater send %d for tab %d not found", index, id)
-	}
-	return toFlowView(f), nil
-}
-
-// RepeaterFromFlow opens a new repeater tab seeded from a captured flow.
-func (a *App) RepeaterFromFlow(id int64) (*RepeaterTabView, error) {
-	f, ok := a.store.Get(id)
-	if !ok {
-		return nil, fmt.Errorf("flow %d not found", id)
-	}
-	return toRepeaterTabView(a.rep.NewTab("", f.Scheme, f.Host, f.Request.Raw)), nil
-}
-
-// RepeaterNewTab creates an empty tab with a starter request line.
-func (a *App) RepeaterNewTab(scheme, host, raw string) *RepeaterTabView {
-	return toRepeaterTabView(a.rep.NewTab("", scheme, host, []byte(raw)))
-}
-
-// RepeaterUpdate stores edits to a tab.
-func (a *App) RepeaterUpdate(id int64, scheme, host, raw string) bool {
-	return a.rep.Update(id, scheme, host, []byte(raw))
-}
-
-// RepeaterUpdateMeta updates tab notes and transport options.
-func (a *App) RepeaterUpdateMeta(id int64, name, group, notes, protocol string, followRedirects, preserveCL bool) bool {
-	return a.rep.UpdateMeta(id, name, group, notes, protocol, followRedirects, preserveCL)
-}
-
-// RepeaterSend dispatches a tab's request and returns the resulting flow view.
-func (a *App) RepeaterSend(id int64) (*FlowView, error) {
-	return a.RepeaterSendWithOptions(id, "", false, false)
-}
-
-// RepeaterSendWithOptions dispatches a tab's request using explicit send options.
-func (a *App) RepeaterSendWithOptions(id int64, protocol string, followRedirects, preserveCL bool) (*FlowView, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	a.repCancelMu.Lock()
-	a.repCancels[id] = cancel
-	a.repCancelMu.Unlock()
-	defer func() {
-		a.repCancelMu.Lock()
-		delete(a.repCancels, id)
-		a.repCancelMu.Unlock()
-	}()
-
-	var f *proxy.Flow
-	var ok bool
-	if protocol == "" && !followRedirects && !preserveCL {
-		f, ok = a.rep.Send(ctx, id)
-	} else {
-		f, ok = a.rep.SendWithOptions(ctx, id, proxy.SendOptions{
-			Protocol:        protocol,
-			FollowRedirects: followRedirects,
-			PreserveCL:      preserveCL,
-		})
-	}
-	if !ok {
-		return nil, fmt.Errorf("repeater tab %d not found", id)
-	}
-	return toFlowView(f), nil
-}
-
-// RepeaterAbort cancels an in-flight request for a tab.
-func (a *App) RepeaterAbort(id int64) {
-	a.repCancelMu.Lock()
-	if cancel, ok := a.repCancels[id]; ok {
-		cancel()
-		delete(a.repCancels, id)
-	}
-	a.repCancelMu.Unlock()
-}
-
-// RepeaterAbortAll cancels all in-flight repeater requests.
-func (a *App) RepeaterAbortAll() {
-	a.repCancelMu.Lock()
-	for id, cancel := range a.repCancels {
-		cancel()
-		delete(a.repCancels, id)
-	}
-	a.repCancelMu.Unlock()
-}
-
-// RepeaterClose removes a tab.
-func (a *App) RepeaterClose(id int64) { a.rep.Close(id) }
-
-// RepeaterSendGroupMode dispatches multiple tabs concurrently or sequentially.
-func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, error) {
-	if len(ids) == 0 {
-		return []*FlowView{}, nil
-	}
-	results := make([]*FlowView, len(ids))
-	switch mode {
-	case "sequence":
-		for i, id := range ids {
-			f, err := a.RepeaterSend(id)
-			if err == nil {
-				results[i] = f
-			}
-		}
-	case "single_packet", "single_packet_h2":
-		targets := make([]race.Target, len(ids))
-		tabs := a.rep.Tabs()
-		tabMap := make(map[int64]*repeater.Tab, len(tabs))
-		for _, t := range tabs {
-			tabMap[t.ID] = t
-		}
-		for i, id := range ids {
-			if t, ok := tabMap[id]; ok {
-				targets[i] = race.Target{
-					ID:     id,
-					Scheme: t.Scheme,
-					Host:   t.Host,
-					Raw:    append([]byte(nil), t.Raw...),
-				}
-			}
-		}
-		flows, err := a.raceEngine.SendRace(a.ctx, targets, "single_packet")
-		if err != nil {
-			return nil, err
-		}
-		for i, f := range flows {
-			if f != nil {
-				a.rep.AddHistory(targets[i].ID, f)
-				results[i] = toFlowView(f)
-			}
-		}
-	case "parallel":
-		var wg sync.WaitGroup
-		barrier := make(chan struct{})
-		ready := make(chan struct{}, len(ids))
-		for i, id := range ids {
-			wg.Add(1)
-			go func(idx int, tabID int64) {
-				defer wg.Done()
-				ready <- struct{}{}
-				<-barrier
-				f, err := a.RepeaterSend(tabID)
-				if err == nil {
-					results[idx] = f
-				}
-			}(i, id)
-		}
-		for range ids {
-			<-ready
-		}
-		close(barrier)
-		wg.Wait()
-	default:
-		return nil, fmt.Errorf("unsupported group send mode %q", mode)
-	}
-	return results, nil
-}
-
-// RepeaterSendGroup dispatches multiple repeater tabs concurrently (in parallel
-// for race condition testing) or sequentially, returning the resulting flow views.
-func (a *App) RepeaterSendGroup(ids []int64, inParallel bool) ([]*FlowView, error) {
-	mode := "sequence"
-	if inParallel {
-		mode = "parallel"
-	}
-	return a.RepeaterSendGroupMode(ids, mode)
-}
-
-// ---- Intruder --------------------------------------------------------------
-
-// IntruderConfig is the frontend-facing attack description.
-type IntruderConfig struct {
-	Type     string `json:"type"`
-	Scheme   string `json:"scheme"`
-	Host     string `json:"host"`
-	Template string `json:"template"`
-	Marker   string `json:"marker"`
-	// Payloads is the literal, pre-expanded form (kept for compatibility).
-	Payloads [][]string `json:"payloads"`
-	// Specs, when non-empty, is expanded (numeric ranges + processors) into
-	// the payload sets and takes precedence over Payloads.
-	Specs     []intruder.PayloadSpec `json:"specs,omitempty"`
-	GrepMatch string                 `json:"grepMatch"`
-	// ExtractGrep harvests the first match (or capture group) per response.
-	ExtractGrep  string                   `json:"extractGrep"`
-	ExtractGreps []string                 `json:"extractGreps"`
-	ExtractRules []intruder.ExtractRule   `json:"extractRules,omitempty"`
-	Chaining     *intruder.RecursiveChain `json:"chaining,omitempty"`
-	Threads      int                      `json:"threads"`
-	// DelayMs waits this long between dispatches (WAF/rate-limit courtesy).
-	DelayMs          int    `json:"delayMs"`
-	FollowRedirects  bool   `json:"followRedirects,omitempty"`
-	RetryOnRateLimit bool   `json:"retryOnRateLimit,omitempty"`
-	Protocol         string `json:"protocol,omitempty"`
-	IncludeBaseline  bool   `json:"includeBaseline,omitempty"`
-	MaxRequests      int    `json:"maxRequests,omitempty"`
-	PoolID           string `json:"poolId,omitempty"`
-}
-
-// resolvePayloads expands Specs when present, otherwise returns the literal
-// Payloads unchanged.
-func (cfg IntruderConfig) resolvePayloads() [][]string {
-	if len(cfg.Specs) == 0 {
-		return cfg.Payloads
-	}
-	out := make([][]string, 0, len(cfg.Specs))
-	for _, s := range cfg.Specs {
-		out = append(out, s.Generate())
-	}
-	return out
-}
-
-// IntruderPreview reports how many requests a config would issue and how many
-// positions the template defines, for confirmation before launching.
-type IntruderPreview struct {
-	Positions int `json:"positions"`
-	Requests  int `json:"requests"`
-	// Capped is true when the combination space exceeded
-	// intruder.MaxPlannedRequests and the tail was dropped.
-	Capped bool `json:"capped"`
-}
-
-// PreviewIntruder validates a config and returns its size without running.
-func (a *App) PreviewIntruder(cfg IntruderConfig) (*IntruderPreview, error) {
-	att, tmpl, err := a.buildAttack(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return &IntruderPreview{Positions: tmpl.Positions(), Requests: att.Count(), Capped: att.Truncated()}, nil
-}
-
-// StartIntruder launches an attack, streaming each result as an
-// "intruder:result" event and an "intruder:done" event on completion.
-func (a *App) StartIntruder(cfg IntruderConfig) error {
-	att, _, err := a.buildAttack(cfg)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	total := att.Count()
-
-	a.attackMu.Lock()
-	if a.attackCancel != nil {
-		a.attackCancel() // stop any previous attack
-	}
-	a.attackCancel = cancel
-	a.attack = att
-	a.attackMu.Unlock()
-	a.intruderResultMu.Lock()
-	a.intruderGeneration++
-	generation := a.intruderGeneration
-	a.intruderConfig = cfg
-	a.intruderStatus = "running"
-	a.intruderResults = nil
-	a.intruderFlows = make(map[int]*FlowView)
-	a.intruderOrder = nil
-	a.intruderResultMu.Unlock()
-
-	go func() {
-		defer cancel() // release the context once the run drains
-		for res := range att.Run(ctx) {
-			inspection := intruderInspectionView(res.Flow)
-			a.intruderResultMu.Lock()
-			if a.intruderGeneration != generation {
-				a.intruderResultMu.Unlock()
-				continue
-			}
-			res.Flow = nil // full messages are fetched only when a result is selected
-			a.intruderResults = append(a.intruderResults, res)
-			a.intruderFlows[res.Index] = inspection
-			a.intruderOrder = append(a.intruderOrder, res.Index)
-			flowCap := a.intruderFlowLimit
-			if flowCap <= 0 {
-				flowCap = 1000
-			}
-			for len(a.intruderOrder) > flowCap {
-				oldest := a.intruderOrder[0]
-				a.intruderOrder = a.intruderOrder[1:]
-				delete(a.intruderFlows, oldest)
-			}
-			a.intruderResultMu.Unlock()
-			wruntime.EventsEmit(a.ctx, "intruder:result", res)
-		}
-		a.intruderResultMu.Lock()
-		current := a.intruderGeneration == generation
-		if current {
-			if ctx.Err() != nil {
-				a.intruderStatus = "stopped"
-			} else {
-				a.intruderStatus = "completed"
-			}
-		}
-		a.intruderResultMu.Unlock()
-		if current {
-			wruntime.EventsEmit(a.ctx, "intruder:done", total)
-		}
-		a.attackMu.Lock()
-		if a.attack == att {
-			a.attack = nil
-			a.attackCancel = nil
-		}
-		a.attackMu.Unlock()
-	}()
-	return nil
-}
-
-// GetIntruderFlow opens a recent attack result without streaming raw bodies in
-// every result event. Older results are evicted after 100 completed requests.
-func (a *App) GetIntruderFlow(index int) (*FlowView, error) {
-	a.intruderResultMu.Lock()
-	f := a.intruderFlows[index]
-	a.intruderResultMu.Unlock()
-	if f == nil {
-		return nil, fmt.Errorf("attack result %d is no longer retained", index)
-	}
-	return f, nil
-}
-
-const maxIntruderInspectionBytes = 64 << 10
-
-func intruderInspectionView(f *proxy.Flow) *FlowView {
-	if f == nil {
-		return nil
-	}
-	view := toFlowView(f)
-	truncate := func(raw string) string {
-		if len(raw) <= maxIntruderInspectionBytes {
-			return raw
-		}
-		return raw[:maxIntruderInspectionBytes] + "\n\n[Inspection copy truncated at 64 KiB]"
-	}
-	view.RequestRaw = truncate(view.RequestRaw)
-	view.ResponseRaw = truncate(view.ResponseRaw)
-	return view
-}
-
-// PauseIntruder freezes (true) or resumes (false) dispatching on the running
-// attack. In-flight requests still finish.
-func (a *App) PauseIntruder(paused bool) {
-	a.attackMu.Lock()
-	att := a.attack
-	a.attackMu.Unlock()
-	if att != nil {
-		att.SetPaused(paused)
-		a.intruderResultMu.Lock()
-		if paused {
-			a.intruderStatus = "paused"
-		} else {
-			a.intruderStatus = "running"
-		}
-		a.intruderResultMu.Unlock()
-	}
-}
-
-// StopIntruder cancels a running attack.
-func (a *App) StopIntruder() {
-	a.attackMu.Lock()
-	if a.attackCancel != nil {
-		a.attackCancel()
-		a.attackCancel = nil
-	}
-	a.attack = nil
-	a.attackMu.Unlock()
-	a.intruderResultMu.Lock()
-	if a.intruderStatus == "running" || a.intruderStatus == "paused" {
-		a.intruderStatus = "stopped"
-	}
-	a.intruderResultMu.Unlock()
-}
-
-func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Template, error) {
-	tmpl, err := intruder.Parse([]byte(cfg.Template), cfg.Marker)
-	if err != nil {
-		return nil, nil, err
-	}
-	netCfg := a.GetNetworkSettings()
-	var poolSpec *pool.Spec
-	if cfg.PoolID != "" {
-		s := a.ensurePools().Get(cfg.PoolID)
-		poolSpec = &s
-	}
-	att, err := intruder.NewAttack(tmpl, intruder.Config{
-		Type:             intruder.AttackType(cfg.Type),
-		Scheme:           cfg.Scheme,
-		Host:             cfg.Host,
-		Payloads:         cfg.resolvePayloads(),
-		Concurrency:      cfg.Threads,
-		Pool:             poolSpec,
-		GrepMatch:        cfg.GrepMatch,
-		ExtractGrep:      cfg.ExtractGrep,
-		ExtractGreps:     cfg.ExtractGreps,
-		ExtractRules:     cfg.ExtractRules,
-		Chaining:         cfg.Chaining,
-		DelayMs:          cfg.DelayMs,
-		InsecureUpstream: netCfg.InsecureUpstream,
-		UpstreamProxy:    netCfg.UpstreamProxy,
-		FollowRedirects:  cfg.FollowRedirects,
-		RetryOnRateLimit: cfg.RetryOnRateLimit,
-		Protocol:         cfg.Protocol,
-		IncludeBaseline:  cfg.IncludeBaseline,
-		MaxRequests:      cfg.MaxRequests,
-		Middleware:       a.outboundMiddleware(),
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return att, tmpl, nil
-}
-
 // ---- helpers ---------------------------------------------------------------
 
 func (a *App) withProxy(fn func(*proxy.Proxy)) {
 	a.mu.Lock()
-	p := a.proxy
+	targets := make([]*proxy.Proxy, 0, 1+len(a.extraListeners))
+	if a.proxy != nil {
+		targets = append(targets, a.proxy)
+	}
+	for _, ep := range a.extraListeners {
+		if ep != nil {
+			targets = append(targets, ep)
+		}
+	}
 	a.mu.Unlock()
-	if p != nil {
+	for _, p := range targets {
 		fn(p)
 	}
 }
@@ -2407,11 +1665,38 @@ func (a *App) OASTConfigure(serverURL, token string, autoPoll bool) error {
 	a.oastClient = client
 	if a.ctx != nil {
 		a.oastClient.Store().Subscribe(func(interaction oast.Interaction) {
-			wruntime.EventsEmit(a.ctx, "oast:interaction", interaction)
+			a.handleOASTInteraction(interaction)
 		})
 	}
 	_ = a.oastClient.Start()
 	return nil
+}
+
+func (a *App) handleOASTInteraction(interaction oast.Interaction) {
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "oast:interaction", interaction)
+	}
+	if a.scanner == nil {
+		return
+	}
+	var host, fullURL string
+	if interaction.FlowID > 0 && a.store != nil {
+		if fl, ok := a.store.Get(interaction.FlowID); ok {
+			host = fl.Host
+			fullURL = fl.URL
+		}
+	}
+	if scanner.PromoteOASTCallback(a.scanner, host, fullURL, scanner.OASTCallback{
+		FlowID:        interaction.FlowID,
+		RuleID:        interaction.RuleID,
+		Protocol:      string(interaction.Protocol),
+		RemoteAddr:    interaction.RemoteAddr,
+		CorrelationID: interaction.CorrelationID,
+		QName:         interaction.QName,
+		RawQuery:      interaction.RawQuery,
+	}) {
+		a.logScan("oast", interaction.FlowID, "OAST callback promoted to verified finding ("+interaction.RuleID+")")
+	}
 }
 
 // OASTGetInteractions returns all recorded out-of-band interactions.
@@ -2518,7 +1803,14 @@ func (a *App) OASTGetPayloads() []oast.PayloadRecord {
 
 // ExtractTargetDiscovery mines endpoints, tokens, and comments across captured flows.
 func (a *App) ExtractTargetDiscovery() []scanner.DiscoveryItem {
-	return scanner.ExtractDiscovery(a.store.Snapshot())
+	snaps := a.store.Snapshot()
+	return scanner.ExtractDiscoveryStream(func(yield func(*proxy.Flow) bool) {
+		for _, f := range snaps {
+			if !yield(f) {
+				return
+			}
+		}
+	})
 }
 
 // GetCustomScanRules returns user-defined passive scanner rules.

@@ -11,8 +11,11 @@ import (
 
 // maxWSFramesPerSession bounds how many frames a single connection's log
 // retains in memory by default; older frames are dropped once the cap is hit.
-const maxWSFramesPerSession = 5000
-const maxWSFrameCaptureBytes = 64 << 10
+const (
+	maxWSFramesPerSession  = 5000
+	maxWSFrameCaptureBytes = 64 << 10
+	maxWSSessions          = 200
+)
 
 // WSFrameView is the JSON-friendly projection of a captured WebSocket frame.
 type WSFrameView struct {
@@ -71,15 +74,51 @@ func (s *wsStore) SetMaxFrames(limit int) {
 	s.mu.Unlock()
 }
 
+func cloneWSSession(sess *WSSession, withFrames bool) *WSSession {
+	if sess == nil {
+		return nil
+	}
+	cp := *sess
+	if withFrames {
+		cp.Frames = append([]WSFrameView(nil), sess.Frames...)
+	} else {
+		cp.Frames = nil
+	}
+	return &cp
+}
+
+func (s *wsStore) evictSessionsLocked() {
+	for len(s.order) > maxWSSessions {
+		evictIdx := -1
+		for i, id := range s.order {
+			if sess := s.sessions[id]; sess == nil || !sess.Open {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx == -1 {
+			evictIdx = 0
+		}
+		id := s.order[evictIdx]
+		s.order = append(s.order[:evictIdx], s.order[evictIdx+1:]...)
+		delete(s.sessions, id)
+	}
+}
+
 func (s *wsStore) onOpen(id int64, host, url string) {
 	s.mu.Lock()
 	sess := &WSSession{ID: id, Host: host, URL: url, Open: true, OpenedAt: time.Now()}
 	s.sessions[id] = sess
 	s.order = append(s.order, id)
+	s.evictSessionsLocked()
 	cb := s.onEvent
+	var snap *WSSession
+	if cb != nil {
+		snap = cloneWSSession(sess, true)
+	}
 	s.mu.Unlock()
 	if cb != nil {
-		cb("open", sess, nil)
+		cb("open", snap, nil)
 	}
 }
 
@@ -111,6 +150,7 @@ func (s *wsStore) onFrame(id int64, host, url string, f proxy.WSFrame) {
 		sess = &WSSession{ID: id, Host: host, URL: url, Open: true, OpenedAt: time.Now()}
 		s.sessions[id] = sess
 		s.order = append(s.order, id)
+		s.evictSessionsLocked()
 	}
 	sess.Frames = append(sess.Frames, view)
 	limit := s.maxFrames
@@ -121,9 +161,14 @@ func (s *wsStore) onFrame(id int64, host, url string, f proxy.WSFrame) {
 		sess.Frames = sess.Frames[over:]
 	}
 	cb := s.onEvent
+	var snap *WSSession
+	if cb != nil {
+		snap = cloneWSSession(sess, true)
+	}
 	s.mu.Unlock()
 	if cb != nil {
-		cb("frame", sess, &view)
+		frameCopy := view
+		cb("frame", snap, &frameCopy)
 	}
 }
 
@@ -137,9 +182,13 @@ func (s *wsStore) onClose(id int64, host, url string) {
 	sess.Open = false
 	sess.ClosedAt = time.Now()
 	cb := s.onEvent
+	var snap *WSSession
+	if cb != nil {
+		snap = cloneWSSession(sess, true)
+	}
 	s.mu.Unlock()
 	if cb != nil {
-		cb("close", sess, nil)
+		cb("close", snap, nil)
 	}
 }
 

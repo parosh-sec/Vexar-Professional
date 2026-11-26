@@ -2,6 +2,7 @@ package tamper
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
@@ -118,22 +119,27 @@ type ScriptItem struct {
 
 // Engine compiles and runs tamper scripts on proxy transactions.
 type Engine struct {
-	mu      sync.RWMutex
-	enabled bool
-	source  string
-	program *goja.Program
-	library []ScriptItem
-	logs    []LogEntry
-	maxLogs int
-	onLog   func(LogEntry)
-	timeout time.Duration
+	mu         sync.RWMutex
+	enabled    bool
+	source     string
+	program    *goja.Program
+	library    []ScriptItem
+	logs       []LogEntry
+	maxLogs    int
+	onLog      func(LogEntry)
+	logSubSeq  int64
+	logSubs    map[int64]func(LogEntry)
+	httpClient *http.Client
+	timeout    time.Duration
 }
 
 // NewEngine creates a new Tamper Engine.
 func NewEngine() *Engine {
 	return &Engine{
-		maxLogs: 500,
-		timeout: 50 * time.Millisecond,
+		maxLogs:    500,
+		logSubs:    make(map[int64]func(LogEntry)),
+		httpClient: &http.Client{Timeout: 3 * time.Second},
+		timeout:    50 * time.Millisecond,
 	}
 }
 
@@ -293,22 +299,29 @@ func (e *Engine) TestRun() ([]LogEntry, error) {
 	var collMu sync.Mutex
 
 	e.mu.Lock()
-	origOnLog := e.onLog
-	e.onLog = func(entry LogEntry) {
+	e.logSubSeq++
+	subID := e.logSubSeq
+	if e.logSubs == nil {
+		e.logSubs = make(map[int64]func(LogEntry))
+	}
+	e.logSubs[subID] = func(entry LogEntry) {
 		collMu.Lock()
 		collected = append(collected, entry)
 		collMu.Unlock()
-		if origOnLog != nil {
-			origOnLog(entry)
-		}
 	}
 	e.mu.Unlock()
 
 	defer func() {
 		e.mu.Lock()
-		e.onLog = origOnLog
+		delete(e.logSubs, subID)
 		e.mu.Unlock()
 	}()
+
+	snapLogs := func() []LogEntry {
+		collMu.Lock()
+		defer collMu.Unlock()
+		return append([]LogEntry(nil), collected...)
+	}
 
 	_ = prog
 	e.addLog("INFO", "[Dry Run] Testing onRequest with mock request: GET /api/v1/user")
@@ -316,7 +329,7 @@ func (e *Engine) TestRun() ([]LogEntry, error) {
 	newReq, dropped, err := e.ProcessRequest(mockReq, "https", "example.com")
 	if err != nil {
 		e.addLog("ERROR", fmt.Sprintf("[Dry Run] onRequest execution failed: %v", err))
-		return collected, err
+		return snapLogs(), err
 	}
 	if dropped {
 		e.addLog("WARN", "[Dry Run] Request was DROPPED by script")
@@ -334,7 +347,7 @@ func (e *Engine) TestRun() ([]LogEntry, error) {
 	_, newStatus, _, newBody, resDropped, resErr := e.ProcessResponse(nil, 200, mockResHeaders, mockResBody)
 	if resErr != nil {
 		e.addLog("ERROR", fmt.Sprintf("[Dry Run] onResponse execution failed: %v", resErr))
-		return collected, resErr
+		return snapLogs(), resErr
 	}
 	if resDropped {
 		e.addLog("WARN", "[Dry Run] Response was DROPPED by script")
@@ -342,7 +355,7 @@ func (e *Engine) TestRun() ([]LogEntry, error) {
 		e.addLog("INFO", fmt.Sprintf("[Dry Run] Response Status: %d, Resulting Body: %s", newStatus, string(newBody)))
 	}
 
-	return collected, nil
+	return snapLogs(), nil
 }
 
 func (e *Engine) addLog(level, msg string) {
@@ -357,14 +370,23 @@ func (e *Engine) addLog(level, msg string) {
 		e.logs = e.logs[len(e.logs)-e.maxLogs:]
 	}
 	cb := e.onLog
+	subs := make([]func(LogEntry), 0, len(e.logSubs))
+	for _, s := range e.logSubs {
+		if s != nil {
+			subs = append(subs, s)
+		}
+	}
 	e.mu.Unlock()
 
 	if cb != nil {
 		cb(entry)
 	}
+	for _, s := range subs {
+		s(entry)
+	}
 }
 
-func (e *Engine) newRuntime() *goja.Runtime {
+func (e *Engine) newRuntime(ctx context.Context) *goja.Runtime {
 	vm := goja.New()
 
 	// console utilities
@@ -480,7 +502,7 @@ func (e *Engine) newRuntime() *goja.Runtime {
 		if len(call.Arguments) >= 4 && !goja.IsUndefined(call.Argument(3)) && !goja.IsNull(call.Argument(3)) {
 			bodyReader = strings.NewReader(call.Argument(3).String())
 		}
-		req, err := http.NewRequest(strings.ToUpper(method), targetURL, bodyReader)
+		req, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), targetURL, bodyReader)
 		if err != nil {
 			return vm.ToValue(map[string]any{"statusCode": 0, "error": err.Error()})
 		}
@@ -491,7 +513,10 @@ func (e *Engine) newRuntime() *goja.Runtime {
 				}
 			}
 		}
-		client := &http.Client{Timeout: 3 * time.Second}
+		client := e.httpClient
+		if client == nil {
+			client = &http.Client{Timeout: 3 * time.Second}
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return vm.ToValue(map[string]any{"statusCode": 0, "error": err.Error()})
@@ -570,9 +595,12 @@ func (e *Engine) runRequestProg(prog *goja.Program, raw []byte, scheme, host str
 		Body:    body,
 	}
 
-	vm := e.newRuntime()
+	rtCtx, rtCancel := context.WithTimeout(context.Background(), max(e.timeout, 3*time.Second))
+	defer rtCancel()
+	vm := e.newRuntime(rtCtx)
 
 	timer := time.AfterFunc(e.timeout, func() {
+		rtCancel()
 		vm.Interrupt(errTimeout)
 	})
 	defer timer.Stop()
@@ -692,9 +720,12 @@ func (e *Engine) runResponseProg(prog *goja.Program, raw []byte, status int, hea
 		Body:       append([]byte(nil), body...),
 	}
 
-	vm := e.newRuntime()
+	rtCtx, rtCancel := context.WithTimeout(context.Background(), max(e.timeout, 3*time.Second))
+	defer rtCancel()
+	vm := e.newRuntime(rtCtx)
 
 	timer := time.AfterFunc(e.timeout, func() {
+		rtCancel()
 		vm.Interrupt(errTimeout)
 	})
 	defer timer.Stop()
@@ -782,7 +813,9 @@ func rebuildRawRequest(w *RequestWrapper) []byte {
 	if w.Headers.Get("Host") == "" && w.Host != "" {
 		w.Headers.Set("Host", w.Host)
 	}
-	if len(w.Body) > 0 {
+	w.Headers.Del("Transfer-Encoding")
+	if len(w.Body) > 0 || w.Headers.Get("Content-Length") != "" ||
+		strings.EqualFold(method, "POST") || strings.EqualFold(method, "PUT") || strings.EqualFold(method, "PATCH") {
 		w.Headers.Set("Content-Length", fmt.Sprintf("%d", len(w.Body)))
 	}
 	_ = w.Headers.Write(&buf)
@@ -798,7 +831,8 @@ func rebuildRawResponse(w *ResponseWrapper) []byte {
 		status = 200
 	}
 	fmt.Fprintf(&buf, "HTTP/1.1 %d %s\r\n", status, http.StatusText(status))
-	if len(w.Body) > 0 {
+	w.Headers.Del("Transfer-Encoding")
+	if status != http.StatusNoContent && status != http.StatusNotModified && (status < 100 || status >= 200) {
 		w.Headers.Set("Content-Length", fmt.Sprintf("%d", len(w.Body)))
 	}
 	_ = w.Headers.Write(&buf)

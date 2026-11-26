@@ -5,6 +5,7 @@ import (
 
 	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/scanner"
 )
 
 // AuthRoleSpec specifies credentials/headers representing one authorization role for access-control comparison.
@@ -98,5 +99,69 @@ func (a *App) RunAuthCompare(roles []AuthRoleSpec, flowIDs []int64) ([]AuthCompa
 			Outcomes:        outcomes,
 		}
 	}
+	if a.scanner != nil {
+		for _, lead := range authcompare.RowsToLeads(coreRows, func(id int64) string {
+			if fl, ok := a.store.Get(id); ok {
+				return fl.Host
+			}
+			return ""
+		}) {
+			a.scanner.Add(scanner.Finding{
+				RuleID:           "authcompare.bola",
+				Severity:         scanner.High,
+				Confidence:       "firm",
+				ConfidenceReason: lead.Reason,
+				Kind:             "issue",
+				Title:            lead.Title,
+				Detail:           lead.Detail,
+				Host:             lead.Host,
+				URL:              lead.URL,
+				FlowID:           lead.FlowID,
+			})
+		}
+	}
 	return rows, nil
+}
+
+// RunIDORProbe checks selected flows for IDOR/BOLA by perturbing numeric identifiers
+// and automatically records verified leads in the scanner findings table.
+func (a *App) RunIDORProbe(flowIDs []int64) (int, error) {
+	net := a.GetNetworkSettings()
+	sender := proxy.NewSender(proxy.SenderConfig{
+		InsecureUpstream: net.InsecureUpstream,
+		UpstreamProxy:    net.UpstreamProxy,
+		Middleware:       a.outboundMiddleware(),
+	})
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	leads, err := authcompare.DetectIDOR(ctx, authcompare.Options{
+		Sender:      sender,
+		LookupFlow:  a.store.Get,
+		CheckTarget: a.checkTarget,
+	}, flowIDs)
+	if err != nil {
+		return 0, err
+	}
+	added := 0
+	if a.scanner != nil {
+		for _, lead := range leads {
+			if a.scanner.Add(scanner.Finding{
+				RuleID:           "authcompare.idor",
+				Severity:         scanner.High,
+				Confidence:       "firm",
+				ConfidenceReason: lead.Reason,
+				Kind:             "issue",
+				Title:            lead.Title,
+				Detail:           lead.Detail,
+				Host:             lead.Host,
+				URL:              lead.URL,
+				FlowID:           lead.FlowID,
+			}) {
+				added++
+			}
+		}
+	}
+	return added, nil
 }

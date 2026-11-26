@@ -1,6 +1,49 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.0.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.2.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.2.0
+
+VEXAR Professional v2.2.0 delivers a major platform upgrade across storage, proxy protocol handling, frontend editing and virtualization, AI/MCP automation safety, concurrent active/passive vulnerability detection, and persistent CDP browser DOM-taint analysis.
+
+---
+
+### Release Artifacts (`v2.2.0`)
+
+| Artifact | Type | Target Platform | Description |
+|---|---|---|---|
+| **`vexar_2.2.0_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
+| **`vexar-v2.2.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
+| **`vexar-cli-v2.2.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
+| **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
+| **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
+| **`vexar-extension-v2.2.0.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
+
+### What's New in v2.2.0
+
+#### 1. SQLite WAL Workspace, Bounded Memory & Crash Safety (`v2.1.2`)
+- **Live SQLite + FTS5 Workspace (`.vexar.db`)**: Embedded `modernc.org/sqlite` workspace engine with WAL mode, `64 MiB` WAL auto-checkpointing (`CheckpointWALIfOver`), `256 MiB` free disk space preflight guard, `PRAGMA quick_check` corruption quarantine (`.corrupt-*`), compressed `flow_payloads`, `flows_fts` full-text body/header search, indexed column sorting, transactional Intruder pagination (`AppendIntruderResults`/`ListIntruderResultsPage`), `VACUUM INTO` snapshot exports, and atomic `.vexar.gz` / `.vexar` -> `.vexar.db` legacy project migration (`MigrateLegacyProjectToSQLite`).
+- **Spool & Bounds Fixes**: Rehydrates aged spooled flows cleanly before switching spool modes without payload loss, cleans up orphan spools on launch, compacts spool files, caps Site Map tree depth (`16`), hosts (`250`), nodes per host (`2,500`), WebSocket sessions (`200`), and leaf cert cache (`4,096`).
+
+#### 2. Proxy, mTLS, InvisibleProxy, SSE Streaming & HTTP/2 Single-Packet Attack (`v2.1.3`)
+- **Unified Upstream Dialer & Per-Host mTLS**: Shared upstream dialer supporting Direct, HTTP/HTTPS CONNECT, and SOCKS5 alongside per-host client certificates (`certificatesForHost`).
+- **True `InvisibleProxy`**: TLS `0x16` byte-peek with SNI routing (`chanListener`) for non-TLS and TLS transparent interception.
+- **SSE Live Streaming, WS Fragment Reassembly & H2 Race Fixes**: Real-time `text/event-stream` SSE flushing without buffering hangs, WebSocket `FIN=0` / `WSOpContinuation` message reassembly, cached `http.Transport` wire pools with `PreserveCL` routing, `TCP_NODELAY` + RFC 7540 `CONTINUATION` & `WINDOW_UPDATE` (`>=32768`) H2 Single-Packet Attack fixes.
+
+#### 3. 64-Tool Hardened MCP Server & CLI Parity (`v2.1.4`)
+- **64-Tool Inventory**: Added `site_scan`, `jwt_sign`, `jwt_verify`, `ws_intercept`, and `intruder_stop` across both Desktop GUI and headless CLI.
+- **Safety & Execution Control**: `HandleMessageCtx` / `callToolCtx` context deadline enforcement (`45s`/`2m`/`3m`), clean budget refunds on aborted/failed sends, `AllowScopeMutation` + loopback/cloud-metadata SSRF guards, `wrapUntrustedBlock` prompt-injection boundary markers across all response/OAST/race/auth outputs, FIFO secret-box cap (`10,000`), and `send_repeater_tab` placeholder unmasking consistency.
+
+#### 4. CodeMirror 6 HTTP/JS/YAML Editors, Virtual 100k+ History & WebSocket Fuzzing (`v2.1.5`)
+- **Lazy CodeMirror 6 Editors (`<CodeEditor />` / `<LazyCodeEditor />`)**: Replaces textarea/backdrop overlays with async chunked CM6 across HTTP messages, JavaScript Tamper scripts, and YAML BChecks (`JSON/HTML/XML/JS/YAML` highlighting, line numbers, inline find/replace/regex `Ctrl+F`, word-wrap compartment, `\r\n` CRLF fidelity, Intruder `§` markers, `384 KiB` large-body guard, and non-lossy `Hex + ASCII` binary view).
+- **Virtualized 100k+ History (`@tanstack/react-virtual`), Sorting & WS Fuzzing**: Sliding 500-row virtual block window (`Virtual (100k+)` mode with distant-block pruning + `200 / 500 / 2,000 / 10,000` paging), clickable SQL/indexed column header sorting, WebSocket `§...§` template fuzzing (`sendWSBatchFuzz`) + inline binary Hex byte patcher, Go-side `NullCount` & `CharBlocks` generators, and non-blocking async `DialogHost`.
+
+#### 5. Concurrent Scanner Pool, 30-Category Coverage & Persistent CDP Runtime DOM-Taint Engine (`v2.2.0`–`v2.2.2`)
+- **Concurrent Scanner & Verified Signals**: `pool.Limiter` concurrent task execution (`8` workers default) with serialized callbacks, dual-baseline normalized dynamic body comparison for `boolean_sql`, negative controls + `control:` YAML support on `checkJWT` / `checkCachePoisoning` (with clean follow-up cache-hit confirmation) / `BChecks`, automatic OAST callback -> `Finding` promotion (`certain` confidence), CWE/fingerprint/`security-severity`-enriched `SARIF v2.1.0` reports (`Critical`–`Info`), and `-scan -spec` / `SiteScanFromSchema` OpenAPI/GraphQL seeding.
+- **Expanded Active & Passive Checks**: Context-aware Reflected + Stored XSS canary tracking, NoSQLi, XXE, LFI/RFI & OAST traversal, inline echo + PostgreSQL/SQLite/Oracle/MSSQL time-based CMDi/SQLi, Go/Spring SSTI, JSON numeric/boolean leaves, Path-Confusion Cache Deception, WebSocket CSWSH + handshake injection, passive URL token leak & session entropy checks, Server-Side Prototype Pollution, `authcompare` numeric + UUID IDOR/BOLA promotion, and labeled true/false-positive corpus verification.
+- **Persistent CDP & Runtime DOM-Taint / SPA Engine**: Single persistent CDP WebSocket with `Network.enable` idle detection, `launcher.LocalAddr`, `--remote-allow-origins=http://127.0.0.1`, MCP `crawl_target` proxy/CA wiring, `Page.addScriptToEvaluateOnNewDocument` + `Runtime.addBinding` tracking SPA routes (`pushState`/`fetch`/`XHR`), DOM XSS sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `createContextualFragment`, `eval`, `setTimeout`, `setInterval`, `location.assign/replace`) with JS stack traces, `window.postMessage` origin audits, hash/query Prototype Pollution, DOM-state dedup, and destructive action guardrails.
+
+---
 
 ## Version 2.0.0
 

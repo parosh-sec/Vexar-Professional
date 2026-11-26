@@ -25,19 +25,20 @@ import (
 
 // MCPStatus describes the AI assistant endpoint for the settings screen.
 type MCPStatus struct {
-	Enabled         bool   `json:"enabled"`
-	Running         bool   `json:"running"`
-	Level           string `json:"level"`
-	Mask            bool   `json:"mask"`
-	FullRaw         bool   `json:"fullRaw"`
-	AllowDelete     bool   `json:"allowDelete"`
-	AllowAllScope   bool   `json:"allowAllScope"`
-	UnlimitedBudget bool   `json:"unlimitedBudget"`
-	MaxBodyBytes    int    `json:"maxBodyBytes"`
-	URL             string `json:"url"`
-	Error           string `json:"error,omitempty"`
-	Sent            int    `json:"sent"`
-	Budget          int    `json:"budget"`
+	Enabled            bool   `json:"enabled"`
+	Running            bool   `json:"running"`
+	Level              string `json:"level"`
+	Mask               bool   `json:"mask"`
+	FullRaw            bool   `json:"fullRaw"`
+	AllowDelete        bool   `json:"allowDelete"`
+	AllowAllScope      bool   `json:"allowAllScope"`
+	AllowScopeMutation bool   `json:"allowScopeMutation"`
+	UnlimitedBudget    bool   `json:"unlimitedBudget"`
+	MaxBodyBytes       int    `json:"maxBodyBytes"`
+	URL                string `json:"url"`
+	Error              string `json:"error,omitempty"`
+	Sent               int    `json:"sent"`
+	Budget             int    `json:"budget"`
 	// ClaudeCode is the command that registers VEXAR with Claude Code.
 	ClaudeCode string `json:"claudeCode"`
 	// CodexCLI registers the local stdio bridge without storing a token.
@@ -66,9 +67,10 @@ type MCPStatus struct {
 
 func (a *App) newMCPServer() *mcp.Server {
 	return mcp.NewServer(mcp.Deps{
-		Store:    a.store,
-		Scanner:  a.scanner,
-		Repeater: a.rep,
+		Store:        a.store,
+		SiteMapRoots: a.ensureSiteMap().Roots,
+		Scanner:      a.scanner,
+		Repeater:     a.rep,
 		WebSockets: func() []mcp.WebSocketSession {
 			captured := a.ws.List()
 			out := make([]mcp.WebSocketSession, 0, len(captured))
@@ -226,10 +228,43 @@ func (a *App) newMCPServer() *mcp.Server {
 			})
 			return st.HTTPAddr, err
 		},
-		ScopeHosts:        func() []string { return a.GetScope().Hosts },
-		URLScope:          a.targetURLMatcher(),
-		InsecureUpstream:  func() bool { return a.GetNetworkSettings().InsecureUpstream },
-		UpstreamProxy:     func() string { return a.GetNetworkSettings().UpstreamProxy },
+		ScopeHosts:       func() []string { return a.GetScope().Hosts },
+		URLScope:         a.targetURLMatcher(),
+		InsecureUpstream: func() bool { return a.GetNetworkSettings().InsecureUpstream },
+		UpstreamProxy:    func() string { return a.GetNetworkSettings().UpstreamProxy },
+		ProxyAddr: func() string {
+			a.mu.Lock()
+			p := a.proxy
+			a.mu.Unlock()
+			if p != nil {
+				if addr := p.Addr(); addr != "" {
+					return addr
+				}
+			}
+			return a.GetNetworkSettings().ListenerAddr
+		},
+		CA:           a.ca,
+		StopIntruder: a.StopIntruder,
+		SetWSIntercept:   a.SetWSIntercept,
+		GetWSIntercept:   a.GetWSIntercept,
+		GetPendingWSFrames: func() []mcp.HeldWSFrame {
+			raw := a.GetPendingWSFrames()
+			out := make([]mcp.HeldWSFrame, 0, len(raw))
+			for _, h := range raw {
+				out = append(out, mcp.HeldWSFrame{
+					ID: h.ID, SessionID: h.SessionID, Direction: h.Direction,
+					Host: h.Host, URL: h.URL, Opcode: h.Opcode, Text: h.Text,
+				})
+			}
+			return out
+		},
+		ResolveHeldWSFrame: func(id int64, forward bool, opcode, dataBase64 string) error {
+			if !forward {
+				a.DropHeldWSFrame(id)
+				return nil
+			}
+			return a.ForwardHeldWSFrame(id, opcode, dataBase64)
+		},
 		Send: func(raw []byte, scheme, host string) *proxy.Flow {
 			netCfg := a.GetNetworkSettings()
 			sender := proxy.NewSender(proxy.SenderConfig{
@@ -239,9 +274,18 @@ func (a *App) newMCPServer() *mcp.Server {
 			})
 			return sender.Send(context.Background(), raw, scheme, host)
 		},
-		RecordScanExchange:  a.recordScanTraffic,
-		GetBChecks:          activescan.GetBChecks,
-		SetBChecks:          activescan.SetBChecks,
+		SendCtx: func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow {
+			netCfg := a.GetNetworkSettings()
+			sender := proxy.NewSender(proxy.SenderConfig{
+				InsecureUpstream: netCfg.InsecureUpstream,
+				UpstreamProxy:    netCfg.UpstreamProxy,
+				Middleware:       a.outboundMiddleware(),
+			})
+			return sender.Send(ctx, raw, scheme, host)
+		},
+		RecordScanExchange: a.recordScanTraffic,
+		GetBChecks:         activescan.GetBChecks,
+		SetBChecks:         activescan.SetBChecks,
 		RunSessionMacro: func(ctx context.Context, m session.Macro, targetRaw string) (map[string]string, string, error) {
 			updated, vars, err := a.ensureSession().RunMacro(ctx, m, []byte(targetRaw))
 			return vars, string(updated), err
@@ -290,14 +334,15 @@ func (a *App) newMCPServer() *mcp.Server {
 		a.mcpMu.Lock()
 		defer a.mcpMu.Unlock()
 		return mcp.Options{
-			Level:           a.mcpCfg.Level,
-			Mask:            a.mcpCfg.Mask,
-			FullRaw:         a.mcpCfg.FullRaw,
-			Budget:          a.mcpCfg.Budget,
-			UnlimitedBudget: a.mcpCfg.UnlimitedBudget,
-			MaxBodyBytes:    a.mcpCfg.MaxBodyBytes,
-			AllowDelete:     a.mcpCfg.AllowDelete,
-			AllowAllScope:   a.mcpCfg.AllowAllScope,
+			Level:              a.mcpCfg.Level,
+			Mask:               a.mcpCfg.Mask,
+			FullRaw:            a.mcpCfg.FullRaw,
+			Budget:             a.mcpCfg.Budget,
+			UnlimitedBudget:    a.mcpCfg.UnlimitedBudget,
+			MaxBodyBytes:       a.mcpCfg.MaxBodyBytes,
+			AllowDelete:        a.mcpCfg.AllowDelete,
+			AllowAllScope:      a.mcpCfg.AllowAllScope,
+			AllowScopeMutation: a.mcpCfg.AllowScopeMutation,
 		}
 	})
 }
@@ -353,7 +398,7 @@ func (a *App) GetMCPStatus() MCPStatus {
 		Enabled: cfg.Enabled, Level: cfg.Level, Mask: cfg.Mask,
 		FullRaw: cfg.FullRaw, UnlimitedBudget: cfg.UnlimitedBudget,
 		MaxBodyBytes: cfg.MaxBodyBytes, AllowDelete: cfg.AllowDelete,
-		AllowAllScope: cfg.AllowAllScope, URL: cfg.URL(),
+		AllowAllScope: cfg.AllowAllScope, AllowScopeMutation: cfg.AllowScopeMutation, URL: cfg.URL(),
 		Error: errText, Budget: budget,
 		ClaudeCode:        fmt.Sprintf(`claude mcp add --transport http vexar %s --header "Authorization: Bearer %s"`, cfg.URL(), cfg.Token),
 		CodexCLI:          codexCommand(),
@@ -460,6 +505,20 @@ func (a *App) SetMCPAutomationSettings(fullRaw bool, budget int, unlimitedBudget
 	cfg.UnlimitedBudget = unlimitedBudget
 	cfg.MaxBodyBytes = maxBodyBytes
 	cfg.AllowAllScope = allowAllScope
+	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
+		a.mcpMu.Unlock()
+		return a.GetMCPStatus(), err
+	}
+	a.mcpCfg = cfg
+	a.mcpMu.Unlock()
+	return a.GetMCPStatus(), nil
+}
+
+// SetMCPScopeMutation enables or disables AI scope rule modification via MCP.
+func (a *App) SetMCPScopeMutation(allow bool) (MCPStatus, error) {
+	a.mcpMu.Lock()
+	cfg := a.mcpCfg
+	cfg.AllowScopeMutation = allow
 	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
 		a.mcpMu.Unlock()
 		return a.GetMCPStatus(), err

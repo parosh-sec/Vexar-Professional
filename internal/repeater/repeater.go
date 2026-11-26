@@ -149,6 +149,15 @@ func (r *Repeater) Send(ctx context.Context, id int64) (*proxy.Flow, bool) {
 	return r.SendWithOptions(ctx, id, opts)
 }
 
+const MaxTabHistory = 200
+
+func appendTabHistory(t *Tab, f *proxy.Flow) {
+	t.History = append(t.History, f)
+	if over := len(t.History) - MaxTabHistory; over > 0 {
+		t.History = append([]*proxy.Flow(nil), t.History[over:]...)
+	}
+}
+
 // SendWithOptions dispatches the tab's request using explicit send options.
 func (r *Repeater) SendWithOptions(ctx context.Context, id int64, opts proxy.SendOptions) (*proxy.Flow, bool) {
 	if opts.Tool == "" {
@@ -168,7 +177,7 @@ func (r *Repeater) SendWithOptions(ctx context.Context, id int64, opts proxy.Sen
 
 	r.mu.Lock()
 	if t, ok := r.tabs[id]; ok {
-		t.History = append(t.History, f)
+		appendTabHistory(t, f)
 	}
 	r.mu.Unlock()
 	return f, true
@@ -182,7 +191,7 @@ func (r *Repeater) AddHistory(id int64, f *proxy.Flow) bool {
 	if !ok || f == nil {
 		return false
 	}
-	t.History = append(t.History, f)
+	appendTabHistory(t, f)
 	return true
 }
 
@@ -194,7 +203,11 @@ func (r *Repeater) Tabs() []*Tab {
 	for _, t := range r.tabs {
 		copyTab := *t
 		copyTab.Raw = append([]byte(nil), t.Raw...)
-		copyTab.History = append([]*proxy.Flow(nil), t.History...)
+		hist := t.History
+		if len(hist) > MaxTabHistory {
+			hist = hist[len(hist)-MaxTabHistory:]
+		}
+		copyTab.History = append([]*proxy.Flow(nil), hist...)
 		out = append(out, &copyTab)
 	}
 	return out
@@ -233,7 +246,11 @@ func (r *Repeater) Restore(tabs []*Tab) {
 		}
 		copyTab := *t
 		copyTab.Raw = append([]byte(nil), t.Raw...)
-		copyTab.History = append([]*proxy.Flow(nil), t.History...)
+		hist := t.History
+		if len(hist) > MaxTabHistory {
+			hist = hist[len(hist)-MaxTabHistory:]
+		}
+		copyTab.History = append([]*proxy.Flow(nil), hist...)
 		if copyTab.Group == "" {
 			copyTab.Group = "Default"
 		}

@@ -22,52 +22,66 @@ func (a *App) ensureSession() *session.Engine {
 // outboundMiddleware applies Session Macros + Cookie Jar, Match & Replace, and Tamper
 // across all outbound tool senders (Repeater, Intruder, Scanner).
 func (a *App) outboundMiddleware() *proxy.SenderMiddleware {
-	return &proxy.SenderMiddleware{
-		PrepareRequest: func(tool, scheme, host string, raw []byte) ([]byte, bool, error) {
-			cur := a.ensureSession().PrepareRequest(tool, scheme, host, raw)
-			if a.rules != nil {
-				cur = a.rules.Apply(rules.PhaseRequest, host, cur)
+	prepareReq := func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error) {
+		cur := raw
+		if !skipSession {
+			cur = a.ensureSession().PrepareRequestCtx(ctx, tool, scheme, host, cur)
+		}
+		if a.rules != nil {
+			cur = a.rules.Apply(rules.PhaseRequest, host, cur)
+		}
+		if a.tamperEngine != nil {
+			next, drop, err := a.tamperEngine.ToolProcessRequest(tool, cur, scheme, host)
+			if err != nil {
+				return cur, false, err
 			}
-			if a.tamperEngine != nil {
-				next, drop, err := a.tamperEngine.ToolProcessRequest(tool, cur, scheme, host)
-				if err != nil {
-					return cur, false, err
-				}
-				if drop {
-					return nil, true, nil
-				}
-				cur = next
+			if drop {
+				return nil, true, nil
 			}
-			return cur, false, nil
-		},
-		OnResponse: func(tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
-			if f == nil {
-				return f
-			}
-			res := a.ensureSession().ProcessResponse(tool, scheme, host, reqRaw, f, retryFn)
+			cur = next
+		}
+		return cur, false, nil
+	}
+	onResp := func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow, skipSession bool) *proxy.Flow {
+		if f == nil {
+			return f
+		}
+		res := f
+		if !skipSession {
+			res = a.ensureSession().ProcessResponseCtx(ctx, tool, scheme, host, reqRaw, f, retryFn)
 			if res == nil {
 				return f
 			}
-			if a.rules != nil && len(res.Response.Raw) > 0 {
-				rewritten := a.rules.Apply(rules.PhaseResponse, host, res.Response.Raw)
-				if len(rewritten) > 0 && string(rewritten) != string(res.Response.Raw) {
-					res.Response.Raw = rewritten
-				}
+		}
+		if a.rules != nil && len(res.Response.Raw) > 0 {
+			rewritten := a.rules.Apply(rules.PhaseResponse, host, res.Response.Raw)
+			if len(rewritten) > 0 && string(rewritten) != string(res.Response.Raw) {
+				res.Response.Raw = rewritten
 			}
-			if a.tamperEngine != nil && len(res.Response.Raw) > 0 {
-				hdr := res.Response.Headers
-				if hdr == nil {
-					hdr = http.Header{}
-				}
-				nRaw, nStatus, nHdr, nBody, dropped, err := a.tamperEngine.ToolProcessResponse(tool, res.Response.Raw, res.StatusCode, hdr, res.Response.Body)
-				if err == nil && !dropped && len(nRaw) > 0 {
-					res.Response.Raw = nRaw
-					res.StatusCode = nStatus
-					res.Response.Headers = nHdr
-					res.Response.Body = nBody
-				}
+		}
+		if a.tamperEngine != nil && len(res.Response.Raw) > 0 {
+			hdr := res.Response.Headers
+			if hdr == nil {
+				hdr = http.Header{}
 			}
-			return res
+			nRaw, nStatus, nHdr, nBody, dropped, err := a.tamperEngine.ToolProcessResponse(tool, res.Response.Raw, res.StatusCode, hdr, res.Response.Body)
+			if err == nil && !dropped && len(nRaw) > 0 {
+				res.Response.Raw = nRaw
+				res.StatusCode = nStatus
+				res.Response.Headers = nHdr
+				res.Response.Body = nBody
+			}
+		}
+		return res
+	}
+	return &proxy.SenderMiddleware{
+		PrepareRequestCtx: prepareReq,
+		PrepareRequest: func(tool, scheme, host string, raw []byte) ([]byte, bool, error) {
+			return prepareReq(context.Background(), tool, scheme, host, raw, false)
+		},
+		OnResponseCtx: onResp,
+		OnResponse: func(tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
+			return onResp(context.Background(), tool, scheme, host, reqRaw, f, retryFn, false)
 		},
 	}
 }

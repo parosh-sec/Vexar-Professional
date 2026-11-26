@@ -109,13 +109,14 @@ func (p *Proxy) serveBuiltin(w http.ResponseWriter, r *http.Request, proxied boo
 			"listen":  p.Addr(),
 		})
 	case "/cert", "/vexar-ca.crt":
-		if p.ca == nil {
+		activeCA := p.getCA()
+		if activeCA == nil {
 			http.Error(w, "no certificate authority configured", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
 		w.Header().Set("Content-Disposition", `attachment; filename="vexar-ca.crt"`)
-		_, _ = w.Write(p.ca.RootCertPEM())
+		_, _ = w.Write(activeCA.RootCertPEM())
 	case "/":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, builtinPage(proxied, p.Addr()))

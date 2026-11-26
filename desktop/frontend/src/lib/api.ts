@@ -71,6 +71,8 @@ export interface HistoryQuery {
   bambda?: string;
   customColScript?: string;
   deduplicate?: boolean;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
   offset: number;
   limit: number;
 }
@@ -102,6 +104,10 @@ export interface FlowView {
   respHeaders: Record<string, string>;
   requestRaw: string;
   responseRaw: string;
+  reqRawBase64?: string;
+  respRawBase64?: string;
+  isBinaryReq?: boolean;
+  isBinaryResp?: boolean;
   respLength: number;
   mime: string;
   respEncoding?: string;
@@ -151,6 +157,8 @@ export interface RepeaterTab {
   scheme: string;
   host: string;
   raw: string;
+  rawBase64?: string;
+  isBinary?: boolean;
   group: string;
   notes?: string;
   protocol?: string;
@@ -345,12 +353,29 @@ export interface UsernameGenSpec {
   last: string;
 }
 
+export interface BruteForceSpec {
+  charset: string;
+  minLen: number;
+  maxLen: number;
+}
+
+export interface DateRangeSpec {
+  from: string;
+  to: string;
+  format?: string;
+  stepDays?: number;
+}
+
 export interface PayloadSpec {
   list: string[];
   numbers?: NumberRange | null;
   iterator?: CustomIteratorSpec;
+  bruteForce?: BruteForceSpec;
+  dates?: DateRangeSpec;
   frobberSource?: string;
   usernameGen?: UsernameGenSpec;
+  nullCount?: number;
+  charBlocks?: { char: string; start: number; end: number; step: number };
   processors?: Processor[];
   processorSteps?: ProcessorStep[];
 }
@@ -566,7 +591,7 @@ export interface Rule {
 }
 export interface RulePreview { output: string; steps: { name: string; enabled: boolean; changed: boolean }[]; }
 
-export type Severity = "info" | "low" | "medium" | "high";
+export type Severity = "info" | "low" | "medium" | "high" | "critical";
 
 export type FindingStatus = "new" | "confirmed" | "resolved" | "false-positive";
 
@@ -796,9 +821,11 @@ interface WailsBackend {
   SaveProject(): Promise<void>;
   SaveProjectWithWorkspace(workspace: RepeaterTab[]): Promise<void>;
   LoadProject(): Promise<boolean>;
+  MigrateLegacyProjectToSQLite(legacyPath: string): Promise<string>;
   GetWSSessions(): Promise<WSSession[]>;
   SendWSFrame(sessionId: number, opcode: string, dataBase64: string): Promise<void>;
   SendWSBatch(sessionId: number, opcode: string, payloads: string[], delayMs: number): Promise<number>;
+  SendWSBatchFuzz(sessionId: number, opcode: string, template: string, payloads: string[], delayMs: number): Promise<number>;
   SetWSIntercept(enabled: boolean): Promise<void>;
   GetWSIntercept(): Promise<boolean>;
   GetPendingWSFrames(): Promise<HeldWSView[]>;
@@ -832,6 +859,7 @@ interface WailsBackend {
   RepeaterFromFlow(id: number): Promise<RepeaterTab>;
   RepeaterNewTab(scheme: string, host: string, raw: string): Promise<RepeaterTab>;
   RepeaterUpdate(id: number, scheme: string, host: string, raw: string): Promise<boolean>;
+  RepeaterUpdateBase64(id: number, scheme: string, host: string, rawBase64: string): Promise<boolean>;
   RepeaterUpdateMeta(
     id: number,
     name: string,
@@ -890,6 +918,7 @@ interface WailsBackend {
     maxBodyBytes: number,
     allowAllScope: boolean
   ): Promise<MCPStatus>;
+  SetMCPScopeMutation(allow: boolean): Promise<MCPStatus>;
   RegenerateMCPToken(): Promise<MCPStatus>;
   GetMCPActivity(): Promise<MCPActivity[]>;
   AddToClaudeDesktop(): Promise<string>;
@@ -1050,10 +1079,13 @@ export const api = {
   saveProject: () => backend().SaveProject(),
   saveProjectWithWorkspace: (workspace: RepeaterTab[]) => backend().SaveProjectWithWorkspace(workspace),
   loadProject: () => backend().LoadProject(),
+  migrateLegacyProjectToSQLite: (legacyPath: string) => backend().MigrateLegacyProjectToSQLite(legacyPath),
   getWSSessions: () => backend().GetWSSessions().then(asList),
   sendWSFrame: (sessionId: number, opcode: string, dataBase64: string) => backend().SendWSFrame(sessionId, opcode, dataBase64),
   sendWSBatch: (sessionId: number, opcode: string, payloads: string[], delayMs: number) =>
     backend().SendWSBatch(sessionId, opcode, payloads, delayMs),
+  sendWSBatchFuzz: (sessionId: number, opcode: string, template: string, payloads: string[], delayMs: number) =>
+    backend().SendWSBatchFuzz(sessionId, opcode, template, payloads, delayMs),
   setWSIntercept: (enabled: boolean) => backend().SetWSIntercept(enabled),
   getWSIntercept: () => backend().GetWSIntercept(),
   getPendingWSFrames: () => backend().GetPendingWSFrames().then(asList),
@@ -1092,6 +1124,8 @@ export const api = {
     backend().RepeaterNewTab(scheme, host, raw),
   repeaterUpdate: (id: number, scheme: string, host: string, raw: string) =>
     backend().RepeaterUpdate(id, scheme, host, raw),
+  repeaterUpdateBase64: (id: number, scheme: string, host: string, rawBase64: string) =>
+    backend().RepeaterUpdateBase64(id, scheme, host, rawBase64),
   repeaterUpdateMeta: (
     id: number,
     name: string,
@@ -1149,6 +1183,7 @@ export const api = {
     maxBodyBytes: number,
     allowAllScope: boolean
   ) => backend().SetMCPAutomationSettings(fullRaw, budget, unlimitedBudget, maxBodyBytes, allowAllScope),
+  setMCPScopeMutation: (allow: boolean) => backend().SetMCPScopeMutation(allow),
   regenerateMCPToken: () => backend().RegenerateMCPToken(),
   getMCPActivity: () => backend().GetMCPActivity().then(asList),
   addToClaudeDesktop: () => backend().AddToClaudeDesktop(),

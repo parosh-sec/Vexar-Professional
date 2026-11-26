@@ -62,7 +62,7 @@ func TestProMCPTools(t *testing.T) {
 			addedPattern = pattern
 			return nil
 		},
-	}, func() Options { return Options{Level: LevelReadWrite} })
+	}, func() Options { return Options{Level: LevelReadWrite, AllowScopeMutation: true} })
 
 	// 1. list_scope + add_scope_rule
 	if res, ok := srv.callTool("list_scope", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "api.example.com") {
@@ -70,6 +70,30 @@ func TestProMCPTools(t *testing.T) {
 	}
 	if res, ok := srv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"cdn.example.com"}`)); !ok || res.IsError || addedPattern != "cdn.example.com" {
 		t.Fatalf("add_scope_rule failed: %+v", res)
+	}
+	for _, blocked := range []string{"127.0.0.1", "localhost", "169.254.169.254", "::1"} {
+		if res, ok := srv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"`+blocked+`"}`)); !ok || !res.IsError {
+			t.Fatalf("expected add_scope_rule to reject loopback/metadata %q, got: %+v", blocked, res)
+		}
+	}
+
+	// Verify AllowScopeMutation gate blocks scope mutation by default when disabled.
+	gatedSrv := NewServer(Deps{
+		Store: store, Scanner: sc,
+		AddScopeRule: func(exclude bool, pattern string) error { return nil },
+	}, func() Options { return Options{Level: LevelReadWrite, AllowScopeMutation: false} })
+	if res, ok := gatedSrv.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"evil.example"}`)); !ok || !res.IsError {
+		t.Fatalf("expected add_scope_rule to reject when AllowScopeMutation=false, got: %+v", res)
+	}
+
+	// Verify new jwt_sign, jwt_verify, intruder_stop, ws_intercept tools.
+	signedRes, ok := srv.callTool("jwt_sign", json.RawMessage(`{"payload_json":"{\"sub\":\"u1\"}","alg":"HS256","secret":"mysecret"}`))
+	if !ok || signedRes.IsError {
+		t.Fatalf("jwt_sign failed: %+v", signedRes)
+	}
+	tokSigned := signedRes.StructuredContent["token"].(string)
+	if vres, ok := srv.callTool("jwt_verify", json.RawMessage(`{"token":"`+tokSigned+`","secret":"mysecret"}`)); !ok || vres.IsError || vres.StructuredContent["valid"] != true {
+		t.Fatalf("jwt_verify failed: %+v", vres)
 	}
 
 	// 2. compare_flows
@@ -122,11 +146,15 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 		OASTGetInteractions: func(string) []oast.Interaction {
 			return []oast.Interaction{{CorrelationID: "c1", Protocol: "HTTP", RawRequest: "GET / HTTP/1.1\r\nAuthorization: Bearer oastsecret\r\n\r\n"}}
 		},
-		ListOrganizer:       func() []organizer.Item { return []organizer.Item{{ID: 1, Title: "check"}} },
-		AddOrganizer:        func(flowID int64, title, prio, notes string) (organizer.Item, error) { return organizer.Item{ID: 2, FlowID: flowID, Title: title}, nil },
-		ListRules:           func() []rules.Rule { return nil },
-		AddRule:             func(rules.Rule) error { return nil },
-		GetSessionState:     func() (bool, []session.StoredCookie, []session.Rule) { return true, []session.StoredCookie{{Name: "sid", Value: "cookie-secret"}}, nil },
+		ListOrganizer: func() []organizer.Item { return []organizer.Item{{ID: 1, Title: "check"}} },
+		AddOrganizer: func(flowID int64, title, prio, notes string) (organizer.Item, error) {
+			return organizer.Item{ID: 2, FlowID: flowID, Title: title}, nil
+		},
+		ListRules: func() []rules.Rule { return nil },
+		AddRule:   func(rules.Rule) error { return nil },
+		GetSessionState: func() (bool, []session.StoredCookie, []session.Rule) {
+			return true, []session.StoredCookie{{Name: "sid", Value: "cookie-secret"}}, nil
+		},
 		SetCookieJarEnabled: func(bool) {},
 	}, func() Options { return opts })
 
@@ -192,5 +220,22 @@ func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {
 	}
 	if res, ok := srv.callTool("list_bchecks", nil); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "1 saved") {
 		t.Fatalf("list_bchecks failed: %+v", res)
+	}
+
+	// Verify metadata/loopback guard on send_request without AllowAllScope and untrusted block framing.
+	ssrfSrv := NewServer(Deps{
+		Store:      store,
+		Scanner:    scanner.New(),
+		Scope:      func() func(string) bool { return scope.Matcher([]string{"*"}) },
+		ScopeHosts: func() []string { return []string{"*"} },
+	}, func() Options { return Options{Level: LevelReadWrite, AllowAllScope: false, Mask: true} })
+	if res, ok := ssrfSrv.callTool("send_request", json.RawMessage(`{"raw":"GET /latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n","scheme":"http","host":"169.254.169.254"}`)); !ok || !res.IsError {
+		t.Fatalf("expected 169.254.169.254 metadata target to be blocked, got: %+v", res)
+	}
+	if res, ok := ssrfSrv.callTool("send_request", json.RawMessage(`{"raw":"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n","scheme":"http","host":"127.0.0.1"}`)); !ok || !res.IsError {
+		t.Fatalf("expected wildcard-only scope to block loopback 127.0.0.1, got: %+v", res)
+	}
+	if res, ok := srv.callTool("oast_get_interactions", json.RawMessage(`{}`)); !ok || !strings.Contains(res.Content[0]["text"], "VEXAR_UNTRUSTED_OAST_INTERACTION") {
+		t.Fatalf("expected oast_get_interactions output wrapped in untrusted block markers, got: %+v", res)
 	}
 }

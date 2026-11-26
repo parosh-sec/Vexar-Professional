@@ -38,6 +38,8 @@ const (
 	rootCommonName = "VEXAR Root CA"
 )
 
+const maxCachedLeaves = 4096
+
 // Authority is an in-memory certificate authority backed by a persisted root
 // key pair. It is safe for concurrent use.
 type Authority struct {
@@ -45,8 +47,9 @@ type Authority struct {
 	rootKey  *ecdsa.PrivateKey
 	rootPEM  []byte
 
-	mu    sync.RWMutex
-	cache map[string]*tls.Certificate
+	mu         sync.RWMutex
+	cache      map[string]*tls.Certificate
+	cacheOrder []string
 
 	// leafKey is a single reusable key shared by every leaf certificate.
 	// Reusing one key avoids paying the key-generation cost on every new
@@ -228,7 +231,13 @@ func (a *Authority) CertForName(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(a.cacheOrder) >= maxCachedLeaves {
+		oldest := a.cacheOrder[0]
+		a.cacheOrder = a.cacheOrder[1:]
+		delete(a.cache, oldest)
+	}
 	a.cache[host] = leaf
+	a.cacheOrder = append(a.cacheOrder, host)
 	return leaf, nil
 }
 

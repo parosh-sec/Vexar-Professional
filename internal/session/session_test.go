@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -84,5 +85,46 @@ func TestSessionMacroRecoveryOn401(t *testing.T) {
 	}
 	if vars["X-Token"] != "fresh-bearer" || !strings.Contains(string(updated), "X-Token: fresh-bearer") {
 		t.Fatalf("macro extraction/injection failed: vars=%+v updated=%s", vars, string(updated))
+	}
+}
+
+func TestPrepareRequestCtxRespectsCancellation(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"token":"abc"}`))
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	eng := NewEngine(true, "")
+	if err := eng.SetRules([]Rule{{
+		Name:    "Before send",
+		Enabled: true,
+		Tools:   []string{"repeater"},
+		Trigger: "before_send",
+		Macro: Macro{Steps: []MacroStep{{
+			Name:        "Get token",
+			Scheme:      "http",
+			Host:        host,
+			Raw:         "GET /auth HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+			ExtractType: "json",
+			ExtractExpr: "token",
+			TargetType:  "header",
+			TargetKey:   "X-Token",
+		}}},
+	}}); err != nil {
+		t.Fatalf("SetRules: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reqRaw := []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+	out := eng.PrepareRequestCtx(ctx, "repeater", "http", host, reqRaw)
+	if hits.Load() != 0 {
+		t.Fatalf("expected cancelled ctx to skip macro HTTP call, got %d hits", hits.Load())
+	}
+	if strings.Contains(string(out), "X-Token:") {
+		t.Fatalf("did not expect token injected after cancel: %s", string(out))
 	}
 }

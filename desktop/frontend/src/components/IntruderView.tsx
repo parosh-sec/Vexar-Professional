@@ -141,50 +141,50 @@ function toSpec(p: PSet): PayloadSpec {
     return { list: [], usernameGen: { first: p.userFirst, last: p.userLast }, processors, processorSteps };
   }
   if (p.mode === "null_payloads") {
-    const list = Array.from({ length: Math.max(1, Math.min(10000, p.nullCount || 50)) }, () => "");
-    return { list, processors, processorSteps };
+    return {
+      list: [],
+      nullCount: Math.max(1, Math.min(50000, p.nullCount || 50)),
+      processors,
+      processorSteps,
+    };
   }
   if (p.mode === "char_blocks") {
-    const base = p.charBase || "A";
-    const list: string[] = [];
-    const step = Math.max(1, p.charStep || 1);
-    for (let len = p.charFrom; len <= p.charTo && list.length < 50000; len += step) {
-      list.push(base.repeat(Math.max(1, len)));
-    }
-    return { list, processors, processorSteps };
+    return {
+      list: [],
+      charBlocks: {
+        char: p.charBase || "A",
+        start: Math.max(0, p.charFrom),
+        end: Math.max(p.charFrom, p.charTo),
+        step: Math.max(1, p.charStep || 1),
+      },
+      processors,
+      processorSteps,
+    };
   }
   if (p.mode === "bruteforce") {
     const chars = p.bruteCharset || "abcdefghijklmnopqrstuvwxyz";
-    const list: string[] = [];
-    const min = Math.max(1, p.bruteMin || 1);
-    const max = Math.min(5, Math.max(min, p.bruteMax || 3));
-    const generate = (cur: string) => {
-      if (cur.length >= min) list.push(cur);
-      if (cur.length >= max || list.length >= 50000) return;
-      for (let i = 0; i < chars.length; i++) {
-        if (list.length >= 50000) return;
-        generate(cur + chars[i]);
-      }
+    const minLen = Math.max(1, p.bruteMin || 1);
+    const maxLen = Math.max(minLen, p.bruteMax || 3);
+    return {
+      list: [],
+      bruteForce: { charset: chars, minLen, maxLen },
+      processors,
+      processorSteps,
     };
-    generate("");
-    return { list, processors, processorSteps };
   }
   if (p.mode === "dates") {
-    const list: string[] = [];
-    const start = new Date(p.dateFrom || Date.now());
-    const end = new Date(p.dateTo || Date.now());
-    const stepDays = Math.max(1, p.dateStepDays || 1);
-    const cur = new Date(start);
-    while (cur <= end && list.length < 10000) {
-      const yyyy = cur.getFullYear();
-      const mm = String(cur.getMonth() + 1).padStart(2, "0");
-      const dd = String(cur.getDate()).padStart(2, "0");
-      if (p.dateFormat === "DD/MM/YYYY") list.push(`${dd}/${mm}/${yyyy}`);
-      else if (p.dateFormat === "MM/DD/YYYY") list.push(`${mm}/${dd}/${yyyy}`);
-      else list.push(`${yyyy}-${mm}-${dd}`);
-      cur.setDate(cur.getDate() + stepDays);
-    }
-    return { list, processors, processorSteps };
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      list: [],
+      dates: {
+        from: p.dateFrom || today,
+        to: p.dateTo || today,
+        format: p.dateFormat || "YYYY-MM-DD",
+        stepDays: Math.max(1, p.dateStepDays || 1),
+      },
+      processors,
+      processorSteps,
+    };
   }
   return {
     list: p.list.split("\n").filter((x) => x.length > 0),

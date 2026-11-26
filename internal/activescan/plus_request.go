@@ -180,7 +180,7 @@ func (r *runner) checkGoogleAPIKey() {
 // rebinding.
 func (r *runner) checkHostHeader() {
 	real := r.req.Host
-	if real == "" || r.base.StatusCode == 0 || !strings.Contains(r.baseBody, real) {
+	if real == "" || r.base.StatusCode == 0 {
 		return
 	}
 	hostCanary, refCanary := randomString(6), randomString(6)
@@ -200,7 +200,7 @@ func (r *runner) checkHostHeader() {
 	viaHost := attack.Clone(context.Background())
 	viaHost.Host = forged
 	if f := r.dispatch(proxy.SerializeRequest(viaHost, r.reqBody), true); f != nil && f.StatusCode == r.base.StatusCode {
-		if r.cfg.Scheme == "http" {
+		if r.cfg.Scheme == "http" && strings.Contains(r.baseBody, real) {
 			r.addAt(scanner.Low, "Arbitrary Host header accepted",
 				"The server answered Host: "+forged+" like its own name. If the site is meant to be reachable only internally, or restricts access by IP address, DNS rebinding can get around that through a visitor's browser; Host: localhost may also slip past weak access checks. See https://portswigger.net/web-security/host-header.",
 				r.rootURL())

@@ -3,20 +3,24 @@ import { api, BCheck, copyText, CustomScanRule, downloadFile, hostOf, matchesTar
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import EmptyState from "./EmptyState";
 import RawMessage from "./RawMessage";
+import LazyCodeEditor from "./LazyCodeEditor";
 import ContextMenu from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
 import { notify } from "../lib/toast";
+import { confirmDialog } from "../lib/dialogs";
 import { SCAN_RULES, toggleScanRule } from "../lib/scanRules";
 
 const SEV_ORDER: Record<Severity, number> = {
-  high: 0,
-  medium: 1,
-  low: 2,
-  info: 3,
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+  info: 4,
 };
 
 const sevColor: Record<Severity, string> = {
+  critical: "var(--err)",
   high: "var(--err)",
   medium: "var(--warn)",
   low: "var(--accent-2)",
@@ -473,8 +477,8 @@ matchRegex: propertySources`);
             if (fmt) void exportFormattedReport(fmt as "html" | "markdown" | "sarif");
           }}
         />
-        <button onClick={() => {
-          if (confirm("Clear all findings and observations from this session?")) {
+        <button onClick={async () => {
+          if (await confirmDialog("Clear all findings and observations from this session?", { title: "Clear Findings", confirmLabel: "Clear", danger: true })) {
             api.clearFindings().then(refresh).catch((e) => setStatusErr(String(e?.message ?? e)));
           }
         }}>Clear</button>
@@ -584,7 +588,17 @@ matchRegex: propertySources`);
                 )}
               </div>
             </div>
-            <textarea className="mono pane" rows={4} value={bcheckYaml} onChange={(e) => setBcheckYaml(e.target.value)} style={{ fontSize: 11.5, padding: 6 }} />
+            <div style={{ height: 150, display: "flex", border: "1px solid var(--border)", borderRadius: 4, overflow: "hidden" }}>
+              <LazyCodeEditor
+                value={bcheckYaml}
+                language="yaml"
+                editLineEndings="lf"
+                editable
+                onChange={setBcheckYaml}
+                ariaLabel="BCheck YAML definition"
+                placeholder="id: my-bcheck\nname: Custom Probe\nseverity: medium"
+              />
+            </div>
           </div>
         </div>
       )}

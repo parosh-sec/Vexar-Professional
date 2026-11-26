@@ -13,6 +13,17 @@ import (
 	"github.com/vexar/vexar/internal/scanner"
 )
 
+// BCheckControl defines an optional explicit negative-control probe to suppress false positives.
+type BCheckControl struct {
+	Method      string `json:"method,omitempty"`
+	PathSuffix  string `json:"pathSuffix,omitempty"`
+	QueryParam  string `json:"queryParam,omitempty"`
+	QueryValue  string `json:"queryValue,omitempty"`
+	MatchStatus int    `json:"matchStatus,omitempty"`
+	MatchRegex  string `json:"matchRegex,omitempty"`
+	compiled    *regexp.Regexp
+}
+
 // BCheck describes a declarative active scan template rule (YAML or JSON).
 type BCheck struct {
 	ID          string            `json:"id"`
@@ -29,6 +40,7 @@ type BCheck struct {
 	MatchStatus int               `json:"matchStatus,omitempty"`
 	MatchRegex  string            `json:"matchRegex,omitempty"`
 	MatchTimeMs int64             `json:"matchTimeMs,omitempty"`
+	Control     *BCheckControl    `json:"control,omitempty"`
 	compiled    *regexp.Regexp
 }
 
@@ -64,12 +76,14 @@ func ParseBCheckYAML(src string) ([]BCheck, error) {
 	var list []BCheck
 	var cur *BCheck
 	inHeaders := false
+	inControl := false
 	flush := func() {
 		if cur != nil && (cur.Name != "" || cur.ID != "" || cur.MatchRegex != "" || cur.MatchStatus > 0) {
 			list = append(list, *cur)
 		}
 		cur = nil
 		inHeaders = false
+		inControl = false
 	}
 	for rawLine := range strings.SplitSeq(trimmed, "\n") {
 		if idx := strings.IndexByte(rawLine, '#'); idx >= 0 {
@@ -103,7 +117,34 @@ func ParseBCheckYAML(src string) ([]BCheck, error) {
 				continue
 			}
 		}
+		if inControl && (strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t")) {
+			ck, cv, ok := strings.Cut(strings.TrimSpace(line), ":")
+			if ok {
+				if cur.Control == nil {
+					cur.Control = &BCheckControl{}
+				}
+				val := unquoteYAML(cv)
+				switch strings.TrimSpace(ck) {
+				case "method":
+					cur.Control.Method = val
+				case "pathSuffix":
+					cur.Control.PathSuffix = val
+				case "queryParam":
+					cur.Control.QueryParam = val
+				case "queryValue":
+					cur.Control.QueryValue = val
+				case "matchStatus":
+					if n, err := strconv.Atoi(val); err == nil {
+						cur.Control.MatchStatus = n
+					}
+				case "matchRegex":
+					cur.Control.MatchRegex = val
+				}
+				continue
+			}
+		}
 		inHeaders = false
+		inControl = false
 		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
 		if !ok {
 			continue
@@ -127,6 +168,11 @@ func ParseBCheckYAML(src string) ([]BCheck, error) {
 			cur.PathSuffix = val
 		case "addHeaders":
 			inHeaders = true
+		case "control":
+			inControl = true
+			if cur.Control == nil {
+				cur.Control = &BCheckControl{}
+			}
 		case "queryParam":
 			cur.QueryParam = val
 		case "queryValue":
@@ -178,6 +224,13 @@ func validateBChecks(in []BCheck) ([]BCheck, error) {
 				return nil, fmt.Errorf("bchecks %q regex: %w", c.Name, err)
 			}
 			c.compiled = re
+		}
+		if c.Control != nil && c.Control.MatchRegex != "" {
+			re, err := regexp.Compile("(?i)" + c.Control.MatchRegex)
+			if err != nil {
+				return nil, fmt.Errorf("bchecks %q control regex: %w", c.Name, err)
+			}
+			c.Control.compiled = re
 		}
 		out[i] = c
 	}
@@ -278,13 +331,56 @@ func (r *runner) runBChecks() {
 		if bc.MatchTimeMs > 0 && f.Duration >= bc.MatchTimeMs {
 			matched = true
 		}
-		if matched {
-			detail := bc.Detail
-			if detail == "" {
-				detail = fmt.Sprintf("BCheck rule %q matched status %d (%dms).", bc.Name, f.StatusCode, f.Duration)
-			}
-			r.add(bc.Severity, "BCheck: "+bc.Name, detail)
-			r.confirm(detail, r.baselineID, evID)
+		if !matched {
+			continue
 		}
+		// Explicit negative control block (when specified in YAML/JSON) suppresses matching baseline/benign control.
+		if bc.Control != nil {
+			ctrlReq := r.req.Clone(context.Background())
+			if bc.Control.Method != "" {
+				ctrlReq.Method = strings.ToUpper(strings.TrimSpace(bc.Control.Method))
+			}
+			if bc.Control.PathSuffix != "" {
+				ctrlReq.URL.Path = strings.TrimRight(ctrlReq.URL.Path, "/") + "/" + strings.TrimLeft(bc.Control.PathSuffix, "/")
+			}
+			if bc.Control.QueryParam != "" {
+				q := ctrlReq.URL.Query()
+				q.Set(bc.Control.QueryParam, bc.Control.QueryValue)
+				ctrlReq.URL.RawQuery = q.Encode()
+			}
+			if cf := r.dispatch(proxy.SerializeRequest(ctrlReq, r.reqBody), false); cf != nil {
+				ctrlRe := bc.Control.compiled
+				if ctrlRe == nil && bc.Control.MatchRegex != "" {
+					ctrlRe, _ = regexp.Compile("(?i)" + bc.Control.MatchRegex)
+				}
+				statusHit := bc.Control.MatchStatus > 0 && cf.StatusCode == bc.Control.MatchStatus
+				regexHit := ctrlRe != nil && (ctrlRe.MatchString(cf.Response.DecodedBodyString()) || ctrlRe.Match(cf.Response.Raw))
+				if statusHit || regexHit || (bc.Control.MatchStatus == 0 && ctrlRe == nil && similarNormalized(f.Response.DecodedBodyString(), cf.Response.DecodedBodyString())) {
+					continue
+				}
+			}
+		}
+		// Negative control: suppress catch-all / SPA 200 matches or static baseline regex hits.
+		if bc.PathSuffix != "" && bc.MatchTimeMs == 0 {
+			ctrlReq := r.req.Clone(context.Background())
+			ctrlReq.URL.Path = strings.TrimRight(r.req.URL.Path, "/") + "/vexar-neg-404-control-991"
+			if cf := r.dispatch(proxy.SerializeRequest(ctrlReq, r.reqBody), false); cf != nil {
+				cfStatusMatch := bc.MatchStatus > 0 && cf.StatusCode == bc.MatchStatus
+				cfRegexMatch := bc.compiled != nil && bc.compiled.MatchString(cf.Response.DecodedBodyString())
+				if (bc.MatchStatus > 0 && cfStatusMatch && (bc.compiled == nil || cfRegexMatch) && similarNormalized(f.Response.DecodedBodyString(), cf.Response.DecodedBodyString())) ||
+					(bc.compiled != nil && cfRegexMatch && bc.MatchStatus == 0) {
+					continue
+				}
+			}
+		}
+		if bc.PathSuffix == "" && bc.QueryParam == "" && bc.compiled != nil && bc.compiled.MatchString(r.baseBody) {
+			continue
+		}
+		detail := bc.Detail
+		if detail == "" {
+			detail = fmt.Sprintf("BCheck rule %q matched status %d (%dms).", bc.Name, f.StatusCode, f.Duration)
+		}
+		r.add(bc.Severity, "BCheck: "+bc.Name, detail)
+		r.confirm(detail, r.baselineID, evID)
 	}
 }

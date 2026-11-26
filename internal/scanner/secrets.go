@@ -32,22 +32,43 @@ var (
 	}
 )
 
+const maxDiscoveryItems = 10000
+
 // ExtractDiscovery passively mines endpoints, potential secret tokens, and HTML comments across flows.
 func ExtractDiscovery(flows []*proxy.Flow) []DiscoveryItem {
+	return ExtractDiscoveryStream(func(yield func(*proxy.Flow) bool) {
+		for _, f := range flows {
+			if !yield(f) {
+				return
+			}
+		}
+	})
+}
+
+// ExtractDiscoveryStream streams flows sequentially without pre-materializing
+// all decompressed bodies simultaneously, capping retained items at maxDiscoveryItems.
+func ExtractDiscoveryStream(iter func(yield func(*proxy.Flow) bool)) []DiscoveryItem {
 	seen := make(map[string]bool)
 	var out []DiscoveryItem
-	add := func(item DiscoveryItem) {
+	add := func(item DiscoveryItem) bool {
+		if len(out) >= maxDiscoveryItems {
+			return false
+		}
 		key := item.Kind + "|" + item.Host + "|" + item.Value
 		if seen[key] {
-			return
+			return true
 		}
 		seen[key] = true
 		out = append(out, item)
+		return true
 	}
 
-	for _, f := range flows {
+	iter(func(f *proxy.Flow) bool {
+		if len(out) >= maxDiscoveryItems {
+			return false
+		}
 		if f == nil || f.Error != "" {
-			continue
+			return true
 		}
 		ct := strings.ToLower(f.Response.Headers.Get("Content-Type"))
 		isInspectable := strings.Contains(ct, "javascript") ||
@@ -56,7 +77,7 @@ func ExtractDiscovery(flows []*proxy.Flow) []DiscoveryItem {
 			strings.Contains(ct, "text/") ||
 			strings.HasSuffix(strings.ToLower(strings.SplitN(f.Path, "?", 2)[0]), ".js")
 		if !isInspectable {
-			continue
+			return true
 		}
 		body := string(f.Response.DecodedBody())
 		if len(body) > 512<<10 {
@@ -68,7 +89,9 @@ func ExtractDiscovery(flows []*proxy.Flow) []DiscoveryItem {
 			if strings.HasPrefix(ep, "//") || strings.Contains(ep, " ") {
 				continue
 			}
-			add(DiscoveryItem{Kind: "endpoint", Label: "Path / API Route", Value: ep, Host: f.Host, FlowID: f.ID})
+			if !add(DiscoveryItem{Kind: "endpoint", Label: "Path / API Route", Value: ep, Host: f.Host, FlowID: f.ID}) {
+				return false
+			}
 		}
 		for _, sd := range secretDefs {
 			if m := sd.re.FindString(body); m != "" {
@@ -76,18 +99,23 @@ func ExtractDiscovery(flows []*proxy.Flow) []DiscoveryItem {
 				if len(val) > 96 {
 					val = val[:96] + "..."
 				}
-				add(DiscoveryItem{Kind: "secret", Label: sd.label, Value: val, Host: f.Host, FlowID: f.ID})
+				if !add(DiscoveryItem{Kind: "secret", Label: sd.label, Value: val, Host: f.Host, FlowID: f.ID}) {
+					return false
+				}
 			}
 		}
 		if strings.Contains(ct, "html") {
 			for _, m := range commentRe.FindAllStringSubmatch(body, 25) {
 				c := strings.TrimSpace(m[1])
 				if c != "" {
-					add(DiscoveryItem{Kind: "comment", Label: "HTML Comment", Value: c, Host: f.Host, FlowID: f.ID})
+					if !add(DiscoveryItem{Kind: "comment", Label: "HTML Comment", Value: c, Host: f.Host, FlowID: f.ID}) {
+						return false
+					}
 				}
 			}
 		}
-	}
+		return true
+	})
 
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {

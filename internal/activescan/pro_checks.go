@@ -87,47 +87,125 @@ func collectExtendedPoints(baseReq *http.Request, baseBody []byte, limit int) []
 }
 
 func (r *runner) checkCORS() {
-	const testOrigin = "https://vexar-origin-probe.example"
-	c := r.req.Clone(context.Background())
-	c.Header.Set("Origin", testOrigin)
-	f := r.dispatch(proxy.SerializeRequest(c, r.reqBody), false)
-	if f == nil {
-		return
+	probes := []struct {
+		origin string
+		title  string
+	}{
+		{"https://vexar-origin-probe.example", "Arbitrary CORS origin reflection"},
+		{"null", "CORS allows untrusted Origin: null"},
+		{"https://" + strings.Split(strings.ToLower(r.cfg.Host), ":")[0] + ".vexar-probe.example", "CORS prefix-trust bypass accepted"},
 	}
-	acao := strings.TrimSpace(f.Response.Headers.Get("Access-Control-Allow-Origin"))
-	acac := strings.EqualFold(strings.TrimSpace(f.Response.Headers.Get("Access-Control-Allow-Credentials")), "true")
-	if acao == testOrigin && acac {
-		r.add(scanner.High, "Permissive CORS reflection with credentials",
-			"Arbitrary Origin header was reflected in Access-Control-Allow-Origin alongside Access-Control-Allow-Credentials: true.")
-		r.confirm("Target reflected untrusted Origin with Allow-Credentials: true.", *r.evidenceID)
-	} else if acao == testOrigin {
-		r.add(scanner.Medium, "Arbitrary CORS origin reflection",
-			"Target reflected arbitrary Origin header in Access-Control-Allow-Origin without credentials.")
+	for _, pr := range probes {
+		c := r.req.Clone(context.Background())
+		c.Header.Set("Origin", pr.origin)
+		f := r.dispatch(proxy.SerializeRequest(c, r.reqBody), false)
+		if f == nil {
+			continue
+		}
+		acao := strings.TrimSpace(f.Response.Headers.Get("Access-Control-Allow-Origin"))
+		acac := strings.EqualFold(strings.TrimSpace(f.Response.Headers.Get("Access-Control-Allow-Credentials")), "true")
+		if acao == pr.origin && acac {
+			r.add(scanner.High, "Permissive CORS reflection with credentials ("+pr.origin+")",
+				"Untrusted Origin '"+pr.origin+"' was reflected in Access-Control-Allow-Origin alongside Access-Control-Allow-Credentials: true.")
+			r.confirm("Target reflected untrusted Origin '"+pr.origin+"' with Allow-Credentials: true.", *r.evidenceID)
+			return
+		} else if acao == pr.origin {
+			r.add(scanner.Medium, pr.title,
+				"Target reflected Origin '"+pr.origin+"' in Access-Control-Allow-Origin without credentials.")
+			return
+		}
 	}
 }
 
-func (r *runner) checkJWT() {
-	auth := r.req.Header.Get("Authorization")
+func corruptJWTSignature(tok string) string {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 || parts[2] == "" {
+		return tok + ".invalid"
+	}
+	sig := []byte(parts[2])
+	if sig[0] == 'A' {
+		sig[0] = 'B'
+	} else {
+		sig[0] = 'A'
+	}
+	parts[2] = string(sig)
+	return strings.Join(parts, ".")
+}
+
+func extractJWTFromRequest(req *http.Request) (tok string, inject func(r *http.Request, newTok string)) {
+	auth := req.Header.Get("Authorization")
 	const prefix = "Bearer "
-	if len(auth) <= len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
+	if len(auth) > len(prefix) && strings.EqualFold(auth[:len(prefix)], prefix) {
+		cand := strings.TrimSpace(auth[len(prefix):])
+		if strings.Count(cand, ".") == 2 {
+			return cand, func(c *http.Request, newTok string) {
+				c.Header.Set("Authorization", "Bearer "+newTok)
+			}
+		}
+	}
+	for _, ck := range req.Cookies() {
+		if strings.HasPrefix(ck.Value, "eyJ") && strings.Count(ck.Value, ".") == 2 {
+			name := ck.Name
+			return ck.Value, func(c *http.Request, newTok string) {
+				c.Header.Del("Cookie")
+				for _, old := range req.Cookies() {
+					val := old.Value
+					if old.Name == name {
+						val = newTok
+					}
+					c.AddCookie(&http.Cookie{Name: old.Name, Value: val})
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+func (r *runner) checkJWT() {
+	if r.base == nil || r.base.StatusCode < 200 || r.base.StatusCode >= 300 {
 		return
 	}
-	tok := strings.TrimSpace(auth[len(prefix):])
+	tok, inject := extractJWTFromRequest(r.req)
+	if tok == "" || inject == nil {
+		return
+	}
 	variants, err := kjwt.AttackVariants(tok, "")
 	if err != nil || len(variants) == 0 {
 		return
 	}
+	// Negative control: send a corrupted signature first to confirm the endpoint actually enforces signatures.
+	ctrlReq := r.req.Clone(context.Background())
+	inject(ctrlReq, corruptJWTSignature(tok))
+	ctrlFlow := r.dispatch(proxy.SerializeRequest(ctrlReq, r.reqBody), false)
+	ctrlID := *r.evidenceID
+	if ctrlFlow == nil {
+		return
+	}
+	corruptAccepted := ctrlFlow.StatusCode >= 200 && ctrlFlow.StatusCode < 300 && similarNormalized(ctrlFlow.Response.DecodedBodyString(), r.baseBody)
+	if corruptAccepted {
+		// Check whether an unauthenticated request fails; if not, this endpoint ignores tokens completely.
+		noAuthReq := r.req.Clone(context.Background())
+		noAuthReq.Header.Del("Authorization")
+		noAuthReq.Header.Del("Cookie")
+		noAuthFlow := r.dispatch(proxy.SerializeRequest(noAuthReq, r.reqBody), false)
+		if noAuthFlow != nil && noAuthFlow.StatusCode >= 400 {
+			r.add(scanner.High, "JWT signature verification skipped",
+				"Endpoint rejected unauthenticated access but returned 2xx for a JWT with a corrupted signature.")
+			r.confirm("Corrupt JWT signature accepted while unauthenticated control failed with "+string(rune('0'+noAuthFlow.StatusCode/100))+"xx.", ctrlID, *r.evidenceID)
+		}
+		return
+	}
 	for _, v := range variants {
-		if !strings.HasPrefix(v.Name, "alg=none") {
+		if !strings.HasPrefix(v.Name, "alg=none") && v.Name != "Empty HMAC secret" && !strings.HasPrefix(v.Name, "kid ") {
 			continue
 		}
 		c := r.req.Clone(context.Background())
-		c.Header.Set("Authorization", "Bearer "+v.Token)
+		inject(c, v.Token)
 		f := r.dispatch(proxy.SerializeRequest(c, r.reqBody), false)
-		if f != nil && f.StatusCode >= 200 && f.StatusCode < 300 && r.base != nil && r.base.StatusCode >= 200 && r.base.StatusCode < 300 {
-			r.add(scanner.High, "JWT alg=none signature bypass accepted",
-				"Server returned "+string(rune('0'+f.StatusCode/100))+"xx when Bearer JWT used unsigned "+v.Alg+".")
-			r.confirm("Endpoint returned success status for unsigned JWT variant ("+v.Name+").", *r.evidenceID)
+		if f != nil && f.StatusCode >= 200 && f.StatusCode < 300 {
+			r.add(scanner.High, "JWT "+v.Name+" bypass accepted",
+				"Server returned "+string(rune('0'+f.StatusCode/100))+"xx for forged token variant ("+v.Name+") while rejecting a corrupted signature.")
+			r.confirm("JWT variant ("+v.Name+") returned 2xx while corrupt signature negative control returned "+string(rune('0'+ctrlFlow.StatusCode/100))+"xx.", ctrlID, *r.evidenceID)
 			return
 		}
 	}

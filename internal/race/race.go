@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ type Target struct {
 // Engine dispatches concurrent requests for race condition exploitation.
 type Engine struct {
 	InsecureUpstream bool
+	UpstreamProxy    string
 	Timeout          time.Duration
 }
 
@@ -100,7 +102,7 @@ func (e *Engine) SendRace(ctx context.Context, targets []Target, mode string) ([
 }
 
 func (e *Engine) sendSequential(ctx context.Context, targets []Target) ([]*proxy.Flow, error) {
-	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: e.InsecureUpstream, Timeout: e.Timeout})
+	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: e.InsecureUpstream, UpstreamProxy: e.UpstreamProxy, Timeout: e.Timeout})
 	flows := make([]*proxy.Flow, len(targets))
 	for i, t := range targets {
 		if ctx.Err() != nil {
@@ -112,7 +114,7 @@ func (e *Engine) sendSequential(ctx context.Context, targets []Target) ([]*proxy
 }
 
 func (e *Engine) sendBarrierParallel(ctx context.Context, targets []Target) ([]*proxy.Flow, error) {
-	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: e.InsecureUpstream, Timeout: e.Timeout})
+	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: e.InsecureUpstream, UpstreamProxy: e.UpstreamProxy, Timeout: e.Timeout})
 	flows := make([]*proxy.Flow, len(targets))
 
 	var wg sync.WaitGroup
@@ -163,7 +165,23 @@ type h2StreamResult struct {
 	body      []byte
 	err       error
 	duration  int64
+	finished  time.Time
 	completed bool
+}
+
+func raceHostPort(host string) string {
+	host = strings.TrimSpace(host)
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), "443")
+}
+
+func raceHostOnly(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return strings.Trim(host, "[]")
 }
 
 // sendSinglePacketH2 executes the Single-Packet Attack over a single multiplexed HTTP/2 connection.
@@ -172,35 +190,34 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 		return nil, nil
 	}
 	host := targets[0].Host
-	dialHost := host
-	if !strings.Contains(dialHost, ":") {
-		dialHost = dialHost + ":443"
-	}
-
-	tlsDialer := &tls.Dialer{
-		Config: &tls.Config{
-			InsecureSkipVerify: e.InsecureUpstream,
-			NextProtos:         []string{"h2", "http/1.1"},
-			ServerName:         strings.Split(host, ":")[0],
-		},
-	}
+	dialHost := raceHostPort(host)
 
 	dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelDial()
 
-	rawConn, err := tlsDialer.DialContext(dialCtx, "tcp", dialHost)
+	baseConn, err := proxy.DialUpstreamContext(dialCtx, dialHost, e.UpstreamProxy, 10*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("tls dial failed: %w", err)
+		return nil, fmt.Errorf("tcp dial failed: %w", err)
 	}
-	defer rawConn.Close()
+	tlsConn := tls.Client(baseConn, &tls.Config{
+		InsecureSkipVerify: e.InsecureUpstream, //nolint:gosec
+		NextProtos:         []string{"h2", "http/1.1"},
+		ServerName:         raceHostOnly(host),
+	})
+	if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+		_ = baseConn.Close()
+		return nil, fmt.Errorf("tls handshake failed: %w", err)
+	}
+	defer tlsConn.Close()
 
-	tlsConn, ok := rawConn.(*tls.Conn)
-	if !ok || tlsConn.ConnectionState().NegotiatedProtocol != "h2" {
+	if tlsConn.ConnectionState().NegotiatedProtocol != "h2" {
 		return nil, errors.New("upstream does not negotiate h2")
 	}
 
-	// Set TCP_NODELAY so our final batch write goes out in one packet immediately
-	if tc, ok := rawConn.(interface{ SetNoDelay(bool) error }); ok {
+	// Set TCP_NODELAY on the underlying TCP connection so the final release write goes out immediately.
+	if tc, ok := tlsConn.NetConn().(interface{ SetNoDelay(bool) error }); ok {
+		_ = tc.SetNoDelay(true)
+	} else if tc, ok := baseConn.(interface{ SetNoDelay(bool) error }); ok {
 		_ = tc.SetNoDelay(true)
 	}
 
@@ -316,6 +333,9 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 	markDone := func(res *h2StreamResult) {
 		if res != nil && !res.completed {
 			res.completed = true
+			if res.finished.IsZero() {
+				res.finished = time.Now()
+			}
 			streamDone.Done()
 		}
 	}
@@ -324,11 +344,41 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 	readCtx, cancelRead := context.WithTimeout(ctx, e.Timeout)
 	defer cancelRead()
 
+	var writeMu sync.Mutex
+	connWrite := func(b []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_, werr := tlsConn.Write(b)
+		return werr
+	}
+
 	go func() {
 		framer := http2.NewFramer(tlsConn, tlsConn)
-		dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) {
-			// handled per frame
-		})
+		headerFrags := make(map[uint32][]byte)
+		connWinUnacked := uint32(0)
+		streamWinUnacked := make(map[uint32]uint32)
+		dec := hpack.NewDecoder(4096, func(f hpack.HeaderField) {})
+
+		decodeHeaderBlock := func(streamID uint32, frag []byte, endStream bool) {
+			resMu.Lock()
+			res, ok := results[streamID]
+			if ok {
+				hf, err := dec.DecodeFull(frag)
+				if err == nil {
+					for _, field := range hf {
+						if field.Name == ":status" {
+							res.status, _ = strconv.Atoi(field.Value)
+						} else if !strings.HasPrefix(field.Name, ":") {
+							res.headers.Add(field.Name, field.Value)
+						}
+					}
+				}
+				if endStream {
+					markDone(res)
+				}
+			}
+			resMu.Unlock()
+		}
 
 		for {
 			frame, err := framer.ReadFrame()
@@ -350,7 +400,7 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 					var ackBuf bytes.Buffer
 					ackFramer := http2.NewFramer(&ackBuf, nil)
 					_ = ackFramer.WriteSettingsAck()
-					_, _ = tlsConn.Write(ackBuf.Bytes())
+					_ = connWrite(ackBuf.Bytes())
 				}
 
 			case *http2.PingFrame:
@@ -358,39 +408,68 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 					var pingBuf bytes.Buffer
 					pingFramer := http2.NewFramer(&pingBuf, nil)
 					_ = pingFramer.WritePing(true, f.Data)
-					_, _ = tlsConn.Write(pingBuf.Bytes())
+					_ = connWrite(pingBuf.Bytes())
 				}
 
 			case *http2.HeadersFrame:
-				resMu.Lock()
-				res, ok := results[f.StreamID]
-				if ok {
-					hf, err := dec.DecodeFull(f.HeaderBlockFragment())
-					if err == nil {
-						for _, field := range hf {
-							if field.Name == ":status" {
-								res.status, _ = strconv.Atoi(field.Value)
-							} else if !strings.HasPrefix(field.Name, ":") {
-								res.headers.Add(field.Name, field.Value)
-							}
-						}
-					}
+				sid := f.StreamID
+				if f.HeadersEnded() {
+					decodeHeaderBlock(sid, f.HeaderBlockFragment(), f.StreamEnded())
+				} else {
+					headerFrags[sid] = append([]byte(nil), f.HeaderBlockFragment()...)
 					if f.StreamEnded() {
-						markDone(res)
+						resMu.Lock()
+						if res := results[sid]; res != nil {
+							res.finished = time.Now()
+						}
+						resMu.Unlock()
 					}
 				}
-				resMu.Unlock()
+
+			case *http2.ContinuationFrame:
+				sid := f.StreamID
+				frag := append(headerFrags[sid], f.HeaderBlockFragment()...)
+				if f.HeadersEnded() {
+					delete(headerFrags, sid)
+					endStream := false
+					resMu.Lock()
+					if res := results[sid]; res != nil && !res.finished.IsZero() {
+						endStream = true
+					}
+					resMu.Unlock()
+					decodeHeaderBlock(sid, frag, endStream)
+				} else {
+					headerFrags[sid] = frag
+				}
 
 			case *http2.DataFrame:
+				data := f.Data()
 				resMu.Lock()
 				res, ok := results[f.StreamID]
 				if ok {
-					res.body = append(res.body, f.Data()...)
+					res.body = append(res.body, data...)
 					if f.StreamEnded() {
 						markDone(res)
 					}
 				}
 				resMu.Unlock()
+				if n := uint32(len(data)); n > 0 {
+					connWinUnacked += n
+					streamWinUnacked[f.StreamID] += n
+					var winBuf bytes.Buffer
+					wf := http2.NewFramer(&winBuf, nil)
+					if connWinUnacked >= 32768 {
+						_ = wf.WriteWindowUpdate(0, connWinUnacked)
+						connWinUnacked = 0
+					}
+					if !f.StreamEnded() && streamWinUnacked[f.StreamID] >= 32768 {
+						_ = wf.WriteWindowUpdate(f.StreamID, streamWinUnacked[f.StreamID])
+						streamWinUnacked[f.StreamID] = 0
+					}
+					if winBuf.Len() > 0 {
+						_ = connWrite(winBuf.Bytes())
+					}
+				}
 
 			case *http2.RSTStreamFrame:
 				resMu.Lock()
@@ -417,7 +496,7 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 	}()
 
 	// 1. Send all pre-staged HEADERS and pre-body data frames
-	if _, err := tlsConn.Write(preStageBuf.Bytes()); err != nil {
+	if err := connWrite(preStageBuf.Bytes()); err != nil {
 		return nil, fmt.Errorf("failed to pre-stage frames: %w", err)
 	}
 
@@ -426,7 +505,7 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 
 	// 3. Single-Packet Release: Write all final DATA frames in a single TCP write
 	startDispatch := time.Now()
-	if _, err := tlsConn.Write(releaseBuf.Bytes()); err != nil {
+	if err := connWrite(releaseBuf.Bytes()); err != nil {
 		return nil, fmt.Errorf("failed to dispatch release batch: %w", err)
 	}
 
@@ -452,6 +531,10 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 	for _, p := range planned {
 		target := targets[p.targetIdx]
 		r := results[p.streamID]
+		dur := elapsed
+		if !r.finished.IsZero() {
+			dur = max(0, r.finished.Sub(startDispatch).Milliseconds())
+		}
 
 		f := &proxy.Flow{
 			ID:       time.Now().UnixNano() + int64(p.targetIdx),
@@ -461,7 +544,7 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 			Path:     p.req.URL.RequestURI(),
 			URL:      target.Scheme + "://" + target.Host + p.req.URL.RequestURI(),
 			Started:  startDispatch,
-			Duration: elapsed,
+			Duration: dur,
 			Proto:    "HTTP/2.0",
 			Request: proxy.Message{
 				Raw:     target.Raw,

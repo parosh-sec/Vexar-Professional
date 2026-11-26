@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
@@ -31,6 +32,7 @@ import (
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
+	"github.com/vexar/vexar/internal/sitemap"
 )
 
 // Access levels.
@@ -47,10 +49,11 @@ const DefaultBudget = 500
 
 // Deps connects the server to VEXAR's live state.
 type Deps struct {
-	Store      *history.Store
-	Scanner    *scanner.Scanner
-	Repeater   *repeater.Repeater
-	WebSockets func() []WebSocketSession
+	Store        *history.Store
+	SiteMapRoots func(filter func(scheme, host, path string) bool) []*sitemap.Node
+	Scanner      *scanner.Scanner
+	Repeater     *repeater.Repeater
+	WebSockets   func() []WebSocketSession
 	// Scope returns the matcher for the user's targets, or nil when none are set;
 	// actions are refused without one.
 	Scope    func() func(host string) bool
@@ -104,12 +107,31 @@ type Deps struct {
 	GetSessionState     func() (jarEnabled bool, cookies []session.StoredCookie, sessRules []session.Rule)
 	SetCookieJarEnabled func(bool)
 
-	// Enterprise Pro scope, intruder & OAST responder bindings
+	// Enterprise Pro scope, intruder, WS intercept & OAST responder bindings
 	GetScopeConfig     func() scope.Config
 	AddScopeRule       func(exclude bool, pattern string) error
 	StartIntruder      func(attackType, scheme, host, template string, payloads [][]string, threads, delayMs int) (int, error)
+	StopIntruder       func()
 	GetIntruderResults func(offset, limit int) (status string, total int, results []IntruderResultSummary)
 	StartLocalOAST     func(httpAddr, dnsAddr string, statusCode int, body string) (string, error)
+	SendCtx            func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow
+	SiteScan           func(ctx context.Context, host string, aggressive, plus, includeUnsafe, skipQuery, skipBody, skipJSON bool) (scanned int, found int, err error)
+	SetWSIntercept     func(enabled bool)
+	GetWSIntercept     func() bool
+	GetPendingWSFrames func() []HeldWSFrame
+	ResolveHeldWSFrame func(id int64, forward bool, opcode, dataBase64 string) error
+	ProxyAddr          func() string
+	CA                 *cert.Authority
+}
+
+type HeldWSFrame struct {
+	ID        int64  `json:"id"`
+	SessionID int64  `json:"sessionId"`
+	Direction string `json:"direction"`
+	Host      string `json:"host"`
+	URL       string `json:"url"`
+	Opcode    string `json:"opcode"`
+	Text      string `json:"text"`
 }
 
 type IntruderResultSummary struct {
@@ -194,14 +216,15 @@ const maxActivity = 200
 // Options are the user-controlled settings, read on every call so changes
 // apply immediately.
 type Options struct {
-	Level           string
-	Mask            bool
-	FullRaw         bool
-	Budget          int
-	UnlimitedBudget bool
-	MaxBodyBytes    int
-	AllowDelete     bool
-	AllowAllScope   bool
+	Level              string
+	Mask               bool
+	FullRaw            bool
+	Budget             int
+	UnlimitedBudget    bool
+	MaxBodyBytes       int
+	AllowDelete        bool
+	AllowAllScope      bool
+	AllowScopeMutation bool
 }
 
 // Server handles MCP messages. Create it with NewServer.
@@ -286,7 +309,7 @@ func (s *Server) Handler(token string) http.Handler {
 			http.Error(w, "MCP message exceeds 16 MiB", http.StatusRequestEntityTooLarge)
 			return
 		}
-		resp, isRequest := s.HandleMessage(body)
+		resp, isRequest := s.HandleMessageCtx(r.Context(), body)
 		if !isRequest {
 			w.WriteHeader(http.StatusAccepted)
 			return
@@ -344,9 +367,16 @@ func supportsVersion(version string) bool {
 	return slices.Contains(supportedVersions, version)
 }
 
-// HandleMessage processes one JSON-RPC message. It returns the encoded
-// response and true for requests, or nil and false for notifications.
+// HandleMessage processes one JSON-RPC message without an external context.
 func (s *Server) HandleMessage(msg []byte) ([]byte, bool) {
+	return s.HandleMessageCtx(context.Background(), msg)
+}
+
+// HandleMessageCtx processes one JSON-RPC message with request context propagation.
+func (s *Server) HandleMessageCtx(ctx context.Context, msg []byte) ([]byte, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var req rpcRequest
 	if err := json.Unmarshal(msg, &req); err != nil {
 		return encode(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}}), true
@@ -374,7 +404,7 @@ func (s *Server) HandleMessage(msg []byte) ([]byte, bool) {
 			resp.Error = &rpcError{-32602, "invalid params"}
 			break
 		}
-		result, ok := s.callTool(p.Name, p.Arguments)
+		result, ok := s.callToolCtx(ctx, p.Name, p.Arguments)
 		if !ok {
 			resp.Error = &rpcError{-32602, "unknown tool: " + p.Name}
 			break

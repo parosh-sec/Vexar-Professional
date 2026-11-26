@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, copyText, on, MCPActivity, MCPLevel, MCPStatus, ScopeConfig } from "../lib/api";
+import { confirmDialog } from "../lib/dialogs";
 import { hideToken, resolveOpencodeExport, resolveOpencodeRemote } from "../lib/opencode";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
@@ -92,9 +93,10 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
 
   const newToken = async () => {
     if (
-      !confirm(
-        "Remote MCP clients will need the new token. Local stdio clients, including Codex, read it automatically through the VEXAR bridge.\n\nCreate a new token?"
-      )
+      !(await confirmDialog(
+        "Remote MCP clients will need the new token. Local stdio clients, including Codex, read it automatically through the VEXAR bridge.\n\nCreate a new token?",
+        { title: "Regenerate MCP Token", confirmLabel: "Regenerate", danger: true }
+      ))
     )
       return;
     setMsg(null);

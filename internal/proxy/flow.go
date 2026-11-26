@@ -59,9 +59,10 @@ type Flow struct {
 	Started  time.Time    `json:"started"`
 	Duration int64        `json:"durationMs"`
 	Timings  *FlowTimings `json:"timings,omitempty"`
-	Listener string       `json:"listener,omitempty"`
-	Edited   bool         `json:"edited,omitempty"`
-	Proto    string       `json:"proto,omitempty"`
+	Listener    string       `json:"listener,omitempty"`
+	Edited      bool         `json:"edited,omitempty"`
+	IsStreaming bool         `json:"isStreaming,omitempty"`
+	Proto       string       `json:"proto,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`

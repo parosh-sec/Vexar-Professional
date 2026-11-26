@@ -1,0 +1,205 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/intruder"
+	"github.com/vexar/vexar/internal/project"
+	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/rules"
+	"github.com/vexar/vexar/internal/storage"
+	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+func (a *App) getWorkspaceDB() *storage.DB {
+	a.dbMu.Lock()
+	defer a.dbMu.Unlock()
+	return a.db
+}
+
+func (a *App) setWorkspaceDB(db *storage.DB) {
+	a.dbMu.Lock()
+	old := a.db
+	a.db = db
+	a.dbMu.Unlock()
+	if a.store != nil {
+		if db != nil {
+			a.store.AttachBackend(db)
+		} else {
+			a.store.AttachBackend(nil)
+		}
+	}
+	if old != nil && old != db {
+		_ = old.Close()
+	}
+}
+
+func (a *App) initWorkspaceDB() {
+	history.CleanupOrphanSpools(filepath.Join(configDir(), "spool"), 0)
+	dbPath := filepath.Join(configDir(), "workspaces", "session.vexar.db")
+	db, err := storage.Open(dbPath)
+	if err != nil {
+		return
+	}
+	// Start each fresh GUI launch with a clean temporary capture table while
+	// keeping WAL + FTS5 acceleration active; saved .vexar.db files persist across sessions.
+	_ = db.ClearFlows()
+	a.setWorkspaceDB(db)
+}
+
+func (a *App) closeWorkspaceDB() {
+	a.dbMu.Lock()
+	db := a.db
+	a.db = nil
+	a.dbMu.Unlock()
+	if a.store != nil {
+		a.store.AttachBackend(nil)
+	}
+	if db != nil {
+		_ = db.Close()
+	}
+}
+
+func isSQLiteProjectPath(path string) bool {
+	lower := strings.ToLower(strings.TrimSpace(path))
+	return strings.HasSuffix(lower, ".vexar.db") || strings.HasSuffix(lower, ".db")
+}
+
+func (a *App) saveSQLiteWorkspace(path string) error {
+	metaProj, err := a.buildProjectFile(false)
+	if err != nil {
+		return err
+	}
+	live := a.getWorkspaceDB()
+	if live != nil {
+		live.Flush()
+		if cnt, err := live.CountFlows(); err == nil && cnt == a.store.Len() {
+			if err := live.SaveWorkspaceJSON("project_meta", metaProj); err != nil {
+				return err
+			}
+			if filepath.Clean(live.Path()) == filepath.Clean(path) {
+				return nil
+			}
+			return live.ExportSnapshot(path)
+		}
+	}
+
+	tmp := fmt.Sprintf("%s.tmp-%d", path, time.Now().UnixNano())
+	defer func() { _ = os.Remove(tmp) }()
+	db, err := storage.Open(tmp)
+	if err != nil {
+		return err
+	}
+	for _, f := range a.store.Snapshot() {
+		db.EnqueueFlow(f)
+	}
+	db.Flush()
+	if err := db.SaveWorkspaceJSON("project_meta", metaProj); err != nil {
+		_ = db.Close()
+		return err
+	}
+	if err := db.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (a *App) loadSQLiteWorkspace(path string) error {
+	db, err := storage.Open(path)
+	if err != nil {
+		return err
+	}
+	var metaProj project.File
+	hasMeta, err := db.LoadWorkspaceJSON("project_meta", &metaProj)
+	if err != nil {
+		_ = db.Close()
+		return fmt.Errorf("load workspace metadata: %w", err)
+	}
+	if hasMeta {
+		validatedRules := rules.NewSet()
+		if err := validatedRules.Replace(metaProj.Rules); err != nil {
+			_ = db.Close()
+			return fmt.Errorf("load project rules: %w", err)
+		}
+		if err := a.restoreScanState(metaProj.ScanState); err != nil {
+			_ = db.Close()
+			return err
+		}
+	}
+	flows, err := db.ListFlows()
+	if err != nil {
+		_ = db.Close()
+		return fmt.Errorf("load workspace flows: %w", err)
+	}
+
+	// Detach current DB before Clear() so the workspace's own flows are never deleted.
+	if a.store != nil {
+		a.store.AttachBackend(nil)
+	}
+	a.suppressEvents.Store(true)
+	a.store.Clear()
+	if a.siteMap != nil {
+		a.siteMap.Clear()
+	}
+	a.scanner.Clear()
+	for _, fl := range flows {
+		a.store.Add(fl)
+		if a.siteMap != nil {
+			a.siteMap.Add(fl)
+		}
+	}
+	a.suppressEvents.Store(false)
+
+	if hasMeta {
+		if err := a.applyProjectMetadata(metaProj); err != nil {
+			_ = db.Close()
+			return err
+		}
+	}
+	a.setWorkspaceDB(db)
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
+	}
+	return nil
+}
+
+// MigrateLegacyProjectToSQLite safely migrates a .vexar.gz/.vexar/.json project
+// to a crash-safe .vexar.db SQLite workspace (with .v2-backup preserved) and opens it.
+func (a *App) MigrateLegacyProjectToSQLite(legacyPath string) (string, error) {
+	base := strings.TrimSpace(legacyPath)
+	for _, ext := range []string{".vexar.gz", ".vexar", ".json"} {
+		if strings.HasSuffix(strings.ToLower(base), ext) {
+			base = base[:len(base)-len(ext)]
+			break
+		}
+	}
+	dbPath := base + ".vexar.db"
+	if _, _, err := storage.MigrateLegacyProject(legacyPath, dbPath); err != nil {
+		return "", err
+	}
+	if err := a.loadSQLiteWorkspace(dbPath); err != nil {
+		return "", err
+	}
+	return dbPath, nil
+}
+
+func toIntruderResult(r storage.IntruderResultRow) intruder.Result {
+	return intruder.Result{
+		Index:           r.Idx,
+		Payloads:        r.Payloads,
+		StatusCode:      r.StatusCode,
+		Length:          r.Length,
+		DurationMs:      r.DurationMs,
+		Matched:         r.Matched,
+		Extracted:       r.Extracted,
+		ExtractedValues: r.ExtractedM,
+		Error:           r.Error,
+	}
+}
+
+func (a *App) ensureIntruderFlowsSlice(flows []*proxy.Flow) { _ = flows }

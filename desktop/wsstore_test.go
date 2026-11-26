@@ -82,3 +82,22 @@ func TestWSStoreClear(t *testing.T) {
 		t.Fatal("expected empty store after Clear")
 	}
 }
+
+func TestWSStoreSessionCapAndCallbackSafety(t *testing.T) {
+	s := newWSStore()
+	s.onEvent = func(kind string, sess *WSSession, frame *WSFrameView) {
+		_ = len(sess.Frames)
+		_ = sess.Open
+	}
+	for i := int64(1); i <= maxWSSessions+25; i++ {
+		s.onOpen(i, "x.test", "wss://x.test/ws")
+		s.onFrame(i, "x.test", "wss://x.test/ws", proxy.WSFrame{Direction: "client->server", Opcode: proxy.WSOpText, Payload: []byte("ping")})
+		if i%2 == 0 {
+			s.onClose(i, "x.test", "wss://x.test/ws")
+		}
+	}
+	list := s.List()
+	if len(list) != maxWSSessions {
+		t.Fatalf("sessions = %d, want cap %d", len(list), maxWSSessions)
+	}
+}
