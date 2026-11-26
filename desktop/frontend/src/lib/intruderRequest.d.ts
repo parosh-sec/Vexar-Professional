@@ -8,19 +8,3 @@ export function stripIntruderMarkersWithSelection(
   selStart?: number,
   selEnd?: number
 ): { text: string; start: number; end: number };
-
-export function findEnclosingMarkerRange(
-  text: string,
-  pos: number,
-  marker?: string
-): { openStart: number; innerStart: number; innerEnd: number; closeEnd: number } | null;
-
-export function detectValueRangeAtCursor(
-  text: string,
-  pos: number
-): { start: number; end: number; kind: string } | null;
-
-export function autoMarkIntruderTemplate(
-  template: string,
-  marker?: string
-): { raw: string; count: number };
