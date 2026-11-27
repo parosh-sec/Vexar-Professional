@@ -931,6 +931,20 @@ export default function HistoryView({
           }
         },
       },
+      {
+        label: "Flag for AI Review",
+        icon: "zap",
+        onClick: async () => {
+          try {
+            await api.organizerAddFlow(ctx.id, "AI Review", "high");
+            await api.annotateFlow(ctx.id, "Flagged for AI review", "orange");
+            refresh();
+            notify(`Flagged flow #${ctx.id} for AI review in Organizer.`, "ok");
+          } catch (e: any) {
+            notify(`Flag for AI failed: ${e?.message ?? e}`, "error");
+          }
+        },
+      },
       { separator: true },
       { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
       { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },

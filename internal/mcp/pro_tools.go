@@ -259,7 +259,7 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if s.opts().Level != LevelReadWrite {
 		return errorResult("start_intruder_attack requires read-and-test access in VEXAR's AI settings")
 	}
-	if s.deps.StartIntruder == nil {
+	if s.deps.StartIntruderRun == nil && s.deps.StartIntruder == nil {
 		return errorResult("intruder engine not available")
 	}
 	var a IntruderAttackRequest
@@ -283,9 +283,6 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	}
 	if strings.TrimSpace(a.Host) == "" {
 		return errorResult("host (or from_flow_id) is required")
-	}
-	if msg, ok := s.allowed(a.Host); !ok {
-		return errorResult("%s", msg)
 	}
 	if strings.TrimSpace(a.Template) == "" {
 		return errorResult("template (or from_flow_id) is required")
@@ -311,6 +308,9 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	rawTemplate := s.secrets.unmask(a.Template)
 	if len(a.Selections) > 0 {
 		rawTemplate, _ = applyIntruderSelections(rawTemplate, a.Marker, a.Selections)
+	}
+	if msg, ok := s.allowedURL(a.Scheme, a.Host, requestPath([]byte(rawTemplate))); !ok {
+		return errorResult("%s", msg)
 	}
 	if strings.EqualFold(strings.SplitN(strings.TrimSpace(rawTemplate), " ", 2)[0], "DELETE") && !s.opts().AllowDelete {
 		return errorResult("DELETE requests are disabled in MCP settings")
@@ -356,7 +356,15 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if msg, ok := s.reserveBudget(est); !ok {
 		return errorResult("%s", msg)
 	}
-	total, err := s.deps.StartIntruder(a)
+	var (
+		runID string
+		total int
+	)
+	if s.deps.StartIntruderRun != nil {
+		runID, total, err = s.deps.StartIntruderRun(a)
+	} else {
+		total, err = s.deps.StartIntruder(a)
+	}
 	if err != nil {
 		s.refundBudget(est)
 		return errorResult("failed to start intruder: %s", err.Error())
@@ -365,16 +373,23 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 		s.refundBudget(est - total)
 	} else if total > est {
 		if msg, ok := s.reserveBudget(total - est); !ok {
-			if s.deps.StopIntruder != nil {
+			if runID != "" && s.deps.StopIntruderRun != nil {
+				s.deps.StopIntruderRun(runID)
+			} else if s.deps.StopIntruder != nil {
 				s.deps.StopIntruder()
 			}
 			s.refundBudget(est)
 			return errorResult("%s", msg)
 		}
 	}
+	msgText := fmt.Sprintf("Started %s Intruder attack against %s (%d position(s), %d planned requests). Poll get_intruder_results to read findings.", a.Type, a.Host, tmpl.Positions(), total)
+	if runID != "" {
+		msgText = fmt.Sprintf("Started %s Intruder attack (run_id=%s) against %s (%d position(s), %d planned requests). Poll get_intruder_results / get_intruder_flow with run_id=%q.", a.Type, runID, a.Host, tmpl.Positions(), total, runID)
+	}
 	return toolResult{
-		Content: []map[string]string{{"type": "text", "text": fmt.Sprintf("Started %s Intruder attack against %s (%d position(s), %d planned requests). Poll get_intruder_results to read findings.", a.Type, a.Host, tmpl.Positions(), total)}},
+		Content: []map[string]string{{"type": "text", "text": msgText}},
 		StructuredContent: map[string]any{
+			"run_id":           runID,
 			"type":             a.Type,
 			"scheme":           a.Scheme,
 			"host":             a.Host,
@@ -385,32 +400,122 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	}
 }
 
-func (s *Server) stopIntruderTool() toolResult {
+func (s *Server) stopIntruderTool(args json.RawMessage) toolResult {
 	if !s.canEdit() {
 		return errorResult("intruder_stop requires read-and-test access in VEXAR's AI settings")
 	}
-	if s.deps.StopIntruder == nil {
+	var a struct {
+		RunID string `json:"run_id"`
+	}
+	_ = json.Unmarshal(args, &a)
+	if strings.TrimSpace(a.RunID) != "" && s.deps.StopIntruderRun != nil {
+		s.deps.StopIntruderRun(strings.TrimSpace(a.RunID))
+		return textResult("Stopped Intruder attack run_id=%s.", strings.TrimSpace(a.RunID))
+	}
+	if s.deps.StopIntruder == nil && s.deps.StopIntruderRun == nil {
 		return errorResult("intruder cancellation is unavailable in this session")
 	}
-	s.deps.StopIntruder()
+	if s.deps.StopIntruder != nil {
+		s.deps.StopIntruder()
+	} else {
+		s.deps.StopIntruderRun("")
+	}
 	return textResult("Stopped any running Intruder attack.")
 }
 
 func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
-	if s.deps.GetIntruderResults == nil {
-		return errorResult("intruder engine not available")
-	}
 	var a struct {
-		Offset int `json:"offset"`
-		Limit  int `json:"limit"`
+		RunID       string `json:"run_id"`
+		ListRuns    bool   `json:"list_runs"`
+		OnlyMatched bool   `json:"only_matched"`
+		OnlyChanged bool   `json:"only_changed"`
+		StatusCodes []int  `json:"status"`
+		Offset      int    `json:"offset"`
+		Limit       int    `json:"limit"`
 	}
 	_ = json.Unmarshal(args, &a)
+	if a.ListRuns {
+		if s.deps.ListIntruderRuns == nil {
+			return errorResult("multi-run Intruder listing is unavailable in this session")
+		}
+		runs := s.deps.ListIntruderRuns()
+		var b strings.Builder
+		fmt.Fprintf(&b, "%d Intruder run(s):\n", len(runs))
+		for _, r := range runs {
+			fmt.Fprintf(&b, "- run_id=%s name=%q status=%s progress=%d/%d\n", r.ID, r.Name, r.Status, r.Completed, r.Planned)
+		}
+		return toolResult{
+			Content:           []map[string]string{{"type": "text", "text": b.String()}},
+			StructuredContent: map[string]any{"runs": runs},
+		}
+	}
+	if s.deps.GetIntruderRunResult == nil && s.deps.GetIntruderResults == nil {
+		return errorResult("intruder engine not available")
+	}
+	if a.Offset < 0 {
+		a.Offset = 0
+	}
 	if a.Limit <= 0 || a.Limit > 200 {
 		a.Limit = 50
 	}
-	status, total, items := s.deps.GetIntruderResults(a.Offset, a.Limit)
+	fetchPage := func(off, lim int) (string, int, []IntruderResultSummary) {
+		if s.deps.GetIntruderRunResult != nil && (strings.TrimSpace(a.RunID) != "" || s.deps.GetIntruderResults == nil) {
+			return s.deps.GetIntruderRunResult(strings.TrimSpace(a.RunID), off, lim)
+		}
+		return s.deps.GetIntruderResults(off, lim)
+	}
+
+	statusFilter := make(map[int]bool, len(a.StatusCodes))
+	for _, code := range a.StatusCodes {
+		statusFilter[code] = true
+	}
+	filtering := a.OnlyMatched || a.OnlyChanged || len(statusFilter) > 0
+
+	var (
+		status       string
+		total        int
+		items        []IntruderResultSummary
+		matchedTotal int
+	)
+	if !filtering {
+		status, total, items = fetchPage(a.Offset, a.Limit)
+		matchedTotal = total
+	} else {
+		const pageSize = 200
+		const maxScan = 5000
+		var collected []IntruderResultSummary
+		for scanOff := 0; scanOff < maxScan; scanOff += pageSize {
+			st, tot, batch := fetchPage(scanOff, pageSize)
+			status = st
+			total = tot
+			for _, it := range batch {
+				if a.OnlyMatched && !it.Matched {
+					continue
+				}
+				if a.OnlyChanged && !it.StatusChanged && it.LengthDelta == 0 {
+					continue
+				}
+				if len(statusFilter) > 0 && !statusFilter[it.StatusCode] {
+					continue
+				}
+				if matchedTotal >= a.Offset && len(collected) < a.Limit {
+					collected = append(collected, it)
+				}
+				matchedTotal++
+			}
+			if len(batch) < pageSize || scanOff+len(batch) >= tot {
+				break
+			}
+		}
+		items = collected
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "Intruder status: %s (%d total results; showing %d from offset %d)\n", status, total, len(items), a.Offset)
+	if filtering {
+		fmt.Fprintf(&b, "Intruder status: %s (%d total results, %d matched filters; showing %d from offset %d)\n", status, total, matchedTotal, len(items), a.Offset)
+	} else {
+		fmt.Fprintf(&b, "Intruder status: %s (%d total results; showing %d from offset %d)\n", status, total, len(items), a.Offset)
+	}
 	for i := range items {
 		r := &items[i]
 		if s.maskingEnabled() {
@@ -428,8 +533,44 @@ func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 	}
 	return toolResult{
 		Content:           []map[string]string{{"type": "text", "text": b.String()}},
-		StructuredContent: map[string]any{"status": status, "total": total, "offset": a.Offset, "results": items},
+		StructuredContent: map[string]any{"run_id": strings.TrimSpace(a.RunID), "status": status, "total": total, "filtered_total": matchedTotal, "offset": a.Offset, "results": items},
 	}
+}
+
+func (s *Server) getIntruderFlow(args json.RawMessage) toolResult {
+	if s.deps.GetIntruderFlow == nil {
+		return errorResult("Intruder full flow inspection is unavailable in this session")
+	}
+	var a struct {
+		RunID   string `json:"run_id"`
+		Index   int    `json:"index"`
+		MaxBody *int   `json:"max_body_bytes"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.Index < 0 {
+		return errorResult("valid non-negative index is required")
+	}
+	f, err := s.deps.GetIntruderFlow(strings.TrimSpace(a.RunID), a.Index)
+	if err != nil {
+		return errorResult("failed to load Intruder flow #%d: %s", a.Index, err.Error())
+	}
+	if f == nil {
+		return errorResult("Intruder flow #%d not found", a.Index)
+	}
+	limit := s.maxBody(a.MaxBody)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Intruder Result #%d", a.Index)
+	if strings.TrimSpace(a.RunID) != "" {
+		fmt.Fprintf(&b, " (run_id=%s)", strings.TrimSpace(a.RunID))
+	}
+	fmt.Fprintf(&b, ": %s %s -> HTTP %d (%dms)\n\n--- Request ---\n", f.Method, s.maskTarget(f.URL), f.StatusCode, f.Duration)
+	b.WriteString(wrapUntrustedBlock("HTTP_REQUEST", s.render(f.Request, limit)))
+	if f.Error != "" {
+		fmt.Fprintf(&b, "\n\n--- Error ---\n%s\n", f.Error)
+		return textResult("%s", b.String())
+	}
+	b.WriteString("\n\n--- Response ---\n")
+	b.WriteString(wrapUntrustedBlock("HTTP_RESPONSE", s.render(f.Response, limit)))
+	return textResult("%s", b.String())
 }
 
 func (s *Server) compareFlows(args json.RawMessage) toolResult {
@@ -447,9 +588,21 @@ func (s *Server) compareFlows(args json.RawMessage) toolResult {
 	if !okA || !okB {
 		return errorResult("flow_a or flow_b not found")
 	}
-	textA, textB := string(fa.Response.Raw), string(fb.Response.Raw)
+	decodedMessage := func(m proxy.Message) string {
+		raw := string(m.Raw)
+		if len(m.Body) == 0 {
+			return raw
+		}
+		dec, enc := proxy.DecodeBody(m.Headers, m.Body)
+		if enc == "" {
+			return raw
+		}
+		head, _, _ := splitMessage(raw)
+		return head + "\r\n[decoded from " + enc + "]\r\n\r\n" + string(dec)
+	}
+	textA, textB := decodedMessage(fa.Response), decodedMessage(fb.Response)
 	if a.Part == "request" {
-		textA, textB = string(fa.Request.Raw), string(fb.Request.Raw)
+		textA, textB = decodedMessage(fa.Request), decodedMessage(fb.Request)
 	}
 	if s.maskingEnabled() {
 		textA = s.secrets.maskMessage(textA)
@@ -566,35 +719,379 @@ func (s *Server) addRuleTool(args json.RawMessage) toolResult {
 	if !s.canEdit() {
 		return errorResult("add_rule requires read-and-test access in VEXAR's AI settings")
 	}
-	if s.deps.AddRule == nil {
-		return errorResult("Match & Replace rules mutation unavailable in this session")
-	}
 	var a struct {
+		Action  string `json:"action"`
+		RuleID  int64  `json:"rule_id"`
 		Name    string `json:"name"`
 		Phase   string `json:"phase"`
 		Part    string `json:"part"`
 		Match   string `json:"match"`
 		Replace string `json:"replace"`
+		Host    string `json:"host"`
 		Enabled *bool  `json:"enabled"`
 	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Match) == "" {
-		return errorResult("name, phase, part, and match are required")
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
 	}
-	enabled := true
-	if a.Enabled != nil {
-		enabled = *a.Enabled
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "add"
 	}
-	if err := s.deps.AddRule(rules.Rule{
-		Name:    a.Name,
-		Enabled: enabled,
-		Phase:   rules.Phase(a.Phase),
-		Part:    rules.Part(a.Part),
-		Match:   a.Match,
-		Replace: a.Replace,
-	}); err != nil {
-		return errorResult("failed to add rule: %s", err.Error())
+
+	if action == "add" {
+		if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Match) == "" || strings.TrimSpace(a.Phase) == "" || strings.TrimSpace(a.Part) == "" {
+			return errorResult("name, phase, part, and match are required")
+		}
+		switch rules.Phase(a.Phase) {
+		case rules.PhaseRequest, rules.PhaseResponse, rules.PhaseWSClient, rules.PhaseWSServer:
+		default:
+			return errorResult("invalid phase %q (use request, response, ws_client, or ws_server)", a.Phase)
+		}
+		switch rules.Part(a.Part) {
+		case rules.PartFirstLine, rules.PartHeaders, rules.PartBody:
+		default:
+			return errorResult("invalid part %q (use first_line, headers, or body)", a.Part)
+		}
+		enabled := true
+		if a.Enabled != nil {
+			enabled = *a.Enabled
+		}
+		rule := rules.Rule{
+			Name:    a.Name,
+			Enabled: enabled,
+			Phase:   rules.Phase(a.Phase),
+			Part:    rules.Part(a.Part),
+			Match:   a.Match,
+			Replace: s.secrets.unmask(a.Replace),
+			Host:    a.Host,
+		}
+		switch {
+		case s.deps.AddRule != nil:
+			if err := s.deps.AddRule(rule); err != nil {
+				return errorResult("failed to add rule: %s", err.Error())
+			}
+		case s.deps.ReplaceRules != nil && s.deps.ListRules != nil:
+			all := append(s.deps.ListRules(), rule)
+			if err := s.deps.ReplaceRules(all); err != nil {
+				return errorResult("failed to add rule: %s", err.Error())
+			}
+		default:
+			return errorResult("Match & Replace rules mutation unavailable in this session")
+		}
+		return textResult("Added Match & Replace rule %q (%s/%s).", a.Name, a.Phase, a.Part)
 	}
-	return textResult("Added Match & Replace rule %q (%s/%s).", a.Name, a.Phase, a.Part)
+
+	if s.deps.ListRules == nil || s.deps.ReplaceRules == nil {
+		return errorResult("Match & Replace rule modification/removal is unavailable in this session")
+	}
+	existing := s.deps.ListRules()
+	matchesTarget := func(r rules.Rule) bool {
+		if a.RuleID > 0 && r.ID == a.RuleID {
+			return true
+		}
+		if strings.TrimSpace(a.Name) != "" && strings.EqualFold(r.Name, strings.TrimSpace(a.Name)) {
+			return true
+		}
+		return false
+	}
+	switch action {
+	case "clear":
+		if err := s.deps.ReplaceRules(nil); err != nil {
+			return errorResult("failed to clear rules: %s", err.Error())
+		}
+		return textResult("Cleared all %d Match & Replace rule(s).", len(existing))
+	case "enable", "disable":
+		if a.RuleID <= 0 && strings.TrimSpace(a.Name) == "" {
+			return errorResult("rule_id or name is required to %s a rule", action)
+		}
+		want := (action == "enable")
+		changed := 0
+		for i := range existing {
+			if matchesTarget(existing[i]) {
+				existing[i].Enabled = want
+				changed++
+			}
+		}
+		if changed == 0 {
+			return errorResult("no Match & Replace rule matched rule_id=%d name=%q", a.RuleID, a.Name)
+		}
+		if err := s.deps.ReplaceRules(existing); err != nil {
+			return errorResult("failed to update rules: %s", err.Error())
+		}
+		verb := "Disabled"
+		if want {
+			verb = "Enabled"
+		}
+		return textResult("%s %d Match & Replace rule(s).", verb, changed)
+	case "remove":
+		if a.RuleID <= 0 && strings.TrimSpace(a.Name) == "" {
+			return errorResult("rule_id or name is required to remove a rule")
+		}
+		kept := make([]rules.Rule, 0, len(existing))
+		removed := 0
+		for _, r := range existing {
+			if matchesTarget(r) {
+				removed++
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if removed == 0 {
+			return errorResult("no Match & Replace rule matched rule_id=%d name=%q", a.RuleID, a.Name)
+		}
+		if err := s.deps.ReplaceRules(kept); err != nil {
+			return errorResult("failed to remove rule: %s", err.Error())
+		}
+		return textResult("Removed %d Match & Replace rule(s).", removed)
+	default:
+		return errorResult("unsupported add_rule action %q (use add, enable, disable, remove, clear)", action)
+	}
+}
+
+func (s *Server) manageSessionRulesTool(args json.RawMessage) toolResult {
+	var a struct {
+		Action string         `json:"action"`
+		RuleID string         `json:"rule_id"`
+		Rule   *session.Rule  `json:"rule"`
+		Rules  []session.Rule `json:"rules"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "list"
+	}
+	if action == "list" {
+		if s.deps.GetSessionState == nil {
+			return errorResult("Session state unavailable in this session")
+		}
+		_, _, cur := s.deps.GetSessionState()
+		if s.maskingEnabled() {
+			for i := range cur {
+				for j := range cur[i].Macro.Steps {
+					cur[i].Macro.Steps[j].Raw = s.secrets.maskMessage(cur[i].Macro.Steps[j].Raw)
+				}
+			}
+		}
+		b, _ := json.MarshalIndent(cur, "", "  ")
+		return textResult("%s", string(b))
+	}
+	if !s.canEdit() {
+		return errorResult("manage_session_rules mutations require read-and-test access in VEXAR's AI settings")
+	}
+	if s.deps.SetSessionRules == nil || s.deps.GetSessionState == nil {
+		return errorResult("session rules mutation is unavailable in this session")
+	}
+	prepareRule := func(r *session.Rule) error {
+		switch strings.ToLower(strings.TrimSpace(r.Trigger)) {
+		case "", "before_send", "on_status":
+		default:
+			return fmt.Errorf("invalid session rule trigger %q (use before_send or on_status)", r.Trigger)
+		}
+		for j := range r.Macro.Steps {
+			st := &r.Macro.Steps[j]
+			st.Raw = s.secrets.unmask(st.Raw)
+			if strings.TrimSpace(st.Host) != "" {
+				scheme := st.Scheme
+				if scheme == "" {
+					scheme = "https"
+				}
+				if msg, ok := s.allowedURL(scheme, st.Host, "/"); !ok {
+					return fmt.Errorf("macro step %q target: %s", st.Name, msg)
+				}
+			}
+		}
+		return nil
+	}
+
+	_, _, existing := s.deps.GetSessionState()
+	switch action {
+	case "replace":
+		for i := range a.Rules {
+			if err := prepareRule(&a.Rules[i]); err != nil {
+				return errorResult("%s", err.Error())
+			}
+		}
+		if err := s.deps.SetSessionRules(a.Rules); err != nil {
+			return errorResult("failed to set session rules: %s", err.Error())
+		}
+		return textResult("Replaced session rules (%d active/configured rule(s)).", len(a.Rules))
+	case "clear":
+		if err := s.deps.SetSessionRules(nil); err != nil {
+			return errorResult("failed to clear session rules: %s", err.Error())
+		}
+		return textResult("Cleared all session rules.")
+	case "add":
+		if a.Rule == nil || strings.TrimSpace(a.Rule.Name) == "" {
+			return errorResult("rule object with non-empty name is required")
+		}
+		if err := prepareRule(a.Rule); err != nil {
+			return errorResult("%s", err.Error())
+		}
+		next := append(existing, *a.Rule)
+		if err := s.deps.SetSessionRules(next); err != nil {
+			return errorResult("failed to add session rule: %s", err.Error())
+		}
+		return textResult("Added session rule %q (%s).", a.Rule.Name, a.Rule.Trigger)
+	case "enable", "disable", "remove":
+		target := strings.TrimSpace(a.RuleID)
+		if target == "" {
+			return errorResult("rule_id (or rule name) is required for %s", action)
+		}
+		matches := func(r session.Rule) bool {
+			return strings.EqualFold(r.ID, target) || strings.EqualFold(r.Name, target)
+		}
+		if action == "remove" {
+			kept := make([]session.Rule, 0, len(existing))
+			removed := 0
+			for _, r := range existing {
+				if matches(r) {
+					removed++
+					continue
+				}
+				kept = append(kept, r)
+			}
+			if removed == 0 {
+				return errorResult("session rule %q not found", target)
+			}
+			if err := s.deps.SetSessionRules(kept); err != nil {
+				return errorResult("failed to remove session rule: %s", err.Error())
+			}
+			return textResult("Removed %d session rule(s) matching %q.", removed, target)
+		}
+		want := (action == "enable")
+		changed := 0
+		for i := range existing {
+			if matches(existing[i]) {
+				existing[i].Enabled = want
+				changed++
+			}
+		}
+		if changed == 0 {
+			return errorResult("session rule %q not found", target)
+		}
+		if err := s.deps.SetSessionRules(existing); err != nil {
+			return errorResult("failed to update session rules: %s", err.Error())
+		}
+		return textResult("Updated %d session rule(s) matching %q (enabled=%v).", changed, target, want)
+	default:
+		return errorResult("unsupported manage_session_rules action %q", action)
+	}
+}
+
+func (s *Server) interceptControlTool(args json.RawMessage) toolResult {
+	var a struct {
+		Action             string `json:"action"`
+		ID                 int64  `json:"id"`
+		Raw                string `json:"raw"`
+		RawBase64          string `json:"raw_base64"`
+		PreserveCL         bool   `json:"preserve_cl"`
+		InterceptRequests  *bool  `json:"intercept_requests"`
+		InterceptResponses *bool  `json:"intercept_responses"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "list"
+	}
+	switch action {
+	case "status", "list":
+		if s.deps.InterceptList == nil {
+			return errorResult("Proxy Intercept inspection is unavailable in this session")
+		}
+		items, reqOn, respOn := s.deps.InterceptList()
+		var b strings.Builder
+		fmt.Fprintf(&b, "Intercept status: requests=%v responses=%v | Pending held items: %d\n", reqOn, respOn, len(items))
+		maskedItems := make([]map[string]any, 0, len(items))
+		for _, it := range items {
+			rawStr := string(it.Raw)
+			if s.maskingEnabled() {
+				rawStr = s.secrets.maskMessage(rawStr)
+			}
+			urlStr := it.URL
+			if s.maskingEnabled() {
+				urlStr = s.maskTarget(urlStr)
+			}
+			fmt.Fprintf(&b, "\n--- Held #%d (%s) %s %s ---\n%s\n", it.ID, it.Direction, it.Method, urlStr, wrapUntrustedBlock("INTERCEPT_HELD", clip(rawStr, 12000)))
+			maskedItems = append(maskedItems, map[string]any{
+				"id":        it.ID,
+				"direction": it.Direction,
+				"host":      it.Host,
+				"method":    it.Method,
+				"url":       urlStr,
+				"raw":       rawStr,
+			})
+		}
+		return toolResult{
+			Content: []map[string]string{{"type": "text", "text": b.String()}},
+			StructuredContent: map[string]any{
+				"intercept_requests":  reqOn,
+				"intercept_responses": respOn,
+				"pending":             maskedItems,
+			},
+		}
+	case "forward", "drop":
+		if !s.canEdit() {
+			return errorResult("intercept_control %s requires read-and-test access in VEXAR's AI settings", action)
+		}
+		if s.deps.InterceptResolve == nil {
+			return errorResult("Proxy Intercept resolution is unavailable in this session")
+		}
+		if a.ID <= 0 {
+			return errorResult("held item id is required for %s", action)
+		}
+		var edited []byte
+		if action == "forward" {
+			if strings.TrimSpace(a.RawBase64) != "" {
+				dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(a.RawBase64))
+				if err != nil {
+					return errorResult("invalid raw_base64: %v", err)
+				}
+				if strings.Contains(string(dec), "[[VEXAR_SECRET_") {
+					edited = []byte(s.secrets.unmask(string(dec)))
+				} else {
+					edited = dec
+				}
+			} else if strings.TrimSpace(a.Raw) != "" {
+				edited = normalizeRawWithOptions(s.secrets.unmask(a.Raw), a.PreserveCL)
+			}
+		}
+		if !s.deps.InterceptResolve(a.ID, action, edited) {
+			return errorResult("held item #%d was not found in intercept queue", a.ID)
+		}
+		if action == "drop" {
+			return textResult("Dropped intercepted item #%d.", a.ID)
+		}
+		if len(edited) > 0 {
+			return textResult("Forwarded edited intercepted item #%d (%d bytes).", a.ID, len(edited))
+		}
+		return textResult("Forwarded intercepted item #%d unmodified.", a.ID)
+	case "forward_all":
+		if !s.canEdit() {
+			return errorResult("intercept_control forward_all requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.InterceptForwardAll == nil {
+			return errorResult("Proxy Intercept forward_all is unavailable in this session")
+		}
+		s.deps.InterceptForwardAll()
+		return textResult("Forwarded all pending intercepted items.")
+	case "set_enabled":
+		if !s.canEdit() {
+			return errorResult("intercept_control set_enabled requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.InterceptSetEnabled == nil {
+			return errorResult("Proxy Intercept toggle is unavailable in this session")
+		}
+		if err := s.deps.InterceptSetEnabled(a.InterceptRequests, a.InterceptResponses); err != nil {
+			return errorResult("failed to toggle intercept: %s", err.Error())
+		}
+		return textResult("Updated intercept flags.")
+	default:
+		return errorResult("unsupported intercept_control action %q", action)
+	}
 }
 
 func (s *Server) getSessionStateTool() toolResult {

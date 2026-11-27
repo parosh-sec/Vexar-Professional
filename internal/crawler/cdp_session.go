@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -219,19 +220,23 @@ type cdpEnvelope struct {
 }
 
 type cdpBrowser struct {
-	mu           sync.Mutex
-	cmd          *exec.Cmd
-	profileDir   string
-	wsURL        string
-	ws           *websocket.Conn
-	seq          int64
-	enableTaint  bool
-	inflight     map[string]bool
-	lastActivity time.Time
-	loadFired    bool
-	findings     []DOMFinding
-	msgCh        chan cdpEnvelope
-	doneCh       chan struct{}
+	mu                 sync.Mutex
+	cmd                *exec.Cmd
+	profileDir         string
+	wsURL              string
+	ws                 *websocket.Conn
+	seq                int64
+	enableTaint        bool
+	captureVerify      bool
+	autoDismissDialogs bool
+	inflight           map[string]bool
+	lastActivity       time.Time
+	loadFired          bool
+	findings           []DOMFinding
+	dialogs            []VerifyDialog
+	console            []VerifyConsoleMsg
+	msgCh              chan cdpEnvelope
+	doneCh             chan struct{}
 }
 
 func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*cdpBrowser, error) {
@@ -258,8 +263,9 @@ func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*
 		"--user-data-dir=" + profileDir,
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--remote-allow-origins=http://127.0.0.1",
-		"--proxy-server=http://" + launcher.LocalAddr(proxyAddr),
-		"--proxy-bypass-list=<-loopback>",
+	}
+	if proxyAddr != "" {
+		args = append(args, "--proxy-server=http://"+launcher.LocalAddr(proxyAddr), "--proxy-bypass-list=<-loopback>")
 	}
 	if ca != nil {
 		if keys, err := launcher.TrustedKeys(ca); err == nil && keys != "" {
@@ -432,6 +438,75 @@ func (c *cdpBrowser) handleCDPEvent(method string, params json.RawMessage) {
 				c.findings = append(c.findings, df)
 			}
 		}
+	case "Page.javascriptDialogOpening":
+		var p struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+			URL     string `json:"url"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			if c.captureVerify && len(c.dialogs) < 25 {
+				c.dialogs = append(c.dialogs, VerifyDialog{Type: p.Type, Message: p.Message, URL: p.URL})
+			}
+			if c.autoDismissDialogs && c.ws != nil {
+				_, _ = c.sendCommand("Page.handleJavaScriptDialog", map[string]any{"accept": false})
+			}
+		}
+	case "Runtime.consoleAPICalled":
+		if !c.captureVerify || len(c.console) >= 50 {
+			return
+		}
+		var p struct {
+			Type string `json:"type"`
+			Args []struct {
+				Value       any    `json:"value"`
+				Description string `json:"description"`
+			} `json:"args"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			var parts []string
+			for _, arg := range p.Args {
+				if arg.Description != "" {
+					parts = append(parts, arg.Description)
+				} else if arg.Value != nil {
+					parts = append(parts, fmt.Sprint(arg.Value))
+				}
+			}
+			c.console = append(c.console, VerifyConsoleMsg{Level: p.Type, Text: strings.Join(parts, " "), Source: "console"})
+		}
+	case "Runtime.exceptionThrown":
+		if !c.captureVerify || len(c.console) >= 50 {
+			return
+		}
+		var p struct {
+			ExceptionDetails struct {
+				Text      string `json:"text"`
+				Exception struct {
+					Description string `json:"description"`
+				} `json:"exception"`
+			} `json:"exceptionDetails"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			msg := p.ExceptionDetails.Exception.Description
+			if msg == "" {
+				msg = p.ExceptionDetails.Text
+			}
+			c.console = append(c.console, VerifyConsoleMsg{Level: "error", Text: msg, Source: "exception"})
+		}
+	case "Log.entryAdded":
+		if !c.captureVerify || len(c.console) >= 50 {
+			return
+		}
+		var p struct {
+			Entry struct {
+				Level  string `json:"level"`
+				Source string `json:"source"`
+				Text   string `json:"text"`
+			} `json:"entry"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Entry.Text != "" {
+			c.console = append(c.console, VerifyConsoleMsg{Level: p.Entry.Level, Text: p.Entry.Text, Source: p.Entry.Source})
+		}
 	}
 }
 
@@ -485,6 +560,25 @@ func (c *cdpBrowser) waitNetworkIdle(ctx context.Context, maxWait, quietWindow t
 		case <-tick.C:
 			if c.loadFired && len(c.inflight) == 0 && time.Since(c.lastActivity) >= quietWindow {
 				return
+			}
+		}
+	}
+}
+
+func (c *cdpBrowser) waitForNavigatedLoad(ctx context.Context, maxWait time.Duration) {
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	for !c.loadFired {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.doneCh:
+			return
+		case <-deadline.C:
+			return
+		case env := <-c.msgCh:
+			if env.Method != "" {
+				c.handleCDPEvent(env.Method, env.Params)
 			}
 		}
 	}

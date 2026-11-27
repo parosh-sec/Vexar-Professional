@@ -355,7 +355,10 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 func (s *Server) getScope() toolResult {
 	o := s.opts()
 	var b strings.Builder
-	hosts := s.deps.ScopeHosts()
+	var hosts []string
+	if s.deps.ScopeHosts != nil {
+		hosts = s.deps.ScopeHosts()
+	}
 	var cfg scope.Config
 	hasCfg := s.deps.GetScopeConfig != nil
 	if hasCfg {
@@ -364,9 +367,10 @@ func (s *Server) getScope() toolResult {
 			hosts = cfg.Hosts
 		}
 	}
+	hasScope := s.deps.Scope != nil && s.deps.Scope() != nil
 	if o.AllowAllScope {
 		b.WriteString("Target Scope: UNRESTRICTED (AllowAllScope enabled for automated bug hunting).\n")
-	} else if s.deps.Scope() == nil || (len(hosts) == 0 && len(cfg.Include) == 0) {
+	} else if !hasScope || (len(hosts) == 0 && len(cfg.Include) == 0) {
 		b.WriteString("No targets are set, so no requests may be sent. Ask the user to add targets or enable AllowScopeMutation.\n")
 	} else {
 		if len(hosts) > 0 {
@@ -537,11 +541,22 @@ func (s *Server) updateRepeaterRequest(args json.RawMessage) toolResult {
 
 func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) toolResult {
 	var a struct {
-		ID      int64 `json:"id"`
-		MaxBody *int  `json:"max_body_bytes"`
+		ID              int64  `json:"id"`
+		Protocol        string `json:"protocol"`
+		FollowRedirects *bool  `json:"follow_redirects"`
+		PreserveCL      *bool  `json:"preserve_cl"`
+		SkipMiddleware  *bool  `json:"skip_middleware"`
+		TimeoutMs       int    `json:"timeout_ms"`
+		MaxBody         *int   `json:"max_body_bytes"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 {
 		return errorResult("valid tab id is required")
+	}
+	proto := strings.ToLower(strings.TrimSpace(a.Protocol))
+	switch proto {
+	case "", "auto", "http1", "http2", "raw":
+	default:
+		return errorResult("invalid protocol %q (use auto, http1, http2, or raw)", a.Protocol)
 	}
 	t, ok := s.repeaterTab(a.ID)
 	if !ok {
@@ -566,7 +581,32 @@ func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) tool
 	if msg, ok := s.reserveBudget(1); !ok {
 		return errorResult("%s", msg)
 	}
-	f, ok := s.deps.Repeater.Send(ctx, a.ID)
+	hasOverrides := proto != "" || a.FollowRedirects != nil || a.PreserveCL != nil || a.SkipMiddleware != nil || a.TimeoutMs > 0
+	var f *proxy.Flow
+	if hasOverrides {
+		opts := proxy.SendOptions{
+			Protocol:        t.Protocol,
+			FollowRedirects: t.FollowRedirects,
+			PreserveCL:      t.PreserveCL,
+			TimeoutMs:       a.TimeoutMs,
+			Tool:            "repeater",
+		}
+		if proto != "" {
+			opts.Protocol = proto
+		}
+		if a.FollowRedirects != nil {
+			opts.FollowRedirects = *a.FollowRedirects
+		}
+		if a.PreserveCL != nil {
+			opts.PreserveCL = *a.PreserveCL
+		}
+		if a.SkipMiddleware != nil {
+			opts.SkipMiddleware = *a.SkipMiddleware
+		}
+		f, ok = s.deps.Repeater.SendWithOptions(ctx, a.ID, opts)
+	} else {
+		f, ok = s.deps.Repeater.Send(ctx, a.ID)
+	}
 	if !ok || f == nil {
 		s.refundBudget(1)
 		return errorResult("Repeater tab #%d was closed", a.ID)

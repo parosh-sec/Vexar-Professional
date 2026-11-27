@@ -187,19 +187,49 @@ func (b *secretBox) maskBody(head, body string) string {
 	return jwtRe.ReplaceAllStringFunc(body, b.mask)
 }
 
-// maskPayload handles standalone WebSocket text frames without HTTP headers.
+// maskPayload handles standalone WebSocket text frames, DOM snippets, and grep lines.
 func (b *secretBox) maskPayload(body string) string {
 	var value any
 	if json.Unmarshal([]byte(body), &value) == nil {
 		b.maskJSON(value)
 		if out, err := json.Marshal(value); err == nil {
-			return jwtRe.ReplaceAllStringFunc(string(out), b.mask)
+			return b.maskKnownValues(jwtRe.ReplaceAllStringFunc(string(out), b.mask))
 		}
 	}
 	if strings.Contains(body, "=") {
 		body = b.maskQuery(body)
 	}
-	return jwtRe.ReplaceAllStringFunc(body, b.mask)
+	return b.maskKnownValues(jwtRe.ReplaceAllStringFunc(body, b.mask))
+}
+
+func (b *secretBox) maskKnownValues(s string) string {
+	if s == "" {
+		return s
+	}
+	b.mu.Lock()
+	type kv struct{ v, k string }
+	var list []kv
+	for v, k := range b.byValue {
+		if len(v) >= 6 {
+			list = append(list, kv{v: v, k: k})
+		}
+	}
+	b.mu.Unlock()
+	if len(list) == 0 {
+		return s
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if len(list[i].v) != len(list[j].v) {
+			return len(list[i].v) > len(list[j].v)
+		}
+		return list[i].v < list[j].v
+	})
+	for _, item := range list {
+		if strings.Contains(s, item.v) {
+			s = strings.ReplaceAll(s, item.v, item.k)
+		}
+	}
+	return s
 }
 
 func (b *secretBox) maskJSON(v any) {

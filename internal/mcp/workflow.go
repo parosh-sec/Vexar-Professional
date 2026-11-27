@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/vexar/vexar/internal/history"
-	"github.com/vexar/vexar/internal/scope"
 )
 
 func (s *Server) getWebSocketFrameBytes(args json.RawMessage) toolResult {
@@ -100,20 +99,7 @@ func (s *Server) searchHistory(args json.RawMessage) toolResult {
 			f.HideStatus[code] = true
 		}
 	}
-	if a.InScopeOnly {
-		if s.deps.GetScopeConfig != nil {
-			cfg := scope.NormalizeConfig(s.deps.GetScopeConfig())
-			if um := scope.URLMatcher(cfg.Include, cfg.Exclude); um != nil {
-				f.URLScope = um
-			} else {
-				f.Scope = scope.Matcher(cfg.Hosts)
-			}
-		} else if s.deps.URLScope != nil {
-			f.URLScope = s.deps.URLScope
-		} else if s.deps.Scope != nil {
-			f.Scope = s.deps.Scope()
-		}
-	}
+	s.applyScopeToHistoryFilter(&f, a.InScopeOnly)
 	if a.MaxLength != nil {
 		f.MaxLengthSet, f.MaxLength = true, *a.MaxLength
 	}

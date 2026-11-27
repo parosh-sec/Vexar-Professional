@@ -100,13 +100,14 @@ def main():
                               'oast_generate_payload', 'oast_get_interactions', 'send_race_group',
                               'get_tamper_script', 'set_tamper_script',
                               'add_scope_rule', 'configure_proxy', 'start_intruder_attack',
-                              'get_intruder_results', 'intruder_stop', 'compare_flows', 'decode_jwt',
+                              'get_intruder_results', 'get_intruder_flow', 'intruder_stop', 'compare_flows', 'decode_jwt',
                               'export_scan_report', 'list_organizer_items', 'add_to_organizer', 'list_rules',
-                              'add_rule', 'get_session_state', 'set_cookie_jar', 'send_websocket_frame',
+                              'add_rule', 'manage_session_rules', 'intercept_control', 'get_session_state', 'set_cookie_jar', 'send_websocket_frame',
                               'run_auth_compare', 'jwt_attack_variants',
                               'import_openapi', 'import_graphql', 'run_session_macro',
-                              'jwt_sign', 'jwt_verify'}
-            assert len(tools) == 47, len(tools)
+                              'jwt_sign', 'jwt_verify', 'grep_flows', 'extract_attack_surface',
+                              'browser_verify', 'transform_data'}
+            assert len(tools) == 54, len(tools)
             assert required_tools <= {tool['name'] for tool in tools}
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
@@ -116,7 +117,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 47, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 54, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={
@@ -166,12 +167,17 @@ def main():
             assert 'Smoke finding' in call('list_findings')
             assert 'confirmed' in call('set_finding_status', {'id': 1, 'status': 'confirmed'})
             assert 'flow #1' in call('annotate_flow', {'id': 1, 'comment': 'smoke', 'highlight': 'blue'}).lower()
-            assert 'target received /mcp' in call('send_request', {'scheme': 'http', 'raw': f'GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{target.server_port}\r\n\r\n'})
+            assert 'target received /mcp' in call('send_request', {'scheme': 'http', 'raw': f'GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{target.server_port}\r\n\r\n', 'compare_to_flow_id': 1})
+            assert 'flow #1' in call('grep_flows', {'pattern': 'target received'}).lower()
+            assert '[query] q' in call('extract_attack_surface', {'flow_id': 1}).lower()
+            assert 'hello' == call('transform_data', {'input': 'hello', 'ops': ['base64url_encode', 'base64url_decode']})
+            assert 'intercept status:' in call('intercept_control', {'action': 'status'}).lower()
             assert 'proxy running=' in call('configure_proxy').lower()
             assert 'started sniper intruder attack' in call('start_intruder_attack', {'from_flow_id': 1, 'selections': ['q=seed'], 'specs': [{'list': ['one', 'two']}]}).lower()
             time.sleep(0.15)
             assert 'total results' in call('get_intruder_results', {'limit': 10}).lower()
-            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 47 focused tools, raw credentials, WebSocket frames, proxy config, and Intruder attack')
+            assert 'target received' in call('get_intruder_flow', {'index': 0}).lower()
+            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 54 focused tools, surface mining, wire options, and multi-run Intruder')
         finally:
             proc.send_signal(signal.SIGTERM)
             try:

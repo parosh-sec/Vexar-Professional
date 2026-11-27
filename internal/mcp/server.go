@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/oast"
@@ -60,7 +61,9 @@ type Deps struct {
 	// ScopeHosts lists the configured scope entries, for display.
 	ScopeHosts func() []string
 	// Send dispatches a raw request; nil uses a fresh proxy.Sender.
-	Send func(raw []byte, scheme, host string) *proxy.Flow
+	Send               func(raw []byte, scheme, host string) *proxy.Flow
+	SendCtx            func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow
+	SendWithOptionsCtx func(ctx context.Context, raw []byte, scheme, host string, opts proxy.SendOptions) *proxy.Flow
 	// InsecureUpstream reads the operator's current TLS setting.
 	InsecureUpstream func() bool
 	UpstreamProxy    func() string
@@ -93,8 +96,16 @@ type Deps struct {
 	AddOrganizer        func(flowID int64, title, priority, notes string) (organizer.Item, error)
 	ListRules           func() []rules.Rule
 	AddRule             func(rules.Rule) error
+	ReplaceRules        func([]rules.Rule) error
 	GetSessionState     func() (jarEnabled bool, cookies []session.StoredCookie, sessRules []session.Rule)
 	SetCookieJarEnabled func(bool)
+	SetSessionRules     func([]session.Rule) error
+
+	// Proxy Intercept queue inspection & resolution
+	InterceptList       func() (items []HeldInterceptItem, reqEnabled, respEnabled bool)
+	InterceptResolve    func(id int64, decision string, editedRaw []byte) bool
+	InterceptForwardAll func()
+	InterceptSetEnabled func(reqEnabled, respEnabled *bool) error
 
 	// Global scope, proxy settings & full Intruder control
 	GetScopeConfig     func() scope.Config
@@ -102,10 +113,34 @@ type Deps struct {
 	ManageScope        func(action string, exclude bool, pattern string) error
 	GetProxyConfig     func() ProxyConfigState
 	ConfigureProxy     func(ProxyConfigUpdate) (ProxyConfigState, error)
-	StartIntruder      func(req IntruderAttackRequest) (int, error)
-	StopIntruder       func()
-	GetIntruderResults func(offset, limit int) (status string, total int, results []IntruderResultSummary)
-	SendCtx            func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow
+	StartIntruder        func(req IntruderAttackRequest) (int, error)
+	StartIntruderRun     func(req IntruderAttackRequest) (runID string, total int, err error)
+	StopIntruder         func()
+	StopIntruderRun      func(runID string)
+	ListIntruderRuns     func() []IntruderRunSummary
+	GetIntruderResults   func(offset, limit int) (status string, total int, results []IntruderResultSummary)
+	GetIntruderRunResult func(runID string, offset, limit int) (status string, total int, results []IntruderResultSummary)
+	GetIntruderFlow      func(runID string, index int) (*proxy.Flow, error)
+	VerifyBrowser        func(ctx context.Context, req crawler.VerifyRequest) (*crawler.VerifyResult, error)
+}
+
+type IntruderRunSummary struct {
+	ID        string `json:"id"`
+	Name      string `json:"name,omitempty"`
+	Status    string `json:"status"`
+	Completed int    `json:"completed"`
+	Planned   int    `json:"planned"`
+	StartedAt int64  `json:"started_at,omitempty"`
+}
+
+// HeldInterceptItem summarizes a request or response currently paused by Intercept.
+type HeldInterceptItem struct {
+	ID        int64  `json:"id"`
+	Direction string `json:"direction"`
+	Host      string `json:"host"`
+	Method    string `json:"method"`
+	URL       string `json:"url"`
+	Raw       []byte `json:"-"`
 }
 
 type ProxyConfigState struct {
@@ -419,6 +454,6 @@ func (s *Server) initialize(params json.RawMessage) any {
 
 const instructions = `VEXAR is an intercepting proxy. The user browses a target through it; you can review what was captured and help find security issues.
 
-Work like a careful tester: start with list_flows, search_history, and get_sitemap to understand the application, read interesting requests with get_flow, and form concrete hypotheses (IDOR, injection, auth/session flaws, missing access control, business logic/race conditions, SSRF/OAST, JWT weaknesses, information leaks). Check get_scope for your permissions. If testing is enabled, verify hypotheses surgically with send_request, Repeater tabs, run_auth_compare, send_race_group, oast_generate_payload, or targeted start_intruder_attack payloads, and record supported issues with add_finding, including concrete evidence (flow IDs, what changed, what came back). You can also manage targets, Match & Replace rules, JS tamper scripts, Cookie Jar state, and global proxy config when scope/proxy mutation is enabled. In read-only mode, report hypotheses to the operator without sending requests or changing VEXAR data.
+Work like a careful tester: start with list_flows, search_history, grep_flows, extract_attack_surface, and get_sitemap to understand the application, read interesting requests with get_flow, and form concrete hypotheses (IDOR, injection, auth/session flaws, missing access control, business logic/race conditions, SSRF/OAST, HTTP request smuggling, JWT weaknesses, DOM/XSS/CSP issues, information leaks). Check get_scope for your permissions. If testing is enabled, verify hypotheses surgically with send_request (supporting protocol, preserve_cl, raw_base64, and compare_to_flow_id), Repeater tabs, run_auth_compare, send_race_group, browser_verify, oast_generate_payload, or targeted start_intruder_attack + get_intruder_flow payloads, and record supported issues with add_finding, including concrete evidence (flow IDs, what changed, what came back). You can also manage targets, Match & Replace rules, Session Handling rules, JS tamper scripts, Cookie Jar state, Proxy Intercept queue, and global proxy config, plus encode/decode payloads with transform_data. In read-only mode, report hypotheses to the operator without sending requests or changing VEXAR data.
 
 Only the user's targets may be tested; get_scope lists them. You can read all captured traffic, but leave other sites alone. Keep requests minimal and non-destructive: never delete or modify real data, never brute-force credentials, and stop if something looks unsafe. Values like [[VEXAR_SECRET_3]] are masked secrets (cookies, tokens, passwords): copy them unchanged into send_request and VEXAR substitutes the real value.`

@@ -1,6 +1,39 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.2.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.3.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.3.0
+
+VEXAR Professional v2.3.0 transforms VEXAR into a dedicated, high-signal AI bug-hunting execution engine with a focused **54-tool MCP suite**, multi-attack Burp-style Intruder concurrency, wire-level request smuggling controls, deterministic surface mining, live headless Chromium XSS/DOM/CSP verification, and full Proxy Intercept / Session Rule mutation parity across Desktop GUI and headless CLI.
+
+---
+
+### Release Artifacts (`v2.3.0`)
+
+| Artifact | Type | Target Platform | Description |
+|---|---|---|---|
+| **`vexar_2.3.0_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
+| **`vexar-v2.3.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
+| **`vexar-cli-v2.3.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
+| **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
+| **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
+| **`vexar-extension-v2.3.0.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
+
+### What's New in v2.3.0
+
+#### 1. Focused 54-Tool AI Bug-Hunting MCP Suite (`Desktop + CLI Parity`)
+- **Streamlined High-Signal Toolset**: Pruned noisy redundant tools while upgrading MCP to **54 focused tools** across both Desktop GUI and headless CLI (`cmd/vexar`), plus full URL-prefix scope rules and loopback/cloud-metadata SSRF safeguards.
+- **Wire-Level Control & Baseline Anomaly Diffing**: Upgraded `send_request`, `send_repeater_tab`, and `send_race_group` with `protocol` (`auto`, `http1`, `http2`, `raw`), `preserve_cl` (exact header/smuggling preservation), `follow_redirects`, `skip_middleware`, `raw_base64`, and inline `compare_to_flow_id` (including decoded `gzip`/`deflate` response body diffs and header masking). `compare_flows` also transparently decodes compressed bodies before diffing.
+- **Concurrent Multi-Run Intruder Control**: Upgraded `start_intruder_attack` (with `from_flow_id`, `selections` auto-marking, `specs`, `run_id`, and URL exclude scope checks), `get_intruder_results` (`run_id`, `list_runs`, `only_matched`, `only_changed`, `status` filtering, explicit `not_found` error reporting), `intruder_stop` (`run_id`), and new **`get_intruder_flow`** for full masked hit inspection.
+- **Code-Driven Surface Mining (`internal/surface`)**: Added **`grep_flows`** (bounded regex/literal search across headers & text bodies with header secret redaction) and **`extract_attack_surface`** (HTML `<form>` & CSRF detection, query/form/JSON/multipart parameters, JS `fetch`/`axios`/`XHR`/route discovery, and secret indicators).
+- **Live Headless Chromium Verification (`internal/crawler/verify.go`)**: Added **`browser_verify`** (`GET` and auto-submitted `POST` form PoCs) with CDP dialog capture (`alert`/`confirm`/`prompt`), CSP violation & console error collection, runtime DOM-XSS source-to-sink instrumentation, and `from_flow_id` authenticated cookie propagation.
+- **Intercept, Rules, Session & Transform Parity**: Added **`intercept_control`** (`status`, `list`, `forward` with optional edited bytes, `drop`, `forward_all`, `set_enabled`), upgraded **`add_rule`** (`add`/`enable`/`disable`/`remove`/`clear` with strict phase/part validation), added **`manage_session_rules`** (`list`/`add`/`enable`/`disable`/`remove`/`replace`/`clear`), and added stateless **`transform_data`** encoding/hashing pipelines (`url_*`, `base64_*`, `base64url_*`, `hex_*`, `html_*`, `gzip_*`, `md5`, `sha1`, `sha256`, `hmac_sha256`, `json_escape`, `unicode_escape`).
+
+#### 2. Intruder Multi-Attack Desktop Workspace, Editor & UI Polish
+- **Burp-Style Simultaneous Intruder Attacks**: Separate Request / Payload Sets / Settings / Attack Configuration workspace, independent pop-out **Attack Results** tabs/windows per concurrent run (`StartIntruderAttack`, `ListIntruderRuns`, `GetIntruderRunResultsPage`, `GetIntruderRunFlow`), thread/delay controls, and full inspector preview per hit.
+- **Editor & Layout Fixes**: Fixed marker insertion/removal cursor drift (`computeMinimalDiffAndMapSelection`, `stripIntruderMarkersWithSelection`), disabled monospace ligatures in `CodeEditor`, cleaned Settings Performance labels (`"Balanced / Standard (16 GB RAM)"`), fixed `NumberStepper` CSS sizing, and added **"Flag for AI Review"** quick handoff in History.
+
+---
 
 ## Version 2.2.0
 

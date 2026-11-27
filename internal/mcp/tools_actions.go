@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vexar/vexar/internal/diff"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/scanner"
@@ -183,26 +185,33 @@ func (s *Server) allowedURL(scheme, host, path string) (string, bool) {
 		}
 		return "", true
 	}
+	var scopeHosts []string
+	if s.deps.ScopeHosts != nil {
+		scopeHosts = s.deps.ScopeHosts()
+	}
+	var inScope func(string) bool
+	if s.deps.Scope != nil {
+		inScope = s.deps.Scope()
+	}
 	if s.deps.URLScope != nil && scheme != "" && path != "" {
-		if len(s.deps.ScopeHosts()) == 0 && s.deps.Scope() == nil {
+		if (s.deps.ScopeHosts != nil || s.deps.Scope != nil) && len(scopeHosts) == 0 && inScope == nil {
 			return "No targets are set. Ask the user to add the site as a target in Target > Scope before testing.", false
 		}
 		if !s.deps.URLScope(scheme, host, path) {
 			return fmt.Sprintf("%s://%s%s is excluded or out of scope; only in-scope targets may be tested.", scheme, host, path), false
 		}
-		if isLoopbackOrUnspecifiedHost(hOnly) && !hasExactScopeHost(s.deps.ScopeHosts(), hOnly) {
+		if isLoopbackOrUnspecifiedHost(hOnly) && !hasExactScopeHost(scopeHosts, hOnly) {
 			return fmt.Sprintf("%s targets loopback/localhost without an explicit exact target host rule; add the exact host or enable AllowAllScope.", hOnly), false
 		}
 		return "", true
 	}
-	inScope := s.deps.Scope()
 	if inScope == nil {
 		return "No targets are set. Ask the user to add the site as a target in Target > Scope before testing.", false
 	}
 	if !inScope(hOnly) {
-		return fmt.Sprintf("%s is not one of the user's targets (%s); only targets may be tested.", hOnly, strings.Join(s.deps.ScopeHosts(), ", ")), false
+		return fmt.Sprintf("%s is not one of the user's targets (%s); only targets may be tested.", hOnly, strings.Join(scopeHosts, ", ")), false
 	}
-	if isLoopbackOrUnspecifiedHost(hOnly) && !hasExactScopeHost(s.deps.ScopeHosts(), hOnly) {
+	if isLoopbackOrUnspecifiedHost(hOnly) && !hasExactScopeHost(scopeHosts, hOnly) {
 		return fmt.Sprintf("%s targets loopback/localhost without an explicit exact target host rule; add the exact host or enable AllowAllScope.", hOnly), false
 	}
 	return "", true
@@ -210,16 +219,54 @@ func (s *Server) allowedURL(scheme, host, path string) (string, bool) {
 
 func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResult {
 	var a struct {
-		Raw      string `json:"raw"`
-		FromFlow int64  `json:"from_flow_id"`
-		Scheme   string `json:"scheme"`
-		Host     string `json:"host"`
-		MaxBody  *int   `json:"max_body_bytes"`
+		Raw             string `json:"raw"`
+		RawBase64       string `json:"raw_base64"`
+		FromFlow        int64  `json:"from_flow_id"`
+		Scheme          string `json:"scheme"`
+		Host            string `json:"host"`
+		Protocol        string `json:"protocol"`
+		FollowRedirects bool   `json:"follow_redirects"`
+		PreserveCL      bool   `json:"preserve_cl"`
+		SkipMiddleware  bool   `json:"skip_middleware"`
+		TimeoutMs       int    `json:"timeout_ms"`
+		CompareToFlow   int64  `json:"compare_to_flow_id"`
+		MaxBody         *int   `json:"max_body_bytes"`
 	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Raw) == "" {
-		return errorResult("raw (the full HTTP request) is required")
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
 	}
-	raw := normalizeRaw(s.secrets.unmask(a.Raw))
+	if strings.TrimSpace(a.Raw) == "" && strings.TrimSpace(a.RawBase64) == "" {
+		return errorResult("raw (or raw_base64) is required")
+	}
+	proto := strings.ToLower(strings.TrimSpace(a.Protocol))
+	switch proto {
+	case "", "auto", "http1", "http2", "raw":
+	default:
+		return errorResult("invalid protocol %q (use auto, http1, http2, or raw)", a.Protocol)
+	}
+	if proto == "raw" {
+		a.PreserveCL = true
+	}
+
+	var raw []byte
+	if strings.TrimSpace(a.RawBase64) != "" {
+		dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(a.RawBase64))
+		if err != nil {
+			return errorResult("invalid raw_base64: %v", err)
+		}
+		if len(dec) == 0 {
+			return errorResult("raw_base64 decoded to empty request")
+		}
+		rawStr := string(dec)
+		if strings.Contains(rawStr, "[[VEXAR_SECRET_") {
+			raw = []byte(s.secrets.unmask(rawStr))
+		} else {
+			raw = dec
+		}
+	} else {
+		raw = normalizeRawWithOptions(s.secrets.unmask(a.Raw), a.PreserveCL)
+	}
+
 	scheme, host := a.Scheme, a.Host
 	if a.FromFlow != 0 {
 		base, ok := s.deps.Store.Get(a.FromFlow)
@@ -231,6 +278,14 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		}
 		if host == "" {
 			host = base.Host
+		}
+	}
+	var compareBase *proxy.Flow
+	if a.CompareToFlow != 0 {
+		var ok bool
+		compareBase, ok = s.deps.Store.Get(a.CompareToFlow)
+		if !ok {
+			return errorResult("compare_to_flow_id #%d not found", a.CompareToFlow)
 		}
 	}
 	if host == "" {
@@ -261,12 +316,15 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		return errorResult("%s", msg)
 	}
 
-	var f *proxy.Flow
-	if s.deps.SendCtx != nil {
-		f = s.deps.SendCtx(ctx, raw, scheme, host)
-	} else {
-		f = s.deps.Send(raw, scheme, host)
+	sendOpts := proxy.SendOptions{
+		Protocol:        proto,
+		FollowRedirects: a.FollowRedirects,
+		PreserveCL:      a.PreserveCL,
+		SkipMiddleware:  a.SkipMiddleware,
+		TimeoutMs:       a.TimeoutMs,
+		Tool:            "mcp",
 	}
+	f := s.dispatchSend(ctx, raw, scheme, host, sendOpts)
 	if f == nil {
 		s.refundBudget(1)
 		return errorResult("request dispatcher returned nil")
@@ -277,7 +335,142 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 	if f.Error != "" {
 		return errorResult("request failed (recorded as flow #%d): %s", f.ID, f.Error)
 	}
-	return textResult("Recorded as flow #%d.\n\n--- Response ---\n%s", f.ID, wrapUntrustedBlock("HTTP_RESPONSE", s.render(f.Response, s.maxBody(a.MaxBody))))
+
+	respText := fmt.Sprintf("Recorded as flow #%d.\n\n--- Response ---\n%s", f.ID, wrapUntrustedBlock("HTTP_RESPONSE", s.render(f.Response, s.maxBody(a.MaxBody))))
+	structured := map[string]any{
+		"flow_id":     f.ID,
+		"status_code": f.StatusCode,
+		"length":      len(f.Response.Body),
+		"duration_ms": f.Duration,
+	}
+	if compareBase != nil {
+		diffSummary, diffMeta := s.summarizeFlowDiff(compareBase, f)
+		respText += "\n\n--- Diff vs Baseline Flow #" + fmt.Sprintf("%d", compareBase.ID) + " ---\n" + diffSummary
+		structured["baseline_diff"] = diffMeta
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": respText}},
+		StructuredContent: structured,
+	}
+}
+
+func (s *Server) dispatchSend(ctx context.Context, raw []byte, scheme, host string, opts proxy.SendOptions) *proxy.Flow {
+	hasCustom := (opts.Protocol != "" && opts.Protocol != "auto") || opts.FollowRedirects || opts.PreserveCL || opts.SkipMiddleware || opts.TimeoutMs > 0 || opts.SkipSession
+	if s.deps.SendWithOptionsCtx != nil {
+		return s.deps.SendWithOptionsCtx(ctx, raw, scheme, host, opts)
+	}
+	if hasCustom {
+		insecure := s.deps.InsecureUpstream != nil && s.deps.InsecureUpstream()
+		upstream := ""
+		if s.deps.UpstreamProxy != nil {
+			upstream = s.deps.UpstreamProxy()
+		}
+		return proxy.NewSender(proxy.SenderConfig{
+			InsecureUpstream: insecure,
+			UpstreamProxy:    upstream,
+		}).SendWithOptions(ctx, raw, scheme, host, opts)
+	}
+	if s.deps.SendCtx != nil {
+		return s.deps.SendCtx(ctx, raw, scheme, host)
+	}
+	return s.deps.Send(raw, scheme, host)
+}
+
+func parseHeaderMultiMap(raw []byte) map[string][]string {
+	out := make(map[string][]string)
+	head, _, _ := cutFirstBlankLine(string(raw))
+	lines := strings.Split(strings.ReplaceAll(head, "\r\n", "\n"), "\n")
+	for _, l := range lines[1:] {
+		k, v, ok := strings.Cut(l, ":")
+		if !ok {
+			continue
+		}
+		key := strings.TrimSpace(k)
+		out[key] = append(out[key], strings.TrimSpace(v))
+	}
+	return out
+}
+
+func (s *Server) summarizeFlowDiff(base, cur *proxy.Flow) (string, map[string]any) {
+	statusChanged := base.StatusCode != cur.StatusCode
+	lenDelta := len(cur.Response.Body) - len(base.Response.Body)
+	durDelta := cur.Duration - base.Duration
+
+	baseHeaders := parseHeaderMultiMap(base.Response.Raw)
+	curHeaders := parseHeaderMultiMap(cur.Response.Raw)
+	maskHdrJoined := func(k string, vals []string) string {
+		if !s.maskingEnabled() {
+			return strings.Join(vals, " | ")
+		}
+		masked := make([]string, len(vals))
+		for i, v := range vals {
+			masked[i] = s.secrets.maskHeader(k, v)
+		}
+		return strings.Join(masked, " | ")
+	}
+	var hdrDiffs []string
+	for k, vals := range curHeaders {
+		curJoined := maskHdrJoined(k, vals)
+		if bvals, ok := baseHeaders[k]; !ok {
+			hdrDiffs = append(hdrDiffs, "+ "+k+": "+curJoined)
+		} else {
+			baseJoined := maskHdrJoined(k, bvals)
+			if baseJoined != curJoined {
+				hdrDiffs = append(hdrDiffs, "~ "+k+": "+baseJoined+" -> "+curJoined)
+			}
+		}
+	}
+	for k := range baseHeaders {
+		if _, ok := curHeaders[k]; !ok {
+			hdrDiffs = append(hdrDiffs, "- "+k)
+		}
+	}
+
+	textA, textB := string(base.Response.Body), string(cur.Response.Body)
+	if s.maskingEnabled() {
+		textA = s.secrets.maskPayload(textA)
+		textB = s.secrets.maskPayload(textB)
+	}
+	res := diff.Lines(diff.CapInput(textA, 256<<10), diff.CapInput(textB, 256<<10))
+	var changedLines []string
+	for _, ln := range res.Lines {
+		if ln.Op == diff.Equal {
+			continue
+		}
+		prefix := "- "
+		if ln.Op == diff.Insert {
+			prefix = "+ "
+		}
+		changedLines = append(changedLines, prefix+ln.Text)
+		if len(changedLines) >= 60 {
+			changedLines = append(changedLines, "... [truncated further diff lines]")
+			break
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Status: %d -> %d (changed=%v) | Body: %dB -> %dB (delta %+dB) | Time: %dms -> %dms (delta %+dms) | Line diff: +%d / -%d\n",
+		base.StatusCode, cur.StatusCode, statusChanged,
+		len(base.Response.Body), len(cur.Response.Body), lenDelta,
+		base.Duration, cur.Duration, durDelta,
+		res.Stats.Added, res.Stats.Removed)
+	if len(hdrDiffs) > 0 {
+		fmt.Fprintf(&b, "Header changes:\n%s\n", wrapUntrustedBlock("HEADER_DIFF", strings.Join(hdrDiffs, "\n")))
+	}
+	if len(changedLines) > 0 {
+		fmt.Fprintf(&b, "Changed body lines:\n%s", wrapUntrustedBlock("BODY_DIFF", clip(strings.Join(changedLines, "\n"), 8000)))
+	}
+	meta := map[string]any{
+		"baseline_flow_id": base.ID,
+		"baseline_status":  base.StatusCode,
+		"new_status":       cur.StatusCode,
+		"status_changed":   statusChanged,
+		"length_delta":     lenDelta,
+		"duration_delta":   durDelta,
+		"added_lines":      res.Stats.Added,
+		"removed_lines":    res.Stats.Removed,
+	}
+	return b.String(), meta
 }
 
 func requestPath(raw []byte) string {
@@ -302,15 +495,28 @@ func requestPath(raw []byte) string {
 	return "/"
 }
 
+func cutFirstBlankLine(raw string) (head, body string, found bool) {
+	idxCRLF := strings.Index(raw, "\r\n\r\n")
+	idxLF := strings.Index(raw, "\n\n")
+	switch {
+	case idxCRLF >= 0 && (idxLF < 0 || idxCRLF <= idxLF):
+		return raw[:idxCRLF], raw[idxCRLF+4:], true
+	case idxLF >= 0:
+		return raw[:idxLF], raw[idxLF+2:], true
+	default:
+		return raw, "", false
+	}
+}
+
 // normalizeRaw makes a hand-written request parseable: CRLF line endings in
 // the head and a Content-Length that matches the body.
 func normalizeRaw(raw string) []byte {
-	var head, body string
-	if h, bd, ok := strings.Cut(raw, "\r\n\r\n"); ok {
-		head, body = h, bd
-	} else if h, bd, ok := strings.Cut(raw, "\n\n"); ok {
-		head, body = h, bd
-	} else {
+	return normalizeRawWithOptions(raw, false)
+}
+
+func normalizeRawWithOptions(raw string, preserveCL bool) []byte {
+	head, body, ok := cutFirstBlankLine(raw)
+	if !ok {
 		head = strings.TrimRight(raw, "\r\n")
 	}
 	lines := strings.Split(strings.ReplaceAll(head, "\r\n", "\n"), "\n")
@@ -319,14 +525,18 @@ func normalizeRaw(raw string) []byte {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		if k, _, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-			continue
+		if !preserveCL {
+			if k, _, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
+				continue
+			}
 		}
 		out = append(out, l)
 	}
-	method, _, _ := strings.Cut(out[0], " ")
-	if body != "" || method == "POST" || method == "PUT" || method == "PATCH" {
-		out = append(out, fmt.Sprintf("Content-Length: %d", len(body)))
+	if !preserveCL {
+		method, _, _ := strings.Cut(out[0], " ")
+		if body != "" || method == "POST" || method == "PUT" || method == "PATCH" {
+			out = append(out, fmt.Sprintf("Content-Length: %d", len(body)))
+		}
 	}
 	return []byte(strings.Join(out, "\r\n") + "\r\n\r\n" + body)
 }
@@ -509,9 +719,11 @@ func (s *Server) sendRaceGroup(ctx context.Context, args json.RawMessage) toolRe
 	}
 	var a struct {
 		Targets []struct {
-			Raw    string `json:"raw"`
-			Scheme string `json:"scheme"`
-			Host   string `json:"host"`
+			Raw        string `json:"raw"`
+			RawBase64  string `json:"raw_base64"`
+			PreserveCL bool   `json:"preserve_cl"`
+			Scheme     string `json:"scheme"`
+			Host       string `json:"host"`
 		} `json:"targets"`
 		Mode string `json:"mode"`
 	}
@@ -524,7 +736,24 @@ func (s *Server) sendRaceGroup(ctx context.Context, args json.RawMessage) toolRe
 	o := s.opts()
 	raceTargets := make([]race.Target, 0, len(a.Targets))
 	for i, t := range a.Targets {
-		raw := normalizeRaw(s.secrets.unmask(t.Raw))
+		if strings.TrimSpace(t.Raw) == "" && strings.TrimSpace(t.RawBase64) == "" {
+			return errorResult("target #%d missing raw or raw_base64", i+1)
+		}
+		var raw []byte
+		if strings.TrimSpace(t.RawBase64) != "" {
+			dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(t.RawBase64))
+			if err != nil {
+				return errorResult("target #%d invalid raw_base64: %v", i+1, err)
+			}
+			rawStr := string(dec)
+			if strings.Contains(rawStr, "[[VEXAR_SECRET_") {
+				raw = []byte(s.secrets.unmask(rawStr))
+			} else {
+				raw = dec
+			}
+		} else {
+			raw = normalizeRawWithOptions(s.secrets.unmask(t.Raw), t.PreserveCL)
+		}
 		host := t.Host
 		if host == "" {
 			host, _, _ = strings.Cut(headerValue(strings.SplitN(string(raw), "\r\n\r\n", 2)[0], "Host"), " ")

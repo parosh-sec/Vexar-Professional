@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,9 +9,11 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
+	"github.com/vexar/vexar/internal/scope"
 )
 
 func testApp() *App {
@@ -226,5 +229,128 @@ func TestConcurrentIntruderAttacks(t *testing.T) {
 	a.CloseIntruderRun(r1.ID)
 	if len(a.ListIntruderRuns()) != 1 {
 		t.Fatalf("expected 1 run remaining after CloseIntruderRun, got %d", len(a.ListIntruderRuns()))
+	}
+}
+
+func TestDesktopMCPIntegrationParity(t *testing.T) {
+	srvHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body><form action="/auth" method="POST"><input name="csrf" value="c1"/><input name="user"/></form></body></html>`))
+		case "/item":
+			if r.URL.Query().Get("id") == "2" {
+				w.Header().Set("X-Changed", "yes")
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte("forbidden"))
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("item=1"))
+		default:
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("ok-" + r.URL.Path))
+		}
+	}))
+	defer srvHTTP.Close()
+	host := strings.TrimPrefix(srvHTTP.URL, "http://")
+
+	a := testApp()
+	a.mcpCfg = mcp.Config{Level: mcp.LevelReadWrite, Mask: false, AllowScopeMutation: true}
+	a.SetScope(ScopeConfig{
+		Enabled: true,
+		Hosts:   []string{"127.0.0.1"},
+		Include: []scope.Rule{{ID: "inc-1", Enabled: true, Protocol: "http", Host: "127.0.0.1"}},
+	})
+	a.store.Add(&proxy.Flow{
+		ID: 500, Method: "GET", Scheme: "http", Host: host, Path: "/login", URL: srvHTTP.URL + "/login", StatusCode: 200,
+		Request:  proxy.Message{Raw: []byte("GET /login HTTP/1.1\r\nHost: " + host + "\r\n\r\n")},
+		Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<form action=\"/auth\" method=\"POST\"><input name=\"csrf\" value=\"c1\"/></form>"), Headers: http.Header{"Content-Type": []string{"text/html"}}, Body: []byte(`<form action="/auth" method="POST"><input name="csrf" value="c1"/></form>`)},
+	})
+
+	mcpSrv := a.newMCPServer()
+	call := func(name string, args any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": name, "arguments": args},
+		})
+		rawReply, ok := mcpSrv.HandleMessage(b)
+		if !ok {
+			t.Fatalf("expected JSON-RPC reply for %s", name)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rawReply, &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		res, _ := out["result"].(map[string]any)
+		return res
+	}
+
+	// 1. send_request baseline then compare_to_flow_id
+	r1 := call("send_request", map[string]any{"scheme": "http", "host": host, "raw": "GET /item?id=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n"})
+	if r1["isError"] == true {
+		t.Fatalf("baseline send_request failed: %+v", r1)
+	}
+	baseID := r1["structuredContent"].(map[string]any)["flow_id"].(float64)
+	r2 := call("send_request", map[string]any{
+		"scheme": "http", "host": host,
+		"raw":                "GET /item?id=2 HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+		"compare_to_flow_id": int64(baseID),
+	})
+	if r2["isError"] == true || !strings.Contains(r2["content"].([]any)[0].(map[string]any)["text"].(string), "Status: 200 -> 403") {
+		t.Fatalf("compare_to_flow_id diff failed: %+v", r2)
+	}
+
+	// 2. Concurrent Intruder attack + unknown run_id returns not_found + get_intruder_flow works
+	badRun := call("get_intruder_results", map[string]any{"run_id": "invalid-run"})
+	if badRun["structuredContent"].(map[string]any)["status"] != "not_found" {
+		t.Fatalf("expected invalid run_id status not_found, got %+v", badRun)
+	}
+	startRes := call("start_intruder_attack", map[string]any{
+		"scheme": "http", "host": host, "include_baseline": true,
+		"template": "GET /item?id=§1§ HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+		"payloads": [][]string{{"1", "2"}},
+	})
+	if startRes["isError"] == true {
+		t.Fatalf("start_intruder_attack failed: %+v", startRes)
+	}
+	runID := startRes["structuredContent"].(map[string]any)["run_id"].(string)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		polled := call("get_intruder_results", map[string]any{"run_id": runID, "only_changed": true})
+		sc := polled["structuredContent"].(map[string]any)
+		if sc["status"] == "completed" && len(sc["results"].([]any)) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	polled := call("get_intruder_results", map[string]any{"run_id": runID, "only_changed": true})
+	if len(polled["structuredContent"].(map[string]any)["results"].([]any)) == 0 {
+		t.Fatalf("expected changed intruder results, got: %+v", polled)
+	}
+	hitIdx := int(polled["structuredContent"].(map[string]any)["results"].([]any)[0].(map[string]any)["index"].(float64))
+	flowHit := call("get_intruder_flow", map[string]any{"run_id": runID, "index": hitIdx})
+	if flowHit["isError"] == true || !strings.Contains(flowHit["content"].([]any)[0].(map[string]any)["text"].(string), "forbidden") {
+		t.Fatalf("get_intruder_flow failed: %+v", flowHit)
+	}
+
+	// 3. grep_flows, extract_attack_surface, add_rule, manage_session_rules, transform_data, intercept_control (when proxy stopped)
+	if res := call("extract_attack_surface", map[string]any{"flow_id": 500}); res["isError"] == true || !strings.Contains(res["content"].([]any)[0].(map[string]any)["text"].(string), "/auth") {
+		t.Fatalf("extract_attack_surface failed: %+v", res)
+	}
+	if res := call("add_rule", map[string]any{"name": "R1", "phase": "request", "part": "headers", "match": "A", "replace": "B"}); res["isError"] == true || len(a.GetRules()) != 1 {
+		t.Fatalf("add_rule failed: %+v", res)
+	}
+	if res := call("manage_session_rules", map[string]any{"action": "add", "rule": map[string]any{"name": "S1", "trigger": "before_send", "macro": map[string]any{"steps": []any{}}}}); res["isError"] == true || len(a.GetSessionRules()) != 1 {
+		t.Fatalf("manage_session_rules failed: %+v", res)
+	}
+	if res := call("transform_data", map[string]any{"input": "aGVsbG8", "ops": []string{"base64_decode", "sha256"}}); res["isError"] == true || len(res["content"].([]any)[0].(map[string]any)["text"].(string)) != 64 {
+		t.Fatalf("transform_data unpadded base64_decode failed: %+v", res)
+	}
+	if res := call("intercept_control", map[string]any{"action": "set_enabled", "intercept_requests": true}); res["isError"] != true {
+		t.Fatalf("expected intercept_control set_enabled to report error when proxy is off, got: %+v", res)
 	}
 }

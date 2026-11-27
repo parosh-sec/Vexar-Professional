@@ -127,6 +127,39 @@ func (s *Set) List() []Rule {
 	return out
 }
 
+// SetEnabled toggles one rule by ID.
+func (s *Set) SetEnabled(id int64, enabled bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.rules {
+		if r.ID == id {
+			r.Enabled = enabled
+			return true
+		}
+	}
+	return false
+}
+
+// Remove deletes a rule by ID.
+func (s *Set) Remove(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, r := range s.rules {
+		if r.ID == id {
+			s.rules = append(s.rules[:i], s.rules[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// Clear removes every rule in the set.
+func (s *Set) Clear() {
+	s.mu.Lock()
+	s.rules = nil
+	s.mu.Unlock()
+}
+
 // Apply runs every enabled rule for the given phase against raw and returns
 // the (possibly) rewritten bytes. host scopes host-limited rules. The input is
 // never mutated; when no rule changes anything the original slice is returned.

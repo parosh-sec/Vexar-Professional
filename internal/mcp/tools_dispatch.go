@@ -121,9 +121,11 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 	case "start_intruder_attack":
 		return s.startIntruderAttack(args), true
 	case "intruder_stop":
-		return s.stopIntruderTool(), true
+		return s.stopIntruderTool(args), true
 	case "get_intruder_results":
 		return s.getIntruderResults(args), true
+	case "get_intruder_flow":
+		return s.getIntruderFlow(args), true
 	case "compare_flows":
 		return s.compareFlows(args), true
 	case "decode_jwt":
@@ -142,6 +144,10 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.listRulesTool(), true
 	case "add_rule":
 		return s.addRuleTool(args), true
+	case "manage_session_rules":
+		return s.manageSessionRulesTool(args), true
+	case "intercept_control":
+		return s.interceptControlTool(args), true
 	case "get_session_state":
 		return s.getSessionStateTool(), true
 	case "set_cookie_jar":
@@ -162,6 +168,16 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		tctx, cancel := withToolTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		return s.runSessionMacroTool(tctx, args), true
+	case "grep_flows":
+		return s.grepFlowsTool(args), true
+	case "extract_attack_surface":
+		return s.extractAttackSurfaceTool(args), true
+	case "browser_verify":
+		tctx, cancel := withToolTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return s.browserVerifyTool(tctx, args), true
+	case "transform_data":
+		return s.transformDataTool(args), true
 	}
 	return toolResult{}, false
 }
@@ -169,16 +185,17 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 // describeCall summarises a tool call for the activity log.
 func describeCall(name string, args json.RawMessage) string {
 	var a struct {
-		ID       int64  `json:"id"`
-		FlowID   int64  `json:"flow_id"`
-		FromFlow int64  `json:"from_flow_id"`
-		Filter   string `json:"filter"`
-		Host     string `json:"host"`
-		Raw      string `json:"raw"`
-		Title    string `json:"title"`
-		Severity string `json:"severity"`
-		Aggr     bool   `json:"aggressive"`
-		Plus     bool   `json:"plus"`
+		ID        int64  `json:"id"`
+		FlowID    int64  `json:"flow_id"`
+		FromFlow  int64  `json:"from_flow_id"`
+		Filter    string `json:"filter"`
+		Host      string `json:"host"`
+		Raw       string `json:"raw"`
+		RawBase64 string `json:"raw_base64"`
+		Title     string `json:"title"`
+		Severity  string `json:"severity"`
+		Aggr      bool   `json:"aggressive"`
+		Plus      bool   `json:"plus"`
 	}
 	_ = json.Unmarshal(args, &a)
 	switch name {
@@ -204,6 +221,13 @@ func describeCall(name string, args json.RawMessage) string {
 	case "get_scope":
 		return "Read the targets"
 	case "send_request":
+		if strings.TrimSpace(a.Raw) == "" && strings.TrimSpace(a.RawBase64) != "" {
+			host := a.Host
+			if host == "" && a.FromFlow != 0 {
+				host = fmt.Sprintf("flow #%d's host", a.FromFlow)
+			}
+			return clip("Sent raw binary request to "+host, 200)
+		}
 		head, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimLeft(a.Raw, "\r\n"), "\r\n", "\n"), "\n\n")
 		line, _, _ := strings.Cut(head, "\n")
 		method, target, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -256,6 +280,8 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Started Intruder attack"
 	case "get_intruder_results":
 		return "Read Intruder results"
+	case "get_intruder_flow":
+		return "Inspected Intruder result flow"
 	case "compare_flows":
 		return "Compared two captured flows"
 	case "decode_jwt":
@@ -269,7 +295,11 @@ func describeCall(name string, args json.RawMessage) string {
 	case "list_rules":
 		return "Listed Match & Replace rules"
 	case "add_rule":
-		return "Added Match & Replace rule"
+		return "Updated Match & Replace rules"
+	case "manage_session_rules":
+		return "Updated session handling rules"
+	case "intercept_control":
+		return "Controlled Proxy Intercept"
 	case "get_session_state":
 		return "Read session & cookie jar state"
 	case "set_cookie_jar":
@@ -292,6 +322,14 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Verified JWT signature"
 	case "intruder_stop":
 		return "Stopped Intruder attack"
+	case "grep_flows":
+		return "Grepped captured flows"
+	case "extract_attack_surface":
+		return "Extracted attack surface"
+	case "browser_verify":
+		return "Verified exploit in headless Chromium"
+	case "transform_data":
+		return "Transformed payload data"
 	}
 	return name
 }

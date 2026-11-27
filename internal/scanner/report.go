@@ -162,7 +162,7 @@ func ExportReport(findings []Finding, format string) (string, error) {
 					"tool": map[string]any{
 						"driver": map[string]any{
 							"name":    "VEXAR Professional",
-							"version": "2.2.0",
+							"version": "2.3.0",
 							"rules":   rules,
 						},
 					},
