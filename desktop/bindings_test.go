@@ -1,8 +1,11 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/proxy"
@@ -164,4 +167,64 @@ func TestPauseStopIdleNoPanic(t *testing.T) {
 	a.PauseIntruder(false)
 	a.StopActiveScan(123) // unknown flow: no-op
 	a.StopIntruder()      // nothing running: no-op
+}
+
+func TestConcurrentIntruderAttacks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok:" + r.URL.RawQuery))
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	a := testApp()
+	a.rep = nil
+	r1, err := a.StartIntruderAttack(IntruderConfig{
+		Type:     "sniper",
+		Scheme:   "http",
+		Host:     host,
+		Template: "GET /one?q=§a§ HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+		Marker:   "§",
+		Payloads: [][]string{{"1", "2", "3"}},
+		Threads:  2,
+	})
+	if err != nil {
+		t.Fatalf("run 1 failed: %v", err)
+	}
+	r2, err := a.StartIntruderAttack(IntruderConfig{
+		Type:     "sniper",
+		Scheme:   "http",
+		Host:     host,
+		Template: "GET /two?k=§b§ HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+		Marker:   "§",
+		Payloads: [][]string{{"x", "y"}},
+		Threads:  2,
+	})
+	if err != nil {
+		t.Fatalf("run 2 failed: %v", err)
+	}
+	if r1.ID == r2.ID || r1.Seq == r2.Seq {
+		t.Fatalf("expected distinct run IDs/seqs, got r1=%+v r2=%+v", r1, r2)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		runs := a.ListIntruderRuns()
+		if len(runs) == 2 && runs[0].Status == "completed" && runs[1].Status == "completed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	runs := a.ListIntruderRuns()
+	if len(runs) != 2 || runs[0].Status != "completed" || runs[1].Status != "completed" {
+		t.Fatalf("expected both concurrent runs to complete independently, got: %+v", runs)
+	}
+	p1 := a.GetIntruderRunResultsPage(r1.ID, 0, 20)
+	p2 := a.GetIntruderRunResultsPage(r2.ID, 0, 20)
+	if p1.Total != 3 || p2.Total != 2 {
+		t.Fatalf("unexpected result totals: p1=%d p2=%d", p1.Total, p2.Total)
+	}
+	a.CloseIntruderRun(r1.ID)
+	if len(a.ListIntruderRuns()) != 1 {
+		t.Fatalf("expected 1 run remaining after CloseIntruderRun, got %d", len(a.ListIntruderRuns()))
+	}
 }

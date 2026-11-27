@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -359,27 +360,128 @@ func (a *App) PreviewIntruder(cfg IntruderConfig) (*IntruderPreview, error) {
 	return &IntruderPreview{Positions: tmpl.Positions(), Requests: att.Count(), Capped: att.Truncated()}, nil
 }
 
-// StartIntruder launches an attack, streaming each result as an
-// "intruder:result" event and an "intruder:done" event on completion.
+// IntruderRunMeta describes an individual concurrent Intruder attack run.
+type IntruderRunMeta struct {
+	ID        int64          `json:"id"`
+	Seq       int            `json:"seq"`
+	Name      string         `json:"name"`
+	Status    string         `json:"status"`
+	Total     int            `json:"total"`
+	Planned   int            `json:"planned"`
+	StartedAt int64          `json:"startedAt"`
+	Config    IntruderConfig `json:"config"`
+}
+
+// IntruderRunResultEvent carries a single completed request result tagged by RunID.
+type IntruderRunResultEvent struct {
+	RunID  int64           `json:"runId"`
+	Result intruder.Result `json:"result"`
+}
+
+// IntruderRunDoneEvent signals completion or cancellation of a specific run.
+type IntruderRunDoneEvent struct {
+	RunID  int64  `json:"runId"`
+	Total  int    `json:"total"`
+	Status string `json:"status"`
+}
+
+type intruderRunState struct {
+	id         int64
+	seq        int
+	name       string
+	startedAt  int64
+	planned    int
+	attack     *intruder.Attack
+	cancel     context.CancelFunc
+	config     IntruderConfig
+	status     string
+	total      int
+	results    []intruder.Result
+	flows      map[int]*FlowView
+	order      []int
+	generation int64
+}
+
+func deriveAttackName(seq int, cfg IntruderConfig) string {
+	line, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimLeft(cfg.Template, "\r\n"), "\r\n", "\n"), "\n")
+	parts := strings.Fields(line)
+	label := ""
+	if len(parts) >= 2 {
+		target := parts[1]
+		if len(target) > 36 {
+			target = target[:36] + "…"
+		}
+		label = parts[0] + " " + target
+	} else if cfg.Host != "" {
+		label = cfg.Host
+	} else {
+		label = cfg.Type
+	}
+	return fmt.Sprintf("Attack #%d — %s", seq, label)
+}
+
+// StartIntruder launches an attack (kept compatible with single-attack callers/MCP).
 func (a *App) StartIntruder(cfg IntruderConfig) error {
+	_, err := a.StartIntruderAttack(cfg)
+	return err
+}
+
+// StartIntruderAttack launches an independent Intruder attack alongside any
+// already-running attacks, streaming "intruder:run:result" and "intruder:run:done" events.
+func (a *App) StartIntruderAttack(cfg IntruderConfig) (IntruderRunMeta, error) {
 	att, _, err := a.buildAttack(cfg)
 	if err != nil {
-		return err
+		return IntruderRunMeta{}, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	total := att.Count()
+	planned := att.Count()
+	now := time.Now()
+	nowMs := now.UnixMilli()
 
-	a.attackMu.Lock()
-	if a.attackCancel != nil {
-		a.attackCancel() // stop any previous attack
-	}
-	a.attackCancel = cancel
-	a.attack = att
-	a.attackMu.Unlock()
-	runID := time.Now().UnixNano()
 	a.intruderResultMu.Lock()
 	a.intruderGeneration++
 	generation := a.intruderGeneration
+	if a.intruderRuns == nil {
+		a.intruderRuns = make(map[int64]*intruderRunState)
+	}
+	runID := now.UnixNano()
+	if runID <= a.intruderRunID {
+		runID = a.intruderRunID + 1
+	}
+	a.intruderRunSeq++
+	seq := a.intruderRunSeq
+	name := deriveAttackName(seq, cfg)
+	run := &intruderRunState{
+		id:         runID,
+		seq:        seq,
+		name:       name,
+		startedAt:  nowMs,
+		planned:    planned,
+		attack:     att,
+		cancel:     cancel,
+		config:     cfg,
+		status:     "running",
+		flows:      make(map[int]*FlowView),
+		generation: generation,
+	}
+	a.intruderRuns[runID] = run
+	a.intruderRunOrder = append(a.intruderRunOrder, runID)
+	// Evict oldest finished runs if more than 24 accumulate.
+	for len(a.intruderRunOrder) > 24 {
+		evictIdx := -1
+		for idx, id := range a.intruderRunOrder {
+			if r, ok := a.intruderRuns[id]; ok && r.status != "running" && r.status != "paused" && id != runID {
+				evictIdx = idx
+				break
+			}
+		}
+		if evictIdx < 0 {
+			break
+		}
+		evictID := a.intruderRunOrder[evictIdx]
+		a.intruderRunOrder = append(a.intruderRunOrder[:evictIdx], a.intruderRunOrder[evictIdx+1:]...)
+		delete(a.intruderRuns, evictID)
+	}
 	a.intruderRunID = runID
 	a.intruderTotal = 0
 	a.intruderConfig = cfg
@@ -388,6 +490,22 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 	a.intruderFlows = make(map[int]*FlowView)
 	a.intruderOrder = nil
 	a.intruderResultMu.Unlock()
+
+	a.attackMu.Lock()
+	a.attackCancel = cancel
+	a.attack = att
+	a.attackMu.Unlock()
+
+	meta := IntruderRunMeta{
+		ID:        runID,
+		Seq:       seq,
+		Name:      name,
+		Status:    "running",
+		Total:     0,
+		Planned:   planned,
+		StartedAt: nowMs,
+		Config:    cfg,
+	}
 
 	db := a.getWorkspaceDB()
 	go func() {
@@ -403,14 +521,35 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 		for res := range att.Run(ctx) {
 			inspection := intruderInspectionView(res.Flow)
 			a.intruderResultMu.Lock()
-			if a.intruderGeneration != generation {
-				a.intruderResultMu.Unlock()
-				continue
-			}
 			res.Flow = nil // full messages are fetched only when a result is selected
-			a.intruderTotal++
-			if len(a.intruderResults) < inMemIntruderCap {
-				a.intruderResults = append(a.intruderResults, res)
+			run.total++
+			if len(run.results) < inMemIntruderCap {
+				run.results = append(run.results, res)
+			}
+			flowCap := a.intruderFlowLimit
+			if flowCap <= 0 {
+				flowCap = 1000
+			}
+			run.flows[res.Index] = inspection
+			run.order = append(run.order, res.Index)
+			for len(run.order) > flowCap {
+				oldest := run.order[0]
+				run.order = run.order[1:]
+				delete(run.flows, oldest)
+			}
+			isCurrent := a.intruderRunID == runID
+			if isCurrent {
+				a.intruderTotal = run.total
+				if len(a.intruderResults) < inMemIntruderCap {
+					a.intruderResults = append(a.intruderResults, res)
+				}
+				a.intruderFlows[res.Index] = inspection
+				a.intruderOrder = append(a.intruderOrder, res.Index)
+				for len(a.intruderOrder) > flowCap {
+					oldest := a.intruderOrder[0]
+					a.intruderOrder = a.intruderOrder[1:]
+					delete(a.intruderFlows, oldest)
+				}
 			}
 			if db != nil {
 				pendingRows = append(pendingRows, storage.IntruderResultRow{
@@ -426,36 +565,36 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 					Error:      res.Error,
 				})
 			}
-			a.intruderFlows[res.Index] = inspection
-			a.intruderOrder = append(a.intruderOrder, res.Index)
-			flowCap := a.intruderFlowLimit
-			if flowCap <= 0 {
-				flowCap = 1000
-			}
-			for len(a.intruderOrder) > flowCap {
-				oldest := a.intruderOrder[0]
-				a.intruderOrder = a.intruderOrder[1:]
-				delete(a.intruderFlows, oldest)
-			}
 			a.intruderResultMu.Unlock()
 			if len(pendingRows) >= 32 {
 				flushRows()
 			}
-			wruntime.EventsEmit(a.ctx, "intruder:result", res)
+			if a.ctx != nil {
+				wruntime.EventsEmit(a.ctx, "intruder:run:result", IntruderRunResultEvent{RunID: runID, Result: res})
+				if isCurrent {
+					wruntime.EventsEmit(a.ctx, "intruder:result", res)
+				}
+			}
 		}
 		flushRows()
 		a.intruderResultMu.Lock()
-		current := a.intruderGeneration == generation
-		if current {
-			if ctx.Err() != nil {
-				a.intruderStatus = "stopped"
-			} else {
-				a.intruderStatus = "completed"
-			}
+		if ctx.Err() != nil {
+			run.status = "stopped"
+		} else {
+			run.status = "completed"
+		}
+		finalStatus := run.status
+		finalTotal := run.total
+		isCurrent := a.intruderRunID == runID
+		if isCurrent {
+			a.intruderStatus = finalStatus
 		}
 		a.intruderResultMu.Unlock()
-		if current {
-			wruntime.EventsEmit(a.ctx, "intruder:done", total)
+		if a.ctx != nil {
+			wruntime.EventsEmit(a.ctx, "intruder:run:done", IntruderRunDoneEvent{RunID: runID, Total: finalTotal, Status: finalStatus})
+			if isCurrent {
+				wruntime.EventsEmit(a.ctx, "intruder:done", planned)
+			}
 		}
 		a.attackMu.Lock()
 		if a.attack == att {
@@ -464,19 +603,53 @@ func (a *App) StartIntruder(cfg IntruderConfig) error {
 		}
 		a.attackMu.Unlock()
 	}()
-	return nil
+	return meta, nil
 }
 
-// GetIntruderFlow opens a recent attack result without streaming raw bodies in
-// every result event. Older results are evicted after 100 completed requests.
-func (a *App) GetIntruderFlow(index int) (*FlowView, error) {
+// ListIntruderRuns returns metadata for all concurrent Intruder runs in chronological order.
+func (a *App) ListIntruderRuns() []IntruderRunMeta {
 	a.intruderResultMu.Lock()
-	f := a.intruderFlows[index]
+	defer a.intruderResultMu.Unlock()
+	out := make([]IntruderRunMeta, 0, len(a.intruderRunOrder))
+	for _, id := range a.intruderRunOrder {
+		if r, ok := a.intruderRuns[id]; ok {
+			out = append(out, IntruderRunMeta{
+				ID:        r.id,
+				Seq:       r.seq,
+				Name:      r.name,
+				Status:    r.status,
+				Total:     max(r.total, len(r.results)),
+				Planned:   r.planned,
+				StartedAt: r.startedAt,
+				Config:    r.config,
+			})
+		}
+	}
+	return out
+}
+
+// GetIntruderRunFlow returns the captured inspection request/response for a run result index.
+func (a *App) GetIntruderRunFlow(runID int64, index int) (*FlowView, error) {
+	a.intruderResultMu.Lock()
+	var f *FlowView
+	if run, ok := a.intruderRuns[runID]; ok {
+		f = run.flows[index]
+	} else if runID == a.intruderRunID || runID == 0 {
+		f = a.intruderFlows[index]
+	}
 	a.intruderResultMu.Unlock()
 	if f == nil {
 		return nil, fmt.Errorf("attack result %d is no longer retained", index)
 	}
 	return f, nil
+}
+
+// GetIntruderFlow opens a recent attack result for the latest attack run.
+func (a *App) GetIntruderFlow(index int) (*FlowView, error) {
+	a.intruderResultMu.Lock()
+	runID := a.intruderRunID
+	a.intruderResultMu.Unlock()
+	return a.GetIntruderRunFlow(runID, index)
 }
 
 const maxIntruderInspectionBytes = 64 << 10
@@ -497,9 +670,34 @@ func intruderInspectionView(f *proxy.Flow) *FlowView {
 	return view
 }
 
-// PauseIntruder freezes (true) or resumes (false) dispatching on the running
-// attack. In-flight requests still finish.
+// PauseIntruderRun freezes or resumes a specific running attack.
+func (a *App) PauseIntruderRun(runID int64, paused bool) {
+	a.intruderResultMu.Lock()
+	run, ok := a.intruderRuns[runID]
+	if ok && run.attack != nil && (run.status == "running" || run.status == "paused") {
+		run.attack.SetPaused(paused)
+		if paused {
+			run.status = "paused"
+		} else {
+			run.status = "running"
+		}
+		if runID == a.intruderRunID {
+			a.intruderStatus = run.status
+		}
+	}
+	a.intruderResultMu.Unlock()
+}
+
+// PauseIntruder freezes (true) or resumes (false) dispatching on the latest attack.
 func (a *App) PauseIntruder(paused bool) {
+	a.intruderResultMu.Lock()
+	runID := a.intruderRunID
+	hasRun := a.intruderRuns[runID] != nil
+	a.intruderResultMu.Unlock()
+	if hasRun {
+		a.PauseIntruderRun(runID, paused)
+		return
+	}
 	a.attackMu.Lock()
 	att := a.attack
 	a.attackMu.Unlock()
@@ -515,7 +713,42 @@ func (a *App) PauseIntruder(paused bool) {
 	}
 }
 
-// StopIntruder cancels a running attack.
+// StopIntruderRun cancels one specific running attack.
+func (a *App) StopIntruderRun(runID int64) {
+	a.intruderResultMu.Lock()
+	run, ok := a.intruderRuns[runID]
+	var cancel context.CancelFunc
+	if ok {
+		cancel = run.cancel
+		if run.status == "running" || run.status == "paused" {
+			run.status = "stopped"
+		}
+		if runID == a.intruderRunID && (a.intruderStatus == "running" || a.intruderStatus == "paused") {
+			a.intruderStatus = "stopped"
+		}
+	}
+	a.intruderResultMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// CloseIntruderRun stops (if active) and removes a closed run tab/window from memory.
+func (a *App) CloseIntruderRun(runID int64) {
+	a.StopIntruderRun(runID)
+	a.intruderResultMu.Lock()
+	delete(a.intruderRuns, runID)
+	kept := a.intruderRunOrder[:0]
+	for _, id := range a.intruderRunOrder {
+		if id != runID {
+			kept = append(kept, id)
+		}
+	}
+	a.intruderRunOrder = kept
+	a.intruderResultMu.Unlock()
+}
+
+// StopIntruder cancels all running attacks.
 func (a *App) StopIntruder() {
 	a.attackMu.Lock()
 	if a.attackCancel != nil {
@@ -524,11 +757,24 @@ func (a *App) StopIntruder() {
 	}
 	a.attack = nil
 	a.attackMu.Unlock()
+
+	var cancels []context.CancelFunc
 	a.intruderResultMu.Lock()
+	for _, run := range a.intruderRuns {
+		if run.cancel != nil {
+			cancels = append(cancels, run.cancel)
+		}
+		if run.status == "running" || run.status == "paused" {
+			run.status = "stopped"
+		}
+	}
 	if a.intruderStatus == "running" || a.intruderStatus == "paused" {
 		a.intruderStatus = "stopped"
 	}
 	a.intruderResultMu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
 }
 
 func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Template, error) {

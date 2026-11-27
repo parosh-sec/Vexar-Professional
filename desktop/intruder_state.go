@@ -16,11 +16,26 @@ type IntruderResultsPage struct {
 func (a *App) GetIntruderSession() IntruderSession {
 	a.intruderResultMu.Lock()
 	defer a.intruderResultMu.Unlock()
+	if run, ok := a.intruderRuns[a.intruderRunID]; ok {
+		return IntruderSession{
+			Config: run.config,
+			Status: run.status,
+			Total:  max(run.total, len(run.results)),
+		}
+	}
 	total := max(a.intruderTotal, len(a.intruderResults))
 	return IntruderSession{Config: a.intruderConfig, Status: a.intruderStatus, Total: total}
 }
 
 func (a *App) GetIntruderResultsPage(offset, limit int) IntruderResultsPage {
+	a.intruderResultMu.Lock()
+	runID := a.intruderRunID
+	a.intruderResultMu.Unlock()
+	return a.GetIntruderRunResultsPage(runID, offset, limit)
+}
+
+// GetIntruderRunResultsPage returns paged results for a specific attack run.
+func (a *App) GetIntruderRunResultsPage(runID int64, offset, limit int) IntruderResultsPage {
 	if offset < 0 {
 		offset = 0
 	}
@@ -28,15 +43,23 @@ func (a *App) GetIntruderResultsPage(offset, limit int) IntruderResultsPage {
 		limit = 200
 	}
 	a.intruderResultMu.Lock()
-	runID := a.intruderRunID
-	inMemLen := len(a.intruderResults)
-	total := max(a.intruderTotal, inMemLen)
+	var resultsSlice []intruder.Result
+	var total int
+	if run, ok := a.intruderRuns[runID]; ok {
+		resultsSlice = run.results
+		total = max(run.total, len(run.results))
+	} else if runID == a.intruderRunID || runID == 0 {
+		runID = a.intruderRunID
+		resultsSlice = a.intruderResults
+		total = max(a.intruderTotal, len(a.intruderResults))
+	}
+	inMemLen := len(resultsSlice)
 	if offset+limit <= inMemLen || a.getWorkspaceDB() == nil || runID == 0 {
 		if offset > inMemLen {
 			offset = inMemLen
 		}
 		end := min(offset+limit, inMemLen)
-		res := append([]intruder.Result{}, a.intruderResults[offset:end]...)
+		res := append([]intruder.Result{}, resultsSlice[offset:end]...)
 		a.intruderResultMu.Unlock()
 		return IntruderResultsPage{Results: res, Total: total}
 	}

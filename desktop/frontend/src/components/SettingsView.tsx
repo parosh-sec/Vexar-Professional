@@ -825,7 +825,7 @@ export default function SettingsView() {
                 <div className="row wrap" style={{ gap: 8 }}>
                   {[
                     { id: "low-end", label: "Low-End / Low RAM (4–8 GB)" },
-                    { id: "balanced", label: "Balanced (16 GB / i5 12th Gen)" },
+                    { id: "balanced", label: "Balanced / Standard (16 GB RAM)" },
                     { id: "heavy", label: "Heavy Automation / MCP (250k+)" },
                   ].map((p) => (
                     <button

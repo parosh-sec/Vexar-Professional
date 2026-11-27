@@ -87,6 +87,9 @@ type App struct {
 	intruderConfig     IntruderConfig
 	intruderStatus     string
 	intruderGeneration int64
+	intruderRuns       map[int64]*intruderRunState
+	intruderRunOrder   []int64
+	intruderRunSeq     int
 
 	scopeMu       sync.Mutex
 	scopeEnabled  bool // record only target traffic

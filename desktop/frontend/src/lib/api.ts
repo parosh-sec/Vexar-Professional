@@ -427,6 +427,17 @@ export interface IntruderPreview {
   capped: boolean;
 }
 
+export interface IntruderRunMeta {
+  id: number;
+  seq: number;
+  name: string;
+  status: string;
+  total: number;
+  planned: number;
+  startedAt: number;
+  config: IntruderConfig;
+}
+
 export interface JwtToken {
   header: Record<string, unknown>;
   payload: Record<string, unknown>;
@@ -890,11 +901,18 @@ interface WailsBackend {
   GetRepeaterSend(id: number, index: number): Promise<FlowView>;
   PreviewIntruder(cfg: IntruderConfig): Promise<IntruderPreview>;
   StartIntruder(cfg: IntruderConfig): Promise<void>;
+  StartIntruderAttack(cfg: IntruderConfig): Promise<IntruderRunMeta>;
+  ListIntruderRuns(): Promise<IntruderRunMeta[]>;
   PauseIntruder(paused: boolean): Promise<void>;
+  PauseIntruderRun(runId: number, paused: boolean): Promise<void>;
   StopIntruder(): Promise<void>;
+  StopIntruderRun(runId: number): Promise<void>;
+  CloseIntruderRun(runId: number): Promise<void>;
   GetIntruderFlow(index: number): Promise<FlowView>;
+  GetIntruderRunFlow(runId: number, index: number): Promise<FlowView>;
   GetIntruderSession(): Promise<IntruderSession>;
   GetIntruderResultsPage(offset: number, limit: number): Promise<IntruderResultsPage>;
+  GetIntruderRunResultsPage(runId: number, offset: number, limit: number): Promise<IntruderResultsPage>;
   LoadIntruderWordlistFile(): Promise<string[]>;
   GetIntruderWordlistPresets(): Promise<Record<string, string[]>>;
   DecodeJWT(token: string): Promise<JwtToken>;
@@ -1158,11 +1176,18 @@ export const api = {
   getRepeaterSend: (id: number, index: number) => backend().GetRepeaterSend(id, index),
   previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
   startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),
+  startIntruderAttack: (cfg: IntruderConfig) => backend().StartIntruderAttack(cfg),
+  listIntruderRuns: () => backend().ListIntruderRuns().then(asList),
   pauseIntruder: (paused: boolean) => backend().PauseIntruder(paused),
+  pauseIntruderRun: (runId: number, paused: boolean) => backend().PauseIntruderRun(runId, paused),
   stopIntruder: () => backend().StopIntruder(),
+  stopIntruderRun: (runId: number) => backend().StopIntruderRun(runId),
+  closeIntruderRun: (runId: number) => backend().CloseIntruderRun(runId),
   getIntruderFlow: (index: number) => backend().GetIntruderFlow(index),
+  getIntruderRunFlow: (runId: number, index: number) => backend().GetIntruderRunFlow(runId, index),
   getIntruderSession: () => backend().GetIntruderSession(),
   getIntruderResultsPage: (offset: number, limit: number) => backend().GetIntruderResultsPage(offset, limit),
+  getIntruderRunResultsPage: (runId: number, offset: number, limit: number) => backend().GetIntruderRunResultsPage(runId, offset, limit),
   loadIntruderWordlistFile: () => backend().LoadIntruderWordlistFile().then(asList),
   getIntruderWordlistPresets: () => backend().GetIntruderWordlistPresets(),
   decodeJWT: (token: string) => backend().DecodeJWT(token),

@@ -153,6 +153,8 @@ func (a *App) restoreScanState(compressed []byte) error {
 	a.activeScanMu.Unlock()
 	a.intruderResultMu.Lock()
 	a.intruderGeneration++
+	a.intruderRuns = nil
+	a.intruderRunOrder = nil
 	a.intruderConfig = state.Intruder.Config
 	a.intruderStatus = state.Intruder.Status
 	if a.intruderStatus == "running" || a.intruderStatus == "paused" {
