@@ -401,3 +401,92 @@ func TestSQLiteLargeBodyTailSearchCompleteness(t *testing.T) {
 		t.Fatalf("expected tail search past 512 KiB to match with SQLite attached, got %+v", page)
 	}
 }
+
+func TestSQLitePersistsEmptyAndErrorFlowsWithoutNullConstraintError(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "empty_resp.vexar.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	// Failed/aborted flow (no response bytes received) and completely empty flow.
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 101, Started: time.Now(), Scheme: "https", Method: "GET",
+		Host: "down.test:443", Path: "/fail", URL: "https://down.test:443/fail",
+		StatusCode: 0, Error: "dial tcp: connection refused",
+		Request:  proxy.Message{Raw: []byte("GET /fail HTTP/1.1\r\nHost: down.test\r\n\r\n")},
+		Response: proxy.Message{}, // nil RespRaw, RespHeaders, RespBody
+	})
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 102, Started: time.Now(), Scheme: "http", Method: "GET",
+		Host: "empty.test:80", Path: "/", URL: "http://empty.test:80/",
+		Request:  proxy.Message{},
+		Response: proxy.Message{},
+	})
+	if err := db.Flush(); err != nil {
+		t.Fatalf("Flush failed with constraint/SQL error on empty response flow: %v", err)
+	}
+	if res := gzipBytes(nil); res == nil {
+		t.Fatal("gzipBytes(nil) must return non-nil empty slice for NOT NULL BLOB columns")
+	}
+	if err := db.SaveWorkspaceJSON("empty_slice", []string{}); err != nil {
+		t.Fatalf("SaveWorkspaceJSON failed: %v", err)
+	}
+
+	got, ok := db.GetFlow(101)
+	if !ok || got.Error != "dial tcp: connection refused" || len(got.Response.Raw) != 0 {
+		t.Fatalf("unexpected GetFlow(101): ok=%v flow=%+v", ok, got)
+	}
+	all, err := db.ListFlows()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("ListFlows = (%d, %v), want 2", len(all), err)
+	}
+}
+
+func TestSQLiteIsolatesBatchPoisonConstraintFromHealthyFlows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "poison.vexar.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	// Simulate a constraint failure specifically for flow ID 666 (leaving other IDs healthy).
+	if _, err := db.sql.Exec(`CREATE TRIGGER deny_poison BEFORE INSERT ON flows WHEN NEW.id = 666 BEGIN SELECT RAISE(ABORT, 'SQLITE_CONSTRAINT test poison row'); END;`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 1, Started: time.Now(), Scheme: "https", Method: "GET", Host: "ok1.test", Path: "/", URL: "https://ok1.test/",
+		StatusCode: 200, Request: proxy.Message{Raw: []byte("GET / HTTP/1.1\r\n\r\n")}, Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\n1")},
+	})
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 666, Started: time.Now(), Scheme: "https", Method: "GET", Host: "bad.test", Path: "/", URL: "https://bad.test/",
+		StatusCode: 200, Request: proxy.Message{Raw: []byte("GET / HTTP/1.1\r\n\r\n")}, Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nbad")},
+	})
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 2, Started: time.Now(), Scheme: "https", Method: "GET", Host: "ok2.test", Path: "/", URL: "https://ok2.test/",
+		StatusCode: 200, Request: proxy.Message{Raw: []byte("GET / HTTP/1.1\r\n\r\n")}, Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\n2")},
+	})
+
+	// Flush returns the poison error on attempt 1, yet both healthy flows 1 and 2 must be persisted cleanly.
+	if err := db.Flush(); err == nil {
+		t.Fatal("expected poison error reported on Flush")
+	}
+	// After 5 retries poison row 666 is evicted, so enqueueing healthy flow 3 flushes cleanly.
+	for range 5 {
+		_ = db.Flush()
+	}
+	db.EnqueueFlow(&proxy.Flow{
+		ID: 3, Started: time.Now(), Scheme: "https", Method: "GET", Host: "ok3.test", Path: "/", URL: "https://ok3.test/",
+		StatusCode: 200, Request: proxy.Message{Raw: []byte("GET / HTTP/1.1\r\n\r\n")}, Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\n3")},
+	})
+	if err := db.Flush(); err != nil {
+		t.Fatalf("expected subsequent healthy Flush to succeed cleanly, got: %v", err)
+	}
+	cnt, err := db.CountFlows()
+	if err != nil || cnt != 3 {
+		t.Fatalf("expected all 3 healthy flows persisted despite poison row 666, got cnt=%d err=%v", cnt, err)
+	}
+}

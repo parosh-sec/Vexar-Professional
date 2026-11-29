@@ -257,7 +257,9 @@ func (d *DB) writerLoop() {
 	defer ticker.Stop()
 
 	const maxRetainedFailed = 4096
+	const maxPoisonRetries = 5
 	var failedPending []*proxy.Flow
+	failCounts := make(map[int64]int)
 	batch := make([]*proxy.Flow, 0, 64)
 	flushBatch := func() error {
 		if len(failedPending) == 0 && len(batch) == 0 {
@@ -268,6 +270,41 @@ func (d *DB) writerLoop() {
 		combined = append(combined, batch...)
 		batch = batch[:0]
 		if err := d.insertFlowsBatch(combined); err != nil {
+			// Isolate single-flow failures when batching multiple flows so one bad row
+			// never blocks healthy traffic from flushing to WAL.
+			if !isSQLiteBusyErr(err) {
+				var stillFailed []*proxy.Flow
+				var lastErr error
+				for _, item := range combined {
+					if len(combined) > 1 {
+						if itemErr := d.insertFlowsBatch([]*proxy.Flow{item}); itemErr != nil {
+							lastErr = itemErr
+							failCounts[item.ID]++
+							if failCounts[item.ID] < maxPoisonRetries {
+								stillFailed = append(stillFailed, item)
+							} else {
+								delete(failCounts, item.ID)
+							}
+						} else {
+							delete(failCounts, item.ID)
+						}
+					} else {
+						lastErr = err
+						failCounts[item.ID]++
+						if failCounts[item.ID] < maxPoisonRetries {
+							stillFailed = append(stillFailed, item)
+						} else {
+							delete(failCounts, item.ID)
+						}
+					}
+				}
+				if len(stillFailed) > maxRetainedFailed {
+					stillFailed = stillFailed[len(stillFailed)-maxRetainedFailed:]
+				}
+				failedPending = stillFailed
+				d.recordWriteErr(lastErr)
+				return lastErr
+			}
 			if len(combined) > maxRetainedFailed {
 				combined = combined[len(combined)-maxRetainedFailed:]
 			}
@@ -276,6 +313,7 @@ func (d *DB) writerLoop() {
 			return err
 		}
 		failedPending = nil
+		clear(failCounts)
 		d.recordWriteErr(nil)
 		_, _ = d.CheckpointWALIfOver(MaxWALBytes)
 		return nil
@@ -1028,7 +1066,9 @@ func copyFileAtomic(src, dst string) error {
 
 func gzipBytes(b []byte) []byte {
 	if len(b) == 0 {
-		return nil
+		// Return non-nil empty slice so NOT NULL BLOB columns bind as empty BLOB
+		// instead of SQL NULL in database/sql.
+		return []byte{}
 	}
 	var buf bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)

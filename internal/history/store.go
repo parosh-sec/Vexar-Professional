@@ -561,14 +561,30 @@ func (s *Store) materializeLocked(rec *flowRecord) *proxy.Flow {
 
 // Snapshot returns all retained flows in capture order (oldest first).
 func (s *Store) Snapshot() []*proxy.Flow {
+	type backedSlot struct {
+		idx int
+		id  int64
+	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	b := s.backend
 	out := make([]*proxy.Flow, 0, len(s.order))
+	var backed []backedSlot
 	for _, id := range s.order {
-		if rec := s.byID[id]; rec != nil {
+		if rec := s.byID[id]; rec != nil && rec.flow != nil {
+			if rec.backedOnly && b != nil {
+				backed = append(backed, backedSlot{idx: len(out), id: rec.flow.ID})
+				out = append(out, cloneFlow(rec.flow))
+				continue
+			}
 			if f := s.materializeLocked(rec); f != nil {
 				out = append(out, f)
 			}
+		}
+	}
+	s.mu.RUnlock()
+	for _, slot := range backed {
+		if full, ok := b.GetFlow(slot.id); ok && full != nil {
+			out[slot.idx] = full
 		}
 	}
 	return out

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vexar/vexar/internal/history"
@@ -29,9 +30,24 @@ func (a *App) setWorkspaceDB(db *storage.DB) {
 	a.dbMu.Unlock()
 	if a.store != nil {
 		if db != nil {
+			var errMu sync.Mutex
+			var lastMsg string
+			var lastEmit time.Time
 			db.SetOnWriteError(func(err error) {
-				if a.ctx != nil && err != nil {
-					wruntime.EventsEmit(a.ctx, "storage:error", err.Error())
+				if a.ctx == nil || err == nil {
+					return
+				}
+				msg := err.Error()
+				now := time.Now()
+				errMu.Lock()
+				suppressed := (msg == lastMsg && now.Sub(lastEmit) < 10*time.Second)
+				if !suppressed {
+					lastMsg = msg
+					lastEmit = now
+				}
+				errMu.Unlock()
+				if !suppressed {
+					wruntime.EventsEmit(a.ctx, "storage:error", msg)
 				}
 			})
 			a.store.AttachBackend(db)
