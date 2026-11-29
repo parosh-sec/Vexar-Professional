@@ -160,8 +160,13 @@ export default function App() {
   useEffect(() => {
     api.getMCPStatus().then(setAi).catch(() => { });
     api.getTrustStatus().then(setTrust).catch(() => { });
-    // Installing or removing the certificate in CA / Settings updates the banner.
-    return on("trust:status", (t: TrustStatus) => setTrust(t));
+    // Installing/removing CA or updating MCP settings updates header indicators live.
+    const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
+    const offMCP = on("mcp:status", (s: MCPStatus) => setAi(s));
+    return () => {
+      offTrust();
+      offMCP();
+    };
   }, []);
 
   const trustCA = async () => {

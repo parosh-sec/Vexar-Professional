@@ -532,18 +532,50 @@ func (a *App) newMCPServer() *mcp.Server {
 	})
 }
 
-// initMCP loads the saved settings and starts the endpoint if it was on.
-func (a *App) initMCP() {
+// loadMCPConfig loads the persisted MCP config (or safe defaults) so GetMCPStatus
+// is valid immediately from NewApp() before WebView bindings can run.
+func (a *App) loadMCPConfig() (mcp.Config, error) {
 	cfg, err := mcp.LoadConfig(configDir())
+	if cfg.Level != mcp.LevelRead && cfg.Level != mcp.LevelReadWrite {
+		cfg.Level = mcp.LevelRead
+	}
+	if cfg.Addr == "" {
+		cfg.Addr = mcp.DefaultAddr
+	}
 	a.mcpMu.Lock()
 	a.mcpCfg = cfg
 	if err != nil {
 		a.mcpErr = err.Error()
+	} else {
+		a.mcpErr = ""
 	}
 	a.mcpMu.Unlock()
+	return cfg, err
+}
+
+// stopMCP cleanly shuts down the MCP HTTP endpoint if running.
+func (a *App) stopMCP() {
+	a.mcpMu.Lock()
+	old := a.mcpSvc
+	a.mcpSvc = nil
+	a.mcpMu.Unlock()
+	if old != nil {
+		_ = old.Stop()
+	}
+}
+
+// initMCP loads the saved settings, starts the endpoint if enabled, and notifies the UI.
+func (a *App) initMCP() {
+	cfg, err := a.loadMCPConfig()
 	if err == nil && cfg.Enabled {
 		a.restartMCP()
+		return
 	}
+	a.emitMCPStatus()
+}
+
+func (a *App) emitMCPStatus() {
+	a.emit("mcp:status", a.GetMCPStatus())
 }
 
 // restartMCP (re)starts the endpoint with a fresh session (request budget and
@@ -552,11 +584,20 @@ func (a *App) restartMCP() {
 	a.mcpMu.Lock()
 	cfg, old := a.mcpCfg, a.mcpSvc
 	a.mcpSvc, a.mcpErr = nil, ""
+	if cfg.Level != mcp.LevelRead && cfg.Level != mcp.LevelReadWrite {
+		cfg.Level = mcp.LevelRead
+		a.mcpCfg.Level = cfg.Level
+	}
+	if cfg.Addr == "" {
+		cfg.Addr = mcp.DefaultAddr
+		a.mcpCfg.Addr = cfg.Addr
+	}
 	a.mcpMu.Unlock()
 	if old != nil {
 		_ = old.Stop()
 	}
 	if !cfg.Enabled {
+		a.emitMCPStatus()
 		return
 	}
 	svc := &mcp.Service{Server: a.newMCPServer()}
@@ -568,6 +609,7 @@ func (a *App) restartMCP() {
 		a.mcpSvc = svc
 	}
 	a.mcpMu.Unlock()
+	a.emitMCPStatus()
 }
 
 // GetMCPStatus reports the endpoint's settings and state.
@@ -575,6 +617,12 @@ func (a *App) GetMCPStatus() MCPStatus {
 	a.mcpMu.Lock()
 	cfg, svc, errText := a.mcpCfg, a.mcpSvc, a.mcpErr
 	a.mcpMu.Unlock()
+	if cfg.Level != mcp.LevelRead && cfg.Level != mcp.LevelReadWrite {
+		cfg.Level = mcp.LevelRead
+	}
+	if cfg.Addr == "" {
+		cfg.Addr = mcp.DefaultAddr
+	}
 	budget := cfg.Budget
 	if budget <= 0 {
 		budget = mcp.DefaultBudget
@@ -646,15 +694,36 @@ func (a *App) GetMCPActivity() []mcp.Activity {
 }
 
 // SetMCPSettings turns AI access on or off and sets its level, masking and
-// whether assistants may send DELETE. Settings apply immediately; toggling
-// restarts the endpoint.
+// whether assistants may send DELETE. Settings apply immediately; toggling or
+// recovering an unstarted listener restarts the endpoint.
 func (a *App) SetMCPSettings(enabled bool, level string, mask, allowDelete bool) (MCPStatus, error) {
-	if level != mcp.LevelRead && level != mcp.LevelReadWrite {
-		return a.GetMCPStatus(), fmt.Errorf("unknown access level %q", level)
-	}
+	level = strings.ToLower(strings.TrimSpace(level))
 	a.mcpMu.Lock()
 	cfg := a.mcpCfg
+	if level == "" {
+		if cfg.Level == mcp.LevelRead || cfg.Level == mcp.LevelReadWrite {
+			level = cfg.Level
+		} else {
+			level = mcp.LevelRead
+		}
+	}
+	if level != mcp.LevelRead && level != mcp.LevelReadWrite {
+		a.mcpMu.Unlock()
+		return a.GetMCPStatus(), fmt.Errorf("unknown access level %q", level)
+	}
+	if cfg.Addr == "" {
+		cfg.Addr = mcp.DefaultAddr
+	}
+	if cfg.Token == "" {
+		tok, err := mcp.NewToken()
+		if err != nil {
+			a.mcpMu.Unlock()
+			return a.GetMCPStatus(), err
+		}
+		cfg.Token = tok
+	}
 	toggled := cfg.Enabled != enabled
+	needsStart := enabled && (a.mcpSvc == nil || a.mcpSvc.Addr() == "" || a.mcpSvc.ServeErr() != nil)
 	cfg.Enabled, cfg.Level, cfg.Mask, cfg.AllowDelete = enabled, level, mask, allowDelete
 	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
 		a.mcpMu.Unlock()
@@ -662,8 +731,10 @@ func (a *App) SetMCPSettings(enabled bool, level string, mask, allowDelete bool)
 	}
 	a.mcpCfg = cfg
 	a.mcpMu.Unlock()
-	if toggled {
+	if toggled || needsStart {
 		a.restartMCP()
+	} else {
+		a.emitMCPStatus()
 	}
 	return a.GetMCPStatus(), nil
 }
@@ -696,6 +767,7 @@ func (a *App) SetMCPAutomationSettings(fullRaw bool, budget int, unlimitedBudget
 	}
 	a.mcpCfg = cfg
 	a.mcpMu.Unlock()
+	a.emitMCPStatus()
 	return a.GetMCPStatus(), nil
 }
 
@@ -710,6 +782,7 @@ func (a *App) SetMCPScopeMutation(allow bool) (MCPStatus, error) {
 	}
 	a.mcpCfg = cfg
 	a.mcpMu.Unlock()
+	a.emitMCPStatus()
 	return a.GetMCPStatus(), nil
 }
 

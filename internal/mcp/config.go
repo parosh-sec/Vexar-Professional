@@ -38,20 +38,7 @@ type Config struct {
 
 func configPath(dir string) string { return filepath.Join(dir, "mcp.json") }
 
-// LoadConfig reads the config, filling defaults (off, read-only, masking off,
-// a fresh token) for anything missing.
-func LoadConfig(dir string) (Config, error) {
-	c := Config{Level: LevelRead, Mask: false, Addr: DefaultAddr}
-	data, err := os.ReadFile(configPath(dir))
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return c, err
-	default:
-		if err := json.Unmarshal(data, &c); err != nil {
-			return c, err
-		}
-	}
+func ensureConfigDefaults(c *Config) error {
 	if c.Level != LevelRead && c.Level != LevelReadWrite {
 		c.Level = LevelRead
 	}
@@ -61,9 +48,31 @@ func LoadConfig(dir string) (Config, error) {
 	if c.Token == "" {
 		tok, err := NewToken()
 		if err != nil {
-			return c, err
+			return err
 		}
 		c.Token = tok
+	}
+	return nil
+}
+
+// LoadConfig reads the config, filling defaults (off, read-only, masking off,
+// a fresh token) for anything missing.
+func LoadConfig(dir string) (Config, error) {
+	c := Config{Level: LevelRead, Mask: false, Addr: DefaultAddr}
+	data, err := os.ReadFile(configPath(dir))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		_ = ensureConfigDefaults(&c)
+		return c, err
+	default:
+		if err := json.Unmarshal(data, &c); err != nil {
+			_ = ensureConfigDefaults(&c)
+			return c, err
+		}
+	}
+	if err := ensureConfigDefaults(&c); err != nil {
+		return c, err
 	}
 	return c, nil
 }

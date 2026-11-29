@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vexar/vexar/internal/mcp"
 )
 
 func TestAddDesktopEntryKeepsOtherServersAndBacksUp(t *testing.T) {
@@ -72,5 +74,67 @@ func TestAddDesktopEntryLeavesInvalidConfigUntouched(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != broken {
 		t.Fatalf("invalid config was modified: %q", data)
+	}
+}
+
+func TestNewAppInitializesMCPConfigBeforeStartup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("VEXAR_DATA_DIR", dir)
+
+	app, err := NewApp()
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	st := app.GetMCPStatus()
+	if st.Level != mcp.LevelRead {
+		t.Fatalf("GetMCPStatus().Level before startup = %q, want %q", st.Level, mcp.LevelRead)
+	}
+	if st.URL == "" {
+		t.Fatal("GetMCPStatus().URL before startup is empty")
+	}
+
+	// Empty level falls back cleanly to configured/default level while invalid levels fail.
+	app.mcpMu.Lock()
+	app.mcpCfg.Addr = "127.0.0.1:0"
+	app.mcpMu.Unlock()
+	if _, err := app.SetMCPSettings(true, "bogus", false, false); err == nil {
+		t.Fatal("expected error for unknown access level \"bogus\"")
+	}
+	enabledSt, err := app.SetMCPSettings(true, "", false, false)
+	if err != nil {
+		t.Fatalf("SetMCPSettings with empty level failed: %v", err)
+	}
+	defer app.stopMCP()
+	if !enabledSt.Running || !enabledSt.Enabled || enabledSt.Level != mcp.LevelRead {
+		t.Fatalf("enabled MCP status = %+v", enabledSt)
+	}
+}
+
+func TestSetMCPSettingsStartsUnstartedEnabledListener(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("VEXAR_DATA_DIR", dir)
+	if err := mcp.SaveConfig(dir, mcp.Config{
+		Enabled: true,
+		Level:   mcp.LevelReadWrite,
+		Addr:    "127.0.0.1:0",
+		Token:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	app, err := NewApp()
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	defer app.stopMCP()
+
+	// Even when Enabled was already true in persisted config but svc isn't running yet,
+	// SetMCPSettings(true, ...) must start the listener instead of skipping on !toggled.
+	st, err := app.SetMCPSettings(true, mcp.LevelReadWrite, false, true)
+	if err != nil {
+		t.Fatalf("SetMCPSettings: %v", err)
+	}
+	if !st.Running || st.Level != mcp.LevelReadWrite {
+		t.Fatalf("expected running MCP server after SetMCPSettings, got %+v", st)
 	}
 }

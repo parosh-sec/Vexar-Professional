@@ -218,11 +218,13 @@ func NewApp() (*App, error) {
 	}
 	app.applyPerformanceSettings(perf)
 	app.rep.SetMiddleware(app.outboundMiddleware())
+	app.loadMCPConfig()
 	return app, nil
 }
 
 // shutdown cleans up temporary disk spool resources when the app exits.
 func (a *App) shutdown(ctx context.Context) {
+	a.stopMCP()
 	if a.store != nil {
 		a.store.Close()
 	}

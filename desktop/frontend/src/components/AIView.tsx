@@ -54,10 +54,12 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
       // Keeps the request counter current.
       api.getMCPStatus().then(apply).catch(() => {});
     });
+    const offStatus = on("mcp:status", (s: MCPStatus) => apply(s));
     const offScope = on("scope:changed", (s: ScopeConfig) => setScope(s));
     const offLoaded = on("project:loaded", syncMCP);
     return () => {
       offActivity();
+      offStatus();
       offScope();
       offLoaded();
     };
@@ -155,7 +157,8 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
   }
 
   const scopeHosts = scope?.hosts ?? [];
-  const canTest = st.level === "readwrite";
+  const safeLevel: MCPLevel = st.level === "readwrite" ? "readwrite" : "read";
+  const canTest = safeLevel === "readwrite";
   // Old backends lack opencode* fields; resolvers build the same snippets
   // locally so Copy never writes "undefined".
   const opRemote = resolveOpencodeRemote(st.opencodeRemote, st.url);
@@ -182,7 +185,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                 type="checkbox"
                 checked={st.enabled}
                 disabled={busy}
-                onChange={(e) => change(e.target.checked, st.level, st.mask, st.allowDelete)}
+                onChange={(e) => change(e.target.checked, safeLevel, st.mask, st.allowDelete)}
               />
               <b>Enable MCP server</b>
             </label>
@@ -332,7 +335,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               type="checkbox"
               checked={st.mask}
               disabled={busy}
-              onChange={(e) => change(st.enabled, st.level, e.target.checked, st.allowDelete)}
+              onChange={(e) => change(st.enabled, safeLevel, e.target.checked, st.allowDelete)}
             />
             <span>
               <b>Mask credentials in MCP responses</b>
@@ -349,7 +352,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               checked={st.allowDelete}
               disabled={busy}
               onChange={(e) =>
-                change(st.enabled, st.level, st.mask, e.target.checked)
+                change(st.enabled, safeLevel, st.mask, e.target.checked)
               }
             />
             <span>
@@ -452,7 +455,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                 setBusy(true);
                 setMsg(null);
                 try {
-                  setSt(await api.setMCPScopeMutation(e.target.checked));
+                  apply(await api.setMCPScopeMutation(e.target.checked));
                 } catch (err: any) {
                   setMsg({ ok: false, text: String(err?.message ?? err) });
                 } finally {

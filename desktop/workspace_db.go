@@ -63,13 +63,15 @@ func (a *App) setWorkspaceDB(db *storage.DB) {
 func (a *App) initWorkspaceDB() {
 	history.CleanupOrphanSpools(filepath.Join(configDir(), "spool"), 0)
 	dbPath := filepath.Join(configDir(), "workspaces", "session.vexar.db")
+	// Start each fresh GUI launch with a clean ephemeral session database so dead SQLite pages
+	// and stale WAL files never accumulate across launches; saved .vexar.db files persist untouched.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(dbPath + suffix)
+	}
 	db, err := storage.Open(dbPath)
 	if err != nil {
 		return
 	}
-	// Start each fresh GUI launch with a clean temporary capture table while
-	// keeping WAL + FTS5 acceleration active; saved .vexar.db files persist across sessions.
-	_ = db.ClearFlows()
 	a.setWorkspaceDB(db)
 }
 
