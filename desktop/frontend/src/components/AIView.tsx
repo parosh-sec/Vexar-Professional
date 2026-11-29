@@ -30,6 +30,7 @@ function errText(e: any): string {
 export default function AIView({ onStatus, onOpenTargets }: Props) {
   const [st, setSt] = useState<MCPStatus | null>(null);
   const [scope, setScope] = useState<ScopeConfig | null>(null);
+  const [newTarget, setNewTarget] = useState("");
   const [activity, setActivity] = useState<MCPActivity[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
@@ -42,14 +43,24 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
   };
 
   useEffect(() => {
-    api.getMCPStatus().then(apply).catch((e) => setMsg({ ok: false, text: errText(e) }));
-    api.getMCPActivity().then((a) => setActivity(a ?? [])).catch(() => {});
-    api.getScope().then(setScope).catch(() => {});
-    return on("mcp:activity", (a: MCPActivity) => {
+    const syncMCP = () => {
+      api.getMCPStatus().then(apply).catch((e) => setMsg({ ok: false, text: errText(e) }));
+      api.getMCPActivity().then((a) => setActivity(a ?? [])).catch(() => {});
+      api.getScope().then(setScope).catch(() => {});
+    };
+    syncMCP();
+    const offActivity = on("mcp:activity", (a: MCPActivity) => {
       setActivity((list) => [...list.slice(-199), a]);
       // Keeps the request counter current.
       api.getMCPStatus().then(apply).catch(() => {});
     });
+    const offScope = on("scope:changed", (s: ScopeConfig) => setScope(s));
+    const offLoaded = on("project:loaded", syncMCP);
+    return () => {
+      offActivity();
+      offScope();
+      offLoaded();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -229,22 +240,92 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
             </span>
           </label>
 
-          {canTest &&
-            (scopeHosts.length === 0 ? (
-              <div className="ai-warn row" style={{ margin: "4px 0" }}>
-                <span className="grow" style={{ fontSize: 12 }}>
-                  No target scope defined. The assistant cannot send requests until targets are added.
-                </span>
-                <button onClick={onOpenTargets}>Set targets</button>
+          {canTest && (() => {
+            const activeIncludeRules = (scope?.include ?? []).filter((r) => r.enabled);
+            const hasConfiguredScope = scopeHosts.length > 0 || activeIncludeRules.length > 0;
+            const canSendToTargets = Boolean(st.allowAllScope) || hasConfiguredScope;
+            const addInlineTarget = async () => {
+              const t = newTarget.trim();
+              if (!t) return;
+              setMsg(null);
+              try {
+                const updated = await api.addTarget(t);
+                setScope(updated);
+                if ((updated.hosts?.length ?? 0) === 0 && !(updated.include ?? []).some((r) => r.enabled)) {
+                  setMsg({ ok: false, text: `Could not parse target "${t}". Enter a host, IP, wildcard, or URL.` });
+                  return;
+                }
+                setNewTarget("");
+              } catch (err: any) {
+                setMsg({ ok: false, text: errText(err) });
+              }
+            };
+            return (
+              <div
+                className={canSendToTargets ? undefined : "ai-warn"}
+                style={{
+                  margin: "6px 0",
+                  padding: "10px 12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  ...(canSendToTargets
+                    ? {
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        background: "var(--bg-elev)",
+                      }
+                    : undefined),
+                }}
+              >
+                <div className="row wrap" style={{ gap: 6, alignItems: "center" }}>
+                  <b>Target Scope</b>
+                  {!canSendToTargets ? (
+                    <span className="grow" style={{ fontSize: 12 }}>
+                      No target scope defined. Add target hosts below or open Target &gt; Scope before testing.
+                    </span>
+                  ) : scopeHosts.length > 0 ? (
+                    scopeHosts.map((h) => (
+                      <span key={h} className="target-chip">
+                        <span className="mono">{h}</span>
+                        <button
+                          type="button"
+                          title={`Remove ${h}`}
+                          onClick={() => void api.removeTarget(h).then(setScope)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))
+                  ) : activeIncludeRules.length > 0 ? (
+                    <span className="dim grow" style={{ fontSize: 12 }}>
+                      {activeIncludeRules.length} custom Target &gt; Scope rule{activeIncludeRules.length === 1 ? "" : "s"} active
+                    </span>
+                  ) : (
+                    <span className="dim grow" style={{ fontSize: 12 }}>
+                      Unrestricted (Allow testing any host is enabled)
+                    </span>
+                  )}
+                  <button type="button" style={{ marginLeft: "auto", fontSize: 11.5 }} onClick={onOpenTargets}>
+                    Open Target &gt; Scope
+                  </button>
+                </div>
+                <div className="row" style={{ gap: 8 }}>
+                  <input
+                    className="grow"
+                    placeholder="Add target: example.com, *.example.com or a URL"
+                    spellCheck={false}
+                    value={newTarget}
+                    onChange={(e) => setNewTarget(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void addInlineTarget(); } }}
+                  />
+                  <button type="button" disabled={!newTarget.trim() || busy} onClick={() => void addInlineTarget()}>
+                    Add target
+                  </button>
+                </div>
               </div>
-            ) : (
-              <p className="dim" style={{ margin: "2px 0", fontSize: 12 }}>
-                Target Scope: <span className="mono">{scopeHosts.join(", ")}</span>{" "}
-                <a href="#" onClick={(e) => (e.preventDefault(), onOpenTargets())}>
-                  (change)
-                </a>
-              </p>
-            ))}
+            );
+          })()}
 
           <label className="ai-option" style={{ marginTop: 4 }}>
             <input

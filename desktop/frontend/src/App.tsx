@@ -83,6 +83,7 @@ const TABS: NavItem<TabKey>[] = [
 export default function App() {
   const [tab, setTab] = useState<TabKey>("history");
   const [scanSeed, setScanSeed] = useState<number | null>(null);
+  const [targetScopeTrigger, setTargetScopeTrigger] = useState(0);
   const [status, setStatus] = useState<ProxyStatus>({ running: false, addr: "127.0.0.1:8080" });
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
@@ -444,7 +445,7 @@ export default function App() {
                     </button>
                   );
                 })}
-                {!PRIMARY_NAV.some((p) => p.key === tab) && !(tab === "ai" && ai?.running) && (
+                {!PRIMARY_NAV.some((p) => p.key === tab) && tab !== "ai" && (
                   <div className="header-tab-pill active">
                     <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={14} />
                     <span>{TABS.find((t) => t.key === tab)?.label || "Tool"}</span>
@@ -465,17 +466,19 @@ export default function App() {
             </div>
 
             <div className="app-header-actions">
-              {ai?.running && (
-                <button
-                  type="button"
-                  className={`workspace-mcp-btn${tab === "ai" ? " active" : ""}`}
-                  title="MCP server is active - click to manage AI Agent settings"
-                  onClick={() => setTab("ai")}
-                >
-                  <span className="status-dot on" />
-                  <span>MCP Active</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className={`workspace-mcp-btn${ai?.running ? " running" : ""}${tab === "ai" ? " active" : ""}`}
+                title={
+                  ai?.running
+                    ? "MCP server is active - click to manage AI Agent (MCP) settings"
+                    : "Open AI Agent (MCP) settings"
+                }
+                onClick={() => setTab("ai")}
+              >
+                <span className={`status-dot${ai?.running ? " on" : ""}`} />
+                <span>{ai?.running ? "MCP Active" : "MCP Settings"}</span>
+              </button>
               <button
                 className="workspace-proxy-btn"
                 title={`${status.running ? "Stop" : "Start"} proxy (${status.addr})`}
@@ -511,6 +514,7 @@ export default function App() {
                     <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
                   </button>
                   <div className="project-menu-divider" />
+                  <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("ai"); }}><Icon name="bot" size={14} />MCP Settings</button>
                   <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
                   <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
                   <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
@@ -564,7 +568,7 @@ export default function App() {
                 <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
               </div>
               <div style={{ display: tab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <ScannerView onOpenFlow={openFlow} onOpenScope={() => setTab("sitemap")} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
+                <ScannerView onOpenFlow={openFlow} onOpenScope={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
               </div>
               <div style={{ display: tab === "oast" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
                 <OASTView />
@@ -576,7 +580,7 @@ export default function App() {
                 <WebSocketView />
               </div>
               <div style={{ display: tab === "sitemap" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} />
+                <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />
               </div>
               <div style={{ display: tab === "organizer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
                 <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />
@@ -594,7 +598,7 @@ export default function App() {
                 <RulesView />
               </div>
               <div style={{ display: tab === "ai" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <AIView onStatus={setAi} onOpenTargets={() => setTab("findings")} />
+                <AIView onStatus={setAi} onOpenTargets={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} />
               </div>
               <div style={{ display: tab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
                 <SettingsView />

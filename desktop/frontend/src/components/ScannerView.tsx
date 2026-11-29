@@ -130,7 +130,7 @@ matchRegex: propertySources`);
     const offs = [
       on("scanner:finding", () => refresh()),
       on("scanner:changed", () => refresh()),
-      on("project:loaded", () => { refresh(); reloadScanState(); api.getScanDefaults().then(setScanOptions).catch(() => {}); api.getScanProfiles().then(setProfiles).catch(() => {}); }),
+      on("project:loaded", () => { refresh(); reloadScanState(); api.getScope().then(setScope).catch(() => {}); api.getScanDefaults().then(setScanOptions).catch(() => {}); api.getScanProfiles().then(setProfiles).catch(() => {}); }),
       // Targets added from the site map or history show up here too.
       on("scope:changed", (s: ScopeConfig) => setScope(s)),
       on("activescan:job", (job: ActiveScanJob) => setJobs((current) => [job, ...current.filter((item) => item.flowId !== job.flowId)].sort((a, b) => b.startedAt - a.startedAt))),
@@ -239,12 +239,7 @@ matchRegex: propertySources`);
       <div className="scanner-targets">
         <div className="row wrap">
           <b>Targets</b>
-          {targets.length === 0 ? (
-            <span className="dim">
-              Add the sites you're allowed to test. VEXAR only scans targets, and a
-              domain covers its subdomains.
-            </span>
-          ) : (
+          {targets.length > 0 ? (
             targets.map((h) => (
               <span
                 key={h}
@@ -264,6 +259,15 @@ matchRegex: propertySources`);
                 </button>
               </span>
             ))
+          ) : (scope?.include ?? []).some((r) => r.enabled) ? (
+            <span className="dim">
+              {(scope?.include ?? []).filter((r) => r.enabled).length} custom Target &gt; Scope rule{(scope?.include ?? []).filter((r) => r.enabled).length === 1 ? "" : "s"} active.
+            </span>
+          ) : (
+            <span className="dim">
+              Add the sites you're allowed to test. VEXAR only scans targets, and a
+              domain covers its subdomains.
+            </span>
           )}
           {onOpenScope && (
             <button style={{ marginLeft: "auto", fontSize: 11.5 }} onClick={onOpenScope}>
@@ -285,7 +289,7 @@ matchRegex: propertySources`);
           </button>
           <button
             className="primary"
-            disabled={targets.length === 0 || !!progress}
+            disabled={(targets.length === 0 && !(scope?.include ?? []).some((r) => r.enabled)) || !!progress}
             title="Actively scan every captured request with parameters on your targets"
             onClick={() => setPlanOpen(true)}
           >
@@ -660,7 +664,7 @@ matchRegex: propertySources`);
               <tr>
                 <td colSpan={7} className="empty">
                   <EmptyState icon="shield" title="No Findings Yet">
-                    {targets.length === 0
+                    {targets.length === 0 && !(scope?.include ?? []).some((r) => r.enabled)
                       ? "Add target hosts above and browse through VEXAR to run passive audits and trigger active scans."
                       : "No vulnerability findings recorded for configured targets yet. Run active site scans or navigate through target endpoints."}
                   </EmptyState>

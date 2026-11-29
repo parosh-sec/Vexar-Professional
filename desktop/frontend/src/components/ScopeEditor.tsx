@@ -126,8 +126,14 @@ export default function ScopeEditor() {
   }, []);
 
   useEffect(() => {
-    api.getScope().then((s) => setScope(normalizeLocalScope(s))).catch(() => {});
-    return on("scope:changed", (s: ScopeConfig) => setScope(normalizeLocalScope(s)));
+    const syncScope = () => api.getScope().then((s) => setScope(normalizeLocalScope(s))).catch(() => {});
+    syncScope();
+    const offChanged = on("scope:changed", (s: ScopeConfig) => setScope(normalizeLocalScope(s)));
+    const offLoaded = on("project:loaded", syncScope);
+    return () => {
+      offChanged();
+      offLoaded();
+    };
   }, [normalizeLocalScope]);
 
   const persistScope = async (next: ScopeConfig, toastMsg?: string) => {

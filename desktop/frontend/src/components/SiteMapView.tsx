@@ -88,6 +88,7 @@ interface Props {
   onSendToIntruder?: (flow: FlowView) => void;
   onOpenIntercept: () => void;
   isVisible?: boolean;
+  focusScopeTrigger?: number;
 }
 
 type MessageLayout = "request" | "response" | "split";
@@ -103,11 +104,15 @@ interface SiteMapContext {
   url: string;
 }
 
-export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept, isVisible = true }: Props) {
+export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept, isVisible = true, focusScopeTrigger }: Props) {
   const dirtyRef = useRef(false);
   const visibleRef = useRef(isVisible);
   visibleRef.current = isVisible;
   const [subTab, setSubTab] = useState<TargetTab>("sitemap");
+
+  useEffect(() => {
+    if (focusScopeTrigger) setSubTab("scope");
+  }, [focusScopeTrigger]);
   const [crawlSeedUrl, setCrawlSeedUrl] = useState("https://example.com/");
   const [crawlBrowser, setCrawlBrowser] = useState(false);
   const [crawlProg, setCrawlProg] = useState<CrawlProgress | null>(null);
@@ -162,11 +167,20 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   });
 
   useEffect(() => {
-    api.getScope().then(setScope).catch(() => {});
-    return on("scope:changed", (s: ScopeConfig) => {
+    const syncScope = () => api.getScope().then(setScope).catch(() => {});
+    syncScope();
+    const offChanged = on("scope:changed", (s: ScopeConfig) => {
       setScope(s);
       refresh();
     });
+    const offLoaded = on("project:loaded", () => {
+      syncScope();
+      refresh();
+    });
+    return () => {
+      offChanged();
+      offLoaded();
+    };
   }, [refresh]);
 
   useEffect(() => {

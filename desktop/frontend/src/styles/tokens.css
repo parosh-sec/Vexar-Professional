@@ -477,14 +477,21 @@ body {
   background: var(--bg-elev-2);
 }
 
-.workspace-mcp-btn {
+.workspace-mcp-btn.active {
+  border-color: rgba(224, 93, 38, 0.45);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.workspace-mcp-btn.running {
   border-color: rgba(43, 180, 78, 0.45);
   background: rgba(43, 180, 78, 0.1);
 }
 
-.workspace-mcp-btn.active {
+.workspace-mcp-btn.running.active {
   border-color: var(--ok);
   background: var(--ok-subtle);
+  color: var(--text);
 }
 
 .workspace-mcp-btn .status-dot,
