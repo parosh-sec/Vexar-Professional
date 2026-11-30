@@ -3,6 +3,11 @@ export interface HttpPair {
   value: string;
 }
 
+export interface MultipartPart extends HttpPair {
+  filename?: string;
+  headerBlock?: string;
+}
+
 export interface ParsedHttpMessage {
   isRequest: boolean;
   method: string;
@@ -17,12 +22,15 @@ export interface ParsedHttpMessage {
   queryParams: HttpPair[];
   bodyParams: HttpPair[];
   body: string;
-  bodyFormat: "json" | "urlencoded" | "empty" | "raw";
+  bodyFormat: "json" | "urlencoded" | "multipart" | "empty" | "raw";
+  multipartBoundary?: string;
+  multipartParts?: MultipartPart[];
   lineEnding: "\r\n" | "\n";
   url: string;
 }
 
 export function parseRawHttp(raw: string, fallbackUrl?: string): ParsedHttpMessage;
+export function buildRequestUrl(raw: string, fallbackUrl?: string): string;
 export function serializeRawHttp(
   msg: Partial<ParsedHttpMessage>,
   opts?: { preserveContentLength?: boolean; rebuildTarget?: boolean; lineEnding?: "\r\n" | "\n" }
@@ -41,7 +49,7 @@ export function applyInspectorEdits(
 ): string;
 export function updateRawContentLength(raw: string): string;
 export function convertHttpMethod(raw: string): string;
-export function convertBodyFormat(raw: string, targetFormat?: "urlencoded" | "json"): string;
+export function convertBodyFormat(raw: string, targetFormat?: "urlencoded" | "json" | "multipart"): string;
 export function requestToCurl(raw: string, urlOverride?: string): string;
 export function exportFlowsToCurl(flows: { id: number; method: string; url: string; requestRaw: string }[]): string;
 export function requestToPython(raw: string, urlOverride?: string): string;

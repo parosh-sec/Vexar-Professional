@@ -3,7 +3,6 @@ import { api, on, HeldView, ArmedIntercept, InterceptRule, ProxyStatus, FlowView
 import RawMessage from "./RawMessage";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
-import ContextMenu from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import { convertHttpMethod, updateRawContentLength } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
@@ -29,7 +28,6 @@ export default function InterceptView({
   const [interceptResponses, setInterceptResponses] = useState(false);
   const [draft, setDraft] = useState("");
   const [holdThisResponse, setHoldThisResponse] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [armed, setArmed] = useState<ArmedIntercept[]>([]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rules, setRules] = useState<InterceptRule[]>([]);
@@ -64,7 +62,6 @@ export default function InterceptView({
   useEffect(() => {
     setDraft(current ? current.raw : "");
     setHoldThisResponse(false);
-    setMenu(null);
   }, [current?.id, current?.direction]);
 
   const pop = () => {
@@ -484,10 +481,10 @@ export default function InterceptView({
             </span>
             {current.direction === "request" && (
               <>
-                <button onClick={() => setDraft(convertHttpMethod(draft))} style={{ fontSize: 11, padding: "3px 7px" }}>
+                <button onClick={() => setDraft(convertHttpMethod(draft))} style={{ fontSize: 11, padding: "3px 7px" }} title="Switch HTTP method GET <-> POST">
                   GET↔POST
                 </button>
-                <button onClick={() => setDraft(updateRawContentLength(draft))} style={{ fontSize: 11, padding: "3px 7px" }}>
+                <button onClick={() => setDraft(updateRawContentLength(draft))} style={{ fontSize: 11, padding: "3px 7px" }} title="Recalculate Content-Length header">
                   Auto CL
                 </button>
               </>
@@ -495,22 +492,37 @@ export default function InterceptView({
             <span className="dim">{draft.length} bytes</span>
           </div>
 
-          <div className="grow" style={{ minHeight: 0 }} onContextMenu={(e) => {
-            if (current.direction !== "request") return;
-            e.preventDefault();
-            setMenu({ x: e.clientX, y: e.clientY });
-          }}>
-            <RawMessage title="Raw Message (Editable)" value={draft} editable onChange={setDraft} />
+          <div className="grow" style={{ minHeight: 0, display: "flex", flexDirection: "column" }}>
+            <RawMessage
+              title="Raw Message (Editable)"
+              messageKind={current.direction === "request" ? "request" : "response"}
+              allowHeadersMode
+              allowPreviewMode={current.direction === "response"}
+              urlHint={current.url}
+              hostHint={current.host}
+              value={draft}
+              editable
+              onChange={setDraft}
+              extraContextItems={
+                current.direction === "request"
+                  ? [
+                      { label: "Forward Request", icon: "play", hint: "Ctrl+Space", onClick: forward },
+                      { label: "Drop Request", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
+                      { label: "Send Held Request to Repeater", icon: "repeat", hint: "Ctrl+R", onClick: sendHeldToRepeater },
+                      { label: "Send Held Request to Intruder", icon: "zap", hint: "Ctrl+I", onClick: sendHeldToIntruder },
+                      {
+                        label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request",
+                        icon: "pause",
+                        onClick: () => setHoldThisResponse(true),
+                      },
+                    ]
+                  : [
+                      { label: "Forward Response", icon: "play", hint: "Ctrl+Space", onClick: forward },
+                      { label: "Drop Response", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
+                    ]
+              }
+            />
           </div>
-          {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
-            { label: "Send to Repeater", icon: "repeat", hint: "Ctrl+R", onClick: sendHeldToRepeater },
-            { label: "Send to Intruder", icon: "zap", hint: "Ctrl+I", onClick: sendHeldToIntruder },
-            { separator: true },
-            { label: "Forward Request", icon: "play", hint: "Ctrl+Space", onClick: forward },
-            { label: "Drop Request", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
-            { separator: true },
-            { label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request", icon: "pause", onClick: () => setHoldThisResponse(true) },
-          ]} />}
         </div>
       ) : (
         <EmptyState icon="pause" title={intercepting || armed.length ? "Waiting for traffic…" : "Request interception is OFF"}>

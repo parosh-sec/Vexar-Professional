@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, copyText, downloadFile, HeldWSView, on, WSFrameView, WSSession } from "../lib/api";
 import { decodeProtobufWire, toHexDump } from "../lib/codec";
 import { notify } from "../lib/toast";
+import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
@@ -415,12 +416,11 @@ export default function WebSocketView() {
                       <Icon name="copy" size={13} />
                     </button>
                   </div>
-                  <textarea
-                    className="pane mono"
-                    readOnly
-                    spellCheck={false}
+                  <LazyCodeEditor
                     value={renderFormattedPayload(selFrame)}
-                    style={{ resize: "none", padding: 12, minHeight: 80, flex: 1 }}
+                    language={formatView === "json" ? "json" : "plain"}
+                    wordWrap={formatView !== "hex"}
+                    ariaLabel="Frame payload"
                   />
                   {formatView === "hex" && (
                     <div className="toolbar" style={{ gap: 6, borderTop: "1px solid var(--border)" }}>

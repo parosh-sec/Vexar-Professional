@@ -5,8 +5,9 @@ import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import CodeEditor, { CodeEditorHandle } from "./LazyCodeEditor";
 import { api, copyText, downloadFile } from "../lib/api";
 import { applySyncTransform, SELECTION_TRANSFORMS, toHexDump } from "../lib/codec";
-import { base64ToHexDump, containsBinaryBytes, splitRawHeadersBody } from "../lib/httpEditorUtils";
+import { base64ToHexDump, containsBinaryBytes, LARGE_BODY_BYTES, splitRawHeadersBody } from "../lib/httpEditorUtils";
 import {
+  buildRequestUrl,
   convertBodyFormat,
   convertHttpMethod,
   requestToCurl,
@@ -16,7 +17,18 @@ import {
   updateRawContentLength,
 } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
-import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
+import { EditorSettings, getEditorSettings, updateEditorSettings } from "../lib/editorSettings";
+import { useWorkbenchActions } from "../lib/workbenchActions";
+
+export type MsgRepresentation = "raw" | "pretty" | "headers" | "hex" | "preview";
+
+export interface RawMessageContextInfo {
+  selectedText: string;
+  viewMode: MsgRepresentation;
+  docText: string;
+  isRequest: boolean;
+  isResponse: boolean;
+}
 
 interface RawMessageProps {
   title: string;
@@ -27,6 +39,15 @@ interface RawMessageProps {
   onChange?: (v: string) => void;
   placeholder?: string;
   defaultMode?: "highlight" | "raw";
+  messageKind?: "request" | "response" | "auto";
+  allowHeadersMode?: boolean;
+  allowPreviewMode?: boolean;
+  headersMap?: Record<string, string>;
+  mime?: string;
+  urlHint?: string;
+  flowId?: number;
+  hostHint?: string;
+  schemeHint?: string;
   toolbarPrefix?: ReactNode;
   toolbarSuffix?: ReactNode;
   alwaysColor?: boolean;
@@ -34,6 +55,47 @@ interface RawMessageProps {
   editorAttributes?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>, "aria-describedby" | "onContextMenu" | "onKeyDown">;
   editLineEndings?: "lf" | "crlf";
   payloadMarkers?: { text: string; paired: boolean };
+  extraContextItems?: ContextMenuItem[] | ((ctx: RawMessageContextInfo) => ContextMenuItem[]);
+  onInspectNotes?: () => void;
+}
+
+interface ParsedHeaderRow {
+  name: string;
+  value: string;
+}
+
+const HTTP_REQ_LINE_RE = /^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\s+\S+/i;
+const HTTP_RESP_LINE_RE = /^HTTP\/\S+\s+\d{3}\b/i;
+const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b/;
+
+function extractJwt(text: string): string {
+  const m = text.match(JWT_TOKEN_RE);
+  return m ? m[0] : "";
+}
+
+function parseHeadersForTable(raw: string, fallbackMap?: Record<string, string>): ParsedHeaderRow[] {
+  const { headersRaw } = splitRawHeadersBody(raw);
+  const rows: ParsedHeaderRow[] = [];
+  if (headersRaw) {
+    const lines = headersRaw.split(/\r?\n/);
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line) continue;
+      const colon = line.indexOf(":");
+      if (colon > 0) {
+        rows.push({
+          name: line.slice(0, colon).trim(),
+          value: line.slice(colon + 1).trim(),
+        });
+      }
+    }
+  }
+  if (rows.length === 0 && fallbackMap) {
+    for (const [name, value] of Object.entries(fallbackMap)) {
+      rows.push({ name, value });
+    }
+  }
+  return rows;
 }
 
 export default function RawMessage({
@@ -44,7 +106,16 @@ export default function RawMessage({
   editable = false,
   onChange,
   placeholder,
-  defaultMode = "highlight",
+  defaultMode,
+  messageKind = "auto",
+  allowHeadersMode = false,
+  allowPreviewMode = false,
+  headersMap,
+  mime,
+  urlHint,
+  flowId,
+  hostHint,
+  schemeHint,
   toolbarPrefix,
   toolbarSuffix,
   alwaysColor = false,
@@ -52,33 +123,43 @@ export default function RawMessage({
   editorAttributes,
   editLineEndings = "crlf",
   payloadMarkers,
+  extraContextItems,
+  onInspectNotes,
 }: RawMessageProps) {
-  const [mode, setMode] = useState<"highlight" | "raw">(defaultMode);
-  const [formatted, setFormatted] = useState(false);
-  const [prettyJson, setPrettyJson] = useState(false);
-  const [hexView, setHexView] = useState(false);
-  const [forceTextEdit, setForceTextEdit] = useState(false);
+  const actions = useWorkbenchActions();
   const [editorSettings, setEditorSettings] = useState<EditorSettings>(getEditorSettings);
+  const [localColorMode, setLocalColorMode] = useState<"highlight" | "raw" | null>(defaultMode ?? null);
+  const [viewMode, setViewMode] = useState<MsgRepresentation>("raw");
+  const [headerFilter, setHeaderFilter] = useState("");
+  const [forceTextEdit, setForceTextEdit] = useState(false);
   const [wordWrap, setWordWrap] = useState<boolean>(editorSettings.wrap);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   const localHandleRef = useRef<CodeEditorHandle | null>(null);
   const activeHandleRef = useRef<CodeEditorHandle | null>(null);
+  const headerFilterInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const changed = (event: Event) => {
       const next = (event as CustomEvent<EditorSettings>).detail;
       setEditorSettings(next);
       setWordWrap(next.wrap);
+      if (defaultMode === undefined) {
+        setLocalColorMode(null);
+      }
     };
     window.addEventListener("vexar:editor-settings", changed);
     return () => window.removeEventListener("vexar:editor-settings", changed);
-  }, []);
+  }, [defaultMode]);
 
   const detectedBinary = Boolean(isBinary || containsBinaryBytes(value));
   useEffect(() => {
-    setHexView(detectedBinary);
     setForceTextEdit(false);
+    setViewMode((prev) => {
+      if (detectedBinary) return "hex";
+      if (prev === "hex") return "raw";
+      return prev;
+    });
   }, [detectedBinary, rawBase64]);
 
   const setEditorInstance = useCallback((inst: CodeEditorHandle | null) => {
@@ -89,40 +170,111 @@ export default function RawMessage({
     }
   }, [editorRef]);
 
-  const { isJson, displayValue } = useMemo(() => {
-    if (!value) return { isJson: false, displayValue: "" };
-    const { headersRaw, body, sep } = splitRawHeadersBody(value);
+  const { isRequest, isResponse } = useMemo(() => {
+    if (messageKind === "request") return { isRequest: true, isResponse: false };
+    if (messageKind === "response") return { isRequest: false, isResponse: true };
+    const first = (value || "").trimStart().split(/\r?\n/, 1)[0] || "";
+    const resp = HTTP_RESP_LINE_RE.test(first);
+    const req = !resp && HTTP_REQ_LINE_RE.test(first);
+    return { isRequest: req, isResponse: resp };
+  }, [messageKind, value]);
+
+  const { headersRaw, body, sep } = useMemo(
+    () => (value ? splitRawHeadersBody(value) : { headersRaw: "", body: "", sep: "" }),
+    [value]
+  );
+
+  const { isJson, prettyDisplayValue } = useMemo(() => {
+    if (!value || editable || body.length > LARGE_BODY_BYTES) {
+      return { isJson: false, prettyDisplayValue: value };
+    }
     const trimmed = body.trim();
-    let isJ = false;
-    let prettyBody = body;
     if (
       (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
       (trimmed.startsWith("[") && trimmed.endsWith("]"))
     ) {
       try {
-        prettyBody = JSON.stringify(JSON.parse(trimmed), null, 2);
-        isJ = true;
+        const prettyBody = JSON.stringify(JSON.parse(trimmed), null, 2);
+        return {
+          isJson: true,
+          prettyDisplayValue: headersRaw ? `${headersRaw}${sep || "\r\n\r\n"}${prettyBody}` : prettyBody,
+        };
       } catch {
-        // leave unformatted
+        return { isJson: false, prettyDisplayValue: value };
       }
     }
-    const usePretty = !editable && isJ && (prettyJson || (alwaysColor && formatted));
-    return {
-      isJson: isJ,
-      displayValue: usePretty ? `${headersRaw}${sep || "\r\n\r\n"}${prettyBody}` : value,
-    };
-  }, [value, editable, prettyJson, alwaysColor, formatted]);
+    return { isJson: false, prettyDisplayValue: value };
+  }, [value, editable, headersRaw, body, sep]);
+
+  const headerRows = useMemo(
+    () => ((allowHeadersMode || viewMode === "headers") ? parseHeadersForTable(value, headersMap) : []),
+    [allowHeadersMode, viewMode, value, headersMap]
+  );
+
+  const filteredHeaders = useMemo(() => {
+    const q = headerFilter.trim().toLowerCase();
+    if (!q) return headerRows;
+    return headerRows.filter(
+      (h) => h.name.toLowerCase().includes(q) || h.value.toLowerCase().includes(q)
+    );
+  }, [headerRows, headerFilter]);
 
   const hexDumpText = useMemo(() => {
+    if (viewMode !== "hex") return "";
     if (rawBase64) return base64ToHexDump(rawBase64, 32768);
     return toHexDump(value, 32768);
-  }, [rawBase64, value]);
+  }, [viewMode, rawBase64, value]);
 
-  const syntaxColors = alwaysColor || (mode === "highlight" && editorSettings.syntaxColors);
-  const canEditText = editable && (!detectedBinary || forceTextEdit) && !hexView;
+  const inferredMime = useMemo(() => {
+    if (mime) return mime.toLowerCase();
+    const ct = headersRaw.match(/^content-type\s*:\s*([^\r\n;]+)/im);
+    return ct ? ct[1].trim().toLowerCase() : "";
+  }, [mime, headersRaw]);
+
+  const isHtmlPreviewable = useMemo(() => {
+    if (inferredMime.includes("html") || inferredMime.includes("xhtml")) return true;
+    const trimmed = body.trimStart();
+    return /^<!doctype\s+html|^<html[\s>]/i.test(trimmed);
+  }, [inferredMime, body]);
+
+  useEffect(() => {
+    if (viewMode === "pretty" && !isJson) setViewMode("raw");
+  }, [viewMode, isJson]);
+
+  const effectiveColored = alwaysColor
+    ? localColorMode !== "raw"
+    : localColorMode
+      ? localColorMode === "highlight"
+      : editorSettings.syntaxColors;
+
+  const setSyntaxColorPreference = (colored: boolean) => {
+    setLocalColorMode(colored ? "highlight" : "raw");
+    if (!alwaysColor) {
+      updateEditorSettings({ syntaxColors: colored });
+    }
+  };
+
+  const toggleWrapPreference = () => {
+    const next = !wordWrap;
+    setWordWrap(next);
+    updateEditorSettings({ wrap: next });
+  };
+
+  const canEditText = editable && (!detectedBinary || forceTextEdit) && viewMode === "raw";
+  const showHeadersTab = allowHeadersMode || Boolean(headersMap && Object.keys(headersMap).length > 0);
+  const showPreviewTab = allowPreviewMode && isResponse;
+
+  const activeTextForExport = useMemo(() => {
+    if (viewMode === "hex") return hexDumpText;
+    if (viewMode === "pretty") return prettyDisplayValue;
+    if (viewMode === "headers") {
+      return headerRows.map((h) => `${h.name}: ${h.value}`).join("\r\n");
+    }
+    return value;
+  }, [viewMode, hexDumpText, prettyDisplayValue, headerRows, value]);
 
   const handleCopy = async () => {
-    const payload = hexView ? hexDumpText : value;
+    const payload = activeTextForExport;
     if (!payload) return;
     if (await copyText(payload)) {
       notify(`${title || "Message"} copied to clipboard.`, "ok");
@@ -133,10 +285,40 @@ export default function RawMessage({
 
   const handleSave = () => {
     if (!value && !rawBase64) return;
-    const safeTitle = (title || "http-message").toLowerCase().replace(/[^a-z0-9]/g, "-");
-    const filename = `vexar-${safeTitle}-${Date.now()}.http`;
-    downloadFile(filename, hexView ? hexDumpText : value, "text/plain");
+    const safeTitle = (title || "http-message").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const ext =
+      viewMode === "hex"
+        ? "hex.txt"
+        : viewMode === "headers"
+          ? "headers.txt"
+          : viewMode === "pretty"
+            ? "json"
+            : viewMode === "preview" && isHtmlPreviewable
+              ? "html"
+              : "http";
+    const payload = viewMode === "preview" && isHtmlPreviewable ? body : activeTextForExport;
+    const filename = `vexar-${safeTitle}-${Date.now()}.${ext}`;
+    downloadFile(filename, payload, ext === "html" ? "text/html" : ext === "json" ? "application/json" : "text/plain");
     notify(`Saved to ${filename}`, "ok");
+  };
+
+  const openFindControl = () => {
+    if (viewMode === "headers") {
+      headerFilterInputRef.current?.focus();
+      headerFilterInputRef.current?.select();
+      return;
+    }
+    if (viewMode !== "preview") {
+      activeHandleRef.current?.openSearch();
+    }
+  };
+
+  const openHtmlInBrowserTab = () => {
+    if (!body) return;
+    const blob = new Blob([body], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank", "noopener,noreferrer");
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
   const buildContextItems = (): ContextMenuItem[] => {
@@ -146,6 +328,17 @@ export default function RawMessage({
     const selEnd = ed?.selectionEnd ?? 0;
     const docText = ed?.value ?? value;
     const selectedText = selEnd > selStart ? docText.slice(selStart, selEnd) : window.getSelection()?.toString() || "";
+    const jwtMatch = extractJwt(selectedText) || extractJwt(headersRaw);
+
+    if (extraContextItems) {
+      const extra =
+        typeof extraContextItems === "function"
+          ? extraContextItems({ selectedText, viewMode, docText, isRequest, isResponse })
+          : extraContextItems;
+      if (extra.length > 0) {
+        items.push(...extra, { separator: true });
+      }
+    }
 
     if (selectedText) {
       items.push({
@@ -189,16 +382,21 @@ export default function RawMessage({
       });
     }
 
-    const isHttpRequest = /^[A-Za-z]+\s+\S+/.test(value.trimStart());
-    if (canEditText && onChange && isHttpRequest) {
+    if (isRequest && canEditText && onChange) {
       items.push({ separator: true });
       items.push({
-        label: "Change Method (GET <-> POST)",
+        label: "Change Request Method (GET ↔ POST)",
+        icon: "replay",
         onClick: () => onChange(convertHttpMethod(value)),
       });
       items.push({
-        label: "Convert Body (Form <-> JSON)",
-        onClick: () => onChange(convertBodyFormat(value)),
+        label: "Convert Body Encoding",
+        icon: "code",
+        submenu: [
+          { label: "URL-encoded (application/x-www-form-urlencoded)", onClick: () => onChange(convertBodyFormat(value, "urlencoded")) },
+          { label: "Multipart (multipart/form-data)", onClick: () => onChange(convertBodyFormat(value, "multipart")) },
+          { label: "JSON (application/json)", onClick: () => onChange(convertBodyFormat(value, "json")) },
+        ],
       });
       items.push({
         label: "Recalculate Content-Length",
@@ -206,27 +404,134 @@ export default function RawMessage({
       });
     }
 
-    if (isHttpRequest) {
+    if (isRequest && value) {
+      const reqUrl = buildRequestUrl(value, urlHint);
       items.push({ separator: true });
+      if (reqUrl) {
+        items.push({
+          label: "Copy URL",
+          icon: "copy",
+          onClick: () => void copyText(reqUrl).then((ok) => ok && notify("Copied request URL.", "ok")),
+        });
+      }
       items.push({
         label: "Copy as Code",
         icon: "code",
         submenu: [
-          { label: "cURL", onClick: () => void copyText(requestToCurl(value)).then((ok) => ok && notify("Copied cURL command.", "ok")) },
-          { label: "Python (requests)", onClick: () => void copyText(requestToPython(value)).then((ok) => ok && notify("Copied Python snippet.", "ok")) },
-          { label: "JavaScript (fetch)", onClick: () => void copyText(requestToFetch(value)).then((ok) => ok && notify("Copied fetch snippet.", "ok")) },
-          { label: "Go (net/http)", onClick: () => void copyText(requestToGo(value)).then((ok) => ok && notify("Copied Go snippet.", "ok")) },
+          { label: "cURL", onClick: () => void copyText(requestToCurl(value, urlHint)).then((ok) => ok && notify("Copied cURL command.", "ok")) },
+          { label: "Python (requests)", onClick: () => void copyText(requestToPython(value, urlHint)).then((ok) => ok && notify("Copied Python snippet.", "ok")) },
+          { label: "JavaScript (fetch)", onClick: () => void copyText(requestToFetch(value, urlHint)).then((ok) => ok && notify("Copied fetch snippet.", "ok")) },
+          { label: "Go (net/http)", onClick: () => void copyText(requestToGo(value, urlHint)).then((ok) => ok && notify("Copied Go snippet.", "ok")) },
         ],
       });
     }
 
-    if (value) {
+    const toolTransfers: ContextMenuItem[] = [];
+    if (isRequest && actions.sendToRepeater && (flowId || value)) {
+      toolTransfers.push({
+        label: "Send to Repeater",
+        icon: "replay",
+        onClick: () =>
+          actions.sendToRepeater?.({
+            flowId,
+            raw: value,
+            scheme: schemeHint,
+            host: hostHint,
+          }),
+      });
+    }
+    if (isRequest && actions.sendToIntruder && (flowId || value)) {
+      toolTransfers.push({
+        label: "Send to Intruder",
+        icon: "zap",
+        onClick: () =>
+          actions.sendToIntruder?.({
+            flowId,
+            raw: value,
+            scheme: schemeHint,
+            host: hostHint,
+            url: urlHint || buildRequestUrl(value, urlHint),
+          }),
+      });
+    }
+    if (flowId && actions.sendToScanner) {
+      toolTransfers.push({
+        label: "Send to Active Scanner",
+        icon: "search",
+        onClick: () => actions.sendToScanner?.(flowId),
+      });
+    }
+    if (actions.sendToDecoder && (selectedText || value)) {
+      toolTransfers.push({
+        label: selectedText ? "Send Selection to Decoder" : "Send Message to Decoder",
+        icon: "decoder",
+        onClick: () => actions.sendToDecoder?.(selectedText || value),
+      });
+    }
+    if (actions.sendToComparer && (selectedText || value)) {
+      const comparePayload = selectedText || activeTextForExport;
+      toolTransfers.push({
+        label: "Send to Comparer",
+        icon: "compare",
+        submenu: [
+          { label: "Set as Item A", onClick: () => actions.sendToComparer?.(comparePayload, "a") },
+          { label: "Set as Item B", onClick: () => actions.sendToComparer?.(comparePayload, "b") },
+        ],
+      });
+    }
+    if (jwtMatch && actions.sendToJwt) {
+      toolTransfers.push({
+        label: "Inspect JWT in JWT Editor",
+        icon: "key",
+        onClick: () => actions.sendToJwt?.(jwtMatch, flowId),
+      });
+    }
+    if (onInspectNotes) {
+      toolTransfers.push({
+        label: "Add / Edit Notes",
+        icon: "info",
+        onClick: onInspectNotes,
+      });
+    } else if (actions.addToOrganizer && (flowId || value)) {
+      toolTransfers.push({
+        label: "Send to Organizer",
+        icon: "folder-open",
+        onClick: () => actions.addToOrganizer?.({ flowId, label: hostHint || urlHint || title, raw: value }),
+      });
+    }
+
+    if (toolTransfers.length > 0) {
+      items.push({ separator: true }, ...toolTransfers);
+    }
+
+    if (isResponse && showPreviewTab && isHtmlPreviewable) {
+      items.push({ separator: true });
       items.push({
-        label: "Copy Full Message",
+        label: "Show Response in Preview",
+        icon: "globe",
+        onClick: () => setViewMode("preview"),
+      });
+      items.push({
+        label: "Open HTML Response in Browser",
+        icon: "globe",
+        onClick: openHtmlInBrowserTab,
+      });
+    }
+
+    if (value || rawBase64) {
+      items.push({ separator: true });
+      items.push({
+        label: isRequest ? "Copy Full Request" : isResponse ? "Copy Full Response" : "Copy Full Message",
         icon: "copy",
         onClick: () => void handleCopy(),
       });
+      items.push({
+        label: isRequest ? "Save Request…" : isResponse ? "Save Response…" : "Save Message…",
+        icon: "download",
+        onClick: handleSave,
+      });
     }
+
     return items;
   };
 
@@ -238,6 +543,12 @@ export default function RawMessage({
     setCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const editorValue = viewMode === "hex" ? hexDumpText : viewMode === "pretty" ? prettyDisplayValue : value;
+  const editorEditable = viewMode === "raw" && canEditText;
+  const editorLanguage = viewMode === "hex" ? "plain" : "http";
+  const editorColors = viewMode === "hex" ? false : effectiveColored;
+  const editorWrap = viewMode === "hex" ? false : wordWrap;
+
   return (
     <div
       className="msg"
@@ -246,145 +557,149 @@ export default function RawMessage({
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
           event.preventDefault();
           event.stopPropagation();
-          activeHandleRef.current?.openSearch();
+          openFindControl();
         }
       }}
       style={{ height: "100%", display: "flex", flexDirection: "column" }}
     >
-      <div className={`msg-head row${alwaysColor ? " workbench-bar" : toolbarPrefix ? " repeater-response-head" : ""}`} style={{ alignItems: "center" }}>
-        <span style={{ fontWeight: 600 }}>{title}</span>
+      <div className="msg-head">
+        <span className="msg-head-title">{title}</span>
         {toolbarPrefix}
-        <span className="grow" />
 
-        <div className="row" style={{ gap: 4, alignItems: "center" }}>
-          {!editable && isJson && !alwaysColor && (
+        <div className="msg-seg" role="group" aria-label={`${title} representation`}>
+          <button
+            type="button"
+            aria-pressed={viewMode === "raw"}
+            onClick={() => setViewMode("raw")}
+            title="Show raw HTTP message"
+          >
+            Raw
+          </button>
+          {isJson && !editable && (
             <button
-              className="icon-btn"
-              style={{
-                padding: "2px 6px",
-                fontSize: 10.5,
-                background: prettyJson ? "var(--accent-subtle)" : "transparent",
-                color: prettyJson ? "var(--accent)" : "inherit",
-              }}
-              onClick={() => setPrettyJson((v) => !v)}
-              title="Toggle JSON pretty-printing"
+              type="button"
+              aria-pressed={viewMode === "pretty"}
+              onClick={() => setViewMode("pretty")}
+              title="Pretty-print JSON body without modifying underlying bytes"
             >
-              {prettyJson ? "Raw JSON" : "Pretty JSON"}
+              Pretty
             </button>
           )}
-
-          {alwaysColor && !editable && (
-            <div className="workbench-views" role="group" aria-label="Message formatting">
-              <button aria-pressed={!formatted} onClick={() => setFormatted(false)} title="Show the original message layout">Raw</button>
-              <button aria-pressed={formatted} onClick={() => setFormatted(true)} title="Format JSON body">Formatted</button>
-            </div>
+          {showHeadersTab && (
+            <button
+              type="button"
+              aria-pressed={viewMode === "headers"}
+              onClick={() => setViewMode("headers")}
+              title="Inspect parsed HTTP headers"
+            >
+              Headers{headerRows.length ? ` (${headerRows.length})` : ""}
+            </button>
           )}
-
           <button
-            className="icon-btn"
-            style={{
-              padding: "2px 6px",
-              fontSize: 10.5,
-              background: hexView ? "var(--accent-subtle)" : "transparent",
-              color: hexView ? "var(--accent)" : "var(--text-dim)",
-            }}
-            onClick={() => setHexView((v) => !v)}
-            title="Toggle Hex + ASCII byte view"
+            type="button"
+            aria-pressed={viewMode === "hex"}
+            onClick={() => setViewMode("hex")}
+            title="Show Hex + ASCII byte dump"
           >
             Hex
           </button>
-
-          {!hexView && (
+          {showPreviewTab && (
             <button
-              className="icon-btn"
-              style={{
-                padding: "2px 6px",
-                fontSize: 10.5,
-                background: wordWrap ? "var(--bg-elev-3)" : "transparent",
-                color: wordWrap ? "var(--text)" : "var(--text-dim)",
-              }}
-              onClick={() => setWordWrap((w) => !w)}
-              title="Toggle word wrap"
+              type="button"
+              aria-pressed={viewMode === "preview"}
+              onClick={() => setViewMode("preview")}
+              title="Preview rendered response body in sandboxed frame"
             >
-              Wrap
+              Preview
             </button>
           )}
+        </div>
 
-          {!alwaysColor && !hexView && (
-            <div className="row" style={{ gap: 1, background: "var(--bg-elev-2)", padding: 1, borderRadius: 4 }}>
-              <button
-                className="icon-btn"
-                style={{
-                  padding: "2px 7px",
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  background: mode === "highlight" ? "var(--accent-subtle)" : "transparent",
-                  color: mode === "highlight" ? "var(--accent)" : "var(--text-dim)",
-                }}
-                onClick={() => setMode("highlight")}
-                title="Show syntax colored code"
-              >
-                Colors
-              </button>
-              <button
-                className="icon-btn"
-                style={{
-                  padding: "2px 7px",
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  background: mode === "raw" ? "var(--bg-elev-3)" : "transparent",
-                  color: mode === "raw" ? "var(--text)" : "var(--text-dim)",
-                }}
-                onClick={() => setMode("raw")}
-                title="Show plain monochrome text"
-              >
-                Plain
-              </button>
-            </div>
-          )}
+        <span className="grow" />
 
-          {!hexView && (
+        {toolbarSuffix}
+
+        <div className="msg-toolbar-group" aria-label="Display settings">
+          <div className="msg-seg" role="group" aria-label="Syntax highlighting mode">
             <button
-              className="icon-btn"
-              style={{ padding: "2px 6px", fontSize: 11 }}
-              onClick={() => activeHandleRef.current?.openSearch()}
-              title="Find / Replace / Regex in message (Ctrl+F)"
+              type="button"
+              aria-pressed={effectiveColored}
+              disabled={viewMode === "hex" || viewMode === "headers" || viewMode === "preview"}
+              onClick={() => setSyntaxColorPreference(true)}
+              title="Enable HTTP and body syntax highlighting"
             >
-              <Icon name="search" size={12} />
+              Colored
             </button>
-          )}
-
+            <button
+              type="button"
+              aria-pressed={!effectiveColored}
+              disabled={viewMode === "hex" || viewMode === "headers" || viewMode === "preview"}
+              onClick={() => setSyntaxColorPreference(false)}
+              title="Disable syntax highlighting (plain monochrome)"
+            >
+              Plain
+            </button>
+          </div>
           <button
-            className="icon-btn"
-            style={{ padding: "2px 6px", fontSize: 11 }}
+            type="button"
+            className="msg-btn"
+            aria-pressed={wordWrap}
+            disabled={viewMode === "hex" || viewMode === "headers" || viewMode === "preview"}
+            onClick={toggleWrapPreference}
+            title={viewMode === "hex" ? "Word wrap is disabled in Hex view to preserve byte columns" : "Toggle line wrapping"}
+          >
+            Wrap
+          </button>
+        </div>
+
+        <div className="msg-toolbar-divider" aria-hidden="true" />
+
+        <div className="msg-toolbar-group" aria-label="Editing utilities">
+          <button
+            type="button"
+            className="msg-btn"
+            disabled={viewMode === "preview"}
+            onClick={openFindControl}
+            title={viewMode === "headers" ? "Filter headers (Ctrl+F)" : "Find in message (Ctrl+F)"}
+            aria-label="Find in message"
+          >
+            <Icon name="search" size={13} />
+          </button>
+          <button
+            type="button"
+            className="msg-btn"
+            disabled={!activeTextForExport}
             onClick={handleCopy}
-            title="Copy message to clipboard"
+            title="Copy current view to clipboard"
+            aria-label="Copy message"
           >
-            <Icon name="copy" size={12} />
+            <Icon name="copy" size={13} />
           </button>
-
           <button
-            className="icon-btn"
-            style={{ padding: "2px 6px", fontSize: 11 }}
+            type="button"
+            className="msg-btn"
+            disabled={!value && !rawBase64}
             onClick={handleSave}
-            title="Save message to file (*.http)"
+            title="Save message to file"
+            aria-label="Save message"
           >
-            <Icon name="download" size={12} />
+            <Icon name="download" size={13} />
           </button>
-          {toolbarSuffix}
         </div>
       </div>
 
       {detectedBinary && (
         <div className="binary-guard-banner">
-          <span>Binary bytes detected — {hexView ? "Hex + ASCII byte view active to prevent UTF-8 corruption." : "editing raw UTF-8 text may alter non-printable bytes."}</span>
+          <span>
+            Binary bytes detected — {viewMode === "hex" ? "Hex + ASCII byte view active to prevent UTF-8 corruption." : "editing raw UTF-8 text may alter non-printable bytes."}
+          </span>
           {editable && !forceTextEdit && (
             <button
               type="button"
               className="btn-subtle"
               onClick={() => {
-                setHexView(false);
                 setForceTextEdit(true);
+                setViewMode("raw");
               }}
             >
               Edit Text Anyway
@@ -393,26 +708,88 @@ export default function RawMessage({
         </div>
       )}
 
-      {hexView ? (
-        <pre
-          className="http-highlight-view mono hex-viewer-pane"
-          style={{ flex: 1, margin: 0, padding: 12, overflow: "auto", fontSize: 11.5, lineHeight: 1.45 }}
-          onContextMenu={openEditorContextMenu}
-        >
-          {hexDumpText || <span className="dim">{placeholder ?? "No bytes captured."}</span>}
-        </pre>
+      {viewMode === "headers" ? (
+        <div className="msg-headers-pane" onContextMenu={openEditorContextMenu}>
+          <div className="msg-headers-filter">
+            <input
+              ref={headerFilterInputRef}
+              className="grow mono"
+              placeholder="Filter headers by name or value…"
+              value={headerFilter}
+              onChange={(e) => setHeaderFilter(e.target.value)}
+            />
+            {headerFilter && (
+              <button type="button" className="msg-btn" onClick={() => setHeaderFilter("")}>
+                Clear
+              </button>
+            )}
+            <span className="dim" style={{ fontSize: 11 }}>{filteredHeaders.length} of {headerRows.length}</span>
+          </div>
+          <div className="msg-headers-scroll">
+            {filteredHeaders.length === 0 ? (
+              <div className="pad dim">{headerRows.length === 0 ? "No HTTP headers in this message." : "No matching headers."}</div>
+            ) : (
+              <table className="msg-headers-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredHeaders.map((h, idx) => (
+                    <tr
+                      key={`${h.name}-${idx}`}
+                      title="Click value to copy"
+                      onClick={() => void copyText(`${h.name}: ${h.value}`).then((ok) => ok && notify(`Copied ${h.name} header.`, "ok"))}
+                      style={{ cursor: "pointer" }}
+                    >
+                      <td className="mono msg-header-key-cell">{h.name}</td>
+                      <td className="mono msg-header-val-cell">{h.value}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      ) : viewMode === "preview" ? (
+        <div className="msg-preview-pane">
+          {isHtmlPreviewable && body ? (
+            <iframe
+              sandbox=""
+              referrerPolicy="no-referrer"
+              title={`${title} preview`}
+              srcDoc={body}
+              className="msg-preview-frame"
+            />
+          ) : (
+            <div className="pad col" style={{ gap: 8 }}>
+              <div className="dim">
+                Preview renders HTML responses safely inside a sandboxed iframe.
+                {inferredMime ? ` Detected MIME type: ${inferredMime}.` : ""}
+              </div>
+              {body && (
+                <pre className="mono pad" style={{ background: "var(--bg-elev)", border: "1px solid var(--border)", borderRadius: 6, overflow: "auto", maxHeight: "100%" }}>
+                  {body.slice(0, 65536)}
+                </pre>
+              )}
+            </div>
+          )}
+        </div>
       ) : (
         <CodeEditor
           ref={setEditorInstance}
-          value={displayValue}
-          editable={canEditText}
-          onChange={onChange}
-          syntaxColors={syntaxColors}
-          wordWrap={wordWrap}
+          value={editorValue}
+          language={editorLanguage}
+          editable={editorEditable}
+          onChange={editorEditable ? onChange : undefined}
+          syntaxColors={editorColors}
+          wordWrap={editorWrap}
           editLineEndings={editLineEndings}
-          placeholder={placeholder}
+          placeholder={viewMode === "hex" ? placeholder ?? "No bytes captured." : placeholder}
           ariaLabel={title || "HTTP message"}
-          payloadMarkers={payloadMarkers}
+          payloadMarkers={viewMode === "raw" ? payloadMarkers : undefined}
           editorAttributes={{
             ...editorAttributes,
             onContextMenu: (e) => {

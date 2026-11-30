@@ -3,7 +3,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import ResizableSplit from "./ResizableSplit";
 import RawMessage from "./RawMessage";
 import Icon from "./Icon";
-import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import { ContextMenuItem } from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
 import IntruderResultsView from "./IntruderResultsView";
@@ -274,12 +274,6 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     "GET /?q=§1§ HTTP/1.1\r\nHost: example.com\r\n\r\n"
   );
   const [marker, setMarker] = useState("§");
-  const [requestMenu, setRequestMenu] = useState<{
-    x: number;
-    y: number;
-    start: number;
-    end: number;
-  } | null>(null);
   const requestTarget = useMemo(
     () => resolveIntruderRequest(template, marker || "§"),
     [template, marker]
@@ -370,22 +364,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     setTemplate((t) => t.split(activeMarker).join(""));
   };
 
-  const openRequestMenu = (x: number, y: number) => {
+  const editRequestFromClipboard = async (
+    action: "copy" | "cut" | "paste",
+    start: number,
+    end: number
+  ) => {
     const editor = templateRef.current;
-    if (editor) {
-      setRequestMenu({ x, y, start: editor.selectionStart, end: editor.selectionEnd });
-    }
-  };
-
-  const closeRequestMenu = () => {
-    setRequestMenu(null);
-    templateRef.current?.focus({ preventScroll: true });
-  };
-
-  const editRequestFromClipboard = async (action: "copy" | "cut" | "paste") => {
-    const editor = templateRef.current;
-    if (!editor || !requestMenu) return;
-    const { start, end } = requestMenu;
+    if (!editor) return;
     const text = editor.value;
     try {
       let replacement = "";
@@ -418,46 +403,46 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     }
   };
 
-  const requestMenuItems: ContextMenuItem[] = requestMenu
-    ? [
-        {
-          label: "Cut",
-          disabled: requestMenu.start === requestMenu.end,
-          onClick: () => void editRequestFromClipboard("cut"),
-        },
-        {
-          label: "Copy",
-          icon: "copy",
-          disabled: requestMenu.start === requestMenu.end,
-          onClick: () => void editRequestFromClipboard("copy"),
-        },
-        { label: "Paste", onClick: () => void editRequestFromClipboard("paste") },
-        { label: "Select All", onClick: () => templateRef.current?.select() },
-        { separator: true },
-        {
-          label:
-            requestMenu.start === requestMenu.end
-              ? `Insert Marker Pair (${marker}${marker})`
-              : "Mark Selection",
-          disabled: !marker,
-          onClick: () => markSelection(requestMenu),
-        },
-        { label: "Clear Markers", disabled: markerHits === 0, onClick: clearMarkers },
-        { separator: true },
-        {
-          label: "Use HTTP",
-          icon: scheme === "http" ? "check" : "globe",
-          disabled: scheme === "http",
-          onClick: () => setScheme("http"),
-        },
-        {
-          label: "Use HTTPS",
-          icon: scheme === "https" ? "check" : "globe",
-          disabled: scheme === "https",
-          onClick: () => setScheme("https"),
-        },
-      ]
-    : [];
+  const buildIntruderContextItems = (): ContextMenuItem[] => {
+    const editor = templateRef.current;
+    const start = editor?.selectionStart ?? 0;
+    const end = editor?.selectionEnd ?? 0;
+    return [
+      {
+        label: "Cut",
+        disabled: start === end,
+        onClick: () => void editRequestFromClipboard("cut", start, end),
+      },
+      {
+        label: "Copy",
+        icon: "copy",
+        disabled: start === end,
+        onClick: () => void editRequestFromClipboard("copy", start, end),
+      },
+      { label: "Paste", onClick: () => void editRequestFromClipboard("paste", start, end) },
+      { label: "Select All", onClick: () => templateRef.current?.select() },
+      { separator: true },
+      {
+        label: start === end ? `Insert Marker Pair (${marker}${marker})` : "Mark Selection",
+        disabled: !marker,
+        onClick: () => markSelection({ start, end }),
+      },
+      { label: "Clear Markers", disabled: markerHits === 0, onClick: clearMarkers },
+      { separator: true },
+      {
+        label: "Use HTTP",
+        icon: scheme === "http" ? "check" : "globe",
+        disabled: scheme === "http",
+        onClick: () => setScheme("http"),
+      },
+      {
+        label: "Use HTTPS",
+        icon: scheme === "https" ? "check" : "globe",
+        disabled: scheme === "https",
+        onClick: () => setScheme("https"),
+      },
+    ];
+  };
 
   useEffect(() => {
     if (seed) {
@@ -938,25 +923,19 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       )}
       <RawMessage
         title="Request Template"
+        messageKind="request"
+        allowHeadersMode
+        hostHint={requestTarget.host}
+        schemeHint={scheme}
         value={template}
         editable
-        alwaysColor
         editorRef={templateRef}
         editLineEndings="lf"
         payloadMarkers={{ text: activeMarker, paired: !legacy }}
         onChange={setTemplate}
+        extraContextItems={buildIntruderContextItems}
         editorAttributes={{
           "aria-describedby": requestTarget.error ? "intruder-request-error" : undefined,
-          onContextMenu: (event) => {
-            event.preventDefault();
-            openRequestMenu(event.clientX, event.clientY);
-          },
-          onKeyDown: (event) => {
-            if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-            event.preventDefault();
-            const rect = event.currentTarget.getBoundingClientRect();
-            openRequestMenu(rect.left + 12, rect.top + 12);
-          },
         }}
         toolbarPrefix={
           <div className="row workbench-bar">
@@ -992,15 +971,6 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           </div>
         }
       />
-      {requestMenu && (
-        <ContextMenu
-          keyboard
-          x={requestMenu.x}
-          y={requestMenu.y}
-          onClose={closeRequestMenu}
-          items={requestMenuItems}
-        />
-      )}
     </section>
   );
 

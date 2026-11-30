@@ -27,6 +27,7 @@ import {
 } from "../lib/codec";
 import { notify } from "../lib/toast";
 import Icon from "./Icon";
+import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import SelectMenu from "./SelectMenu";
 
@@ -37,12 +38,26 @@ interface Step {
   output: string;
 }
 
-export default function DecoderView() {
+interface Props {
+  seed?: { seq: number; text: string } | null;
+  clearSeed?: () => void;
+}
+
+export default function DecoderView({ seed, clearSeed }: Props) {
   const [input, setInput] = useState("");
   const [pipeline, setPipeline] = useState<Step[]>([]);
   const [activeStepIdx, setActiveStepIdx] = useState<number | null>(null);
   const [lastOp, setLastOp] = useState<string>("");
   const [hashes, setHashes] = useState({ md5: "", sha1: "", sha256: "" });
+
+  useEffect(() => {
+    if (!seed) return;
+    setInput(seed.text);
+    setPipeline([]);
+    setActiveStepIdx(null);
+    setLastOp("");
+    clearSeed?.();
+  }, [seed, clearSeed]);
 
   const finalOutput = useMemo(() => {
     if (activeStepIdx !== null && pipeline[activeStepIdx]) {
@@ -426,18 +441,20 @@ export default function DecoderView() {
               <span className="grow" />
               <span className="dim">{input.length} characters</span>
             </div>
-            <textarea
-              className="pane mono"
-              placeholder="Paste or type text to decode, encode or hash…"
+            <LazyCodeEditor
               value={input}
-              onChange={(e) => {
-                setInput(e.target.value);
+              language="http"
+              editable
+              editLineEndings="lf"
+              wordWrap
+              placeholder="Paste or type text to decode, encode or hash…"
+              ariaLabel="Decoder input"
+              onChange={(val) => {
+                setInput(val);
                 setPipeline([]);
                 setActiveStepIdx(null);
                 setLastOp("");
               }}
-              spellCheck={false}
-              style={{ resize: "none", padding: 12 }}
             />
           </div>
         }
@@ -453,13 +470,12 @@ export default function DecoderView() {
                 <Icon name="copy" size={13} />
               </button>
             </div>
-            <textarea
-              className="pane mono"
-              readOnly
-              placeholder="Result will appear here…"
+            <LazyCodeEditor
               value={finalOutput}
-              spellCheck={false}
-              style={{ resize: "none", padding: 12, flex: 1 }}
+              language="http"
+              wordWrap
+              placeholder="Result will appear here…"
+              ariaLabel="Decoder output"
             />
             {hashes.md5 && (
               <div className="hash-inspector-card">

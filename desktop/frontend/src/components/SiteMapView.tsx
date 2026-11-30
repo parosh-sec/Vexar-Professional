@@ -342,8 +342,36 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
 
   const scopeRuleCount = (scope.include?.length || scope.hosts?.length || 0) + (scope.exclude?.length || 0);
   const flow = selectedMessage?.flow;
-  const request = flow && <RawMessage title="Request" value={flow.requestRaw} />;
-  const response = flow && <RawMessage title="Response" value={flow.responseRaw || flow.error || ""} placeholder="No response captured." />;
+  const request = flow && (
+    <RawMessage
+      title="Request"
+      messageKind="request"
+      allowHeadersMode
+      value={flow.requestRaw}
+      rawBase64={flow.reqRawBase64}
+      isBinary={flow.isBinaryReq}
+      urlHint={flow.url}
+      flowId={flow.id}
+      hostHint={flow.host}
+      schemeHint={flow.scheme}
+    />
+  );
+  const response = flow && (
+    <RawMessage
+      title="Response"
+      messageKind="response"
+      allowHeadersMode
+      allowPreviewMode
+      headersMap={flow.respHeaders}
+      mime={flow.mime}
+      urlHint={flow.url}
+      flowId={flow.id}
+      value={flow.responseRaw || flow.error || ""}
+      rawBase64={flow.error ? undefined : flow.respRawBase64}
+      isBinary={flow.error ? false : flow.isBinaryResp}
+      placeholder="No response captured."
+    />
+  );
 
   const contextItems = (): ContextMenuItem[] => {
     if (!context) return [];

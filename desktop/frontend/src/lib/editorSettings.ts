@@ -38,7 +38,7 @@ export function getEditorSettings(): EditorSettings {
     const saved = JSON.parse(localStorage.getItem(KEY) || "null");
     if (!saved || typeof saved !== "object") return { ...DEFAULT_EDITOR_SETTINGS };
     return {
-      fontFamily: FONT_STACKS[saved.fontFamily] ? saved.fontFamily : "system",
+      fontFamily: FONT_STACKS[saved.fontFamily] ? saved.fontFamily : DEFAULT_EDITOR_SETTINGS.fontFamily,
       fontSize: Number.isFinite(saved.fontSize) && saved.fontSize >= 10 && saved.fontSize <= 22 ? saved.fontSize : 12,
       lineHeight: Number.isFinite(saved.lineHeight) && saved.lineHeight >= 1.2 && saved.lineHeight <= 2 ? saved.lineHeight : 1.5,
       tabSize: [2, 4, 8].includes(saved.tabSize) ? saved.tabSize : 2,
@@ -60,4 +60,10 @@ export function applyEditorSettings(settings: EditorSettings): void {
   root.style.setProperty("--editor-word-break", settings.wrap ? "break-all" : "normal");
   try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {}
   window.dispatchEvent(new CustomEvent("vexar:editor-settings", { detail: settings }));
+}
+
+export function updateEditorSettings(patch: Partial<EditorSettings>): EditorSettings {
+  const next = { ...getEditorSettings(), ...patch };
+  applyEditorSettings(next);
+  return next;
 }

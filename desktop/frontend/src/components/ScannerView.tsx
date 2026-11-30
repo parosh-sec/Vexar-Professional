@@ -414,7 +414,25 @@ matchRegex: propertySources`);
         {trafficDetail && <div className="scan-traffic-detail">
           <div className="row wrap"><b>Probe #{trafficDetail.id}</b><span className="dim">{trafficDetail.check}</span><span className="grow" />{trafficDetail.error && <span className="err-text">{trafficDetail.error}</span>}<button onClick={() => setTrafficDetail(null)}>Close</button></div>
           {(trafficDetail.requestTruncated || trafficDetail.responseTruncated) && <div className="dim">Large message preview capped at 128 KiB per side. Sizes above show the original byte counts.</div>}
-          <div className="scan-traffic-messages"><RawMessage title="Sent request" value={trafficDetail.requestRaw} /><RawMessage title="Received response" value={trafficDetail.responseRaw || trafficDetail.error || "No response"} /></div>
+          <div className="scan-traffic-messages">
+            <RawMessage
+              title="Sent request"
+              messageKind="request"
+              allowHeadersMode
+              urlHint={trafficDetail.url}
+              flowId={trafficDetail.flowId || undefined}
+              value={trafficDetail.requestRaw}
+            />
+            <RawMessage
+              title="Received response"
+              messageKind="response"
+              allowHeadersMode
+              allowPreviewMode
+              urlHint={trafficDetail.url}
+              flowId={trafficDetail.flowId || undefined}
+              value={trafficDetail.responseRaw || trafficDetail.error || "No response"}
+            />
+          </div>
         </div>}
       </section>}
 

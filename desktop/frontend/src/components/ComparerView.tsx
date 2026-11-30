@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, DiffResult } from "../lib/api";
 import DiffLines from "./DiffLines";
+import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import SelectMenu from "./SelectMenu";
@@ -14,9 +15,14 @@ async function loadFlowResponse(id: string): Promise<string> {
   return f.error ? f.error : f.responseRaw;
 }
 
-/** Global Comparer: word on any two texts — two responses, two requests,
+interface Props {
+  seed?: { seq: number; text: string; slot?: "a" | "b" } | null;
+  clearSeed?: () => void;
+}
+
+/** Global Comparer: work on any two texts — two responses, two requests,
  *  pasted payloads — using the same line diff as the Repeater. */
-export default function ComparerView() {
+export default function ComparerView({ seed, clearSeed }: Props) {
   const [a, setA] = useState("");
   const [b, setB] = useState("");
   const [flowA, setFlowA] = useState("");
@@ -26,6 +32,17 @@ export default function ComparerView() {
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<ComparisonMode>("text");
   const [granularity, setGranularity] = useState<"lines" | "words" | "bytes">("lines");
+
+  useEffect(() => {
+    if (!seed) return;
+    if (seed.slot === "b" || (seed.slot !== "a" && a && !b)) {
+      setB(seed.text);
+    } else {
+      setA(seed.text);
+    }
+    setDiff(null);
+    clearSeed?.();
+  }, [seed, clearSeed, a, b]);
 
   const loadA = async () => {
     try {
@@ -129,13 +146,15 @@ export default function ComparerView() {
                     Clear
                   </button>
                 </div>
-                <textarea
-                  className="pane msg"
-                  style={{ flex: 1, resize: "none", padding: 10 }}
-                  spellCheck={false}
-                  placeholder="Paste or load first text (A)…"
+                <LazyCodeEditor
                   value={a}
-                  onChange={(e) => setA(e.target.value)}
+                  language="http"
+                  editable
+                  editLineEndings="lf"
+                  wordWrap
+                  placeholder="Paste or load first text (A)…"
+                  ariaLabel="Comparison text A"
+                  onChange={setA}
                 />
               </div>
             }
@@ -162,13 +181,15 @@ export default function ComparerView() {
                     Clear
                   </button>
                 </div>
-                <textarea
-                  className="pane msg"
-                  style={{ flex: 1, resize: "none", padding: 10 }}
-                  spellCheck={false}
-                  placeholder="Paste or load second text (B)…"
+                <LazyCodeEditor
                   value={b}
-                  onChange={(e) => setB(e.target.value)}
+                  language="http"
+                  editable
+                  editLineEndings="lf"
+                  wordWrap
+                  placeholder="Paste or load second text (B)…"
+                  ariaLabel="Comparison text B"
+                  onChange={setB}
                 />
               </div>
             }

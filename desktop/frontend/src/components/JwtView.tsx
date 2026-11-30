@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, copyText, JwtAttackVariant, JwtToken } from "../lib/api";
+import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import { notify } from "../lib/toast";
+import { useWorkbenchActions } from "../lib/workbenchActions";
 
 const DEFAULT_SECRET_WORDLIST = [
   "secret",
@@ -37,9 +39,16 @@ function parseClaimsInfo(payloadJson: string) {
   }
 }
 
+interface JwtSeed {
+  seq: number;
+  token: string;
+  flowId?: number;
+}
+
 /** JWT workbench: decode, edit the payload, re-sign (HMAC) or strip to
  *  "none", and verify against a secret. */
-export default function JwtView() {
+export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; clearSeed?: () => void }) {
+  const actions = useWorkbenchActions();
   const [token, setToken] = useState("");
   const [decoded, setDecoded] = useState<JwtToken | null>(null);
   const [payloadText, setPayloadText] = useState("");
@@ -56,6 +65,15 @@ export default function JwtView() {
   const [variants, setVariants] = useState<JwtAttackVariant[]>([]);
   const [secretListText, setSecretListText] = useState(DEFAULT_SECRET_WORDLIST);
   const [crackedSecret, setCrackedSecret] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!seed) return;
+    setToken(seed.token);
+    if (seed.flowId && seed.flowId > 0) setSourceFlowId(String(seed.flowId));
+    void decode(seed.token);
+    clearSeed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seed]);
 
   const decode = async (raw?: string) => {
     const input = (raw ?? token).trim();
@@ -131,8 +149,14 @@ export default function JwtView() {
     try {
       const flow = await api.getFlow(id);
       if (!flow.requestRaw.includes(originalToken)) { setErr(`Flow #${id} does not contain the decoded original token.`); return; }
-      await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
-      await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(output));
+      const modRaw = flow.requestRaw.split(originalToken).join(output);
+      if (actions.sendToRepeater) {
+        actions.sendToRepeater({ raw: flow.requestRaw, scheme: flow.scheme, host: flow.host, name: "JWT Baseline" });
+        actions.sendToRepeater({ raw: modRaw, scheme: flow.scheme, host: flow.host, name: "JWT Modified" });
+      } else {
+        await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
+        await api.repeaterNewTab(flow.scheme, flow.host, modRaw);
+      }
       notify("Created baseline and modified JWT requests in Repeater. Send both and compare authorization behavior.", "ok");
     } catch (e: any) { setErr(String(e?.message ?? e)); }
   };
@@ -169,9 +193,21 @@ export default function JwtView() {
         setErr(`Flow #${id} does not contain the original token.`);
         return;
       }
-      await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
-      for (const v of variants) {
-        await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(v.token));
+      if (actions.sendToRepeater) {
+        actions.sendToRepeater({ raw: flow.requestRaw, scheme: flow.scheme, host: flow.host, name: "JWT Baseline" });
+        for (const v of variants) {
+          actions.sendToRepeater({
+            raw: flow.requestRaw.split(originalToken).join(v.token),
+            scheme: flow.scheme,
+            host: flow.host,
+            name: `JWT ${v.name || v.alg || "Variant"}`,
+          });
+        }
+      } else {
+        await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
+        for (const v of variants) {
+          await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(v.token));
+        }
       }
       notify(`Created baseline + ${variants.length} variant tabs in Repeater.`, "ok");
     } catch (e: any) {
@@ -399,13 +435,17 @@ export default function JwtView() {
                   </span>
                 )}
               </div>
-              <textarea
-                className="pane msg mono"
-                style={{ flex: 1, minHeight: 180, resize: "none", padding: 10 }}
-                spellCheck={false}
-                value={payloadText}
-                onChange={(e) => setPayloadText(e.target.value)}
-              />
+              <div style={{ flex: 1, minHeight: 180, display: "flex", border: "1px solid var(--border)", borderRadius: 4, overflow: "hidden" }}>
+                <LazyCodeEditor
+                  value={payloadText}
+                  language="json"
+                  editable
+                  editLineEndings="lf"
+                  wordWrap
+                  ariaLabel="JWT Payload Claims JSON"
+                  onChange={setPayloadText}
+                />
+              </div>
 
               {output && (
                 <div className="split-v msg" style={{ maxHeight: 120, borderTop: "1px solid var(--border)" }}>

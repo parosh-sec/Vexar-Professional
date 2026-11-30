@@ -23,7 +23,7 @@ interface Props {
 }
 
 /** A right-click menu rendered into <body> so pane overflow can't clip it. */
-export default function ContextMenu({ x, y, items, onClose, keyboard = false }: Props) {
+export default function ContextMenu({ x, y, items, onClose, keyboard = true }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

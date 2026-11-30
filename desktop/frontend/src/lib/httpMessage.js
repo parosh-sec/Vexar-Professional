@@ -51,6 +51,64 @@ function safeDecodeURIComponent(s) {
   }
 }
 
+function extractMultipartBoundary(ctHeader) {
+  if (!ctHeader) return "";
+  const m = ctHeader.match(/boundary=(?:"([^"]+)"|([^\s;]+))/i);
+  return m ? (m[1] || m[2] || "").trim() : "";
+}
+
+function parseMultipartBody(body, ctHeader, eol = "\r\n") {
+  const boundary = extractMultipartBoundary(ctHeader);
+  if (!boundary || !body) return { boundary: "", parts: [] };
+  const delim = `--${boundary}`;
+  const rawChunks = body.split(delim);
+  const parts = [];
+  for (let i = 1; i < rawChunks.length; i++) {
+    let chunk = rawChunks[i];
+    if (chunk.startsWith("--")) break;
+    if (chunk.startsWith("\r\n")) chunk = chunk.slice(2);
+    else if (chunk.startsWith("\n")) chunk = chunk.slice(1);
+    if (chunk.endsWith("\r\n")) chunk = chunk.slice(0, -2);
+    else if (chunk.endsWith("\n")) chunk = chunk.slice(0, -1);
+
+    const crlfSep = chunk.indexOf("\r\n\r\n");
+    const lfSep = chunk.indexOf("\n\n");
+    const hasCRLF = crlfSep >= 0 && (lfSep < 0 || crlfSep <= lfSep);
+    const sepIdx = hasCRLF ? crlfSep : lfSep;
+    const sepLen = hasCRLF ? 4 : 2;
+    if (sepIdx < 0) continue;
+
+    const headerBlock = chunk.slice(0, sepIdx);
+    const value = chunk.slice(sepIdx + sepLen);
+    const dispMatch = headerBlock.match(/content-disposition\s*:[^\r\n]*\bname="([^"]*)"/i);
+    const fileMatch = headerBlock.match(/content-disposition\s*:[^\r\n]*\bfilename="([^"]*)"/i);
+    const name = dispMatch ? dispMatch[1] : `part_${parts.length + 1}`;
+    parts.push({
+      name,
+      value,
+      filename: fileMatch ? fileMatch[1] : undefined,
+      headerBlock,
+      eol,
+    });
+  }
+  return { boundary, parts };
+}
+
+function serializeMultipartBody(parts, boundary, eol = "\r\n") {
+  const b = boundary || `----VEXARBoundary${Math.random().toString(36).slice(2, 12)}`;
+  const chunks = (parts || []).map((p) => {
+    const headerBlock = p.headerBlock
+      ? p.headerBlock.replace(/\bname="[^"]*"/i, `name="${String(p.name || "").replace(/"/g, '\\"')}"`)
+      : `Content-Disposition: form-data; name="${String(p.name || "").replace(/"/g, '\\"')}"` +
+        (p.filename !== undefined ? `; filename="${String(p.filename).replace(/"/g, '\\"')}"` : "");
+    return `--${b}${eol}${headerBlock}${eol}${eol}${p.value ?? ""}${eol}`;
+  });
+  return {
+    boundary: b,
+    body: `${chunks.join("")}--${b}--${eol}`,
+  };
+}
+
 export function parseRawHttp(raw, fallbackUrl = "") {
   const { headRaw, body, lineEnding } = splitRawMessage(raw || "");
   const lines = headRaw.split(/\r?\n/);
@@ -104,17 +162,28 @@ export function parseRawHttp(raw, fallbackUrl = "") {
     }
   }
 
-  const ctHeader = headers.find((h) => h.name.toLowerCase() === "content-type")?.value.toLowerCase() || "";
+  const ctHeader = headers.find((h) => h.name.toLowerCase() === "content-type")?.value || "";
+  const ctLower = ctHeader.toLowerCase();
   let bodyFormat = "raw";
   let bodyParams = [];
+  let multipartBoundary = "";
+  let multipartParts = [];
   const trimmedBody = body.trim();
   if (!body) {
     bodyFormat = "empty";
-  } else if (ctHeader.includes("application/x-www-form-urlencoded")) {
+  } else if (ctLower.includes("multipart/form-data")) {
+    const mp = parseMultipartBody(body, ctHeader, lineEnding);
+    if (mp.parts.length > 0 || mp.boundary) {
+      bodyFormat = "multipart";
+      multipartBoundary = mp.boundary;
+      multipartParts = mp.parts;
+      bodyParams = mp.parts.map((p) => ({ name: p.name, value: p.value }));
+    }
+  } else if (ctLower.includes("application/x-www-form-urlencoded")) {
     bodyFormat = "urlencoded";
     bodyParams = parseQueryString(trimmedBody);
   } else if (
-    ctHeader.includes("application/json") ||
+    ctLower.includes("application/json") ||
     trimmedBody.startsWith("{") ||
     trimmedBody.startsWith("[")
   ) {
@@ -155,9 +224,16 @@ export function parseRawHttp(raw, fallbackUrl = "") {
     bodyParams,
     body,
     bodyFormat,
+    multipartBoundary,
+    multipartParts,
     lineEnding,
     url,
   };
+}
+
+export function buildRequestUrl(raw, fallbackUrl = "") {
+  const msg = parseRawHttp(raw, fallbackUrl);
+  return msg.url || (msg.target ? `https://example.com${msg.target}` : "");
 }
 
 export function serializeRawHttp(msg, opts = {}) {
@@ -229,6 +305,16 @@ export function applyInspectorEdits(raw, edits) {
         }
       }
       msg.body = JSON.stringify(obj, null, 2);
+    } else if (msg.bodyFormat === "multipart") {
+      const updatedParts = edits.bodyParams.map((p, idx) => {
+        const orig = (msg.multipartParts || [])[idx];
+        return orig && orig.name === p.name
+          ? { ...orig, value: p.value }
+          : { name: p.name, value: p.value };
+      });
+      const serialized = serializeMultipartBody(updatedParts, msg.multipartBoundary, msg.lineEnding);
+      msg.body = serialized.body;
+      setOrReplaceHeader(msg.headers, "Content-Type", `multipart/form-data; boundary=${serialized.boundary}`);
     } else {
       msg.body = encodeQueryParams(edits.bodyParams);
     }
@@ -259,10 +345,26 @@ export function convertHttpMethod(raw) {
     return serializeRawHttp(msg, { rebuildTarget: true });
   }
   msg.method = "GET";
-  if (msg.body.trim() && msg.bodyFormat === "urlencoded") {
-    const bodyQS = msg.body.trim();
-    msg.query = msg.query ? `${msg.query}&${bodyQS}` : bodyQS;
-    msg.queryParams = parseQueryString(msg.query);
+  let extraPairs = [];
+  if (msg.body.trim()) {
+    if (msg.bodyFormat === "urlencoded" || msg.bodyFormat === "multipart") {
+      extraPairs = msg.bodyParams;
+    } else if (msg.bodyFormat === "json") {
+      try {
+        const parsed = JSON.parse(msg.body.trim());
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          extraPairs = Object.entries(parsed).map(([k, v]) => ({
+            name: k,
+            value: typeof v === "string" ? v : JSON.stringify(v),
+          }));
+        }
+      } catch {
+        extraPairs = msg.bodyParams;
+      }
+    }
+  }
+  if (extraPairs.length > 0) {
+    msg.queryParams = [...msg.queryParams, ...extraPairs];
   }
   msg.body = "";
   msg.headers = msg.headers.filter((h) => {
@@ -275,36 +377,48 @@ export function convertHttpMethod(raw) {
 export function convertBodyFormat(raw, targetFormat) {
   const msg = parseRawHttp(raw);
   const next = targetFormat || (msg.bodyFormat === "json" ? "urlencoded" : "json");
-  if (next === "json") {
-    const obj = {};
-    const params = msg.bodyFormat === "urlencoded" ? msg.bodyParams : parseQueryString(msg.body.trim());
-    for (const p of params) {
-      if (!p.name) continue;
-      if (p.value === "true") obj[p.name] = true;
-      else if (p.value === "false") obj[p.name] = false;
-      else if (p.value !== "" && !Number.isNaN(Number(p.value))) obj[p.name] = Number(p.value);
-      else obj[p.name] = p.value;
-    }
-    msg.body = JSON.stringify(obj, null, 2);
-    setOrReplaceHeader(msg.headers, "Content-Type", "application/json");
-  } else {
-    let pairs = [];
+  const extractPairs = () => {
     if (msg.bodyFormat === "json") {
       try {
         const parsed = JSON.parse(msg.body);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          pairs = Object.entries(parsed).map(([k, v]) => ({
+          return Object.entries(parsed).map(([k, v]) => ({
             name: k,
             value: typeof v === "string" ? v : JSON.stringify(v),
           }));
         }
       } catch {
-        pairs = msg.bodyParams;
+        return msg.bodyParams;
       }
-    } else {
-      pairs = msg.bodyParams;
     }
-    msg.body = encodeQueryParams(pairs);
+    if (msg.bodyFormat === "urlencoded" || msg.bodyFormat === "multipart") {
+      return msg.bodyParams;
+    }
+    return parseQueryString(msg.body.trim());
+  };
+
+  if (next === "json") {
+    const obj = {};
+    for (const p of extractPairs()) {
+      if (!p.name) continue;
+      const trimmedVal = String(p.value ?? "").trim();
+      if (trimmedVal === "true") obj[p.name] = true;
+      else if (trimmedVal === "false") obj[p.name] = false;
+      else if (trimmedVal !== "" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmedVal) && !Number.isNaN(Number(trimmedVal))) {
+        obj[p.name] = Number(trimmedVal);
+      } else {
+        obj[p.name] = p.value;
+      }
+    }
+    msg.body = JSON.stringify(obj, null, 2);
+    setOrReplaceHeader(msg.headers, "Content-Type", "application/json");
+  } else if (next === "multipart") {
+    const pairs = extractPairs();
+    const serialized = serializeMultipartBody(pairs, msg.multipartBoundary, msg.lineEnding);
+    msg.body = serialized.body;
+    setOrReplaceHeader(msg.headers, "Content-Type", `multipart/form-data; boundary=${serialized.boundary}`);
+  } else {
+    msg.body = encodeQueryParams(extractPairs());
     setOrReplaceHeader(msg.headers, "Content-Type", "application/x-www-form-urlencoded");
   }
   return serializeRawHttp(msg, { rebuildTarget: false });

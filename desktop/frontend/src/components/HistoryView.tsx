@@ -21,6 +21,7 @@ import {
 } from "../lib/api";
 import { exportFlowsToCurl } from "../lib/httpMessage";
 import RawMessage from "./RawMessage";
+import LazyCodeEditor from "./LazyCodeEditor";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import HistoryTable from "./history/HistoryTable";
 import { HistoryFilterPopover, HistoryQueryBars } from "./history/HistoryFilterBar";
@@ -1602,13 +1603,14 @@ export default function HistoryView({
                     </button>
                     <button onClick={() => setPoc(null)}>Close</button>
                   </div>
-                  <textarea
-                    className="pane msg"
-                    style={{ minHeight: 120, resize: "none" }}
-                    spellCheck={false}
-                    readOnly
-                    value={poc}
-                  />
+                  <div style={{ flex: 1, minHeight: 120, display: "flex", borderTop: "1px solid var(--border)" }}>
+                    <LazyCodeEditor
+                      value={poc}
+                      language="html"
+                      ariaLabel="CSRF PoC HTML"
+                      wordWrap
+                    />
+                  </div>
                 </div>
               )}
 
@@ -1618,13 +1620,31 @@ export default function HistoryView({
                 <span><b>Wire Body</b> {view.respLength.toLocaleString()} bytes</span>
                 <span><b>MIME Type</b> {view.mime || "Unknown"}</span>
                 {view.respEncoding && <span><b>Encoding</b> {view.respEncoding}</span>}
+                {view.timings && (
+                  <span className="dim mono" title={`DNS: ${view.timings.dnsMs}ms | TCP: ${view.timings.connectMs}ms | TLS: ${view.timings.tlsMs}ms | TTFB: ${view.timings.ttfbMs}ms | Total: ${view.timings.totalMs}ms`}>
+                    TLS {view.timings.tlsMs}ms · TTFB {view.timings.ttfbMs}ms
+                  </span>
+                )}
               </div>
 
               <ResizableSplit
                 direction="horizontal"
                 storageKey="history.reqres"
                 initialSize={50}
-                first={<RawMessage title="Request" value={view.requestRaw} rawBase64={view.reqRawBase64} isBinary={view.isBinaryReq} />}
+                first={
+                  <RawMessage
+                    title="Request"
+                    messageKind="request"
+                    allowHeadersMode
+                    urlHint={view.url}
+                    flowId={view.id}
+                    hostHint={view.host}
+                    schemeHint={view.scheme}
+                    value={view.requestRaw}
+                    rawBase64={view.reqRawBase64}
+                    isBinary={view.isBinaryReq}
+                  />
+                }
                 second={
                   <RawMessage
                     title={
@@ -1633,6 +1653,13 @@ export default function HistoryView({
                         : `Response — ${view.statusCode}` +
                         (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
                     }
+                    messageKind="response"
+                    allowHeadersMode
+                    allowPreviewMode
+                    headersMap={view.respHeaders}
+                    mime={view.mime}
+                    urlHint={view.url}
+                    flowId={view.id}
                     value={view.error ? view.error : view.responseRaw}
                     rawBase64={view.error ? undefined : view.respRawBase64}
                     isBinary={view.error ? false : view.isBinaryResp}

@@ -18,7 +18,7 @@ import {
 import { HighlightStyle, StreamLanguage, StringStream, syntaxHighlighting } from "@codemirror/language";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { tags as t } from "@lezer/highlight";
+import { Tag, tags as t } from "@lezer/highlight";
 import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
 import {
   computeMinimalDiffAndMapSelection,
@@ -44,13 +44,105 @@ export interface CodeEditorHandle {
   setEditable: (editable: boolean) => void;
 }
 
+const tHttpGet = Tag.define();
+const tHttpPost = Tag.define();
+const tHttpPut = Tag.define();
+const tHttpDelete = Tag.define();
+const tHttpPatch = Tag.define();
+const tHttpOther = Tag.define();
+const tHttpVersion = Tag.define();
+const tHttpStatus2 = Tag.define();
+const tHttpStatus3 = Tag.define();
+const tHttpStatus4 = Tag.define();
+const tHttpStatus5 = Tag.define();
+const tHttpStatusReason = Tag.define();
+const tHttpPath = Tag.define();
+const tHttpHost = Tag.define();
+const tHttpQueryKey = Tag.define();
+const tHttpQueryVal = Tag.define();
+const tHttpHeaderKey = Tag.define();
+const tHttpHeaderHostVal = Tag.define();
+const tHttpHeaderTokenVal = Tag.define();
+const tHttpHeaderVal = Tag.define();
+
+const HTTP_TOKEN_TABLE: Record<string, Tag> = {
+  httpGet: tHttpGet,
+  httpPost: tHttpPost,
+  httpPut: tHttpPut,
+  httpDelete: tHttpDelete,
+  httpPatch: tHttpPatch,
+  httpOther: tHttpOther,
+  httpVersion: tHttpVersion,
+  httpStatus2: tHttpStatus2,
+  httpStatus3: tHttpStatus3,
+  httpStatus4: tHttpStatus4,
+  httpStatus5: tHttpStatus5,
+  httpStatusReason: tHttpStatusReason,
+  httpPath: tHttpPath,
+  httpHost: tHttpHost,
+  httpQueryKey: tHttpQueryKey,
+  httpQueryVal: tHttpQueryVal,
+  httpHeaderKey: tHttpHeaderKey,
+  httpHeaderHostVal: tHttpHeaderHostVal,
+  httpHeaderTokenVal: tHttpHeaderTokenVal,
+  httpHeaderVal: tHttpHeaderVal,
+  propertyName: t.propertyName,
+  string: t.string,
+  number: t.number,
+  bool: t.bool,
+  null: t.null,
+  keyword: t.keyword,
+  tagName: t.tagName,
+  attributeName: t.attributeName,
+  angleBracket: t.angleBracket,
+  variableName: t.variableName,
+  operator: t.operator,
+  punctuation: t.punctuation,
+  comment: t.comment,
+};
+
 interface HttpLexState {
   phase: "first" | "headers" | "header_val" | "body";
+  lineKind: "request" | "response" | "";
+  statusSeen: boolean;
+  inQuery: boolean;
+  headerName: string;
   inString: boolean;
   escaped: boolean;
   quoteChar: string;
+  inComment: boolean;
   isTag: boolean;
   bodyBytes: number;
+}
+
+const TOKEN_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "x-auth-token",
+  "x-csrf-token",
+  "x-xsrf-token",
+]);
+
+const HOST_HEADERS = new Set([
+  "host",
+  "origin",
+  "referer",
+  "location",
+  "x-forwarded-host",
+]);
+
+function methodTokenFor(method: string): string {
+  switch (method.toUpperCase()) {
+    case "GET": return "httpGet";
+    case "POST": return "httpPost";
+    case "PUT": return "httpPut";
+    case "DELETE": return "httpDelete";
+    case "PATCH": return "httpPatch";
+    default: return "httpOther";
+  }
 }
 
 function createHttpLanguage(
@@ -59,11 +151,17 @@ function createHttpLanguage(
   initialPhase: "first" | "body" = "first"
 ) {
   return StreamLanguage.define<HttpLexState>({
+    tokenTable: HTTP_TOKEN_TABLE,
     startState: () => ({
       phase: initialPhase,
+      lineKind: "",
+      statusSeen: false,
+      inQuery: false,
+      headerName: "",
       inString: false,
       escaped: false,
       quoteChar: '"',
+      inComment: false,
       isTag: false,
       bodyBytes: 0,
     }),
@@ -74,7 +172,10 @@ function createHttpLanguage(
       }
 
       if (stream.sol()) {
-        if (state.phase === "header_val") state.phase = "headers";
+        if (state.phase === "header_val") {
+          state.phase = "headers";
+          state.headerName = "";
+        }
         if (stream.eol()) {
           if (state.phase === "first" || state.phase === "headers") {
             state.phase = "body";
@@ -84,54 +185,116 @@ function createHttpLanguage(
       }
 
       if (state.phase === "first") {
-        if (stream.sol() && stream.match(/^HTTP\/\S+/i)) {
-          return "meta";
+        const finishFirst = (tok: string | null) => {
+          if (stream.eol()) {
+            state.phase = "headers";
+            state.inQuery = false;
+          }
+          return tok;
+        };
+
+        if (stream.sol()) {
+          const ver = stream.match(/^HTTP\/\S+/i);
+          if (ver) {
+            state.lineKind = "response";
+            return finishFirst("httpVersion");
+          }
+          const meth = stream.match(/^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\b/i);
+          if (meth && typeof meth !== "boolean") {
+            state.lineKind = "request";
+            return finishFirst(methodTokenFor(meth[1]));
+          }
         }
-        if (stream.sol() && stream.match(/^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\b/i)) {
-          return "keyword";
+
+        if (stream.eatSpace()) {
+          state.inQuery = false;
+          return finishFirst(null);
         }
-        if (stream.match(/\b[1-5]\d{2}\b/)) {
-          return "number";
+
+        if (state.lineKind === "response") {
+          if (!state.statusSeen) {
+            const code = stream.match(/^[1-5]\d{2}(?=\s|$)/);
+            if (code && typeof code !== "boolean") {
+              state.statusSeen = true;
+              const d = code[0][0];
+              return finishFirst(
+                d === "2" ? "httpStatus2" : d === "3" ? "httpStatus3" : d === "4" ? "httpStatus4" : d === "5" ? "httpStatus5" : "number"
+              );
+            }
+          }
+          stream.skipToEnd();
+          return finishFirst("httpStatusReason");
         }
-        if (stream.match(/\s+HTTP\/\S+$/i)) {
-          state.phase = "headers";
-          return "meta";
+
+        if (stream.match(/^HTTP\/\S+$/i)) {
+          return finishFirst("httpVersion");
         }
-        if (stream.match(/\S+/)) {
-          return "string";
+        if (stream.match(/^https?:\/\/[^/\s?#]+/i)) {
+          return finishFirst("httpHost");
+        }
+        const ch = stream.peek();
+        if (ch === "?") {
+          stream.next();
+          state.inQuery = true;
+          return finishFirst("punctuation");
+        }
+        if (state.inQuery) {
+          if (ch === "&" || ch === "=") {
+            stream.next();
+            return finishFirst("punctuation");
+          }
+          if (stream.match(/^[^=&\s]+(?==)/)) {
+            return finishFirst("httpQueryKey");
+          }
+          if (stream.match(/^[^&\s]+/)) {
+            return finishFirst("httpQueryVal");
+          }
+        } else if (stream.match(/^[^?\s]+/)) {
+          return finishFirst("httpPath");
         }
         stream.next();
-        if (stream.eol()) state.phase = "headers";
-        return null;
+        return finishFirst(null);
       }
 
       if (state.phase === "headers") {
         if (stream.sol() && stream.eol()) {
           state.phase = "body";
+          state.headerName = "";
           return null;
         }
         if (stream.sol()) {
           const m = stream.match(/^[^:\s]+(?=\s*:)/);
-          if (m) return "propertyName";
+          if (m && typeof m !== "boolean") {
+            state.headerName = m[0].toLowerCase();
+            return "httpHeaderKey";
+          }
         }
-        if (stream.peek() === ":") {
-          stream.next();
+        if (stream.match(/^\s*:/)) {
           state.phase = "header_val";
-          return "operator";
+          return "punctuation";
         }
         stream.skipToEnd();
-        state.phase = "headers";
-        return "atom";
+        return "httpHeaderVal";
       }
 
       if (state.phase === "header_val") {
+        if (stream.eatSpace()) {
+          if (stream.eol()) {
+            state.phase = "headers";
+            state.headerName = "";
+          }
+          return null;
+        }
         stream.skipToEnd();
+        const hdr = state.headerName;
         state.phase = "headers";
-        return "string";
+        state.headerName = "";
+        if (HOST_HEADERS.has(hdr)) return "httpHeaderHostVal";
+        if (TOKEN_HEADERS.has(hdr)) return "httpHeaderTokenVal";
+        return "httpHeaderVal";
       }
 
       // Body lexing (capped cleanly above LARGE_BODY_BYTES for fast rendering).
-      // Advance once per line at sol(), plus current offset, so single-line minified payloads highlight up to LARGE_BODY_BYTES.
       if (stream.sol()) {
         state.bodyBytes += stream.string.length + 1;
       }
@@ -141,11 +304,36 @@ function createHttpLanguage(
       }
 
       if (bodyLang === "json" || bodyLang === "javascript") {
+        if (state.inComment && bodyLang === "javascript") {
+          while (!stream.eol()) {
+            if (stream.match("*/")) {
+              state.inComment = false;
+              break;
+            }
+            stream.next();
+          }
+          return "comment";
+        }
+        if (state.inString) {
+          while (!stream.eol()) {
+            const c = stream.next();
+            if (state.escaped) {
+              state.escaped = false;
+            } else if (c === "\\") {
+              state.escaped = true;
+            } else if (c === state.quoteChar) {
+              state.inString = false;
+              break;
+            }
+          }
+          return "string";
+        }
         if (stream.eatSpace()) return null;
         const ch = stream.peek();
         if (ch === '"' || (bodyLang === "javascript" && (ch === "'" || ch === "`"))) {
           const q = stream.next()!;
           let esc = false;
+          let closed = false;
           while (!stream.eol()) {
             const c = stream.next();
             if (esc) {
@@ -153,17 +341,38 @@ function createHttpLanguage(
             } else if (c === "\\") {
               esc = true;
             } else if (c === q) {
+              closed = true;
               break;
             }
+          }
+          if (!closed && q === "`" && bodyLang === "javascript") {
+            state.inString = true;
+            state.quoteChar = q;
+            state.escaped = esc;
           }
           if (bodyLang === "json" && stream.match(/\s*(?=:)/, false)) {
             return "propertyName";
           }
           return "string";
         }
-        if (stream.match(/^\/\/.*/)) return "comment";
+        if (bodyLang === "javascript") {
+          if (stream.match(/^\/\/.*/)) return "comment";
+          if (stream.match("/*")) {
+            state.inComment = true;
+            while (!stream.eol()) {
+              if (stream.match("*/")) {
+                state.inComment = false;
+                break;
+              }
+              stream.next();
+            }
+            return "comment";
+          }
+        }
         if (stream.match(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/)) return "number";
-        if (stream.match(/^(?:true|false|null|undefined|const|let|var|function|return|async|await|if|else|for|while|switch|case|break|new|typeof|import|export|from|class|try|catch|throw)\b/)) {
+        if (stream.match(/^(?:true|false)\b/)) return "bool";
+        if (stream.match(/^null\b/)) return "null";
+        if (bodyLang === "javascript" && stream.match(/^(?:undefined|const|let|var|function|return|async|await|if|else|for|while|switch|case|break|new|typeof|import|export|from|class|try|catch|throw)\b/)) {
           return "keyword";
         }
         if (ch === "{" || ch === "}" || ch === "[" || ch === "]" || ch === ":" || ch === ",") {
@@ -176,19 +385,43 @@ function createHttpLanguage(
       }
 
       if (bodyLang === "html" || bodyLang === "xml") {
+        if (state.inComment) {
+          while (!stream.eol()) {
+            if (stream.match("-->")) {
+              state.inComment = false;
+              break;
+            }
+            stream.next();
+          }
+          return "comment";
+        }
         if (stream.eatSpace()) return null;
-        if (stream.match(/^<!--[\s\S]*?-->/)) return "comment";
+        if (stream.match("<!--")) {
+          state.inComment = true;
+          while (!stream.eol()) {
+            if (stream.match("-->")) {
+              state.inComment = false;
+              break;
+            }
+            stream.next();
+          }
+          return "comment";
+        }
         if (stream.match(/^<\/?[A-Za-z_][\w:-]*/)) {
           state.isTag = true;
           return "tagName";
         }
         if (stream.match(/^\/?>/)) {
           state.isTag = false;
-          return "bracket";
+          return "angleBracket";
         }
         if (state.isTag) {
           if (stream.match(/^[A-Za-z_:][\w:.-]*(?=\s*=)/)) return "attributeName";
-          if (stream.match(/^=\s*("[^"]*"|'[^']*')/)) return "string";
+          if (stream.peek() === "=") {
+            stream.next();
+            return "punctuation";
+          }
+          if (stream.match(/^("[^"]*"|'[^']*')/)) return "string";
         }
         stream.next();
         return null;
@@ -201,10 +434,11 @@ function createHttpLanguage(
         if (stream.match(/^[A-Za-z0-9_.-]+(?=\s*:)/)) return "propertyName";
         if (stream.peek() === ":") {
           stream.next();
-          return "operator";
+          return "punctuation";
         }
         if (stream.match(/^"(?:[^"\\]|\\.)*"|^'(?:[^'\\]|\\.)*'/)) return "string";
-        if (stream.match(/^(?:true|false|null|~)\b/i)) return "keyword";
+        if (stream.match(/^(?:true|false)\b/i)) return "bool";
+        if (stream.match(/^(?:null|~)\b/i)) return "null";
         if (stream.match(/^-?\d+(?:\.\d+)?\b/)) return "number";
         stream.next();
         return null;
@@ -214,25 +448,49 @@ function createHttpLanguage(
       return null;
     },
     blankLine(state: HttpLexState) {
-      if (state.phase === "first" || state.phase === "headers") {
+      if (state.phase === "first" || state.phase === "headers" || state.phase === "header_val") {
         state.phase = "body";
+        state.headerName = "";
+        state.inQuery = false;
       }
     },
   });
 }
 
 const vexarHighlightStyle = HighlightStyle.define([
-  { tag: t.keyword, color: "var(--tok-method-get, #38bdf8)", fontWeight: "700" },
-  { tag: t.propertyName, color: "var(--tok-header-key, #e05d26)", fontWeight: "600" },
-  { tag: t.tagName, color: "var(--tok-header-key, #e05d26)", fontWeight: "600" },
-  { tag: t.attributeName, color: "var(--tok-attr, #f59e0b)" },
-  { tag: t.string, color: "var(--tok-string, #22c55e)" },
-  { tag: t.number, color: "var(--tok-number, #a78bfa)" },
-  { tag: t.atom, color: "var(--tok-token-val, #fbbf24)" },
-  { tag: t.meta, color: "var(--tok-version, #94a3b8)" },
-  { tag: t.operator, color: "var(--text-dim, #94a3b8)" },
-  { tag: t.punctuation, color: "var(--text-dim, #94a3b8)" },
-  { tag: t.comment, color: "var(--text-muted, #64748b)", fontStyle: "italic" },
+  { tag: tHttpGet, color: "var(--tok-method-get)", fontWeight: "700" },
+  { tag: tHttpPost, color: "var(--tok-method-post)", fontWeight: "700" },
+  { tag: tHttpPut, color: "var(--tok-method-put)", fontWeight: "700" },
+  { tag: tHttpDelete, color: "var(--tok-method-delete)", fontWeight: "700" },
+  { tag: tHttpPatch, color: "var(--tok-method-patch)", fontWeight: "700" },
+  { tag: tHttpOther, color: "var(--tok-method-other)", fontWeight: "700" },
+  { tag: tHttpVersion, color: "var(--tok-version)", fontWeight: "500" },
+  { tag: tHttpStatus2, color: "var(--tok-status-2xx)", fontWeight: "700" },
+  { tag: tHttpStatus3, color: "var(--tok-status-3xx)", fontWeight: "700" },
+  { tag: tHttpStatus4, color: "var(--tok-status-4xx)", fontWeight: "700" },
+  { tag: tHttpStatus5, color: "var(--tok-status-5xx)", fontWeight: "700" },
+  { tag: tHttpStatusReason, color: "var(--tok-version)", fontWeight: "500" },
+  { tag: tHttpPath, color: "var(--tok-path)", fontWeight: "500" },
+  { tag: tHttpHost, color: "var(--tok-header-host)", fontWeight: "600" },
+  { tag: tHttpQueryKey, color: "var(--tok-query-key)", fontWeight: "600" },
+  { tag: tHttpQueryVal, color: "var(--tok-query-val)" },
+  { tag: tHttpHeaderKey, color: "var(--tok-header-key)", fontWeight: "600" },
+  { tag: tHttpHeaderHostVal, color: "var(--tok-header-host)", fontWeight: "500" },
+  { tag: tHttpHeaderTokenVal, color: "var(--tok-token-val)" },
+  { tag: tHttpHeaderVal, color: "var(--tok-header-val)" },
+  { tag: t.propertyName, color: "var(--tok-json-key)", fontWeight: "600" },
+  { tag: t.string, color: "var(--tok-string)" },
+  { tag: t.number, color: "var(--tok-number)" },
+  { tag: t.bool, color: "var(--tok-bool)", fontWeight: "600" },
+  { tag: t.null, color: "var(--tok-null)", fontWeight: "600" },
+  { tag: t.keyword, color: "var(--tok-keyword)", fontWeight: "700" },
+  { tag: t.tagName, color: "var(--tok-tag)", fontWeight: "600" },
+  { tag: t.attributeName, color: "var(--tok-attr)" },
+  { tag: t.angleBracket, color: "var(--tok-bracket)" },
+  { tag: t.variableName, color: "var(--tok-var)" },
+  { tag: t.operator, color: "var(--tok-punct)" },
+  { tag: t.punctuation, color: "var(--tok-punct)" },
+  { tag: t.comment, color: "var(--tok-comment)", fontStyle: "italic" },
 ]);
 
 const vexarEditorTheme = EditorView.theme({
@@ -398,7 +656,7 @@ function buildPayloadMarkerPlugin(markerText?: string, paired = false): Extensio
 
 export interface CodeEditorProps {
   value: string;
-  language?: "http" | "javascript" | "yaml" | "plain";
+  language?: "http" | "json" | "html" | "xml" | "javascript" | "yaml" | "plain";
   editable?: boolean;
   onChange?: (val: string) => void;
   syntaxColors?: boolean;
@@ -443,14 +701,25 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   const markerComp = useRef(new Compartment());
   const tabComp = useRef(new Compartment());
 
-  const { headersRaw, body } = useMemo(() => splitRawHeadersBody(value), [value]);
+  const { headersRaw, body } = useMemo(
+    () => (language === "http" ? splitRawHeadersBody(value) : { headersRaw: "", body: value }),
+    [value, language]
+  );
   const bodyLang = useMemo<"json" | "html" | "xml" | "javascript" | "yaml" | "plain">(() => {
+    if (language === "json") return "json";
+    if (language === "html") return "html";
+    if (language === "xml") return "xml";
     if (language === "javascript") return "javascript";
     if (language === "yaml") return "yaml";
     if (language === "plain") return "plain";
     return detectBodyLanguage(headersRaw, body);
   }, [language, headersRaw, body]);
-  const initialPhase = language === "http" ? "first" : "body";
+  const hasHttpStartLine = useMemo(() => {
+    if (language !== "http") return false;
+    const firstLine = (value || "").split(/\r?\n/, 1)[0]?.trimStart() || "";
+    return /^(?:HTTP\/\S+\s+\d{3}|[A-Za-z]{2,12}\s+\S+)/i.test(firstLine);
+  }, [language, value]);
+  const initialPhase = language === "http" && hasHttpStartLine ? "first" : "body";
   const lfValue = useMemo(() => toEditorLF(value), [value]);
   const latestLfRef = useRef(lfValue);
   latestLfRef.current = lfValue;

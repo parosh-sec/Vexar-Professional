@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   parseRawHttp,
+  buildRequestUrl,
   applyInspectorEdits,
   updateRawContentLength,
   convertHttpMethod,
@@ -74,4 +75,57 @@ test("code generators produce curl, python, fetch, and go snippets", () => {
   assert.match(requestToPython(req), /requests\.request\("POST"/);
   assert.match(requestToFetch(req), /fetch\("https:\/\/api\.example\.com\/submit"/);
   assert.match(requestToGo(req), /http\.NewRequest\("POST"/);
+  assert.equal(buildRequestUrl(req), "https://api.example.com/submit");
+});
+
+test("multipart/form-data parsing, editing, and urlencoded/json/multipart conversion preserve data", () => {
+  const mpReq =
+    "POST /upload HTTP/1.1\r\n" +
+    "Host: app.example.com\r\n" +
+    "Content-Type: multipart/form-data; boundary=----B123\r\n" +
+    "Content-Length: 10\r\n\r\n" +
+    "------B123\r\n" +
+    'Content-Disposition: form-data; name="username"\r\n\r\n' +
+    "alice\r\n" +
+    "------B123\r\n" +
+    'Content-Disposition: form-data; name="role"\r\n\r\n' +
+    "admin\r\n" +
+    "------B123--\r\n";
+
+  const parsed = parseRawHttp(mpReq);
+  assert.equal(parsed.bodyFormat, "multipart");
+  assert.deepEqual(parsed.bodyParams, [
+    { name: "username", value: "alice" },
+    { name: "role", value: "admin" },
+  ]);
+
+  const updated = applyInspectorEdits(mpReq, {
+    bodyParams: [
+      { name: "username", value: "bob" },
+      { name: "role", value: "superadmin" },
+    ],
+  });
+  assert.match(updated, /name="username"\r\n\r\nbob\r\n/);
+  assert.match(updated, /name="role"\r\n\r\nsuperadmin\r\n/);
+
+  const asJson = convertBodyFormat(updated, "json");
+  assert.match(asJson, /Content-Type: application\/json\r\n/);
+  assert.match(asJson, /"username": "bob"/);
+  assert.match(asJson, /"role": "superadmin"/);
+
+  const asGetFromJson = convertHttpMethod(asJson);
+  assert.match(asGetFromJson, /^GET \/upload\?username=bob&role=superadmin HTTP\/1\.1\r\n/);
+  assert.doesNotMatch(asGetFromJson, /Content-Type:/);
+
+  const backToMultipart = convertBodyFormat(convertHttpMethod(asGetFromJson), "multipart");
+  assert.match(backToMultipart, /Content-Type: multipart\/form-data; boundary=/);
+  assert.match(backToMultipart, /name="username"\r\n\r\nbob\r\n/);
+});
+
+test("convertBodyFormat preserves whitespace/leading-zero strings rather than coercing to numbers", () => {
+  const form = "POST /num HTTP/1.1\r\nHost: ex.com\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\npin=007&blank=%20&num=42";
+  const json = convertBodyFormat(form, "json");
+  assert.match(json, /"pin": "007"/);
+  assert.match(json, /"blank": " "/);
+  assert.match(json, /"num": 42/);
 });

@@ -3,6 +3,8 @@ import { api, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } f
 import { applyFontSize, FontSize, getFontSize } from "./lib/theme";
 import { isTypingTarget } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
+import { parseRawHttp } from "./lib/httpMessage";
+import { WorkbenchActions, WorkbenchActionsContext } from "./lib/workbenchActions";
 import HistoryView from "./components/HistoryView";
 const ComparerView = lazy(() => import("./components/ComparerView"));
 const JwtView = lazy(() => import("./components/JwtView"));
@@ -156,6 +158,9 @@ export default function App() {
   const [repeaterWorkspace, setRepeaterWorkspace] = useState<RepeaterTab[]>([]);
   const [intruderSeed, setIntruderSeed] = useState<FlowView | null>(null);
   const [focusFlow, setFocusFlow] = useState<number | null>(null);
+  const [comparerSeed, setComparerSeed] = useState<{ seq: number; text: string; slot?: "a" | "b" } | null>(null);
+  const [decoderSeed, setDecoderSeed] = useState<{ seq: number; text: string } | null>(null);
+  const [jwtSeed, setJwtSeed] = useState<{ seq: number; token: string; flowId?: number } | null>(null);
 
   useEffect(() => {
     api.getMCPStatus().then(setAi).catch(() => { });
@@ -252,6 +257,92 @@ export default function App() {
     setFocusFlow(flowId);
     setTab("history");
   }, []);
+
+  const workbenchActions = useMemo<WorkbenchActions>(() => ({
+    sendToRepeater: ({ flowId, raw, scheme, host }) => {
+      if (flowId && flowId > 0 && !raw) {
+        sendToRepeater(flowId);
+        return;
+      }
+      if (flowId && flowId > 0) {
+        sendToRepeater(flowId);
+        return;
+      }
+      if (!raw) return;
+      const parsed = parseRawHttp(raw);
+      const targetHost = host || parsed.headers.find((h) => h.name.toLowerCase() === "host")?.value || "example.com";
+      const targetScheme = scheme || (parsed.url.startsWith("http://") ? "http" : "https");
+      void api.repeaterNewTab(targetScheme, targetHost, raw)
+        .then((created) => openRepeaterTab(created))
+        .catch((e: any) => notify(`Send to Repeater failed: ${e?.message ?? e}`, "error"));
+    },
+    sendToIntruder: ({ flowId, raw, scheme, host, url }) => {
+      if (flowId && flowId > 0) {
+        void api.getFlow(flowId)
+          .then((f) => sendToIntruder(f))
+          .catch((e: any) => notify(`Send to Intruder failed: ${e?.message ?? e}`, "error"));
+        return;
+      }
+      if (!raw) return;
+      const parsed = parseRawHttp(raw, url);
+      const targetHost = host || parsed.headers.find((h) => h.name.toLowerCase() === "host")?.value || "";
+      const targetScheme = scheme || (parsed.url.startsWith("http://") ? "http" : "https");
+      sendToIntruder({
+        id: -Date.now(),
+        scheme: targetScheme,
+        method: parsed.method || "GET",
+        host: targetHost,
+        path: parsed.target || "/",
+        url: url || parsed.url || `${targetScheme}://${targetHost}${parsed.target || "/"}`,
+        statusCode: 0,
+        durationMs: 0,
+        reqHeaders: {},
+        respHeaders: {},
+        requestRaw: raw,
+        responseRaw: "",
+        respLength: 0,
+        mime: "",
+      });
+    },
+    sendToScanner: (flowId) => {
+      setScanSeed(flowId);
+      setTab("findings");
+    },
+    sendToComparer: (text, slot) => {
+      setComparerSeed({ seq: Date.now(), text, slot });
+      setTab("comparer");
+    },
+    sendToDecoder: (text) => {
+      setDecoderSeed({ seq: Date.now(), text });
+      setTab("decoder");
+    },
+    sendToJwt: (token, flowId) => {
+      setJwtSeed({ seq: Date.now(), token, flowId });
+      setTab("jwt");
+    },
+    addToOrganizer: ({ flowId, label, raw }) => {
+      if (flowId && flowId > 0) {
+        void api.organizerAddFlow(flowId, label || "", "medium")
+          .then(() => notify(`Added flow #${flowId} to Organizer.`, "ok"))
+          .catch((e: any) => notify(`Organizer failed: ${e?.message ?? e}`, "error"));
+        return;
+      }
+      const parsed = raw ? parseRawHttp(raw) : null;
+      void api.organizerAdd({
+        id: 0,
+        method: parsed?.method || "GET",
+        url: parsed?.url || label || "",
+        title: label || parsed?.url || "Request Note",
+        statusCode: parsed?.statusCode || 0,
+        priority: "medium",
+        status: "todo",
+        notes: raw || "",
+        createdAt: "",
+      })
+        .then(() => notify("Added item to Organizer.", "ok"))
+        .catch((e: any) => notify(`Organizer failed: ${e?.message ?? e}`, "error"));
+    },
+  }), [sendToRepeater, openRepeaterTab, sendToIntruder]);
 
   const run = async (label: string, fn: () => Promise<unknown>) => {
     setBusy(label);
@@ -377,6 +468,7 @@ export default function App() {
   }, []);
 
   return (
+    <WorkbenchActionsContext.Provider value={workbenchActions}>
     <div className="app">
       {showStart ? (
         <StartSession defaultAddr={addr} busy={startBusy}
@@ -591,13 +683,13 @@ export default function App() {
                 <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />
               </div>
               <div style={{ display: tab === "comparer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <ComparerView />
+                <ComparerView seed={comparerSeed} clearSeed={() => setComparerSeed(null)} />
               </div>
               <div style={{ display: tab === "jwt" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <JwtView />
+                <JwtView seed={jwtSeed} clearSeed={() => setJwtSeed(null)} />
               </div>
               <div style={{ display: tab === "decoder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <DecoderView />
+                <DecoderView seed={decoderSeed} clearSeed={() => setDecoderSeed(null)} />
               </div>
               <div style={{ display: tab === "rules" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
                 <RulesView />
@@ -618,5 +710,6 @@ export default function App() {
       <Toaster />
       <DialogHost />
     </div>
+    </WorkbenchActionsContext.Provider>
   );
 }

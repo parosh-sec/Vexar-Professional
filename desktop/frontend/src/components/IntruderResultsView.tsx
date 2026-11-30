@@ -613,16 +613,29 @@ export default function IntruderResultsView({
                       <RawMessage
                         key="request"
                         title="Request"
-                        alwaysColor
+                        messageKind="request"
+                        allowHeadersMode
+                        urlHint={selectedFlow.url}
+                        hostHint={selectedFlow.host}
+                        schemeHint={selectedFlow.scheme}
                         value={selectedFlow.requestRaw}
+                        rawBase64={selectedFlow.reqRawBase64}
+                        isBinary={selectedFlow.isBinaryReq}
                       />
                     )}
                     {messageView !== "request" && (
                       <RawMessage
                         key="response"
                         title="Response"
-                        alwaysColor
+                        messageKind="response"
+                        allowHeadersMode
+                        allowPreviewMode
+                        headersMap={selectedFlow.respHeaders}
+                        mime={selectedFlow.mime}
+                        urlHint={selectedFlow.url}
                         value={selectedFlow.responseRaw || selectedFlow.error || ""}
+                        rawBase64={selectedFlow.error ? undefined : selectedFlow.respRawBase64}
+                        isBinary={selectedFlow.error ? false : selectedFlow.isBinaryResp}
                         placeholder="No response captured."
                       />
                     )}

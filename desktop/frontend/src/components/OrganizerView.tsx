@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, on, OrganizerItem } from "../lib/api";
+import { api, FlowView, on, OrganizerItem } from "../lib/api";
 import { confirmDialog } from "../lib/dialogs";
 import { notify } from "../lib/toast";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
+import RawMessage from "./RawMessage";
 import SelectMenu from "./SelectMenu";
 
 interface Props {
@@ -14,6 +15,8 @@ interface Props {
 export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
   const [items, setItems] = useState<OrganizerItem[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [linkedFlow, setLinkedFlow] = useState<FlowView | null>(null);
+  const [previewSide, setPreviewSide] = useState<"request" | "response">("request");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -46,6 +49,17 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
   });
 
   const selected = items.find((i) => i.id === selectedId) ?? visible[0] ?? null;
+
+  useEffect(() => {
+    const fid = selected?.flowId;
+    if (!fid || fid <= 0) {
+      setLinkedFlow(null);
+      return;
+    }
+    let live = true;
+    api.getFlow(fid).then((f) => { if (live) setLinkedFlow(f); }).catch(() => { if (live) setLinkedFlow(null); });
+    return () => { live = false; };
+  }, [selected?.flowId]);
 
   const updateItem = async (next: OrganizerItem) => {
     try {
@@ -226,40 +240,89 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
               <div className="row" style={{ gap: 10 }}>
                 <label className="field grow">
                   Priority
-                  <select
+                  <SelectMenu
+                    ariaLabel="Item priority"
                     value={selected.priority}
-                    onChange={(e) => void updateItem({ ...selected, priority: e.target.value as OrganizerItem["priority"] })}
-                  >
-                    <option value="critical">Critical</option>
-                    <option value="high">High</option>
-                    <option value="medium">Medium</option>
-                    <option value="low">Low</option>
-                    <option value="info">Info</option>
-                  </select>
+                    options={[
+                      { value: "critical", label: "Critical" },
+                      { value: "high", label: "High" },
+                      { value: "medium", label: "Medium" },
+                      { value: "low", label: "Low" },
+                      { value: "info", label: "Info" },
+                    ]}
+                    onChange={(val) => void updateItem({ ...selected, priority: val as OrganizerItem["priority"] })}
+                  />
                 </label>
                 <label className="field grow">
                   Status
-                  <select
+                  <SelectMenu
+                    ariaLabel="Item status"
                     value={selected.status}
-                    onChange={(e) => void updateItem({ ...selected, status: e.target.value as OrganizerItem["status"] })}
-                  >
-                    <option value="todo">To Do</option>
-                    <option value="in-progress">In Progress</option>
-                    <option value="done">Done</option>
-                  </select>
+                    options={[
+                      { value: "todo", label: "To Do" },
+                      { value: "in-progress", label: "In Progress" },
+                      { value: "done", label: "Done" },
+                    ]}
+                    onChange={(val) => void updateItem({ ...selected, status: val as OrganizerItem["status"] })}
+                  />
                 </label>
               </div>
 
-              <label className="field" style={{ flex: 1 }}>
+              <label className="field" style={{ flex: linkedFlow ? "0 0 auto" : 1 }}>
                 Notes &amp; Evidence
                 <textarea
                   className="pane mono"
-                  style={{ minHeight: 180, padding: 8, resize: "vertical" }}
+                  style={{ minHeight: linkedFlow ? 96 : 180, padding: 8, resize: "vertical" }}
                   value={selected.notes}
                   onChange={(e) => void updateItem({ ...selected, notes: e.target.value })}
                   placeholder="Write reproduction notes, impact, or test vectors..."
                 />
               </label>
+
+              {linkedFlow && (
+                <div className="split-v" style={{ flex: 1, minHeight: 220, border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
+                  <div className="toolbar workbench-bar" style={{ padding: "4px 8px", borderBottom: "1px solid var(--border)" }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600 }}>Captured Flow #{linkedFlow.id}</span>
+                    <nav className="workbench-views" aria-label="Linked flow preview">
+                      <button type="button" aria-pressed={previewSide === "request"} onClick={() => setPreviewSide("request")}>Request</button>
+                      <button type="button" aria-pressed={previewSide === "response"} onClick={() => setPreviewSide("response")}>Response</button>
+                    </nav>
+                    <span className="grow" />
+                    <span className="dim mono" style={{ fontSize: 11 }}>
+                      {linkedFlow.statusCode || "—"} · {linkedFlow.respLength} B
+                    </span>
+                  </div>
+                  {previewSide === "request" ? (
+                    <RawMessage
+                      title="Request"
+                      messageKind="request"
+                      allowHeadersMode
+                      urlHint={linkedFlow.url}
+                      flowId={linkedFlow.id}
+                      hostHint={linkedFlow.host}
+                      schemeHint={linkedFlow.scheme}
+                      value={linkedFlow.requestRaw}
+                      rawBase64={linkedFlow.reqRawBase64}
+                      isBinary={linkedFlow.isBinaryReq}
+                    />
+                  ) : (
+                    <RawMessage
+                      title="Response"
+                      messageKind="response"
+                      allowHeadersMode
+                      allowPreviewMode
+                      headersMap={linkedFlow.respHeaders}
+                      mime={linkedFlow.mime}
+                      urlHint={linkedFlow.url}
+                      flowId={linkedFlow.id}
+                      value={linkedFlow.responseRaw || linkedFlow.error || ""}
+                      rawBase64={linkedFlow.error ? undefined : linkedFlow.respRawBase64}
+                      isBinary={linkedFlow.error ? false : linkedFlow.isBinaryResp}
+                      placeholder="No response captured."
+                    />
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

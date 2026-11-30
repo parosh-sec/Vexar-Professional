@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import { applySyncTransform } from "../lib/codec";
+import { LARGE_BODY_BYTES } from "../lib/httpEditorUtils";
 import { applyInspectorEdits, HttpPair, parseRawHttp } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
 
 interface Props {
   raw: string;
@@ -100,17 +102,22 @@ function PairTable({
               </div>
               {decodedIdx === idx && !readOnly && (
                 <div className="row wrap" style={{ gap: 4, paddingTop: 2 }}>
-                  <select value={decodeOp} onChange={(e) => setDecodeOp(e.target.value)} style={{ fontSize: 10.5 }}>
-                    <option value="url_decode">URL Decode</option>
-                    <option value="url_encode">URL Encode</option>
-                    <option value="base64_decode">Base64 Decode</option>
-                    <option value="base64_encode">Base64 Encode</option>
-                    <option value="hex_decode">Hex Decode</option>
-                    <option value="hex_encode">Hex Encode</option>
-                    <option value="html_decode">HTML Decode</option>
-                    <option value="html_encode">HTML Encode</option>
-                  </select>
-                  <button style={{ fontSize: 10.5, padding: "2px 6px" }} onClick={() => transformVal(idx, decodeOp)}>
+                  <SelectMenu
+                    ariaLabel="Value transformation"
+                    value={decodeOp}
+                    onChange={setDecodeOp}
+                    options={[
+                      { value: "url_decode", label: "URL Decode" },
+                      { value: "url_encode", label: "URL Encode" },
+                      { value: "base64_decode", label: "Base64 Decode" },
+                      { value: "base64_encode", label: "Base64 Encode" },
+                      { value: "hex_decode", label: "Hex Decode" },
+                      { value: "hex_encode", label: "Hex Encode" },
+                      { value: "html_decode", label: "HTML Decode" },
+                      { value: "html_encode", label: "HTML Encode" },
+                    ]}
+                  />
+                  <button style={{ fontSize: 10.5, padding: "2px 8px" }} onClick={() => transformVal(idx, decodeOp)}>
                     Apply
                   </button>
                 </div>
@@ -161,12 +168,16 @@ function PairTable({
 
 export default function RequestInspector({ raw, onChange, notes = "", onNotesChange, urlHint, readOnly }: Props) {
   const [section, setSection] = useState<InspectorSection>("query");
-  const parsed = useMemo(() => parseRawHttp(raw, urlHint), [raw, urlHint]);
+  const isLargeRaw = raw.length > LARGE_BODY_BYTES;
+  const parsed = useMemo(
+    () => (isLargeRaw ? parseRawHttp(raw.slice(0, LARGE_BODY_BYTES), urlHint) : parseRawHttp(raw, urlHint)),
+    [raw, isLargeRaw, urlHint]
+  );
 
   return (
     <div className="split-v pane" style={{ width: "100%", height: "100%", borderLeft: "1px solid var(--border)" }}>
       <div className="msg-head row" style={{ justifyContent: "space-between", padding: "6px 10px" }}>
-        <strong style={{ fontSize: 12 }}>Request Inspector</strong>
+        <span className="msg-head-title">Request Inspector</span>
         <span className="pill" style={{ fontSize: 10 }}>{parsed.bodyFormat}</span>
       </div>
 
@@ -204,7 +215,14 @@ export default function RequestInspector({ raw, onChange, notes = "", onNotesCha
           <PairTable
             title={`Body Parameters (${parsed.bodyFormat})`}
             pairs={parsed.bodyParams}
-            readOnly={readOnly || (parsed.bodyFormat !== "urlencoded" && parsed.bodyFormat !== "json" && parsed.bodyFormat !== "empty")}
+            readOnly={
+              readOnly ||
+              isLargeRaw ||
+              (parsed.bodyFormat !== "urlencoded" &&
+                parsed.bodyFormat !== "json" &&
+                parsed.bodyFormat !== "multipart" &&
+                parsed.bodyFormat !== "empty")
+            }
             onSave={(bodyParams) => onChange(applyInspectorEdits(raw, { bodyParams }))}
           />
         )}

@@ -38,6 +38,38 @@
 
   --mono: "JetBrains Mono", "Fira Code", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
   --sans: "Inter", "Cantarell", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif;
+
+  /* Semantic HTTP & Body Syntax Highlighting (Dark) */
+  --tok-method-get: #38bdf8;
+  --tok-method-post: #4ade80;
+  --tok-method-put: #fbbf24;
+  --tok-method-delete: #f87171;
+  --tok-method-patch: #c084fc;
+  --tok-method-other: #94a3b8;
+  --tok-status-2xx: #4ade80;
+  --tok-status-3xx: #38bdf8;
+  --tok-status-4xx: #fbbf24;
+  --tok-status-5xx: #f87171;
+  --tok-version: #94a3b8;
+  --tok-path: #e2e8f0;
+  --tok-query-key: #7dd3fc;
+  --tok-query-val: #93c5fd;
+  --tok-header-key: #f59e0b;
+  --tok-header-val: #cbd5e1;
+  --tok-header-host: #2dd4bf;
+  --tok-token-val: #fb923c;
+  --tok-json-key: #93c5fd;
+  --tok-string: #4ade80;
+  --tok-number: #c084fc;
+  --tok-bool: #f472b6;
+  --tok-null: #f87171;
+  --tok-keyword: #38bdf8;
+  --tok-tag: #fb923c;
+  --tok-attr: #fbbf24;
+  --tok-var: #e2e8f0;
+  --tok-bracket: #94a3b8;
+  --tok-punct: #64748b;
+  --tok-comment: #64748b;
 }
 
 [data-theme="light"] {
@@ -69,6 +101,38 @@
   --warn-subtle: rgba(181, 115, 0, 0.11);
   --err: #cf2e2e;
   --err-subtle: rgba(207, 46, 46, 0.11);
+
+  /* Semantic HTTP & Body Syntax Highlighting (Light) */
+  --tok-method-get: #0369a1;
+  --tok-method-post: #15803d;
+  --tok-method-put: #b45309;
+  --tok-method-delete: #b91c1c;
+  --tok-method-patch: #7e22ce;
+  --tok-method-other: #334155;
+  --tok-status-2xx: #15803d;
+  --tok-status-3xx: #0369a1;
+  --tok-status-4xx: #b45309;
+  --tok-status-5xx: #b91c1c;
+  --tok-version: #475569;
+  --tok-path: #0f172a;
+  --tok-query-key: #0369a1;
+  --tok-query-val: #1d4ed8;
+  --tok-header-key: #c2410c;
+  --tok-header-val: #1e293b;
+  --tok-header-host: #0f766e;
+  --tok-token-val: #9a3412;
+  --tok-json-key: #1d4ed8;
+  --tok-string: #15803d;
+  --tok-number: #7e22ce;
+  --tok-bool: #be185d;
+  --tok-null: #b91c1c;
+  --tok-keyword: #0369a1;
+  --tok-tag: #c2410c;
+  --tok-attr: #b45309;
+  --tok-var: #0f172a;
+  --tok-bracket: #475569;
+  --tok-punct: #64748b;
+  --tok-comment: #64748b;
 }
 
 [data-reduced-effects="1"] *,
@@ -1361,9 +1425,26 @@ input[type="checkbox"]:disabled {
 }
 
 .repeater-commandbar {
-  gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   padding: 7px 10px;
   min-width: 0;
+}
+
+.repeater-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.repeater-toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  flex-shrink: 0;
 }
 
 .repeater-commandbar .send-control-group {
@@ -1373,8 +1454,8 @@ input[type="checkbox"]:disabled {
 .repeater-target {
   display: flex;
   align-items: center;
-  min-width: 160px;
-  flex: 1;
+  min-width: 190px;
+  flex: 1 1 240px;
   gap: 6px;
 }
 
@@ -1388,12 +1469,14 @@ input[type="checkbox"]:disabled {
 }
 
 .repeater-scheme-switch button {
-  padding: 3px 6px;
+  padding: 3px 7px;
+  height: 24px;
   border: 0;
   box-shadow: none;
   background: transparent;
   color: var(--text-dim);
-  font-size: calc(10px * var(--ui-font-scale, 1));
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
 }
 
 .repeater-scheme-switch button.active {
@@ -1403,8 +1486,8 @@ input[type="checkbox"]:disabled {
 
 .repeater-target-host {
   flex: 1;
-  min-width: 80px;
-  height: 29px;
+  min-width: 120px;
+  height: 30px;
 }
 
 .repeater-group-select {
@@ -1416,15 +1499,11 @@ input[type="checkbox"]:disabled {
   font-size: calc(11px * var(--ui-font-scale, 1));
 }
 
-.repeater-group-select select {
-  max-width: 125px;
-  height: 29px;
-  padding: 3px 7px;
-  font-size: calc(11px * var(--ui-font-scale, 1));
-}
-
-.repeater-commandbar>.pill {
-  white-space: nowrap;
+.repeater-commandbar .select-menu-trigger,
+.repeater-commandbar .check-pill,
+.repeater-commandbar button:not(.repeater-scheme-switch button) {
+  height: 30px;
+  min-height: 30px;
 }
 
 .repeater-compare-btn {
@@ -1432,60 +1511,23 @@ input[type="checkbox"]:disabled {
   white-space: nowrap;
 }
 
-.repeater-response-modes {
+.repeater-history-select {
   display: flex;
   align-items: center;
-  gap: 2px;
-  margin-left: 8px;
-}
-
-.repeater-response-modes button {
-  padding: 2px 6px;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  font-size: calc(10px * var(--ui-font-scale, 1));
-}
-
-.repeater-response-modes button.active {
-  color: var(--accent);
-  background: var(--accent-subtle);
-}
-
-.repeater-response-head {
-  min-height: 36px;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.repeater-response-meta {
+  gap: 6px;
+  flex-shrink: 0;
   color: var(--text-dim);
-  font-size: calc(10px * var(--ui-font-scale, 1));
-  white-space: nowrap;
+  font-size: calc(11px * var(--ui-font-scale, 1));
 }
 
-@media (max-width: 1400px) {
-  .repeater-response-meta {
-    display: none;
-  }
-}
-
-@media (max-width: 850px) {
-  .repeater-commandbar {
-    flex-wrap: wrap;
-  }
-
-  .repeater-commandbar>.pill {
+@media (max-width: 960px) {
+  .repeater-toolbar-divider {
     display: none;
   }
 
   .repeater-group-select span,
-  .repeater-response-meta {
+  .repeater-history-select span {
     display: none;
-  }
-
-  .repeater-response-modes {
-    margin-left: 2px;
   }
 }
 
