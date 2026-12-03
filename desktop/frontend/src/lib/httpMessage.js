@@ -306,7 +306,7 @@ function splitRawMessageParts(raw) {
 }
 
 export function analyzeContentLength(raw) {
-  const { headLines, body } = splitRawMessageParts(raw);
+  const { src, eol, headLines, body } = splitRawMessageParts(raw);
   const startLine = headLines[0] || "";
   const methodMatch = /^([A-Za-z!#$%&'*+.^_`|~-]+)\s+/.exec(startLine);
   const method = methodMatch ? methodMatch[1].toUpperCase() : "GET";
@@ -321,7 +321,9 @@ export function analyzeContentLength(raw) {
     if (name === "content-length") clLines.push({ lineIdx: i, value });
     else if (name === "transfer-encoding") hasTransferEncoding = true;
   }
-  const bodyBytes = new TextEncoder().encode(body).length;
+  const encoder = new TextEncoder();
+  const bodyBytes = encoder.encode(body).length;
+  const totalBytes = encoder.encode(src).length;
   const hasConflict = clLines.length > 1 || (clLines.length >= 1 && hasTransferEncoding);
   const declared = clLines.length === 1 ? clLines[0].value : null;
   const mismatch =
@@ -334,6 +336,8 @@ export function analyzeContentLength(raw) {
     hasTransferEncoding,
     hasConflict,
     bodyBytes,
+    totalBytes,
+    lineEnding: eol === "\n" ? "LF" : "CRLF",
     declared,
     mismatch,
   };
@@ -437,6 +441,28 @@ export function applyInspectorEdits(raw, edits) {
 
 export function updateRawContentLength(raw) {
   return applyAutoContentLength(raw);
+}
+
+export function setRequestHttpVersion(raw, nextVersion) {
+  const src = String(raw ?? "");
+  if (!src) return src;
+  const ver = String(nextVersion || "HTTP/1.1").trim();
+  const crlf = src.indexOf("\r\n");
+  const lf = src.indexOf("\n");
+  const eolIdx = crlf >= 0 && (lf < 0 || crlf < lf) ? crlf : lf;
+  const firstLine = eolIdx >= 0 ? src.slice(0, eolIdx) : src;
+  const rest = eolIdx >= 0 ? src.slice(eolIdx) : "";
+  // Do not alter response status lines (e.g. HTTP/1.1 200 OK).
+  if (/^\s*HTTP\//i.test(firstLine)) return src;
+  const match = /^(\s*\S+\s+\S+\s+)HTTP\/\S+(\s*)$/i.exec(firstLine);
+  if (match) {
+    return `${match[1]}${ver}${match[2]}${rest}`;
+  }
+  const twoPart = /^(\s*\S+\s+\S+)(\s*)$/.exec(firstLine);
+  if (twoPart) {
+    return `${twoPart[1]} ${ver}${twoPart[2]}${rest}`;
+  }
+  return src;
 }
 
 export function convertHttpMethod(raw) {

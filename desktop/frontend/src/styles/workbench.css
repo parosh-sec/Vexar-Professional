@@ -560,8 +560,8 @@ textarea.payloads {
 .rep-tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px 10px 0;
+  gap: 4px;
+  padding: 5px 10px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -574,31 +574,29 @@ textarea.payloads {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 12px;
+  padding: 4px 11px;
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-bottom: none;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   white-space: nowrap;
   color: var(--text-dim);
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 500;
-  transition: all 0.12s;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
   user-select: none;
-  margin-bottom: -1px;
 }
 
 .rep-tab:hover {
   color: var(--text);
   background: var(--bg-elev-3);
+  border-color: var(--border-strong);
 }
 
 .rep-tab.active {
   color: var(--text);
-  background: var(--bg);
-  border-color: var(--border);
-  border-top: 2px solid var(--accent);
+  background: var(--accent-subtle);
+  border-color: var(--accent);
   font-weight: 600;
 }
 

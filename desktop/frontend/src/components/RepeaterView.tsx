@@ -19,6 +19,7 @@ import {
   requestToFetch,
   requestToGo,
   requestToPython,
+  setRequestHttpVersion,
 } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 import { promptDialog } from "../lib/dialogs";
@@ -115,6 +116,23 @@ function requestHost(raw: string): string | null {
   return match?.[1].trim() || null;
 }
 
+function syncRequestHostHeader(raw: string, oldTargetHost: string, nextTargetHost: string): string {
+  const cleaned = nextTargetHost.trim();
+  if (!cleaned) return raw;
+  const currentHdr = requestHost(raw);
+  // Keep Host header synced with Target when it wasn't intentionally overridden.
+  if (currentHdr && oldTargetHost.trim() && currentHdr.toLowerCase() !== oldTargetHost.trim().toLowerCase()) {
+    return raw;
+  }
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  if (/^Host:\s*[^\r\n]*/im.test(raw)) {
+    return raw.replace(/^(Host:\s*)[^\r\n]*/im, `$1${cleaned}`);
+  }
+  const firstBreak = raw.indexOf(eol);
+  if (firstBreak < 0) return raw;
+  return raw.slice(0, firstBreak) + eol + `Host: ${cleaned}` + raw.slice(firstBreak);
+}
+
 export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange, onSendToIntruder }: Props) {
   const actions = useWorkbenchActions();
   const [tabs, setTabs] = useState<LocalTab[]>([]);
@@ -180,7 +198,11 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   useEffect(() => {
     if (!sendMenuOpen) return;
     const handleClick = (e: MouseEvent) => {
-      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node | null;
+      if (target && sendBtnRef.current?.contains(target)) {
+        return;
+      }
+      if (sendMenuRef.current && target && !sendMenuRef.current.contains(target)) {
         setSendMenuOpen(false);
       }
     };
@@ -450,7 +472,18 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         t.maxRedirects,
         t.preserveCL
       );
-      patch(t.id, { prevResponse: t.response, response: resp, sending: false });
+      const protoMode = t.protocol || "auto";
+      let syncedRaw = outgoingRaw;
+      if (!t.isBinary && protoMode !== "raw" && resp.proto) {
+        const lineVer = protoMode === "http2" || (protoMode === "auto" && resp.proto.startsWith("HTTP/2"))
+          ? "HTTP/2"
+          : "HTTP/1.1";
+        syncedRaw = setRequestHttpVersion(outgoingRaw, lineVer);
+        if (syncedRaw !== outgoingRaw) {
+          void api.repeaterUpdate(t.id, t.scheme, t.host, syncedRaw).catch(() => {});
+        }
+      }
+      patch(t.id, { raw: syncedRaw, prevResponse: t.response, response: resp, sending: false });
     } catch (e: any) {
       patch(t.id, { sending: false });
       notify(`Repeater send failed: ${e?.message ?? e}`, "error");
@@ -476,10 +509,22 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         t.preserveCL
       );
       const res = await api.repeaterFollowRedirect(t.id);
+      const protoMode = t.protocol || "auto";
+      let nextTabRaw = res.tab.raw;
+      if (!res.tab.isBinary && protoMode !== "raw") {
+        const lineVer =
+          protoMode === "http2" || (protoMode === "auto" && res.response?.proto?.startsWith("HTTP/2"))
+            ? "HTTP/2"
+            : "HTTP/1.1";
+        nextTabRaw = setRequestHttpVersion(nextTabRaw, lineVer);
+        if (nextTabRaw !== res.tab.raw) {
+          void api.repeaterUpdate(t.id, res.tab.scheme, res.tab.host, nextTabRaw).catch(() => {});
+        }
+      }
       patch(t.id, {
         scheme: res.tab.scheme,
         host: res.tab.host,
-        raw: res.tab.raw,
+        raw: nextTabRaw,
         rawBase64: res.tab.rawBase64,
         isBinary: res.tab.isBinary,
         prevResponse: t.response,
@@ -760,13 +805,17 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     ? Object.fromEntries(Object.entries(inspectedHop.respHeaders).map(([k, vs]) => [k, Array.isArray(vs) ? vs.join(", ") : String(vs)]))
     : displayedResponse?.respHeaders;
 
-  const responseMetricsBadge = displayedResponse ? (
+  const redirectTargetUrl = isRedirectResponse(displayedResponse)
+    ? findHeaderCI(displayedResponse?.respHeaders, "location")
+    : "";
+
+  const responseFooterBadge = displayedResponse ? (
     <span
-      className="msg-meta-strip mono"
+      className="msg-footer-group"
       title={
         displayedResponse.timings
           ? `Protocol: ${effectiveProto || "HTTP/1.1"} · DNS ${displayedResponse.timings.dnsMs}ms · TCP ${displayedResponse.timings.connectMs}ms · TLS ${displayedResponse.timings.tlsMs}ms · TTFB ${displayedResponse.timings.ttfbMs}ms · Total ${displayedResponse.timings.totalMs}ms`
-          : `Protocol: ${effectiveProto || "HTTP/1.1"} · Status ${effectiveStatus} · ${effectiveRespLength.toLocaleString()} bytes · ${effectiveDuration} ms`
+          : `Protocol: ${effectiveProto || "HTTP/1.1"} · Status ${effectiveStatus} · ${effectiveDuration} ms`
       }
     >
       {effectiveProto && (
@@ -794,49 +843,134 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       >
         {displayedResponse.error && !inspectedHop && !effectiveStatus ? "ERR" : effectiveStatus || "—"}
       </span>
-      <span className="dim">{effectiveRespLength.toLocaleString()} B</span>
+      <span className="msg-footer-sep" aria-hidden="true">·</span>
+      <span className="dim">Body {effectiveRespLength.toLocaleString()} B</span>
+      <span className="msg-footer-sep" aria-hidden="true">·</span>
       <span className="dim">{effectiveDuration} ms</span>
       {!inspectedHop && displayedResponse.timings && (
-        <span className="dim">
-          TLS {displayedResponse.timings.tlsMs}ms · TTFB {displayedResponse.timings.ttfbMs}ms
-        </span>
+        <>
+          <span className="msg-footer-sep" aria-hidden="true">·</span>
+          <span className="dim">
+            TTFB {displayedResponse.timings.ttfbMs}ms · TLS {displayedResponse.timings.tlsMs}ms
+          </span>
+        </>
       )}
     </span>
+  ) : (
+    <span className="dim">Ready</span>
+  );
+
+  const reqWireLabel =
+    cur?.protocol === "http2"
+      ? "Wire: HTTP/2"
+      : cur?.protocol === "http1"
+        ? "Wire: HTTP/1.1"
+        : cur?.protocol === "raw"
+          ? "Wire: Raw"
+          : displayedResponse?.proto
+            ? `Wire: Auto (${displayedResponse.proto})`
+            : "Wire: Auto";
+
+  const reqHdrHost = cur ? requestHost(cur.raw) : null;
+  const hostMismatch = Boolean(cur && reqHdrHost && cur.host && reqHdrHost.toLowerCase() !== cur.host.toLowerCase());
+
+  const requestFooterPrefix = cur ? (
+    <>
+      <span
+        className="msg-footer-item"
+        title="Editor uses HTTP/1-style syntax for editing; Proto selects the wire protocol (Auto / HTTP/1.1 / HTTP/2)."
+      >
+        {reqWireLabel}
+      </span>
+      {hostMismatch && (
+        <span
+          className="msg-footer-item warn"
+          title={`Connection connects to "${cur.host}" while Host header sends "${reqHdrHost}"`}
+        >
+          Host≠Target
+        </span>
+      )}
+      <span className="msg-footer-sep" aria-hidden="true">·</span>
+    </>
+  ) : null;
+
+  const requestFooterSuffix = cur ? (
+    <button
+      type="button"
+      className={`msg-footer-toggle${!cur.preserveCL ? " is-on" : ""}`}
+      onClick={() => {
+        const auto = cur.preserveCL;
+        const nextRaw = auto ? applyAutoContentLength(cur.raw) : cur.raw;
+        patch(cur.id, { preserveCL: !auto, raw: nextRaw });
+      }}
+      title={
+        !cur.preserveCL
+          ? "Auto-Update Content-Length is On (preserves CL+TE smuggling payloads untouched). Click to switch to Manual CL."
+          : "Manual Content-Length mode (raw bytes preserved verbatim). Click to enable Auto CL."
+      }
+    >
+      {cur.preserveCL ? "Manual CL" : "Auto CL"}
+    </button>
   ) : null;
 
   const redirectChainBanner =
-    redirectChain.length > 0 ? (
+    redirectChain.length > 0 || (redirectTargetUrl && !viewingHistory) ? (
       <div className="repeater-redirect-bar">
-        <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>
-          Redirect Chain:
-        </span>
-        {redirectChain.map((hop, idx) => {
-          const isFinal = idx === redirectChain.length - 1;
-          const activeChip = inspectedHop ? selectedHopIdx === idx : isFinal;
-          return (
+        {redirectChain.length > 0 && (
+          <>
+            <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>
+              Redirect Chain:
+            </span>
+            {redirectChain.map((hop, idx) => {
+              const isFinal = idx === redirectChain.length - 1;
+              const activeChip = inspectedHop ? selectedHopIdx === idx : isFinal;
+              return (
+                <button
+                  key={`hop-${hop.hop}-${idx}`}
+                  type="button"
+                  className={`repeater-hop-chip${activeChip ? " active" : ""}${hop.blockedReason ? " blocked" : ""}`}
+                  onClick={() => setSelectedHopIdx(isFinal ? null : idx)}
+                  title={
+                    hop.blockedReason
+                      ? `${hop.method} ${hop.url}\n${hop.blockedReason}`
+                      : hop.location
+                        ? `${hop.method} ${hop.url}\nLocation: ${hop.location}`
+                        : `${hop.method} ${hop.url}`
+                  }
+                >
+                  <span>#{hop.hop}</span>
+                  <span className="mono">{hop.statusCode || "ERR"}</span>
+                  {hop.blockedReason ? <span>Stopped</span> : isFinal && !hop.location ? <span>Final</span> : null}
+                </button>
+              );
+            })}
+            {redirectChain.find((h) => h.blockedReason)?.blockedReason && (
+              <span className="repeater-redirect-reason">
+                {redirectChain.find((h) => h.blockedReason)?.blockedReason}
+              </span>
+            )}
+          </>
+        )}
+        {redirectTargetUrl && !viewingHistory && (
+          <>
+            <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>
+              {displayedResponse?.statusCode} →
+            </span>
+            <span className="mono repeater-redirect-loc" title={redirectTargetUrl}>
+              {redirectTargetUrl}
+            </span>
+            <span className="grow" />
             <button
-              key={`hop-${hop.hop}-${idx}`}
               type="button"
-              className={`repeater-hop-chip${activeChip ? " active" : ""}${hop.blockedReason ? " blocked" : ""}`}
-              onClick={() => setSelectedHopIdx(isFinal ? null : idx)}
-              title={
-                hop.blockedReason
-                  ? `${hop.method} ${hop.url}\n${hop.blockedReason}`
-                  : hop.location
-                    ? `${hop.method} ${hop.url}\nLocation: ${hop.location}`
-                    : `${hop.method} ${hop.url}`
-              }
+              className="repeater-follow-btn"
+              disabled={cur?.sending || raceBusy}
+              onClick={() => cur && void followRedirect(cur)}
+              title={`Follow ${displayedResponse?.statusCode} redirect to ${redirectTargetUrl}`}
             >
-              <span>#{hop.hop}</span>
-              <span className="mono">{hop.statusCode || "ERR"}</span>
-              {hop.blockedReason ? <span>Stopped</span> : isFinal && !hop.location ? <span>Final</span> : null}
+              Follow Redirect
+              <Icon name="arrow-right" size={12} />
             </button>
-          );
-        })}
-        {redirectChain.find((h) => h.blockedReason)?.blockedReason && (
-          <span className="repeater-redirect-reason">
-            {redirectChain.find((h) => h.blockedReason)?.blockedReason}
-          </span>
+          </>
         )}
       </div>
     ) : null;
@@ -1117,59 +1251,52 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         <div className="split-v">
           {/* Main Action Toolbar */}
           <div className="toolbar repeater-commandbar">
-            {/* Group 1: Primary Request Action (Send + Dropdown + Follow Redirect + Cancel) */}
+            {/* Group 1: Primary Request Action (Joined Split Send + Cancel) */}
             <div className="repeater-toolbar-group send-control-group" style={{ position: "relative" }}>
-              <div className="row" style={{ gap: 1 }}>
+              <div className="send-split">
                 <button
+                  type="button"
                   className="primary send-btn"
                   onClick={() => send(cur)}
                   disabled={cur.sending || raceBusy}
                   title="Send current request (Ctrl+Space / Ctrl+Enter)"
                 >
                   <Icon name={cur.sending ? "zap" : "play"} size={13} />
-                  {cur.sending ? "Sending…" : raceBusy ? "Testing Race…" : "Send"}
+                  <span>{cur.sending ? "Sending…" : raceBusy ? "Testing…" : "Send"}</span>
                 </button>
                 <button
                   ref={sendBtnRef}
-                  className="primary send-arrow-btn"
-                  style={{ padding: "5px 8px" }}
+                  type="button"
+                  className={`primary send-arrow-btn${sendMenuOpen ? " is-open" : ""}`}
                   disabled={cur.sending || raceBusy}
                   onClick={(e) => {
                     e.stopPropagation();
                     setActionsMenuOpen(false);
+                    if (sendMenuOpen) {
+                      setSendMenuOpen(false);
+                      return;
+                    }
                     const rect = e.currentTarget.getBoundingClientRect();
                     setSendMenuPos({
                       x: Math.max(8, Math.min(rect.left, window.innerWidth - 332)),
                       y: Math.min(rect.bottom + 4, window.innerHeight - 280),
                     });
-                    setSendMenuOpen((v) => !v);
+                    setSendMenuOpen(true);
                   }}
                   title="Send options & group race testing"
                   aria-label="Send options"
+                  aria-expanded={sendMenuOpen}
                 >
-                  ▾
+                  <Icon name="chevron-down" size={13} />
                 </button>
               </div>
 
-              {isRedirectResponse(displayedResponse) && !viewingHistory && (
-                <button
-                  type="button"
-                  className="repeater-follow-btn"
-                  disabled={cur.sending || raceBusy}
-                  onClick={() => void followRedirect(cur)}
-                  title={`Follow ${displayedResponse?.statusCode} redirect to ${findHeaderCI(displayedResponse?.respHeaders, "location")}`}
-                >
-                  <Icon name="arrow-right" size={12} />
-                  Follow Redirect
-                </button>
-              )}
-
               {(cur.sending || raceBusy) && (
                 <button
+                  type="button"
                   className="danger cancel-btn"
                   onClick={abortSending}
                   title="Cancel in-flight request or race execution"
-                  style={{ padding: "5px 10px", fontSize: 11.5, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 4 }}
                 >
                   ✕ Cancel
                 </button>
@@ -1203,6 +1330,22 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     </div>
                     <span className="ext">Ctrl+Enter</span>
                   </button>
+
+                  {redirectTargetUrl && !viewingHistory && (
+                    <button
+                      className="export-menu-item"
+                      onClick={() => {
+                        setSendMenuOpen(false);
+                        void followRedirect(cur);
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                        <span style={{ fontWeight: 600 }}>Follow {displayedResponse?.statusCode} redirect</span>
+                        <span className="dim" style={{ fontSize: 10.5 }}>{redirectTargetUrl}</span>
+                      </div>
+                      <span className="ext">Hop</span>
+                    </button>
+                  )}
 
                   <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
 
@@ -1261,6 +1404,12 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
             {/* Group 2: Protocol & Flexible Target Host */}
             <div className="repeater-target" aria-label="Request destination">
+              <span
+                className="repeater-target-label"
+                title="Network destination (TCP/TLS). Syncs Host header unless Host is customized separately."
+              >
+                Target
+              </span>
               <div className="repeater-scheme-switch" role="group" aria-label="Transport scheme">
                 {(["http", "https"] as const).map((scheme) => (
                   <button
@@ -1280,11 +1429,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 aria-label="Network target host"
                 title={
                   cur.host
-                    ? `${cur.scheme}://${cur.host} — Network destination. Edit the Host header in the request for Host-header tests.`
+                    ? `${cur.scheme}://${cur.host} — Network TCP/TLS destination. Syncs Host header when matched; edit Host header directly for Host-injection tests.`
                     : "Enter network target host or host:port"
                 }
                 value={cur.host}
-                onChange={(e) => patch(cur.id, { host: e.target.value })}
+                onChange={(e) => {
+                  const nextHost = e.target.value;
+                  const nextRaw = cur.isBinary ? cur.raw : syncRequestHostHeader(cur.raw, cur.host, nextHost);
+                  patch(cur.id, { host: nextHost, raw: nextRaw });
+                }}
                 placeholder="Target host or host:port"
               />
             </div>
@@ -1314,13 +1467,26 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     { value: "http2", label: "HTTP/2" },
                     { value: "raw", label: "Raw Wire" },
                   ]}
-                  onChange={(val) => patch(cur.id, { protocol: val })}
+                  onChange={(val) => {
+                    let nextRaw = cur.raw;
+                    if (!cur.isBinary) {
+                      if (val === "http2") {
+                        nextRaw = setRequestHttpVersion(cur.raw, "HTTP/2");
+                      } else if (val === "http1") {
+                        nextRaw = setRequestHttpVersion(cur.raw, "HTTP/1.1");
+                      } else if (val === "auto") {
+                        const targetVer = cur.response?.proto?.startsWith("HTTP/2") ? "HTTP/2" : "HTTP/1.1";
+                        nextRaw = setRequestHttpVersion(cur.raw, targetVer);
+                      }
+                    }
+                    patch(cur.id, { protocol: val, raw: nextRaw });
+                  }}
                 />
               </label>
 
               <label
                 className="repeater-group-select"
-                title="Redirect following policy (Manual shows Follow Redirect button next to Send)"
+                title="Redirect policy (Manual shows Follow Redirect bar on 3xx responses)"
               >
                 <span>Redirects</span>
                 <SelectMenu
@@ -1338,26 +1504,6 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   }}
                 />
               </label>
-
-              <label
-                className={`check-pill ${!cur.preserveCL ? "checked" : ""}`}
-                title={
-                  !cur.preserveCL
-                    ? "Auto CL (On): Updates Content-Length on edits; leaves smuggling CL+TE headers untouched."
-                    : "Manual CL (Off): Preserves exact Content-Length / raw framing untouched."
-                }
-              >
-                <input
-                  type="checkbox"
-                  checked={!cur.preserveCL}
-                  onChange={(e) => {
-                    const auto = e.target.checked;
-                    const nextRaw = auto ? applyAutoContentLength(cur.raw) : cur.raw;
-                    patch(cur.id, { preserveCL: !auto, raw: nextRaw });
-                  }}
-                />
-                <span>{cur.preserveCL ? "Manual CL" : "Auto CL"}</span>
-              </label>
             </div>
 
             <div className="repeater-toolbar-divider" aria-hidden="true" />
@@ -1367,7 +1513,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               <button
                 ref={actionsBtnRef}
                 type="button"
-                className={actionsMenuOpen ? "primary" : ""}
+                className={`repeater-tool-btn${actionsMenuOpen ? " is-toggled" : ""}`}
+                aria-expanded={actionsMenuOpen}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSendMenuOpen(false);
@@ -1382,9 +1529,11 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   });
                   setActionsMenuOpen(true);
                 }}
-                title="Request transformations, copy code snippets, and tool transfers"
+                title="Request transformations, Content-Length options, copy snippets, and tool transfers"
               >
-                <Icon name="code" size={13} /> Actions ▾
+                <Icon name="code" size={13} />
+                <span>Actions</span>
+                <Icon name="chevron-down" size={12} />
               </button>
 
               {actionsMenuOpen && (() => {
@@ -1415,6 +1564,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                         onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "json"), rawBase64: undefined, isBinary: false }),
                       },
                     ],
+                  },
+                  {
+                    label: "Auto-Update Content-Length",
+                    checked: !cur.preserveCL,
+                    onClick: () => {
+                      const auto = cur.preserveCL;
+                      const nextRaw = auto ? applyAutoContentLength(cur.raw) : cur.raw;
+                      patch(cur.id, { preserveCL: !auto, raw: nextRaw });
+                    },
                   },
                   {
                     label: clInfo.hasConflict || clInfo.hasTransferEncoding
@@ -1505,6 +1663,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     x={actionsMenuPos.x}
                     y={actionsMenuPos.y}
                     items={actionItems}
+                    anchorRef={actionsBtnRef}
                     onClose={() => setActionsMenuOpen(false)}
                   />
                 );
@@ -1512,7 +1671,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
               <button
                 type="button"
-                className={inspectorOpen ? "primary" : ""}
+                className={`repeater-tool-btn${inspectorOpen ? " is-toggled" : ""}`}
                 aria-pressed={inspectorOpen}
                 onClick={() => setInspectorOpen((v) => !v)}
                 title="Toggle structured Request Inspector (Params, Headers, Cookies, Notes)"
@@ -1693,6 +1852,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     urlHint={reqUrlHint}
                     hostHint={cur.host}
                     schemeHint={cur.scheme}
+                    footerPrefix={requestFooterPrefix}
+                    footerSuffix={requestFooterSuffix}
                     onInspectNotes={() => setInspectorOpen(true)}
                     value={activeReqRaw}
                     rawBase64={viewingHistory && selectedSend ? selectedSend.reqRawBase64 : cur.rawBase64}
@@ -1723,7 +1884,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     urlHint={inspectedHop?.url || displayedResponse?.url || `${cur.scheme}://${cur.host}`}
                     flowId={displayedResponse?.id && displayedResponse.id > 0 ? displayedResponse.id : undefined}
                     toolbarPrefix={previousToggle}
-                    toolbarSuffix={responseMetricsBadge}
+                    footerSuffix={responseFooterBadge}
                     banner={redirectChainBanner}
                     value={displayedResponseText}
                     rawBase64={inspectedHop ? undefined : displayedResponse?.respRawBase64}

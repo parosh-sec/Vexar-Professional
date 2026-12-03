@@ -7,6 +7,7 @@ import { api, copyText, downloadFile } from "../lib/api";
 import { applySyncTransform, SELECTION_TRANSFORMS, toHexDump } from "../lib/codec";
 import { base64ToHexDump, containsBinaryBytes, LARGE_BODY_BYTES, splitRawHeadersBody } from "../lib/httpEditorUtils";
 import {
+  analyzeContentLength,
   buildRequestUrl,
   convertBodyFormat,
   convertHttpMethod,
@@ -50,6 +51,8 @@ interface RawMessageProps {
   schemeHint?: string;
   toolbarPrefix?: ReactNode;
   toolbarSuffix?: ReactNode;
+  footerPrefix?: ReactNode;
+  footerSuffix?: ReactNode;
   banner?: ReactNode;
   alwaysColor?: boolean;
   editorRef?: RefObject<HTMLTextAreaElement> | MutableRefObject<CodeEditorHandle | any>;
@@ -119,6 +122,8 @@ export default function RawMessage({
   schemeHint,
   toolbarPrefix,
   toolbarSuffix,
+  footerPrefix,
+  footerSuffix,
   banner,
   alwaysColor = false,
   editorRef,
@@ -805,6 +810,46 @@ export default function RawMessage({
       {ctxMenu && (
         <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />
       )}
+
+      {(value || footerPrefix || footerSuffix) && (() => {
+        const clStats = value ? analyzeContentLength(value) : null;
+        const clLabel = clStats
+          ? clStats.hasConflict
+            ? `TE+CL (${clStats.clCount} CL · preserved)`
+            : clStats.declared !== null
+              ? clStats.mismatch
+                ? `CL: ${clStats.declared} (≠ ${clStats.bodyBytes} B)`
+                : `CL: ${clStats.declared}`
+              : clStats.bodyBytes > 0
+                ? `CL: unset (Body ${clStats.bodyBytes} B)`
+                : `CL: 0`
+          : null;
+        return (
+          <div className="msg-footer mono">
+            <div className="msg-footer-group">
+              {footerPrefix}
+              {clStats && (
+                <>
+                  <span
+                    className={`msg-footer-item${clStats.mismatch || clStats.hasConflict ? " warn" : ""}`}
+                    title="Declared Content-Length header vs actual body byte size"
+                  >
+                    {clLabel}
+                  </span>
+                  <span className="msg-footer-sep" aria-hidden="true">·</span>
+                  <span className="msg-footer-item dim" title="Total message bytes (headers + body)">
+                    {clStats.totalBytes.toLocaleString()} B
+                  </span>
+                  <span className="msg-footer-sep" aria-hidden="true">·</span>
+                  <span className="msg-footer-item dim">{clStats.lineEnding}</span>
+                </>
+              )}
+            </div>
+            <span className="grow" />
+            {footerSuffix && <div className="msg-footer-group">{footerSuffix}</div>}
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon, { IconName } from "./Icon";
 
@@ -23,6 +23,7 @@ interface Props {
   items: ContextMenuItem[];
   onClose: () => void;
   keyboard?: boolean;
+  anchorRef?: RefObject<HTMLElement | null>;
 }
 
 interface SubmenuLevel {
@@ -145,11 +146,13 @@ function ContextMenuPanel({
   );
 }
 
-export default function ContextMenu({ x, y, items, onClose, keyboard = true }: Props) {
+export default function ContextMenu({ x, y, items, onClose, keyboard = true, anchorRef }: Props) {
   const [submenus, setSubmenus] = useState<SubmenuLevel[]>([]);
   const panelRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const anchorRefLatest = useRef(anchorRef);
+  anchorRefLatest.current = anchorRef;
   const submenusRef = useRef(submenus);
   submenusRef.current = submenus;
   const keyboardRef = useRef(keyboard);
@@ -258,7 +261,11 @@ export default function ContextMenu({ x, y, items, onClose, keyboard = true }: P
       return false;
     };
     const onDown = (e: PointerEvent) => {
-      if (!isInsideAnyPanel(e.target as Node | null)) {
+      const target = e.target as Node | null;
+      if (target && anchorRefLatest.current?.current?.contains(target)) {
+        return;
+      }
+      if (!isInsideAnyPanel(target)) {
         closeAll();
       }
     };

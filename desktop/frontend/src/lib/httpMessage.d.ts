@@ -53,6 +53,8 @@ export interface ContentLengthAnalysis {
   hasTransferEncoding: boolean;
   hasConflict: boolean;
   bodyBytes: number;
+  totalBytes: number;
+  lineEnding: "CRLF" | "LF";
   declared: string | null;
   mismatch: boolean;
 }
@@ -60,6 +62,7 @@ export interface ContentLengthAnalysis {
 export function analyzeContentLength(raw: string): ContentLengthAnalysis;
 export function applyAutoContentLength(raw: string): string;
 export function updateRawContentLength(raw: string): string;
+export function setRequestHttpVersion(raw: string, nextVersion: string): string;
 export function convertHttpMethod(raw: string): string;
 export function convertBodyFormat(raw: string, targetFormat?: "urlencoded" | "json" | "multipart"): string;
 export function requestToCurl(raw: string, urlOverride?: string): string;

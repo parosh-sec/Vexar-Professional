@@ -98,7 +98,24 @@ func writeHeadersLen(b *bytes.Buffer, h http.Header, n int64) {
 // ("http"/"https") and host so an origin-form request line can be resolved to
 // an absolute upstream target.
 func rawToRequest(raw []byte, scheme, host string) (*http.Request, error) {
-	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(raw)))
+	// Normalize bare "HTTP/2" on request line (e.g. from manual edits) to
+	// "HTTP/2.0" so Go's stdlib parser accepts it cleanly.
+	parseInput := raw
+	if nl := bytes.IndexByte(raw, '\n'); nl > 0 {
+		lineEnd := nl
+		if raw[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+		firstLine := raw[:lineEnd]
+		if bytes.HasSuffix(firstLine, []byte(" HTTP/2")) {
+			normalized := make([]byte, 0, len(raw)+2)
+			normalized = append(normalized, firstLine...)
+			normalized = append(normalized, ".0"...)
+			normalized = append(normalized, raw[lineEnd:]...)
+			parseInput = normalized
+		}
+	}
+	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(parseInput)))
 	if err != nil {
 		return nil, fmt.Errorf("proxy: parse edited request: %w", err)
 	}

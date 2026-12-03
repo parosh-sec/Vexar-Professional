@@ -174,6 +174,12 @@ func TestProtocolNegotiationHTTP1AndHTTP2AndRawCL(t *testing.T) {
 		t.Fatalf("http1 on dual TLS server expected HTTP/1.1, got proto=%q err=%s", fH1.Proto, fH1.Error)
 	}
 
+	rawH2Line := []byte("GET / HTTP/2\r\nHost: " + hostDual + "\r\n\r\n")
+	fH2Req := s.SendWithOptions(t.Context(), rawH2Line, "https", hostDual, SendOptions{Protocol: "http2"})
+	if fH2Req.Error != "" || fH2Req.Proto != "HTTP/2.0" {
+		t.Fatalf("HTTP/2 request-line expected HTTP/2.0, got proto=%q err=%s", fH2Req.Proto, fH2Req.Error)
+	}
+
 	rawH1 := []byte("GET / HTTP/1.1\r\nHost: " + hostH1 + "\r\n\r\n")
 	fH2Fail := s.SendWithOptions(t.Context(), rawH1, "https", hostH1, SendOptions{Protocol: "http2"})
 	if fH2Fail.Error == "" {

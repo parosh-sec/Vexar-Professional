@@ -501,6 +501,11 @@ func (s *Sender) sendSingleHop(ctx context.Context, raw []byte, scheme, host str
 		f.Duration = time.Since(start).Milliseconds()
 		return f
 	}
+	if protoMode == "http1" {
+		req.Proto = "HTTP/1.1"
+		req.ProtoMajor = 1
+		req.ProtoMinor = 1
+	}
 	if pinned {
 		// The client dials URL.Host and sends req.Host as the header.
 		req.URL.Host = host

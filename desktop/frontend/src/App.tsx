@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
+import { api, copyText, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
 import { applyFontSize, FontSize, getFontSize } from "./lib/theme";
 import { isTypingTarget } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
@@ -28,6 +28,7 @@ import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
 import StartSession from "./components/StartSession";
 import { DialogHost } from "./lib/dialogs";
+import ContextMenu, { ContextMenuItem } from "./components/ContextMenu";
 
 type TabKey =
   | "history"
@@ -108,8 +109,133 @@ export default function App() {
   const [trustErr, setTrustErr] = useState("");
   const [trustLater, setTrustLater] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [globalCtx, setGlobalCtx] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [showStart, setShowStart] = useState(true);
   const [startBusy, setStartBusy] = useState(false);
+
+  useEffect(() => {
+    const readClipboard = async (): Promise<string> => {
+      try {
+        if (window.runtime?.ClipboardGetText) {
+          return await window.runtime.ClipboardGetText();
+        }
+      } catch {}
+      try {
+        return await navigator.clipboard.readText();
+      } catch {
+        return "";
+      }
+    };
+    const writeClipboard = async (text: string) => {
+      try {
+        if (window.runtime?.ClipboardSetText) {
+          const ok = await window.runtime.ClipboardSetText(text);
+          if (ok) return true;
+        }
+      } catch {}
+      return copyText(text);
+    };
+    const setEditableSlice = (el: HTMLInputElement | HTMLTextAreaElement, start: number, end: number, replacement: string) => {
+      const nextVal = el.value.slice(0, start) + replacement + el.value.slice(end);
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, nextVal);
+      else el.value = nextVal;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      const caret = start + replacement.length;
+      try {
+        el.setSelectionRange(caret, caret);
+      } catch {}
+      el.focus();
+    };
+    const onGlobalContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      const inputEl = target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && !["checkbox", "radio", "range", "button", "submit", "reset", "file", "color"].includes(target.type))
+        ? target
+        : null;
+
+      if (inputEl) {
+        const start = inputEl.selectionStart ?? 0;
+        const end = inputEl.selectionEnd ?? 0;
+        const hasSel = end > start;
+        const selected = hasSel ? inputEl.value.slice(start, end) : "";
+        const editable = !inputEl.readOnly && !inputEl.disabled;
+        const items: ContextMenuItem[] = [];
+        if (editable) {
+          items.push({
+            label: "Cut",
+            icon: "code",
+            hint: "Ctrl+X",
+            disabled: !hasSel,
+            onClick: () => {
+              void writeClipboard(selected);
+              setEditableSlice(inputEl, start, end, "");
+            },
+          });
+        }
+        items.push({
+          label: "Copy",
+          icon: "copy",
+          hint: "Ctrl+C",
+          disabled: !hasSel,
+          onClick: () => {
+            void writeClipboard(selected).then((ok) => ok && notify("Copied to clipboard.", "ok"));
+          },
+        });
+        if (editable) {
+          items.push({
+            label: "Paste",
+            icon: "upload",
+            hint: "Ctrl+V",
+            onClick: () => {
+              void readClipboard().then((txt) => {
+                if (txt !== undefined && txt !== null) {
+                  setEditableSlice(inputEl, start, end, txt);
+                }
+              });
+            },
+          });
+        }
+        items.push({ separator: true });
+        items.push({
+          label: "Select All",
+          hint: "Ctrl+A",
+          disabled: !inputEl.value,
+          onClick: () => {
+            inputEl.focus();
+            inputEl.select();
+          },
+        });
+        e.preventDefault();
+        setGlobalCtx({ x: e.clientX, y: e.clientY, items });
+        return;
+      }
+
+      const selectedText = window.getSelection()?.toString() || "";
+      if (selectedText) {
+        e.preventDefault();
+        setGlobalCtx({
+          x: e.clientX,
+          y: e.clientY,
+          items: [
+            {
+              label: "Copy",
+              icon: "copy",
+              hint: "Ctrl+C",
+              onClick: () => {
+                void writeClipboard(selectedText).then((ok) => ok && notify("Copied selection.", "ok"));
+              },
+            },
+          ],
+        });
+      }
+    };
+    window.addEventListener("contextmenu", onGlobalContextMenu);
+    return () => window.removeEventListener("contextmenu", onGlobalContextMenu);
+  }, []);
   const projectMenuRef = useRef<HTMLDetailsElement>(null);
   const quickTabsRef = useRef<HTMLDivElement>(null);
   const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
@@ -707,6 +833,9 @@ export default function App() {
       )}
 
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {globalCtx && (
+        <ContextMenu x={globalCtx.x} y={globalCtx.y} items={globalCtx.items} onClose={() => setGlobalCtx(null)} />
+      )}
       <Toaster />
       <DialogHost />
     </div>

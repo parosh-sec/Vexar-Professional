@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyzeContentLength, applyAutoContentLength, updateRawContentLength } from "./httpMessage.js";
+import { analyzeContentLength, applyAutoContentLength, setRequestHttpVersion, updateRawContentLength } from "./httpMessage.js";
 
 test("applyAutoContentLength never adds Content-Length: 0 onto empty GET or HEAD", () => {
   const getReq = "GET /api/items HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n";
@@ -47,4 +47,12 @@ test("applyAutoContentLength preserves duplicate Content-Length and Transfer-Enc
   assert.equal(teInfo.hasTransferEncoding, true);
   assert.equal(teInfo.hasConflict, true);
   assert.equal(applyAutoContentLength(clTe), clTe);
+});
+
+test("setRequestHttpVersion switches HTTP version on request line cleanly", () => {
+  const getEmpty = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+  assert.equal(setRequestHttpVersion(getEmpty, "HTTP/2"), "GET / HTTP/2\r\nHost: example.com\r\n\r\n");
+  assert.equal(setRequestHttpVersion("GET / HTTP/2\nHost: example.com\n\n", "HTTP/1.1"), "GET / HTTP/1.1\nHost: example.com\n\n");
+  const respRaw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+  assert.equal(setRequestHttpVersion(respRaw, "HTTP/2"), respRaw);
 });
