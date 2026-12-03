@@ -715,8 +715,10 @@ func TestMCPOASTPayloadAndInteractions(t *testing.T) {
 func TestMCPSendRaceGroup(t *testing.T) {
 	fx := newFixture(t)
 	raceCalled := false
+	var gotTargets []race.Target
 	fx.srv.deps.SendRaceGroup = func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error) {
 		raceCalled = true
+		gotTargets = targets
 		flows := make([]*proxy.Flow, len(targets))
 		for i, trg := range targets {
 			flows[i] = &proxy.Flow{
@@ -735,13 +737,16 @@ func TestMCPSendRaceGroup(t *testing.T) {
 
 	out, isErr := fx.call(t, "send_race_group", map[string]any{
 		"targets": []map[string]any{
-			{"raw": "POST /transfer HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\namount=10", "host": "127.0.0.1", "scheme": "http"},
+			{"raw": "POST /transfer HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99\r\n\r\namount=10", "preserve_cl": true, "host": "127.0.0.1", "scheme": "http"},
 			{"raw": "POST /transfer HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\namount=10", "host": "127.0.0.1", "scheme": "http"},
 		},
 		"mode": "single_packet",
 	})
 	if isErr || !raceCalled || !strings.Contains(out, "Dispatched race attack with 2 requests") {
 		t.Fatalf("send_race_group failed: %s", out)
+	}
+	if !gotTargets[0].PreserveCL || gotTargets[1].PreserveCL {
+		t.Fatalf("expected PreserveCL=true on target 0 and false on target 1, got %+v", gotTargets)
 	}
 }
 

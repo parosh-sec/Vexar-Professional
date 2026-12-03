@@ -51,6 +51,8 @@ const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
 interface FilterPreset {
   name: string;
   filter: string;
+  hostFilter?: string;
+  pathFilter?: string;
   method: string;
   searchBodies: boolean;
   hideStatus: string;
@@ -73,7 +75,7 @@ const PRESETS_KEY = "vexar.filterPresets";
 const PRESETS_VERSION = 1;
 
 function isPreset(p: any): p is FilterPreset {
-  const optionalStrings = ["statusMin", "statusMax", "lengthMin", "lengthMax", "durationMin", "durationMax", "mime", "extension", "listener"];
+  const optionalStrings = ["hostFilter", "pathFilter", "statusMin", "statusMax", "lengthMin", "lengthMax", "durationMin", "durationMax", "mime", "extension", "listener"];
   return (
     p != null &&
     typeof p.name === "string" &&
@@ -139,6 +141,8 @@ export default function HistoryView({
   const [rows, setRows] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState("");
+  const [hostFilter, setHostFilter] = useState("");
+  const [pathFilter, setPathFilter] = useState("");
   const [searchBodies, setSearchBodies] = useState(false);
   const [method, setMethod] = useState("");
   const [hideStatus, setHideStatus] = useState("");
@@ -304,6 +308,10 @@ export default function HistoryView({
   };
 
   const toggleSort = (col: string) => {
+    inflightBlocksRef.current.clear();
+    if (pageSize === 0) {
+      setBlockCache(new Map());
+    }
     if (sortBy === col) {
       setSortDir((d) => (d === "desc" ? "asc" : "desc"));
     } else {
@@ -330,6 +338,8 @@ export default function HistoryView({
     minDuration: numeric(durationMin), maxDuration: numeric(durationMax),
     maxDurationSet: hasNonnegativeBound(durationMax),
     mime, extension, hasParameters, annotated, edited, listener,
+    host: hostFilter,
+    path: pathFilter,
     query: httpqlErr ? "" : httpql,
     bambda: bambdaErr ? "" : bambda,
     customColScript: bambdaErr ? "" : customColScript,
@@ -346,7 +356,7 @@ export default function HistoryView({
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = rows;
 
-  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [pageSize, sortBy, sortDir, filter, httpql, bambda, customColScript, deduplicate, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
+  useEffect(() => { setPage(0); setLastClickedIdx(null); }, [pageSize, sortBy, sortDir, filter, hostFilter, pathFilter, httpql, bambda, customColScript, deduplicate, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
   useEffect(() => { setLastClickedIdx(null); }, [currentPage]);
 
   const toggleSelect = (id: number, idx: number, shiftKey: boolean) => {
@@ -515,9 +525,13 @@ export default function HistoryView({
   }, [isVisible]);
 
   useEffect(() => {
-    const timer = window.setTimeout(refresh, 180);
+    inflightBlocksRef.current.clear();
+    if (pageSize === 0) {
+      setBlockCache(new Map());
+    }
+    const timer = window.setTimeout(refresh, 140);
     return () => window.clearTimeout(timer);
-  }, [page, pageSize, filter, httpql, httpqlErr, bambda, customColScript, bambdaErr, deduplicate, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
+  }, [page, pageSize, sortBy, sortDir, filter, hostFilter, pathFilter, httpql, httpqlErr, bambda, customColScript, bambdaErr, deduplicate, searchBodies, method, hideStatus, inScopeOnly, scope, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener]);
 
   useLayoutEffect(() => {
     if (!filtersOpen) return;
@@ -707,7 +721,7 @@ export default function HistoryView({
     if (!name?.trim()) return;
     const next = [
       ...presets.filter((p) => p.name !== name.trim()),
-      { name: name.trim(), filter, method, searchBodies, hideStatus, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener },
+      { name: name.trim(), filter, hostFilter, pathFilter, method, searchBodies, hideStatus, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener },
     ];
     setPresets(next);
     storePresets(next);
@@ -715,6 +729,8 @@ export default function HistoryView({
 
   const applyPreset = (p: FilterPreset) => {
     setFilter(p.filter);
+    setHostFilter(p.hostFilter || "");
+    setPathFilter(p.pathFilter || "");
     setMethod(p.method);
     setSearchBodies(p.searchBodies);
     setHideStatus(p.hideStatus);
@@ -998,6 +1014,26 @@ export default function HistoryView({
       ...(ctxBare
         ? [
           { separator: true } as ContextMenuItem,
+          {
+            label: `Filter by Host (${ctxBare})`,
+            icon: "filter" as const,
+            onClick: () => setHostFilter(ctxBare),
+          },
+          ...(ctxRow?.method
+            ? [{
+              label: `Filter by Method (${ctxRow.method})`,
+              icon: "filter" as const,
+              onClick: () => setMethod(ctxRow.method),
+            }]
+            : []),
+          ...(ctxRow?.path && ctxRow.path !== "/"
+            ? [{
+              label: `Filter by Path (${(ctxRow.path || "/").split("?")[0]})`,
+              icon: "filter" as const,
+              onClick: () => setPathFilter((ctxRow.path || "/").split("?")[0]),
+            }]
+            : []),
+          { separator: true } as ContextMenuItem,
           ctxInTarget
             ? {
               label: `Remove ${ctxBare} from scope`,
@@ -1054,7 +1090,7 @@ export default function HistoryView({
     ]
     : [];
 
-  const activeFilterCount = [filter, httpql, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
+  const activeFilterCount = [filter, hostFilter, pathFilter, httpql, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
 
   return (
     <div className="split-v">
@@ -1064,11 +1100,38 @@ export default function HistoryView({
           <input
             ref={filterInput}
             aria-label="Search Proxy History"
-            placeholder="Search host, path, or method…"
+            placeholder="Search host, path, method…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
           {filter && <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setFilter("")}>×</button>}
+        </div>
+        <SelectMenu
+          ariaLabel="Filter by HTTP Method"
+          title="Filter by HTTP Method"
+          value={method}
+          options={[{ value: "", label: "All Methods" }, ...METHODS.map((m) => ({ value: m, label: m }))]}
+          onChange={setMethod}
+        />
+        <div className="history-col-filter" title="Filter by Host">
+          <input
+            className="mono"
+            aria-label="Filter by Host"
+            placeholder="Host…"
+            value={hostFilter}
+            onChange={(e) => setHostFilter(e.target.value)}
+          />
+          {hostFilter && <button type="button" aria-label="Clear host filter" onClick={() => setHostFilter("")}>×</button>}
+        </div>
+        <div className="history-col-filter" title="Filter by Path">
+          <input
+            className="mono"
+            aria-label="Filter by Path"
+            placeholder="Path…"
+            value={pathFilter}
+            onChange={(e) => setPathFilter(e.target.value)}
+          />
+          {pathFilter && <button type="button" aria-label="Clear path filter" onClick={() => setPathFilter("")}>×</button>}
         </div>
         <button
           className={`history-action ${httpqlOpen || httpql ? "active" : ""}`}
@@ -1110,6 +1173,10 @@ export default function HistoryView({
             filterPos={filterPos}
             filter={filter}
             setFilter={setFilter}
+            hostFilter={hostFilter}
+            setHostFilter={setHostFilter}
+            pathFilter={pathFilter}
+            setPathFilter={setPathFilter}
             searchBodies={searchBodies}
             setSearchBodies={setSearchBodies}
             method={method}
@@ -1186,6 +1253,10 @@ export default function HistoryView({
           filterPos={filterPos}
           filter={filter}
           setFilter={setFilter}
+          hostFilter={hostFilter}
+          setHostFilter={setHostFilter}
+          pathFilter={pathFilter}
+          setPathFilter={setPathFilter}
           searchBodies={searchBodies}
           setSearchBodies={setSearchBodies}
           method={method}

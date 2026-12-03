@@ -76,25 +76,42 @@ export default function HistoryTable({
     virtualItems.length > 0 ? Math.max(0, totalSize - virtualItems[virtualItems.length - 1].end) : 0;
 
   const colCount = customColScript ? 9 : 8;
-  const sortIndicator = (col: string) => {
-    if (!onSortChange || sortBy !== col) return "";
-    return sortDir === "asc" ? " ▲" : " ▼";
+  const renderSortableTh = (col: string, label: string, title?: string) => {
+    const active = Boolean(onSortChange && sortBy === col);
+    return (
+      <th
+        className={`${onSortChange ? "hist-th-sortable" : ""}${active ? " hist-th-sorted" : ""}`}
+        onClick={() => onSortChange?.(col)}
+        title={title || `Sort by ${label}`}
+        aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+      >
+        <span className="hist-th-inner">
+          <span>{label}</span>
+          <span className="hist-sort-arrow" aria-hidden="true">
+            {active ? (sortDir === "asc" ? "▲" : "▼") : ""}
+          </span>
+        </span>
+      </th>
+    );
   };
-  const sortThProps = (col: string) =>
-    onSortChange
-      ? {
-          onClick: () => onSortChange(col),
-          style: { cursor: "pointer", userSelect: "none" as const },
-          title: `Sort by ${col}`,
-        }
-      : {};
 
   return (
     <div className="table-scroll-container" ref={scrollParentRef}>
       <table className="hist-table">
+        <colgroup>
+          <col style={{ width: 36 }} />
+          <col style={{ width: 70 }} />
+          <col style={{ width: 108 }} />
+          <col style={{ width: 205 }} />
+          <col />
+          <col style={{ width: 82 }} />
+          <col style={{ width: 88 }} />
+          <col style={{ width: 80 }} />
+          {customColScript && <col style={{ width: 140 }} />}
+        </colgroup>
         <thead>
           <tr>
-            <th style={{ width: 34, textAlign: "center" }}>
+            <th style={{ textAlign: "center", padding: "7px 4px" }}>
               <input
                 type="checkbox"
                 className="hist-checkbox"
@@ -110,14 +127,14 @@ export default function HistoryTable({
                 title="Select / Deselect this page"
               />
             </th>
-            <th style={{ width: 52, cursor: onSortChange ? "pointer" : undefined, userSelect: "none" }} onClick={() => onSortChange?.("id")} title="Sort by ID">#{sortIndicator("id")}</th>
-            <th style={{ width: 88, cursor: onSortChange ? "pointer" : undefined, userSelect: "none" }} onClick={() => onSortChange?.("method")} title="Sort by Method">Method{sortIndicator("method")}</th>
-            <th style={{ width: 170, cursor: onSortChange ? "pointer" : undefined, userSelect: "none" }} onClick={() => onSortChange?.("host")} title="Sort by Host">Host{sortIndicator("host")}</th>
-            <th {...sortThProps("path")}>Path{sortIndicator("path")}</th>
-            <th style={{ width: 72, cursor: onSortChange ? "pointer" : undefined, userSelect: "none" }} onClick={() => onSortChange?.("status")} title="Sort by Status">Status{sortIndicator("status")}</th>
-            <th style={{ width: 78, cursor: onSortChange ? "pointer" : undefined, userSelect: "none" }} onClick={() => onSortChange?.("length")} title="Sort by Length">Length{sortIndicator("length")}</th>
-            <th style={{ width: 72, cursor: onSortChange ? "pointer" : undefined, userSelect: "none" }} onClick={() => onSortChange?.("time")} title="Sort by Time">Time{sortIndicator("time")}</th>
-            {customColScript && <th style={{ width: 120 }}>Custom</th>}
+            {renderSortableTh("id", "#", "Sort by ID")}
+            {renderSortableTh("method", "Method", "Sort by Method")}
+            {renderSortableTh("host", "Host", "Sort by Host")}
+            {renderSortableTh("path", "Path", "Sort by Path")}
+            {renderSortableTh("status", "Status", "Sort by Status")}
+            {renderSortableTh("length", "Length", "Sort by Length")}
+            {renderSortableTh("time", "Time", "Sort by Time")}
+            {customColScript && <th title={customColScript}>Custom</th>}
           </tr>
         </thead>
         <tbody>

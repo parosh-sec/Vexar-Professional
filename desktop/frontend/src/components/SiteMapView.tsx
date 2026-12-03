@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, AuthCompareRow, AuthRoleSpec, copyText, CrawlProgress, DiscoveryHit, DiscoveryItem, hostOf, matchesTarget, on, SiteMapNode, Entry, FlowView, HistoryPage, ScopeConfig } from "../lib/api";
+import { api, AuthCompareRow, AuthRoleSpec, copyText, CrawlProgress, DiscoveryHit, DiscoveryItem, hostOf, matchesTarget, on, SiteMapNode, Entry, FlowView, HistoryPage, ScopeConfig, TaskFlowSummary } from "../lib/api";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
@@ -10,6 +10,9 @@ import RawMessage from "./RawMessage";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import ScopeEditor from "./ScopeEditor";
 import SelectMenu from "./SelectMenu";
+import SecListsPicker from "./SecListsPicker";
+import NumberStepper from "./NumberStepper";
+import TaskResultsViewer from "./TaskResultsViewer";
 
 const PAGE_SIZE = 200;
 const emptyPage: HistoryPage = { entries: [], total: 0 };
@@ -93,6 +96,7 @@ interface Props {
 
 type MessageLayout = "request" | "response" | "split";
 type TargetTab = "sitemap" | "scope" | "discovery" | "auth";
+type DiscoverySection = "crawler" | "content" | "apis" | "passive";
 
 interface SiteMapContext {
   x: number;
@@ -109,21 +113,46 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   const visibleRef = useRef(isVisible);
   visibleRef.current = isVisible;
   const [subTab, setSubTab] = useState<TargetTab>("sitemap");
+  const [discSection, setDiscSection] = useState<DiscoverySection>("crawler");
 
   useEffect(() => {
     if (focusScopeTrigger) setSubTab("scope");
   }, [focusScopeTrigger]);
   const [crawlSeedUrl, setCrawlSeedUrl] = useState("https://example.com/");
-  const [crawlBrowser, setCrawlBrowser] = useState(false);
+  const [crawlMode, setCrawlMode] = useState<"http" | "browser" | "passive">("http");
+  const [crawlDepth, setCrawlDepth] = useState(2);
+  const [crawlMaxPages, setCrawlMaxPages] = useState(100);
+  const [crawlConcurrency, setCrawlConcurrency] = useState(2);
+  const [crawlRateLimitMs, setCrawlRateLimitMs] = useState(250);
+  const [crawlAutoThrottle, setCrawlAutoThrottle] = useState(true);
+  const [crawlSkipStatic, setCrawlSkipStatic] = useState(true);
+  const [crawlParseRobots, setCrawlParseRobots] = useState(true);
+  const [crawlExcludes, setCrawlExcludes] = useState("/logout, /signout, /delete");
   const [crawlProg, setCrawlProg] = useState<CrawlProgress | null>(null);
+  const [crawlEntries, setCrawlEntries] = useState<TaskFlowSummary[]>([]);
   const [discBaseUrl, setDiscBaseUrl] = useState("https://example.com/");
   const [discPreset, setDiscPreset] = useState("common");
+  const [discWordlistPath, setDiscWordlistPath] = useState("");
+  const [discLoadedFileName, setDiscLoadedFileName] = useState("");
+  const [discSecListsOpen, setDiscSecListsOpen] = useState(false);
+  const [discConcurrency, setDiscConcurrency] = useState(4);
+  const [discRateLimitMs, setDiscRateLimitMs] = useState(200);
+  const [discAutoThrottle, setDiscAutoThrottle] = useState(true);
+  const [discMaxRequests, setDiscMaxRequests] = useState(500);
+  const [discHideStatuses, setDiscHideStatuses] = useState("404, 429");
   const [discCustomPaths, setDiscCustomPaths] = useState("");
   const [discExtensions, setDiscExtensions] = useState("");
   const [discHits, setDiscHits] = useState<DiscoveryHit[]>([]);
+  const [discEntries, setDiscEntries] = useState<TaskFlowSummary[]>([]);
   const [discBusy, setDiscBusy] = useState(false);
+  const [discProg, setDiscProg] = useState<{ done: number; total: number; found: number; rateLimited: number } | null>(null);
+  const [discArtifactSearch, setDiscArtifactSearch] = useState("");
+  const [discArtifactKind, setDiscArtifactKind] = useState("");
   const [gqlText, setGqlText] = useState("");
   const [gqlEndpoint, setGqlEndpoint] = useState("https://example.com/graphql");
+  const openApiFileRef = useRef<HTMLInputElement>(null);
+  const gqlFileRef = useRef<HTMLInputElement>(null);
+  const discFileRef = useRef<HTMLInputElement>(null);
   const [roots, setRoots] = useState<SiteMapNode[]>([]);
   const [treeError, setTreeError] = useState("");
   const [siteFilter, setSiteFilter] = useState("");
@@ -212,6 +241,22 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
       else dirtyRef.current = true;
     };
     const offFlow = on("proxy:flow", markOrRefresh);
+    const offCrawlEntry = on("crawler:entry", (entry: TaskFlowSummary) => {
+      if (!entry) return;
+      setCrawlEntries((prev) => [...prev.filter((e) => e.id !== entry.id), entry].slice(-5000));
+    });
+    const offCrawlProg = on("crawler:progress", (p: CrawlProgress) => {
+      if (p) setCrawlProg(p);
+    });
+    const offDiscEntry = on("discovery:entry", (entry: TaskFlowSummary) => {
+      if (!entry) return;
+      setDiscEntries((prev) => [...prev.filter((e) => e.id !== entry.id), entry].slice(-5000));
+    });
+    const offDiscProg = on("discovery:progress", (p: any) => {
+      if (p) setDiscProg(p);
+    });
+    api.getCrawlEntries().then(setCrawlEntries).catch(() => {});
+    api.getDiscoveryEntries().then(setDiscEntries).catch(() => {});
     const offProject = on("project:loaded", () => {
       setSelection("");
       setPage(0);
@@ -221,7 +266,7 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
       setContext(null);
       markOrRefresh();
     });
-    return () => { offFlow(); offProject(); };
+    return () => { offFlow(); offCrawlEntry(); offCrawlProg(); offDiscEntry(); offDiscProg(); offProject(); };
   }, [refresh]);
 
   useEffect(() => {
@@ -439,7 +484,7 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
             }}
           >
             <Icon name="search" size={14} />
-            Discovery &amp; OpenAPI
+            Discovery &amp; APIs
           </button>
           <button aria-pressed={subTab === "auth"} onClick={() => setSubTab("auth")}>
             <Icon name="key" size={14} />
@@ -462,231 +507,532 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
           <ScopeEditor />
         </div>
       ) : subTab === "discovery" ? (
-        <div className="split-v pad" style={{ flex: 1, minHeight: 0, gap: 12, overflowY: "auto" }}>
-          <div className="pane pad" style={{ border: "1px solid var(--border)", borderRadius: 6, gap: 8, display: "flex", flexDirection: "column" }}>
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <b>Import OpenAPI 3 / Swagger 2 Spec into Repeater</b>
-              <button
-                className="primary"
-                disabled={!openApiText.trim()}
-                onClick={async () => {
-                  try {
-                    const tabs = await api.importOpenAPIToRepeater(openApiText);
-                    notify(`Created ${tabs.length} Repeater tabs from OpenAPI spec.`, "ok");
-                  } catch (e: any) {
-                    notify(`OpenAPI import failed: ${e?.message ?? e}`, "error");
-                  }
-                }}
-              >
-                Import to Repeater
+        <div className="split-v" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+          <div className="toolbar workbench-bar" style={{ gap: 8, padding: "6px 14px", borderBottom: "1px solid var(--border)", flexShrink: 0 }}>
+            <div className="seg-control" role="tablist" aria-label="Discovery sections">
+              <button type="button" role="tab" aria-selected={discSection === "crawler"} className={discSection === "crawler" ? "active" : ""} onClick={() => setDiscSection("crawler")}>
+                Autonomous Crawler
+              </button>
+              <button type="button" role="tab" aria-selected={discSection === "content"} className={discSection === "content" ? "active" : ""} onClick={() => setDiscSection("content")}>
+                Content Discovery{discHits.length > 0 ? ` (${discHits.length})` : ""}
+              </button>
+              <button type="button" role="tab" aria-selected={discSection === "apis"} className={discSection === "apis" ? "active" : ""} onClick={() => setDiscSection("apis")}>
+                OpenAPI &amp; GraphQL Import
+              </button>
+              <button type="button" role="tab" aria-selected={discSection === "passive"} className={discSection === "passive" ? "active" : ""} onClick={() => { setDiscSection("passive"); api.extractTargetDiscovery().then(setDiscovery).catch(() => {}); }}>
+                Passive Artifacts ({discovery.length})
               </button>
             </div>
-            <textarea
-              className="mono pane"
-              rows={4}
-              placeholder='Paste OpenAPI JSON here (must contain "paths")...'
-              value={openApiText}
-              onChange={(e) => setOpenApiText(e.target.value)}
-              style={{ padding: 8 }}
-            />
           </div>
 
-          <div className="pane pad" style={{ border: "1px solid var(--border)", borderRadius: 6, gap: 8, display: "flex", flexDirection: "column" }}>
-            <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
-              <b>Autonomous Target Crawler &amp; Soft-404 Content Discovery</b>
-              <span className="grow" />
-              {crawlProg?.status && <span className="pill">{crawlProg.status} ({crawlProg.visited} visited, {crawlProg.found} URLs, {crawlProg.mode})</span>}
-            </div>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <input className="mono grow" value={crawlSeedUrl} onChange={(e) => setCrawlSeedUrl(e.target.value)} placeholder="https://target.internal/" />
-              <label className={`check-pill ${crawlBrowser ? "checked" : ""}`}>
-                <input type="checkbox" checked={crawlBrowser} onChange={(e) => setCrawlBrowser(e.target.checked)} />
-                <span>Headless Browser (CDP)</span>
-              </label>
-              <button
-                className="primary"
-                disabled={crawlProg?.status === "running"}
-                onClick={async () => {
-                  try {
-                    await api.startCrawl({ seedUrl: crawlSeedUrl, maxDepth: 2, maxPages: 100, concurrency: 4, useBrowser: crawlBrowser });
-                    notify("Crawler started.", "ok");
-                    const timer = window.setInterval(async () => {
-                      const p = await api.getCrawlProgress();
-                      setCrawlProg(p);
-                      if (p.status !== "running") window.clearInterval(timer);
-                    }, 500);
-                  } catch (e: any) {
-                    notify(String(e?.message ?? e), "error");
-                  }
+          <div className="discovery-scroll-view">
+            {discSection === "crawler" && (
+              <>
+              <section className="discovery-card">
+                <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                  <b>Target Spider &amp; Passive Route Extractor</b>
+                  <span className="dim" style={{ fontSize: 12 }}>
+                    Rate-limited crawling with automatic 429 backoff, static exclusion, and zero-request passive extraction.
+                  </span>
+                  <span className="grow" />
+                  {crawlProg?.status && (
+                    <span className="pill">
+                      {crawlProg.status} · {crawlProg.visited} visited · {crawlProg.found} URLs · {crawlProg.mode}
+                      {crawlProg.rateLimited ? ` · ${crawlProg.rateLimited}× 429 throttled` : ""}
+                    </span>
+                  )}
+                </div>
+
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <input
+                    className="mono grow"
+                    value={crawlSeedUrl}
+                    onChange={(e) => setCrawlSeedUrl(e.target.value)}
+                    placeholder="https://target.internal/"
+                  />
+                  {selected && origin(selected) + "/" !== crawlSeedUrl && (
+                    <button type="button" onClick={() => setCrawlSeedUrl(origin(selected) + "/")}>
+                      Use Selected Site
+                    </button>
+                  )}
+                  <div className="seg-control" role="group" aria-label="Crawl mode">
+                    <button type="button" className={crawlMode === "http" ? "active" : ""} onClick={() => setCrawlMode("http")} title="Fast, rate-limited HTTP spider">
+                      HTTP Spider
+                    </button>
+                    <button type="button" className={crawlMode === "browser" ? "active" : ""} onClick={() => setCrawlMode("browser")} title="Headless Chromium CDP spider for SPAs + DOM XSS taint">
+                      Browser (CDP)
+                    </button>
+                    <button type="button" className={crawlMode === "passive" ? "active" : ""} onClick={() => setCrawlMode("passive")} title="0 requests sent — extracts links and JS endpoints only from captured History">
+                      Passive Only (0 req)
+                    </button>
+                  </div>
+                  <button
+                    className="primary"
+                    disabled={crawlProg?.status === "running" || !crawlSeedUrl.trim()}
+                    onClick={async () => {
+                      try {
+                        setCrawlEntries([]);
+                        const excludePatterns = crawlExcludes.split(",").map((s) => s.trim()).filter(Boolean);
+                        await api.startCrawl({
+                          seedUrl: crawlSeedUrl.trim(),
+                          maxDepth: crawlDepth,
+                          maxPages: crawlMaxPages,
+                          concurrency: crawlConcurrency,
+                          rateLimitMs: crawlRateLimitMs,
+                          autoThrottle: crawlAutoThrottle,
+                          skipStatic: crawlSkipStatic,
+                          parseRobots: crawlParseRobots,
+                          passiveOnly: crawlMode === "passive",
+                          useBrowser: crawlMode === "browser",
+                          excludePatterns,
+                        });
+                        notify(crawlMode === "passive" ? "Extracting endpoints passively from History…" : "Rate-limited crawler started.", "ok");
+                        const timer = window.setInterval(async () => {
+                          const p = await api.getCrawlProgress();
+                          setCrawlProg(p);
+                          if (p.status !== "running") {
+                            window.clearInterval(timer);
+                            api.getCrawlEntries().then(setCrawlEntries).catch(() => {});
+                          }
+                        }, 400);
+                      } catch (e: any) {
+                        notify(String(e?.message ?? e), "error");
+                      }
+                    }}
+                  >
+                    {crawlMode === "passive" ? "Analyze Captured Traffic" : "Start Crawl"}
+                  </button>
+                  {crawlProg?.status === "running" && (
+                    <button className="danger" onClick={() => void api.stopCrawl()}>Stop</button>
+                  )}
+                </div>
+
+                {crawlMode !== "passive" && (
+                  <>
+                    <div className="row wrap" style={{ gap: 10 }}>
+                      <label className="field">Max Depth <NumberStepper ariaLabel="Max Depth" min={1} max={10} value={crawlDepth} onChange={setCrawlDepth} /></label>
+                      <label className="field">Max Pages <NumberStepper ariaLabel="Max Pages" min={5} max={1000} step={25} value={crawlMaxPages} onChange={setCrawlMaxPages} /></label>
+                      <label className="field">Concurrency <NumberStepper ariaLabel="Concurrency" min={1} max={10} value={crawlConcurrency} onChange={setCrawlConcurrency} /></label>
+                      <label className="field">Delay (ms) <NumberStepper ariaLabel="Crawl delay ms" min={0} max={5000} step={50} value={crawlRateLimitMs} onChange={setCrawlRateLimitMs} /></label>
+                      <label className={`check-pill ${crawlAutoThrottle ? "checked" : ""}`}>
+                        <input type="checkbox" checked={crawlAutoThrottle} onChange={(e) => setCrawlAutoThrottle(e.target.checked)} />
+                        <span>Auto-backoff on 429</span>
+                      </label>
+                      <label className={`check-pill ${crawlSkipStatic ? "checked" : ""}`}>
+                        <input type="checkbox" checked={crawlSkipStatic} onChange={(e) => setCrawlSkipStatic(e.target.checked)} />
+                        <span>Skip images/fonts/media</span>
+                      </label>
+                      <label className={`check-pill ${crawlParseRobots ? "checked" : ""}`}>
+                        <input type="checkbox" checked={crawlParseRobots} onChange={(e) => setCrawlParseRobots(e.target.checked)} />
+                        <span>Parse robots.txt &amp; sitemap.xml</span>
+                      </label>
+                    </div>
+                    <label className="field" style={{ width: "100%" }}>
+                      <span>Do Not Visit / Exclude URL Substrings (comma-separated)</span>
+                      <input
+                        className="mono"
+                        value={crawlExcludes}
+                        onChange={(e) => setCrawlExcludes(e.target.value)}
+                        placeholder="/logout, /signout, /delete, billing"
+                      />
+                    </label>
+                  </>
+                )}
+              </section>
+              <TaskResultsViewer
+                title="Crawler Live Requests &amp; Extracted Links"
+                mode="crawler"
+                entries={crawlEntries}
+                loadDetail={api.getCrawlEntry}
+                onClear={() => {
+                  setCrawlEntries([]);
+                  void api.clearCrawlLog();
                 }}
-              >
-                Start Crawl
-              </button>
-              {crawlProg?.status === "running" && (
-                <button className="danger" onClick={() => void api.stopCrawl()}>Stop</button>
-              )}
-            </div>
-            <div className="row wrap" style={{ gap: 8, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
-              <input className="mono grow" value={discBaseUrl} onChange={(e) => setDiscBaseUrl(e.target.value)} placeholder="Content Discovery Base URL (e.g. https://target.local/)" />
-              {selected && origin(selected) + "/" !== discBaseUrl && (
-                <button
-                  type="button"
-                  onClick={() => setDiscBaseUrl(origin(selected) + "/")}
-                  title={`Set Base URL to selected site (${origin(selected)}/)`}
-                >
-                  Use Selected Site
-                </button>
-              )}
-              <SelectMenu
-                ariaLabel="Content discovery preset"
-                value={discPreset}
-                options={[
-                  { value: "common", label: "Common Web / Config (~100)" },
-                  { value: "api", label: "REST & GraphQL APIs (~35)" },
-                  { value: "actuator", label: "Spring Actuator / Docs" },
-                  { value: "files", label: "Backups, Secrets & Configs" },
-                ]}
-                onChange={setDiscPreset}
+                onSendToRepeater={onSendToRepeater}
               />
-              <button
-                className="primary"
-                disabled={discBusy || !discBaseUrl.trim()}
-                onClick={async () => {
-                  setDiscBusy(true);
-                  try {
-                    const customPaths = discCustomPaths.split(/[\n,]+/).map((p) => p.trim()).filter(Boolean);
-                    const extensions = discExtensions.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
-                    const hits = await api.runContentDiscovery({
-                      baseUrl: discBaseUrl.trim(),
-                      preset: discPreset,
-                      customPaths: customPaths.length ? customPaths : undefined,
-                      extensions: extensions.length ? extensions : undefined,
-                      concurrency: 6,
-                    });
-                    setDiscHits(hits);
-                    notify(`Content Discovery found ${hits.length} path(s).`, hits.length > 0 ? "ok" : "info");
-                  } catch (e: any) {
-                    notify(String(e?.message ?? e), "error");
-                  } finally {
-                    setDiscBusy(false);
-                  }
+              </>
+            )}
+
+            {discSection === "content" && (
+              <>
+              <section className="discovery-card">
+                <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                  <b>Soft-404 Calibrated Content &amp; Directory Discovery</b>
+                  <span className="grow" />
+                  {discProg && (discBusy || discProg.total > 0) && (
+                    <span className="pill mono">
+                      {discProg.done}/{discProg.total} probed · {discProg.found} hits
+                      {discProg.rateLimited > 0 ? ` · ${discProg.rateLimited}× 429` : ""}
+                    </span>
+                  )}
+                </div>
+
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <input
+                    className="mono grow"
+                    value={discBaseUrl}
+                    onChange={(e) => setDiscBaseUrl(e.target.value)}
+                    placeholder="Content Discovery Base URL (e.g. https://target.local/)"
+                  />
+                  {selected && origin(selected) + "/" !== discBaseUrl && (
+                    <button type="button" onClick={() => setDiscBaseUrl(origin(selected) + "/")}>
+                      Use Selected Site
+                    </button>
+                  )}
+                  <SelectMenu
+                    ariaLabel="Content discovery preset"
+                    value={discPreset}
+                    options={[
+                      { value: "common", label: "Common Web / Config (~130)" },
+                      { value: "api", label: "REST, GraphQL & OAuth APIs (~65)" },
+                      { value: "admin_panels", label: "Admin Panels & DevOps UIs (~55)" },
+                      { value: "actuator", label: "Spring Actuator / Metrics" },
+                      { value: "files", label: "Backups, Secrets & VCS (~65)" },
+                      { value: "cloud_devops", label: "Cloud, K8s & CI/CD Configs" },
+                      { value: "seclists_raft_dirs_top", label: "SecLists Raft Top Directories (~165)" },
+                      { value: "file", label: "Loaded File / SecLists Only" },
+                    ]}
+                    onChange={setDiscPreset}
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const paths = await api.loadDiscoveryWordlistFile();
+                        if (paths.length > 0) {
+                          setDiscCustomPaths(paths.join("\n"));
+                          setDiscWordlistPath("");
+                          setDiscLoadedFileName(`Uploaded (${paths.length} paths)`);
+                          setDiscPreset("file");
+                          notify(`Loaded ${paths.length} discovery paths.`, "ok");
+                          return;
+                        }
+                      } catch {}
+                      discFileRef.current?.click();
+                    }}
+                  >
+                    Load .txt…
+                  </button>
+                  <input
+                    ref={discFileRef}
+                    type="file"
+                    accept=".txt,.lst,.dic"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = (ev) => {
+                        const lines = String(ev.target?.result || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+                        setDiscCustomPaths(lines.join("\n"));
+                        setDiscWordlistPath("");
+                        setDiscLoadedFileName(`${file.name} (${lines.length})`);
+                        setDiscPreset("file");
+                        notify(`Loaded ${lines.length} paths from ${file.name}.`, "ok");
+                      };
+                      reader.readAsText(file);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button type="button" className={discSecListsOpen ? "active" : ""} onClick={() => setDiscSecListsOpen((v) => !v)}>
+                    SecLists Library
+                  </button>
+                  <button
+                    className="primary"
+                    disabled={discBusy || !discBaseUrl.trim()}
+                    onClick={async () => {
+                      setDiscBusy(true);
+                      setDiscEntries([]);
+                      setDiscProg({ done: 0, total: 0, found: 0, rateLimited: 0 });
+                      const timer = window.setInterval(() => {
+                        api.getDiscoveryProgress().then(setDiscProg).catch(() => {});
+                      }, 300);
+                      try {
+                        const customPaths = discCustomPaths.split(/[\n,]+/).map((p) => p.trim()).filter(Boolean);
+                        const extensions = discExtensions.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+                        const hideStatuses = discHideStatuses.split(/[\s,]+/).map((n) => Number(n.trim())).filter((n) => Number.isFinite(n) && n > 0);
+                        const hits = await api.runContentDiscovery({
+                          baseUrl: discBaseUrl.trim(),
+                          preset: discPreset,
+                          wordlistPath: discWordlistPath || undefined,
+                          customPaths: customPaths.length ? customPaths : undefined,
+                          extensions: extensions.length ? extensions : undefined,
+                          hideStatuses: hideStatuses.length ? hideStatuses : undefined,
+                          concurrency: discConcurrency,
+                          rateLimitMs: discRateLimitMs,
+                          autoThrottle: discAutoThrottle,
+                          maxRequests: discMaxRequests,
+                        });
+                        setDiscHits(hits);
+                        api.getDiscoveryEntries().then(setDiscEntries).catch(() => {});
+                        notify(`Content Discovery found ${hits.length} path(s).`, hits.length > 0 ? "ok" : "info");
+                      } catch (e: any) {
+                        notify(String(e?.message ?? e), "error");
+                      } finally {
+                        window.clearInterval(timer);
+                        api.getDiscoveryProgress().then(setDiscProg).catch(() => {});
+                        api.getDiscoveryEntries().then(setDiscEntries).catch(() => {});
+                        setDiscBusy(false);
+                      }
+                    }}
+                  >
+                    {discBusy ? "Probing…" : "Run Discovery"}
+                  </button>
+                  {discBusy && (
+                    <button className="danger" onClick={() => void api.stopContentDiscovery()}>
+                      Stop
+                    </button>
+                  )}
+                </div>
+
+                {(discWordlistPath || discLoadedFileName) && (
+                  <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                    <span className="pill mono">Wordlist: {discWordlistPath || discLoadedFileName}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscWordlistPath("");
+                        setDiscLoadedFileName("");
+                        if (discPreset === "file") setDiscPreset("common");
+                      }}
+                    >
+                      Clear Wordlist
+                    </button>
+                  </div>
+                )}
+
+                {discSecListsOpen && (
+                  <SecListsPicker
+                    mode="file-path"
+                    defaultFilter="Discovery"
+                    onSelectPath={(path, info) => {
+                      setDiscWordlistPath(path);
+                      setDiscLoadedFileName(info.relPath);
+                      setDiscPreset("file");
+                      setDiscSecListsOpen(false);
+                      notify(`Selected SecLists wordlist: ${info.relPath}`, "ok");
+                    }}
+                    onSelectBuiltinDiscoveryPreset={(presetKey) => {
+                      setDiscPreset(presetKey);
+                      setDiscWordlistPath("");
+                      setDiscLoadedFileName("");
+                      setDiscSecListsOpen(false);
+                      notify(`Selected built-in SecLists pack: ${presetKey}`, "ok");
+                    }}
+                    onLoadLines={(lines, label) => {
+                      setDiscCustomPaths(lines.join("\n"));
+                      setDiscWordlistPath("");
+                      setDiscLoadedFileName(`${label} (${lines.length})`);
+                      setDiscPreset("file");
+                      setDiscSecListsOpen(false);
+                      notify(`Loaded ${lines.length} entries from ${label}`, "ok");
+                    }}
+                    onClose={() => setDiscSecListsOpen(false)}
+                  />
+                )}
+
+                <div className="row wrap" style={{ gap: 10 }}>
+                  <label className="field">Concurrency <NumberStepper ariaLabel="Discovery concurrency" min={1} max={16} value={discConcurrency} onChange={setDiscConcurrency} /></label>
+                  <label className="field">Delay (ms) <NumberStepper ariaLabel="Discovery delay ms" min={0} max={5000} step={50} value={discRateLimitMs} onChange={setDiscRateLimitMs} /></label>
+                  <label className="field">Max Requests <NumberStepper ariaLabel="Discovery max requests" min={10} max={20000} step={50} value={discMaxRequests} onChange={setDiscMaxRequests} /></label>
+                  <label className={`check-pill ${discAutoThrottle ? "checked" : ""}`}>
+                    <input type="checkbox" checked={discAutoThrottle} onChange={(e) => setDiscAutoThrottle(e.target.checked)} />
+                    <span>Auto-backoff on 429</span>
+                  </label>
+                  <input
+                    className="mono"
+                    style={{ width: 170 }}
+                    value={discExtensions}
+                    onChange={(e) => setDiscExtensions(e.target.value)}
+                    placeholder="Extensions (.bak, .json)"
+                  />
+                  <input
+                    className="mono"
+                    style={{ width: 150 }}
+                    value={discHideStatuses}
+                    onChange={(e) => setDiscHideStatuses(e.target.value)}
+                    placeholder="Hide status (404, 429)"
+                  />
+                </div>
+
+                <textarea
+                  className="mono"
+                  rows={2}
+                  style={{ minHeight: 54 }}
+                  value={discCustomPaths}
+                  onChange={(e) => setDiscCustomPaths(e.target.value)}
+                  placeholder="Extra custom paths (newline or comma-separated: admin/users, internal/metrics)"
+                />
+              </section>
+              <TaskResultsViewer
+                title="Content Discovery Live Probes &amp; Responses"
+                mode="discovery"
+                entries={discEntries}
+                loadDetail={api.getDiscoveryEntry}
+                onClear={() => {
+                  setDiscEntries([]);
+                  setDiscHits([]);
+                  void api.clearDiscoveryLog();
                 }}
-              >
-                {discBusy ? "Probing…" : "Run Content Discovery"}
-              </button>
-            </div>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <input
-                className="mono grow"
-                value={discCustomPaths}
-                onChange={(e) => setDiscCustomPaths(e.target.value)}
-                placeholder="Extra custom paths (optional, comma-separated: admin/users, internal/metrics)"
+                onSendToRepeater={onSendToRepeater}
               />
-              <input
-                className="mono"
-                style={{ width: 210 }}
-                value={discExtensions}
-                onChange={(e) => setDiscExtensions(e.target.value)}
-                placeholder="Extensions (.bak, .json, .old)"
-              />
-            </div>
-            {discHits.length > 0 && (
-              <table className="race-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 70 }}>Status</th>
-                    <th>Path</th>
-                    <th style={{ width: 90 }}>Size</th>
-                    <th style={{ width: 160 }}>Content-Type</th>
-                    <th style={{ width: 80 }}>Time</th>
-                    <th style={{ width: 90 }}>Flow</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {discHits.map((h, i) => (
-                    <tr key={`${h.path}-${i}`}>
-                      <td><span className={`pill mono ${statusClass(h.statusCode)}`}>{h.statusCode}</span></td>
-                      <td className="mono" style={{ wordBreak: "break-all" }}>{h.path}</td>
-                      <td className="mono dim">{h.length.toLocaleString()} B</td>
-                      <td className="mono dim">{h.contentType || "—"}</td>
-                      <td className="mono dim">{h.durationMs} ms</td>
-                      <td>
-                        {h.flowId ? (
-                          <button onClick={() => onSendToRepeater(h.flowId!)}>Repeater #{h.flowId}</button>
-                        ) : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              </>
+            )}
+
+            {discSection === "apis" && (
+              <>
+                <section className="discovery-card">
+                  <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
+                    <b>Import OpenAPI 3 / Swagger 2 Spec into Repeater</b>
+                    <div className="row" style={{ gap: 8 }}>
+                      <button type="button" onClick={() => openApiFileRef.current?.click()}>Load Spec File…</button>
+                      <input
+                        ref={openApiFileRef}
+                        type="file"
+                        accept=".json,.yaml,.yml"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const r = new FileReader();
+                          r.onload = (ev) => setOpenApiText(String(ev.target?.result || ""));
+                          r.readAsText(f);
+                          e.target.value = "";
+                        }}
+                      />
+                      <button
+                        className="primary"
+                        disabled={!openApiText.trim()}
+                        onClick={async () => {
+                          try {
+                            const tabs = await api.importOpenAPIToRepeater(openApiText);
+                            notify(`Created ${tabs.length} Repeater tabs from OpenAPI spec.`, "ok");
+                          } catch (e: any) {
+                            notify(`OpenAPI import failed: ${e?.message ?? e}`, "error");
+                          }
+                        }}
+                      >
+                        Import to Repeater
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    className="mono"
+                    rows={7}
+                    placeholder='Paste OpenAPI JSON/YAML here (must contain "paths") or click Load Spec File…'
+                    value={openApiText}
+                    onChange={(e) => setOpenApiText(e.target.value)}
+                  />
+                </section>
+
+                <section className="discovery-card">
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <b>Import GraphQL Introspection (__schema) to Repeater</b>
+                    <input className="mono grow" value={gqlEndpoint} onChange={(e) => setGqlEndpoint(e.target.value)} placeholder="https://example.com/graphql" />
+                    <button type="button" onClick={() => gqlFileRef.current?.click()}>Load JSON…</button>
+                    <input
+                      ref={gqlFileRef}
+                      type="file"
+                      accept=".json"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const r = new FileReader();
+                        r.onload = (ev) => setGqlText(String(ev.target?.result || ""));
+                        r.readAsText(f);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      className="primary"
+                      disabled={!gqlText.trim()}
+                      onClick={async () => {
+                        try {
+                          const tabs = await api.importGraphQLToRepeater(gqlText, gqlEndpoint);
+                          notify(`Imported ${tabs.length} GraphQL operations into Repeater.`, "ok");
+                        } catch (e: any) {
+                          notify(String(e?.message ?? e), "error");
+                        }
+                      }}
+                    >
+                      Import GraphQL
+                    </button>
+                  </div>
+                  <textarea
+                    className="mono"
+                    rows={6}
+                    placeholder='Paste GraphQL introspection response JSON containing "__schema"…'
+                    value={gqlText}
+                    onChange={(e) => setGqlText(e.target.value)}
+                  />
+                </section>
+              </>
+            )}
+
+            {discSection === "passive" && (
+              <section className="discovery-card">
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <b>Passively Extracted Endpoints, Secrets &amp; Comments ({discovery.length})</b>
+                  <span className="grow" />
+                  <input
+                    className="mono"
+                    style={{ width: 220 }}
+                    placeholder="Filter host, category, value…"
+                    value={discArtifactSearch}
+                    onChange={(e) => setDiscArtifactSearch(e.target.value)}
+                  />
+                  <SelectMenu
+                    ariaLabel="Filter artifact kind"
+                    value={discArtifactKind}
+                    options={[
+                      { value: "", label: "All kinds" },
+                      ...Array.from(new Set(discovery.map((d) => d.kind))).map((k) => ({ value: k, label: k })),
+                    ]}
+                    onChange={setDiscArtifactKind}
+                  />
+                  <button onClick={() => api.extractTargetDiscovery().then(setDiscovery)}>Refresh Discovery</button>
+                </div>
+                {discovery.length === 0 ? (
+                  <EmptyState icon="search" title="No discovery artifacts found yet">
+                    Browse captured JavaScript, JSON, or HTML pages through the proxy and click Refresh Discovery.
+                  </EmptyState>
+                ) : (
+                  <div className="discovery-table-wrap" style={{ maxHeight: 460 }}>
+                    <table className="race-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: 90 }}>Kind</th>
+                          <th style={{ width: 160 }}>Category</th>
+                          <th style={{ width: 180 }}>Host</th>
+                          <th>Extracted Value</th>
+                          <th style={{ width: 70 }}>Flow</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {discovery
+                          .filter((item) => (!discArtifactKind || item.kind === discArtifactKind) && (!discArtifactSearch.trim() || `${item.kind} ${item.label} ${item.host} ${item.value}`.toLowerCase().includes(discArtifactSearch.toLowerCase())))
+                          .map((item, idx) => (
+                            <tr key={idx}>
+                              <td><span className="pill" style={{ fontSize: 10 }}>{item.kind}</span></td>
+                              <td>{item.label}</td>
+                              <td className="mono dim">{item.host}</td>
+                              <td className="mono" style={{ wordBreak: "break-all" }}>{item.value}</td>
+                              <td className="mono">
+                                <button onClick={() => onSendToRepeater(item.flowId)}>#{item.flowId}</button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             )}
           </div>
-
-          <div className="pane pad" style={{ border: "1px solid var(--border)", borderRadius: 6, gap: 8, display: "flex", flexDirection: "column" }}>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <b>Import GraphQL Introspection (__schema) to Repeater</b>
-              <input className="mono grow" value={gqlEndpoint} onChange={(e) => setGqlEndpoint(e.target.value)} placeholder="https://example.com/graphql" />
-              <button
-                disabled={!gqlText.trim()}
-                onClick={async () => {
-                  try {
-                    const tabs = await api.importGraphQLToRepeater(gqlText, gqlEndpoint);
-                    notify(`Imported ${tabs.length} GraphQL operations into Repeater.`, "ok");
-                  } catch (e: any) {
-                    notify(String(e?.message ?? e), "error");
-                  }
-                }}
-              >
-                Import GraphQL
-              </button>
-            </div>
-            <textarea
-              className="mono pane"
-              rows={3}
-              placeholder='Paste GraphQL introspection response JSON containing "__schema"...'
-              value={gqlText}
-              onChange={(e) => setGqlText(e.target.value)}
-              style={{ padding: 8 }}
-            />
-          </div>
-
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <b>Passively Extracted Endpoints, Secrets &amp; Comments ({discovery.length})</b>
-            <button onClick={() => api.extractTargetDiscovery().then(setDiscovery)}>Refresh Discovery</button>
-          </div>
-          {discovery.length === 0 ? (
-            <EmptyState icon="search" title="No discovery artifacts found yet">
-              Browse captured JavaScript, JSON, or HTML pages through the proxy and click Refresh Discovery.
-            </EmptyState>
-          ) : (
-            <table className="race-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 90 }}>Kind</th>
-                  <th style={{ width: 160 }}>Category</th>
-                  <th style={{ width: 180 }}>Host</th>
-                  <th>Extracted Value</th>
-                  <th style={{ width: 70 }}>Flow</th>
-                </tr>
-              </thead>
-              <tbody>
-                {discovery.map((item, idx) => (
-                  <tr key={idx}>
-                    <td><span className="pill" style={{ fontSize: 10 }}>{item.kind}</span></td>
-                    <td>{item.label}</td>
-                    <td className="mono dim">{item.host}</td>
-                    <td className="mono" style={{ wordBreak: "break-all" }}>{item.value}</td>
-                    <td className="mono">
-                      <button onClick={() => onSendToRepeater(item.flowId)}>#{item.flowId}</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
         </div>
       ) : subTab === "auth" ? (
-        <div className="split-v pad" style={{ flex: 1, minHeight: 0, gap: 12, overflowY: "auto" }}>
+        <div className="discovery-scroll-view">
           <div className="row wrap" style={{ gap: 8, alignItems: "flex-end" }}>
             <label className="field grow">
               Flow IDs to Test (comma-separated)

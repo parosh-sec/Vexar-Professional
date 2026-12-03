@@ -7,6 +7,7 @@ import LazyCodeEditor from "./LazyCodeEditor";
 import ContextMenu from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
+import { CrawlProgress } from "../lib/api";
 import { notify } from "../lib/toast";
 import { confirmDialog } from "../lib/dialogs";
 import { SCAN_RULES, toggleScanRule } from "../lib/scanRules";
@@ -78,6 +79,12 @@ export default function ScannerView({ onOpenFlow, onOpenScope, scanSeed, clearSc
   const [subTab, setSubTab] = useState<"workbench" | "findings" | "rules" | "events">("workbench");
   const [customRules, setCustomRules] = useState<CustomScanRule[]>([]);
   const [bchecks, setBchecks] = useState<BCheck[]>([]);
+  const [launchMode, setLaunchMode] = useState<"passive" | "crawl" | "crawl_audit" | "audit">("crawl_audit");
+  const [safetyPreset, setSafetyPreset] = useState<"safe" | "balanced" | "fast">("safe");
+  const [launchSeedUrl, setLaunchSeedUrl] = useState("");
+  const [launchExcludes, setLaunchExcludes] = useState("/logout, /signout, /delete");
+  const [crawlProg, setCrawlProg] = useState<CrawlProgress | null>(null);
+  const [launchBusy, setLaunchBusy] = useState(false);
   const [bcheckYaml, setBcheckYaml] = useState(`id: custom-admin-check
 name: Exposed Admin Debug Probe
 enabled: true
@@ -113,6 +120,7 @@ matchRegex: propertySources`);
     api.getBChecks().then(setBchecks).catch(() => {});
     api.getScanDefaults().then(setScanOptions).catch(() => {});
     api.getScanProfiles().then(setProfiles).catch(() => {});
+    api.getCrawlProgress().then((p) => { if (p && p.status) setCrawlProg(p); }).catch(() => {});
     api.getScope().then(setScope).catch(() => {});
     api.getActiveScanJobs().then((loaded) => setJobs((current) => {
       const byFlow = new Map([...loaded, ...current].map((job) => [job.flowId, job]));
@@ -161,6 +169,98 @@ matchRegex: propertySources`);
     if (!t) return;
     setScope(await api.addTarget(t));
     setNewTarget("");
+  };
+
+  const safetySettings = {
+    safe: { delayMs: 600, maxPages: 80, concurrency: 2, maxRequests: 150, aggressive: false, plus: false },
+    balanced: { delayMs: 150, maxPages: 150, concurrency: 3, maxRequests: 400, aggressive: false, plus: true },
+    fast: { delayMs: 0, maxPages: 300, concurrency: 5, maxRequests: 1000, aggressive: true, plus: true },
+  }[safetyPreset];
+
+  const effectiveLaunchUrl = launchSeedUrl.trim() || (targets[0] ? (targets[0].startsWith("http") ? targets[0] : `https://${targets[0].replace(/^\*\./, "")}/`) : "");
+
+  const startUnifiedLauncher = async () => {
+    setLaunchBusy(true);
+    setScanError("");
+    const excludePatterns = launchExcludes.split(",").map((s) => s.trim()).filter(Boolean);
+    try {
+      if (launchMode === "passive") {
+        if (effectiveLaunchUrl) {
+          await api.startCrawl({
+            seedUrl: effectiveLaunchUrl,
+            maxDepth: 2,
+            maxPages: 200,
+            concurrency: 1,
+            passiveOnly: true,
+            skipStatic: true,
+            excludePatterns,
+            useBrowser: false,
+          });
+        }
+        await api.extractTargetDiscovery();
+        await refresh();
+        notify("Passive audit & endpoint extraction completed (0 active requests sent).", "ok");
+        setSubTab("findings");
+        return;
+      }
+
+      if (launchMode === "audit") {
+        setPlanOpen(true);
+        return;
+      }
+
+      if (!effectiveLaunchUrl) {
+        notify("Enter a target URL or add a scope target first.", "warn");
+        return;
+      }
+
+      await api.startCrawl({
+        seedUrl: effectiveLaunchUrl,
+        maxDepth: 2,
+        maxPages: safetySettings.maxPages,
+        concurrency: safetySettings.concurrency,
+        rateLimitMs: safetySettings.delayMs,
+        autoThrottle: true,
+        skipStatic: true,
+        parseRobots: true,
+        excludePatterns,
+        useBrowser: false,
+      });
+      notify(launchMode === "crawl" ? "Rate-limited crawl started (no attack probes)." : "Rate-limited crawl started; audit will begin when crawl finishes.", "ok");
+      const timer = window.setInterval(async () => {
+        try {
+          const p = await api.getCrawlProgress();
+          setCrawlProg(p);
+          if (p.status !== "running") {
+            window.clearInterval(timer);
+            if (launchMode === "crawl_audit" && p.status === "completed") {
+              try {
+                await api.scanSite("", {
+                  includeUnsafe: false,
+                  includeDelete: false,
+                  aggressive: safetySettings.aggressive,
+                  plus: safetySettings.plus,
+                  skipQuery: false,
+                  skipBody: false,
+                  skipJson: false,
+                  rateLimitMs: safetySettings.delayMs,
+                  maxRequests: safetySettings.maxRequests,
+                });
+                notify("Crawl complete — rate-limited active audit launched.", "ok");
+              } catch (auditErr: any) {
+                notify(`Crawl finished; audit skipped: ${auditErr?.message ?? auditErr}`, "info");
+              }
+            }
+          }
+        } catch {
+          window.clearInterval(timer);
+        }
+      }, 450);
+    } catch (e: any) {
+      notify(String(e?.message ?? e), "error");
+    } finally {
+      setLaunchBusy(false);
+    }
   };
 
   const visibleTraffic = traffic.filter((entry) =>
@@ -236,9 +336,9 @@ matchRegex: propertySources`);
 
   return (
     <div className="split-v scanner-view">
-      <div className="scanner-targets">
-        <div className="row wrap">
-          <b>Targets</b>
+      <div className="scanner-launcher">
+        <div className="scanner-launcher-grid">
+          <b>Scope</b>
           {targets.length > 0 ? (
             targets.map((h) => (
               <span
@@ -251,59 +351,110 @@ matchRegex: propertySources`);
                 }}
               >
                 <span className="mono">{h}</span>
-                <button
-                  title={`Remove ${h}`}
-                  onClick={() => api.removeTarget(h).then(setScope)}
-                >
-                  ×
-                </button>
+                <button title={`Remove ${h}`} onClick={() => api.removeTarget(h).then(setScope)}>×</button>
               </span>
             ))
           ) : (scope?.include ?? []).some((r) => r.enabled) ? (
             <span className="dim">
-              {(scope?.include ?? []).filter((r) => r.enabled).length} custom Target &gt; Scope rule{(scope?.include ?? []).filter((r) => r.enabled).length === 1 ? "" : "s"} active.
+              {(scope?.include ?? []).filter((r) => r.enabled).length} Target &gt; Scope rule{(scope?.include ?? []).filter((r) => r.enabled).length === 1 ? "" : "s"} active
             </span>
           ) : (
-            <span className="dim">
-              Add the sites you're allowed to test. VEXAR only scans targets, and a
-              domain covers its subdomains.
-            </span>
+            <span className="dim">No targets added yet</span>
           )}
-          {onOpenScope && (
-            <button style={{ marginLeft: "auto", fontSize: 11.5 }} onClick={onOpenScope}>
-              Manage Scope Rules
-            </button>
-          )}
-        </div>
-        <div className="row">
           <input
-            className="grow"
-            placeholder="Add a target: example.com, *.example.com or a URL"
+            style={{ width: 220 }}
+            placeholder="Add target domain or URL…"
             spellCheck={false}
             value={newTarget}
             onChange={(e) => setNewTarget(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && addTarget()}
           />
-          <button disabled={!newTarget.trim()} onClick={addTarget}>
-            Add target
-          </button>
+          <button disabled={!newTarget.trim()} onClick={addTarget}>Add Target</button>
+          <label className={`check-pill ${scope.enabled ? "checked" : ""}`} title="Drop out-of-scope hosts from History logging">
+            <input type="checkbox" checked={scope.enabled} onChange={(e) => saveScope({ ...scope, enabled: e.target.checked })} />
+            <span>Log in-scope only</span>
+          </label>
+          <span className="grow" />
+          {onOpenScope && (
+            <button style={{ fontSize: 11.5 }} onClick={onOpenScope}>Manage Scope</button>
+          )}
+        </div>
+
+        <div className="scanner-launcher-grid">
+          <b>New Scan</b>
+          <div className="seg-control" role="group" aria-label="Scan workflow mode">
+            <button type="button" className={launchMode === "passive" ? "active" : ""} onClick={() => setLaunchMode("passive")} title="0 requests sent — passive checks and JS/HTML link analysis only">
+              Passive Only
+            </button>
+            <button type="button" className={launchMode === "crawl" ? "active" : ""} onClick={() => setLaunchMode("crawl")} title="Rate-limited crawl without sending attack payloads">
+              Crawl Only
+            </button>
+            <button type="button" className={launchMode === "crawl_audit" ? "active" : ""} onClick={() => setLaunchMode("crawl_audit")} title="Rate-limited crawl followed by safe audit">
+              Crawl &amp; Audit
+            </button>
+            <button type="button" className={launchMode === "audit" ? "active" : ""} onClick={() => setLaunchMode("audit")} title="Configure & run active checks on captured requests">
+              Audit Captured
+            </button>
+          </div>
+
+          <div className="seg-control" role="group" aria-label="Rate-limit safety profile">
+            <button type="button" className={safetyPreset === "safe" ? "active" : ""} onClick={() => setSafetyPreset("safe")} title="600ms delay · auto-backoff on 429 · max 150 probes">
+              Bug Bounty Safe
+            </button>
+            <button type="button" className={safetyPreset === "balanced" ? "active" : ""} onClick={() => setSafetyPreset("balanced")} title="150ms delay · auto-backoff on 429 · max 400 probes">
+              Balanced
+            </button>
+            <button type="button" className={safetyPreset === "fast" ? "active" : ""} onClick={() => setSafetyPreset("fast")} title="0ms delay · aggressive checks · max 1000 probes">
+              Fast Lab
+            </button>
+          </div>
+
+          {(launchMode === "crawl" || launchMode === "crawl_audit" || launchMode === "passive") && (
+            <input
+              className="mono grow"
+              style={{ minWidth: 200 }}
+              value={launchSeedUrl}
+              onChange={(e) => setLaunchSeedUrl(e.target.value)}
+              placeholder={targets[0] ? `Seed URL (default: https://${targets[0].replace(/^\*\./, "")}/)` : "https://target.example.com/"}
+            />
+          )}
+
+          {launchMode !== "passive" && launchMode !== "audit" && (
+            <input
+              className="mono"
+              style={{ width: 210 }}
+              value={launchExcludes}
+              onChange={(e) => setLaunchExcludes(e.target.value)}
+              placeholder="Exclude paths (/logout, /delete)"
+              title="Paths or keywords the crawler will never visit"
+            />
+          )}
+
           <button
             className="primary"
-            disabled={(targets.length === 0 && !(scope?.include ?? []).some((r) => r.enabled)) || !!progress}
-            title="Actively scan every captured request with parameters on your targets"
-            onClick={() => setPlanOpen(true)}
+            disabled={launchBusy || ((launchMode === "audit" || launchMode === "crawl_audit") && !!progress) || (launchMode === "audit" && targets.length === 0 && !(scope?.include ?? []).some((r) => r.enabled))}
+            onClick={() => void startUnifiedLauncher()}
           >
-            Audit captured requests
+            {launchMode === "audit" ? "Configure Audit…" : launchMode === "passive" ? "Run Passive Audit" : "Start Scan"}
           </button>
+
+          {crawlProg?.status === "running" && (
+            <button className="danger" onClick={() => void api.stopCrawl()}>Stop Crawl</button>
+          )}
         </div>
-        <label className={`check-pill ${scope.enabled ? "checked" : ""}`}>
-          <input
-            type="checkbox"
-            checked={scope.enabled}
-            onChange={(e) => saveScope({ ...scope, enabled: e.target.checked })}
-          />
-          <span>Only record traffic to targets (other sites are still proxied, just not logged)</span>
-        </label>
+
+        <div className="row wrap dim" style={{ fontSize: 11.5, gap: 10 }}>
+          <span>
+            Profile: <b>{safetyPreset === "safe" ? "Bug Bounty Safe" : safetyPreset === "balanced" ? "Balanced" : "Fast Lab"}</b>{" "}
+            ({safetySettings.delayMs}ms delay · max {safetySettings.maxRequests} probes · auto-backoff on HTTP 429)
+          </span>
+          {crawlProg?.status && (
+            <span className="pill">
+              Crawl {crawlProg.status}: {crawlProg.visited} visited · {crawlProg.found} URLs ({crawlProg.mode})
+              {crawlProg.rateLimited ? ` · ${crawlProg.rateLimited}× 429 throttled` : ""}
+            </span>
+          )}
+        </div>
       </div>
 
       <ScanStatusBar />

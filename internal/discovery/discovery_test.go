@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,5 +71,39 @@ func TestDiscoveryDynamicSoft404AndWildcardRedirect(t *testing.T) {
 	}
 	if len(hits) != 1 || hits[0].Path != "/.env" || hits[0].FlowID != 1 {
 		t.Fatalf("expected only /.env with flowId=1, got %+v", hits)
+	}
+}
+
+func TestDiscoveryWordlistFileAndHideStatuses(t *testing.T) {
+	wlPath := filepath.Join(t.TempDir(), "seclist.txt")
+	if err := os.WriteFile(wlPath, []byte("# SecLists comment\nadmin-panel\nhidden-403\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin-panel":
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("admin login"))
+		case "/hidden-403":
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte("forbidden"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	hits, err := Run(t.Context(), Config{
+		BaseURL:      srv.URL,
+		Preset:       "file",
+		WordlistPath: wlPath,
+		HideStatuses: []int{403},
+		Concurrency:  2,
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Run with WordlistPath failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Path != "/admin-panel" {
+		t.Fatalf("expected only /admin-panel (with 403 hidden), got %+v", hits)
 	}
 }

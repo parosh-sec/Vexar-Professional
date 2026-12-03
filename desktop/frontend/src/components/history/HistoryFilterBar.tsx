@@ -14,6 +14,10 @@ export interface HistoryFilterBarProps {
   filterPos: { top: number; left: number; maxHeight: number };
   filter: string;
   setFilter: (v: string) => void;
+  hostFilter: string;
+  setHostFilter: (v: string) => void;
+  pathFilter: string;
+  setPathFilter: (v: string) => void;
   searchBodies: boolean;
   setSearchBodies: (v: boolean) => void;
   method: string;
@@ -103,6 +107,26 @@ export function HistoryFilterPopover(props: HistoryFilterBarProps) {
                 onChange={(e) => props.setFilter(e.target.value)}
               />
             </label>
+            <div className="history-filter-range">
+              <label className="history-filter-field">
+                Host Filter
+                <input
+                  className="mono"
+                  placeholder="api.example.com"
+                  value={props.hostFilter}
+                  onChange={(e) => props.setHostFilter(e.target.value)}
+                />
+              </label>
+              <label className="history-filter-field">
+                Path Filter
+                <input
+                  className="mono"
+                  placeholder="/api/v1/users"
+                  value={props.pathFilter}
+                  onChange={(e) => props.setPathFilter(e.target.value)}
+                />
+              </label>
+            </div>
             <label className="history-filter-option">
               <input
                 type="checkbox"
@@ -318,6 +342,8 @@ export function HistoryFilterPopover(props: HistoryFilterBarProps) {
             type="button"
             onClick={() => {
               props.setFilter("");
+              props.setHostFilter("");
+              props.setPathFilter("");
               props.setMethod("");
               props.setHideStatus("");
               props.setSearchBodies(false);

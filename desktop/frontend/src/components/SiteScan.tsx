@@ -232,8 +232,14 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
               </span>
             </span>
           </label>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <span className="dim">Rate preset:</span>
+            <button type="button" onClick={() => { setRateLimitMs(600); setMaxRequests(150); setAggressive(false); }}>Bug Bounty Safe (600ms / 150 req)</button>
+            <button type="button" onClick={() => { setRateLimitMs(150); setMaxRequests(400); setAggressive(false); }}>Balanced (150ms / 400 req)</button>
+            <button type="button" onClick={() => { setRateLimitMs(0); setMaxRequests(1000); }}>Fast Lab (0ms / 1000 req)</button>
+          </div>
           <label className="row dim">
-            <span>Delay between requests (ms)</span>
+            <span>Delay between requests (ms, auto-backs off on HTTP 429)</span>
             <input type="number" min="0" max="5000" step="50" value={rateLimitMs} onChange={(e) => setRateLimitMs(Number(e.target.value))} />
           </label>
           <label className="row dim"><span>Request budget</span><input type="number" min="1" max="20000" value={maxRequests} onChange={(e) => setMaxRequests(Number(e.target.value))} /></label>

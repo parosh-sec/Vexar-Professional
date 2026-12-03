@@ -687,6 +687,8 @@ type Filter struct {
 	Annotated                bool
 	Edited                   bool
 	Listener                 string
+	Host                     string
+	Path                     string
 	Query                    string
 	Bambda                   string
 	CustomColScript          string
@@ -751,6 +753,12 @@ func (f Filter) matchesMeta(e *proxy.Flow, respLen int, mime string, hasParams b
 		return false
 	}
 	if f.Listener != "" && !strings.Contains(strings.ToLower(e.Listener), strings.ToLower(strings.TrimSpace(f.Listener))) {
+		return false
+	}
+	if hostQ := strings.ToLower(strings.TrimSpace(f.Host)); hostQ != "" && !containsFold(e.Host, hostQ) {
+		return false
+	}
+	if pathQ := strings.ToLower(strings.TrimSpace(f.Path)); pathQ != "" && !containsFold(e.Path, pathQ) {
 		return false
 	}
 	if f.HasParameters && !hasParams {

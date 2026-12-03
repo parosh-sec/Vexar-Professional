@@ -6,6 +6,7 @@ import Icon from "./Icon";
 import { ContextMenuItem } from "./ContextMenu";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
+import SecListsPicker from "./SecListsPicker";
 import IntruderResultsView from "./IntruderResultsView";
 import {
   resolveIntruderRequest,
@@ -253,6 +254,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [wide, setWide] = useState(() => window.matchMedia(WIDE_WINDOW).matches);
   const [workspaceTab, setWorkspaceTab] = useState<"setup" | number>("setup");
   const [rightTab, setRightTab] = useState<"payloads" | "settings">("payloads");
+  const [secListsOpen, setSecListsOpen] = useState(false);
   const sideBySide = layout === "side-by-side" && wide;
 
   useEffect(() => {
@@ -1061,14 +1063,29 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   <option value="" disabled>
                     Load Wordlist Preset...
                   </option>
-                  <option value="sqli_auth_bypass">SQL Injection (Auth Bypass)</option>
-                  <option value="xss_basic">Cross-Site Scripting (Basic)</option>
-                  <option value="path_traversal">Path Traversal (Linux & Win)</option>
-                  <option value="ssrf_internal">SSRF (Localhost & Cloud Metadata)</option>
-                  <option value="common_usernames">Top Usernames (13)</option>
-                  <option value="common_passwords">Top Passwords (14)</option>
-                  <option value="cmd_injection">Command Injection</option>
-                  <option value="json_fuzz">JSON Boundary & Type Fuzz</option>
+                  <optgroup label="Injection & Polyglots (SecLists-Derived)">
+                    <option value="sqli_auth_bypass">SQL Injection (Auth Bypass)</option>
+                    <option value="sqli_polyglots">SQLi Polyglots & Time/Union Probes</option>
+                    <option value="xss_basic">Cross-Site Scripting (Basic)</option>
+                    <option value="xss_polyglots">XSS Polyglots & CSP/Attr Breakouts</option>
+                    <option value="ssti_polyglots">SSTI Polyglots (Jinja2/Twig/SpEL)</option>
+                    <option value="cmd_injection">Command Injection</option>
+                    <option value="nosqli_payloads">NoSQL Injection (MongoDB Operators)</option>
+                  </optgroup>
+                  <optgroup label="Traversal, SSRF & Header Attacks">
+                    <option value="path_traversal">Path Traversal (Linux & Win)</option>
+                    <option value="lfi_wrapper_traversal">LFI, PHP Wrappers & Proc Traversal</option>
+                    <option value="ssrf_internal">SSRF (Localhost & Basic Metadata)</option>
+                    <option value="ssrf_cloud_metadata">SSRF Cloud Metadata & IP Bypasses</option>
+                    <option value="open_redirect_bypasses">Open Redirect Bypasses</option>
+                    <option value="crlf_header_injection">CRLF / Header Injection</option>
+                  </optgroup>
+                  <optgroup label="Auth, Params & API Fuzzing">
+                    <option value="common_usernames">Top Usernames</option>
+                    <option value="common_passwords">Top Passwords</option>
+                    <option value="api_fuzz_params">API / IDOR Parameter Names</option>
+                    <option value="json_fuzz">JSON Boundary & Type Fuzz</option>
+                  </optgroup>
                 </select>
                 <button
                   type="button"
@@ -1076,6 +1093,14 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   title="Load wordlist from text or dictionary file"
                 >
                   Load File...
+                </button>
+                <button
+                  type="button"
+                  className={secListsOpen ? "active" : ""}
+                  onClick={() => setSecListsOpen((v) => !v)}
+                  title="Browse local SecLists / wordlists directory"
+                >
+                  SecLists…
                 </button>
                 <input
                   type="file"
@@ -1100,6 +1125,18 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   {activeSet.list.split("\n").filter((x) => x.length > 0).length} payloads
                 </span>
               </div>
+              {secListsOpen && (
+                <SecListsPicker
+                  mode="load-lines"
+                  defaultFilter="Fuzzing"
+                  onLoadLines={(lines, label) => {
+                    patchSet(activeSetIndex, { list: lines.join("\n") });
+                    setSecListsOpen(false);
+                    notify(`Loaded ${lines.length} payloads from ${label}`, "ok");
+                  }}
+                  onClose={() => setSecListsOpen(false)}
+                />
+              )}
               <textarea
                 className="intruder-payload-list"
                 aria-label={`Text list for set ${activeSetIndex + 1}`}

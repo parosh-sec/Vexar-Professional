@@ -471,7 +471,20 @@ func (s *Server) getRepeaterTab(args json.RawMessage) toolResult {
 	limit := s.maxBody(a.MaxBody)
 	raw = clip(raw, limit)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Tab #%d: %s (%s://%s, group %s)\n\n--- Editable request ---\n%s", t.ID, t.Name, t.Scheme, t.Host, t.Group, wrapUntrustedBlock("REPEATER_REQUEST", raw))
+	proto := t.Protocol
+	if proto == "" {
+		proto = "auto"
+	}
+	redPolicy := t.RedirectPolicy
+	if redPolicy == "" {
+		if t.FollowRedirects {
+			redPolicy = "always"
+		} else {
+			redPolicy = "never"
+		}
+	}
+	fmt.Fprintf(&b, "Tab #%d: %s (%s://%s, group %s, proto %s, redirects %s, preserve_cl=%t)\n\n--- Editable request ---\n%s",
+		t.ID, t.Name, t.Scheme, t.Host, t.Group, proto, redPolicy, t.PreserveCL, wrapUntrustedBlock("REPEATER_REQUEST", raw))
 	if len(t.History) > 0 {
 		b.WriteString("\n\n--- Latest exchange ---\n")
 		b.WriteString(s.describeFlow(t.History[len(t.History)-1], limit))
@@ -506,10 +519,11 @@ func (s *Server) createRepeaterTab(args json.RawMessage) toolResult {
 
 func (s *Server) updateRepeaterRequest(args json.RawMessage) toolResult {
 	var a struct {
-		ID     int64  `json:"id"`
-		Raw    string `json:"raw"`
-		Scheme string `json:"scheme"`
-		Host   string `json:"host"`
+		ID         int64  `json:"id"`
+		Raw        string `json:"raw"`
+		Scheme     string `json:"scheme"`
+		Host       string `json:"host"`
+		PreserveCL *bool  `json:"preserve_cl"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil || a.ID <= 0 || strings.TrimSpace(a.Raw) == "" {
 		return errorResult("valid tab id and raw request are required")
@@ -527,10 +541,15 @@ func (s *Server) updateRepeaterRequest(args json.RawMessage) toolResult {
 	if a.Scheme != "http" && a.Scheme != "https" {
 		return errorResult("scheme must be http or https")
 	}
-	if msg, ok := s.allowed(a.Host); !ok {
+	preserveCL := t.PreserveCL
+	if a.PreserveCL != nil {
+		preserveCL = *a.PreserveCL
+	}
+	rawBytes := normalizeRawWithOptions(s.secrets.unmask(a.Raw), preserveCL)
+	if msg, ok := s.allowedURL(a.Scheme, a.Host, requestPath(rawBytes)); !ok {
 		return errorResult("%s", msg)
 	}
-	if !s.deps.Repeater.Update(a.ID, a.Scheme, a.Host, normalizeRaw(s.secrets.unmask(a.Raw))) {
+	if !s.deps.Repeater.Update(a.ID, a.Scheme, a.Host, rawBytes) {
 		return errorResult("Repeater tab #%d not found", a.ID)
 	}
 	if s.deps.OnRepeaterChanged != nil {

@@ -786,10 +786,11 @@ func (s *Server) sendRaceGroup(ctx context.Context, args json.RawMessage) toolRe
 			return errorResult("target #%d: %s", i+1, msg)
 		}
 		raceTargets = append(raceTargets, race.Target{
-			ID:     int64(i + 1),
-			Scheme: scheme,
-			Host:   host,
-			Raw:    raw,
+			ID:         int64(i + 1),
+			Scheme:     scheme,
+			Host:       host,
+			Raw:        raw,
+			PreserveCL: t.PreserveCL,
 		})
 	}
 	if msg, ok := s.reserveBudget(len(raceTargets)); !ok {

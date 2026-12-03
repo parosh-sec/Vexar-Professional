@@ -11,7 +11,8 @@
 /* ---- History Table ---- */
 .hist-table {
   width: 100%;
-  min-width: 680px;
+  min-width: 740px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: calc(12px * var(--ui-font-scale, 1));
 }
@@ -29,6 +30,42 @@
   letter-spacing: 0.5px;
   border-bottom: 1px solid var(--border);
   z-index: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+
+.hist-table th.hist-th-sortable {
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.hist-table th.hist-th-sortable:hover {
+  color: var(--text);
+  background: var(--bg-elev-2);
+}
+
+.hist-table th.hist-th-sorted {
+  color: var(--text);
+}
+
+.hist-th-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.hist-sort-arrow {
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1;
+  flex-shrink: 0;
 }
 
 .hist-table td {
@@ -37,7 +74,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 380px;
 }
 
 .hist-table tr {

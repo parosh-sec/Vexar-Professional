@@ -67,6 +67,8 @@ export interface HistoryQuery {
   annotated: boolean;
   edited: boolean;
   listener: string;
+  host?: string;
+  path?: string;
   query?: string;
   bambda?: string;
   customColScript?: string;
@@ -272,6 +274,12 @@ export interface CrawlConfig {
   maxDepth: number;
   maxPages: number;
   concurrency: number;
+  rateLimitMs?: number;
+  autoThrottle?: boolean;
+  excludePatterns?: string[];
+  skipStatic?: boolean;
+  parseRobots?: boolean;
+  passiveOnly?: boolean;
   useBrowser: boolean;
 }
 
@@ -279,6 +287,7 @@ export interface CrawlProgress {
   visited: number;
   queued: number;
   found: number;
+  rateLimited?: number;
   current: string;
   status: string;
   mode: string;
@@ -288,9 +297,52 @@ export interface CrawlProgress {
 export interface DiscoveryConfig {
   baseUrl: string;
   preset: string;
+  wordlistPath?: string;
   customPaths?: string[];
   extensions?: string[];
+  hideStatuses?: number[];
   concurrency: number;
+  rateLimitMs?: number;
+  autoThrottle?: boolean;
+  maxRequests?: number;
+}
+
+export interface DiscoveryProgress {
+  running: boolean;
+  done: number;
+  total: number;
+  found: number;
+  rateLimited: number;
+  status: string;
+}
+
+export interface TaskFlowSummary {
+  id: number;
+  time: number;
+  method: string;
+  url: string;
+  path: string;
+  kind: string;
+  statusCode: number;
+  length: number;
+  durationMs: number;
+  contentType: string;
+  linksFound?: number;
+  flowId?: number;
+  error?: string;
+}
+
+export interface TaskFlowDetail extends TaskFlowSummary {
+  requestRaw: string;
+  responseRaw: string;
+}
+
+export interface WordlistFileInfo {
+  name: string;
+  relPath: string;
+  path: string;
+  category: string;
+  sizeKb: number;
 }
 
 export interface DiscoveryHit {
@@ -1018,8 +1070,22 @@ interface WailsBackend {
   StartCrawl(cfg: CrawlConfig): Promise<void>;
   StopCrawl(): Promise<void>;
   GetCrawlProgress(): Promise<CrawlProgress>;
+  GetCrawlEntries(): Promise<TaskFlowSummary[]>;
+  GetCrawlEntry(id: number): Promise<TaskFlowDetail>;
+  ClearCrawlLog(): Promise<void>;
   RunContentDiscovery(cfg: DiscoveryConfig): Promise<DiscoveryHit[]>;
+  StopContentDiscovery(): Promise<void>;
+  GetDiscoveryProgress(): Promise<DiscoveryProgress>;
+  GetDiscoveryEntries(): Promise<TaskFlowSummary[]>;
+  GetDiscoveryEntry(id: number): Promise<TaskFlowDetail>;
+  ClearDiscoveryLog(): Promise<void>;
   GetDiscoveryPresets(): Promise<Record<string, string[]>>;
+  DetectWordlistsFolders(): Promise<string[]>;
+  ChooseWordlistsFolder(): Promise<string>;
+  ScanWordlistsFolder(root: string, query: string): Promise<WordlistFileInfo[]>;
+  LoadWordlistFileLines(path: string, maxLines: number): Promise<string[]>;
+  PreviewWordlistFile(path: string): Promise<string[]>;
+  LoadDiscoveryWordlistFile(): Promise<string[]>;
   GetBChecks(): Promise<BCheck[]>;
   SetBChecks(rules: BCheck[]): Promise<void>;
   ParseBCheckYAML(yamlSource: string): Promise<BCheck[]>;
@@ -1308,8 +1374,22 @@ export const api = {
   startCrawl: (cfg: CrawlConfig) => backend().StartCrawl(cfg),
   stopCrawl: () => backend().StopCrawl(),
   getCrawlProgress: () => backend().GetCrawlProgress(),
+  getCrawlEntries: () => backend().GetCrawlEntries().then(asList),
+  getCrawlEntry: (id: number) => backend().GetCrawlEntry(id),
+  clearCrawlLog: () => backend().ClearCrawlLog(),
   runContentDiscovery: (cfg: DiscoveryConfig) => backend().RunContentDiscovery(cfg).then(asList),
+  stopContentDiscovery: () => backend().StopContentDiscovery(),
+  getDiscoveryProgress: () => backend().GetDiscoveryProgress(),
+  getDiscoveryEntries: () => backend().GetDiscoveryEntries().then(asList),
+  getDiscoveryEntry: (id: number) => backend().GetDiscoveryEntry(id),
+  clearDiscoveryLog: () => backend().ClearDiscoveryLog(),
   getDiscoveryPresets: () => backend().GetDiscoveryPresets(),
+  detectWordlistsFolders: () => backend().DetectWordlistsFolders().then(asList),
+  chooseWordlistsFolder: () => backend().ChooseWordlistsFolder(),
+  scanWordlistsFolder: (root: string, query: string) => backend().ScanWordlistsFolder(root, query).then(asList),
+  loadWordlistFileLines: (path: string, maxLines = 50000) => backend().LoadWordlistFileLines(path, maxLines).then(asList),
+  previewWordlistFile: (path: string) => backend().PreviewWordlistFile(path).then(asList),
+  loadDiscoveryWordlistFile: () => backend().LoadDiscoveryWordlistFile().then(asList),
   getBChecks: () => backend().GetBChecks().then(asList),
   setBChecks: (rules: BCheck[]) => backend().SetBChecks(rules),
   parseBCheckYAML: (yamlSource: string) => backend().ParseBCheckYAML(yamlSource).then(asList),

@@ -207,6 +207,11 @@ func describeCall(name string, args json.RawMessage) string {
 			return "Listed flows for " + a.Host
 		}
 		return "Listed flows"
+	case "search_history":
+		if a.Filter != "" {
+			return fmt.Sprintf("Searched history for %q", a.Filter)
+		}
+		return "Searched Proxy History"
 	case "get_flow":
 		return fmt.Sprintf("Read flow #%d", a.ID)
 	case "get_flow_bytes":

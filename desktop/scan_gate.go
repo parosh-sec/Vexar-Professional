@@ -12,6 +12,22 @@ type scanGate struct {
 	paused   bool
 	change   chan struct{}
 	lastSend map[string]time.Time
+	backoff  map[string]time.Time
+}
+
+func (g *scanGate) Backoff(host string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.backoff == nil {
+		g.backoff = make(map[string]time.Time)
+	}
+	until := time.Now().Add(d)
+	if until.After(g.backoff[host]) {
+		g.backoff[host] = until
+	}
 }
 
 func (g *scanGate) SetPaused(paused bool) {
@@ -44,6 +60,11 @@ func (g *scanGate) BeforeSend(ctx context.Context, host string, delay time.Durat
 		}
 		change, paused := g.change, g.paused
 		wait := delay - time.Since(g.lastSend[host])
+		if until := g.backoff[host]; !until.IsZero() {
+			if bw := time.Until(until); bw > wait {
+				wait = bw
+			}
+		}
 		if !paused && wait <= 0 {
 			if g.lastSend == nil {
 				g.lastSend = make(map[string]time.Time)

@@ -267,6 +267,16 @@ func (a *App) ScanSite(host string, opts SiteScanOptions) error {
 					if !a.isScanGeneration(generation) {
 						return 0
 					}
+					if exchange != nil && exchange.Error == "" && (exchange.StatusCode == 429 || exchange.StatusCode == 503) {
+						cooldown := 3 * time.Second
+						if ra := exchange.Response.Headers.Get("Retry-After"); ra != "" {
+							var n int
+							if parsed, _ := fmt.Sscanf(strings.TrimSpace(ra), "%d", &n); parsed == 1 && n > 0 && n <= 15 {
+								cooldown = time.Duration(n) * time.Second
+							}
+						}
+						gate.Backoff(f.Host, cooldown)
+					}
 					return a.recordScanTraffic("site", f.ID, check, raw, exchange)
 				},
 			})

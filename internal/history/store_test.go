@@ -292,6 +292,14 @@ func TestStoreListPageSorting(t *testing.T) {
 	if byLen.Entries[0].ID != 2 || byLen.Entries[2].ID != 1 {
 		t.Fatalf("sort length desc mismatch: %+v", byLen.Entries)
 	}
+	byHostFilter := s.ListPage(Filter{Host: "m.example"}, 0, 10)
+	if byHostFilter.Total != 1 || byHostFilter.Entries[0].ID != 3 {
+		t.Fatalf("host filter mismatch: %+v", byHostFilter)
+	}
+	byPathFilter := s.ListPage(Filter{Path: "/b"}, 0, 10)
+	if byPathFilter.Total != 1 || byPathFilter.Entries[0].ID != 1 {
+		t.Fatalf("path filter mismatch: %+v", byPathFilter)
+	}
 }
 
 func TestStoreListPage10kContractAndSmallFlowScaling(t *testing.T) {

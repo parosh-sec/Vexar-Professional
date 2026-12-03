@@ -152,6 +152,13 @@ type App struct {
 	crawlMu        sync.Mutex
 	crawlCancel    context.CancelFunc
 	crawlProgress  crawler.Progress
+	crawlLog       []*TaskFlowRecord
+	crawlNextID    int64
+	discMu         sync.Mutex
+	discCancel     context.CancelFunc
+	discProgress   DiscoveryProgress
+	discLog        []*TaskFlowRecord
+	discNextID     int64
 }
 
 // activeScanHandle identifies one single-flow scan so a stale completion
@@ -1298,6 +1305,8 @@ type HistoryQuery struct {
 	Annotated       bool     `json:"annotated"`
 	Edited          bool     `json:"edited"`
 	Listener        string   `json:"listener"`
+	Host            string   `json:"host,omitempty"`
+	Path            string   `json:"path,omitempty"`
 	Query           string   `json:"query,omitempty"`
 	Bambda          string   `json:"bambda,omitempty"`
 	CustomColScript string   `json:"customColScript,omitempty"`
@@ -1348,7 +1357,7 @@ func historyFilter(q HistoryQuery) history.Filter {
 		MinLength: q.MinLength, MaxLength: q.MaxLength, MaxLengthSet: q.MaxLengthSet,
 		MinDuration: q.MinDuration, MaxDuration: q.MaxDuration, MaxDurationSet: q.MaxDurationSet, MIME: q.MIME,
 		Extension: q.Extension, HasParameters: q.HasParameters, Annotated: q.Annotated,
-		Edited: q.Edited, Listener: q.Listener, Query: q.Query,
+		Edited: q.Edited, Listener: q.Listener, Host: q.Host, Path: q.Path, Query: q.Query,
 		Bambda: q.Bambda, CustomColScript: q.CustomColScript, Deduplicate: q.Deduplicate,
 		SortBy: q.SortBy, SortDir: q.SortDir,
 	}
