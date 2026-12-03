@@ -32,6 +32,8 @@ type RepeaterTabView struct {
 	Notes           string `json:"notes,omitempty"`
 	Protocol        string `json:"protocol,omitempty"`
 	FollowRedirects bool   `json:"followRedirects,omitempty"`
+	RedirectPolicy  string `json:"redirectPolicy,omitempty"`
+	MaxRedirects    int    `json:"maxRedirects,omitempty"`
 	PreserveCL      bool   `json:"preserveCL,omitempty"`
 }
 
@@ -41,10 +43,15 @@ func toRepeaterTabView(t *repeater.Tab) *RepeaterTabView {
 	if isBin {
 		b64 = base64.StdEncoding.EncodeToString(t.Raw)
 	}
+	policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
 	return &RepeaterTabView{
 		ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host, Raw: string(t.Raw),
 		RawBase64: b64, IsBinary: isBin, Group: t.Group,
-		Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
+		Notes: t.Notes, Protocol: t.Protocol,
+		FollowRedirects: policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:  policy,
+		MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
+		PreserveCL:      t.PreserveCL,
 	}
 }
 
@@ -164,13 +171,42 @@ func (a *App) RepeaterUpdateMeta(id int64, name, group, notes, protocol string, 
 	return a.rep.UpdateMeta(id, name, group, notes, protocol, followRedirects, preserveCL)
 }
 
-// RepeaterSend dispatches a tab's request and returns the resulting flow view.
-func (a *App) RepeaterSend(id int64) (*FlowView, error) {
-	return a.RepeaterSendWithOptions(id, "", false, false)
+// RepeaterUpdateConfig updates tab notes, protocol, redirect policy, maxRedirects, and CL options.
+func (a *App) RepeaterUpdateConfig(id int64, name, group, notes, protocol, redirectPolicy string, maxRedirects int, preserveCL bool) bool {
+	return a.rep.UpdateMetaConfig(id, name, group, notes, protocol, redirectPolicy, maxRedirects, preserveCL)
 }
 
-// RepeaterSendWithOptions dispatches a tab's request using explicit send options.
+// RepeaterFollowResult holds the updated request tab and new hop response after manually following a redirect.
+type RepeaterFollowResult struct {
+	Tab      *RepeaterTabView `json:"tab"`
+	Response *FlowView        `json:"response"`
+}
+
+func (a *App) inScopeRedirectCheck() func(scheme, host, path string) bool {
+	return func(scheme, host, path string) bool {
+		return a.checkTargetFlow(scheme, host, path) == nil
+	}
+}
+
+// RepeaterSend dispatches a tab's request using its persisted configuration.
+func (a *App) RepeaterSend(id int64) (*FlowView, error) {
+	for _, t := range a.rep.Tabs() {
+		if t.ID == id {
+			policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
+			return a.RepeaterSendConfigured(id, t.Protocol, policy, t.MaxRedirects, t.PreserveCL)
+		}
+	}
+	return nil, fmt.Errorf("repeater tab %d not found", id)
+}
+
+// RepeaterSendWithOptions dispatches a tab's request using legacy boolean redirect options.
 func (a *App) RepeaterSendWithOptions(id int64, protocol string, followRedirects, preserveCL bool) (*FlowView, error) {
+	policy := proxy.NormalizeRedirectPolicy("", followRedirects)
+	return a.RepeaterSendConfigured(id, protocol, policy, 0, preserveCL)
+}
+
+// RepeaterSendConfigured dispatches a tab's request with full protocol, redirect policy, and CL controls.
+func (a *App) RepeaterSendConfigured(id int64, protocol, redirectPolicy string, maxRedirects int, preserveCL bool) (*FlowView, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.repCancelMu.Lock()
 	a.repCancels[id] = cancel
@@ -181,21 +217,43 @@ func (a *App) RepeaterSendWithOptions(id int64, protocol string, followRedirects
 		a.repCancelMu.Unlock()
 	}()
 
-	var f *proxy.Flow
-	var ok bool
-	if protocol == "" && !followRedirects && !preserveCL {
-		f, ok = a.rep.Send(ctx, id)
-	} else {
-		f, ok = a.rep.SendWithOptions(ctx, id, proxy.SendOptions{
-			Protocol:        protocol,
-			FollowRedirects: followRedirects,
-			PreserveCL:      preserveCL,
-		})
-	}
+	policy := proxy.NormalizeRedirectPolicy(redirectPolicy, false)
+	f, ok := a.rep.SendWithOptions(ctx, id, proxy.SendOptions{
+		Protocol:        protocol,
+		FollowRedirects: policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:  policy,
+		MaxRedirects:    proxy.EffectiveMaxRedirects(maxRedirects),
+		PreserveCL:      preserveCL,
+		ScopeCheck:      a.inScopeRedirectCheck(),
+	})
 	if !ok {
 		return nil, fmt.Errorf("repeater tab %d not found", id)
 	}
 	return toFlowView(f), nil
+}
+
+// RepeaterFollowRedirect advances a tab to the next redirect Location hop and dispatches it.
+func (a *App) RepeaterFollowRedirect(id int64) (*RepeaterFollowResult, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.repCancelMu.Lock()
+	a.repCancels[id] = cancel
+	a.repCancelMu.Unlock()
+	defer func() {
+		a.repCancelMu.Lock()
+		delete(a.repCancels, id)
+		a.repCancelMu.Unlock()
+	}()
+
+	tab, f, err := a.rep.FollowRedirectHop(ctx, id, proxy.SendOptions{
+		ScopeCheck: a.inScopeRedirectCheck(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &RepeaterFollowResult{
+		Tab:      toRepeaterTabView(tab),
+		Response: toFlowView(f),
+	}, nil
 }
 
 // RepeaterAbort cancels an in-flight request for a tab.

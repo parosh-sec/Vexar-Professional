@@ -127,7 +127,11 @@ func New(cfg Config) (*Proxy, error) {
 		return nil, err
 	}
 	if len(certEntries) > 0 {
-		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, certEntries, !cfg.EnableHTTP2)
+		protoMode := "auto"
+		if !cfg.EnableHTTP2 {
+			protoMode = "http1"
+		}
+		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, certEntries, protoMode)
 	}
 	p := &Proxy{
 		cfg:           cfg,
@@ -688,6 +692,7 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		f.StatusCode = resp.StatusCode
+		f.Proto = resp.Proto
 		f.IsStreaming = true
 		f.responseClose = resp.Close
 		f.responseStream = resp.Body
@@ -785,13 +790,14 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	}
 
 	f.StatusCode = resp.StatusCode
+	f.Proto = resp.Proto
 	f.responseClose = resp.Close
 	f.responseStream = resp.Body
 	f.responseProto = resp.Proto
 	f.responseStatus = resp.Status
 	f.Response = Message{
 		Raw: rawResp, Headers: resp.Header.Clone(), Body: respBody,
-		ContentLength: resp.ContentLength, Truncated: respTruncated,
+		ContentLength: resp.ContentLength, Truncated: respTruncated, Proto: resp.Proto,
 	}
 	f.Duration = time.Since(start).Milliseconds()
 

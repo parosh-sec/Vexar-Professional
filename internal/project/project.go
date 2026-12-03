@@ -110,6 +110,8 @@ type RepeaterDTO struct {
 	Notes           string    `json:"notes,omitempty"`
 	Protocol        string    `json:"protocol,omitempty"`
 	FollowRedirects bool      `json:"followRedirects,omitempty"`
+	RedirectPolicy  string    `json:"redirectPolicy,omitempty"`
+	MaxRedirects    int       `json:"maxRedirects,omitempty"`
 	PreserveCL      bool      `json:"preserveCL,omitempty"`
 	History         []FlowDTO `json:"history,omitempty"`
 }
@@ -123,6 +125,7 @@ type FlowDTO struct {
 	Host        string      `json:"host"`
 	Path        string      `json:"path"`
 	URL         string      `json:"url"`
+	Proto       string      `json:"proto,omitempty"`
 	StatusCode  int         `json:"statusCode"`
 	DurationMs  int64       `json:"durationMs"`
 	Listener    string      `json:"listener,omitempty"`
@@ -149,9 +152,13 @@ type FlowDTO struct {
 func FromFlow(f *proxy.Flow) FlowDTO {
 	reqRaw, reqBody := dedupeBody(f.Request.Raw, f.Request.Body)
 	respRaw, respBody := dedupeBody(f.Response.Raw, f.Response.Body)
+	proto := f.Proto
+	if proto == "" {
+		proto = f.Response.Proto
+	}
 	return FlowDTO{
 		ID: f.ID, Scheme: f.Scheme, Method: f.Method, Host: f.Host,
-		Path: f.Path, URL: f.URL, StatusCode: f.StatusCode,
+		Path: f.Path, URL: f.URL, Proto: proto, StatusCode: f.StatusCode,
 		DurationMs: f.Duration, Error: f.Error, Started: f.Started,
 		Listener: f.Listener, Edited: f.Edited,
 		Comment: f.Comment, Highlight: f.Highlight,
@@ -209,7 +216,7 @@ func (d FlowDTO) ToFlow() *proxy.Flow {
 	respBody := joinBody(d.RespRaw, d.RespBody)
 	return &proxy.Flow{
 		ID: d.ID, Scheme: d.Scheme, Method: d.Method, Host: d.Host,
-		Path: d.Path, URL: d.URL, StatusCode: d.StatusCode,
+		Path: d.Path, URL: d.URL, Proto: d.Proto, StatusCode: d.StatusCode,
 		Duration: d.DurationMs, Error: d.Error, Started: d.Started,
 		Listener: d.Listener, Edited: d.Edited,
 		Comment: d.Comment, Highlight: d.Highlight,
@@ -222,6 +229,7 @@ func (d FlowDTO) ToFlow() *proxy.Flow {
 			Raw: d.RespRaw, Headers: respH, Body: respBody,
 			ContentLength: int64(len(respBody)),
 			Truncated:     d.RespTruncated,
+			Proto:         d.Proto,
 		},
 	}
 }

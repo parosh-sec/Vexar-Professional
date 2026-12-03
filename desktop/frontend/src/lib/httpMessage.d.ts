@@ -47,6 +47,18 @@ export function applyInspectorEdits(
     body?: string;
   }
 ): string;
+export interface ContentLengthAnalysis {
+  method: string;
+  clCount: number;
+  hasTransferEncoding: boolean;
+  hasConflict: boolean;
+  bodyBytes: number;
+  declared: string | null;
+  mismatch: boolean;
+}
+
+export function analyzeContentLength(raw: string): ContentLengthAnalysis;
+export function applyAutoContentLength(raw: string): string;
 export function updateRawContentLength(raw: string): string;
 export function convertHttpMethod(raw: string): string;
 export function convertBodyFormat(raw: string, targetFormat?: "urlencoded" | "json" | "multipart"): string;

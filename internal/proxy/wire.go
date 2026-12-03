@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/net/http2"
 	xproxy "golang.org/x/net/proxy"
 )
 
@@ -74,11 +76,15 @@ func configureUpstreamTransport(tr *http.Transport, upstream string) error {
 type SendOptions struct {
 	Protocol        string `json:"protocol,omitempty"` // "auto" (default), "http1", "http2", "raw"
 	FollowRedirects bool   `json:"followRedirects,omitempty"`
+	RedirectPolicy  string `json:"redirectPolicy,omitempty"` // "never" (default), "same-site", "in-scope", "always"
+	MaxRedirects    int    `json:"maxRedirects,omitempty"`
 	PreserveCL      bool   `json:"preserveCL,omitempty"`
 	TimeoutMs       int    `json:"timeoutMs,omitempty"`
 	Tool            string `json:"tool,omitempty"`
 	SkipMiddleware  bool   `json:"skipMiddleware,omitempty"`
 	SkipSession     bool   `json:"skipSession,omitempty"`
+
+	ScopeCheck func(scheme, host, path string) bool `json:"-"`
 }
 
 // SenderMiddleware intercepts outbound Sender requests and responses (Cookie Jar,
@@ -96,7 +102,7 @@ type Sender struct {
 	cfg     SenderConfig
 	client  *http.Client
 	trMu    sync.Mutex
-	trCache map[string]*http.Transport
+	trCache map[string]http.RoundTripper
 	certEnt []clientCertEntry
 	mwMu    sync.RWMutex
 	mw      *SenderMiddleware
@@ -115,25 +121,65 @@ type SenderConfig struct {
 	FollowRedirects bool
 }
 
+func normalizeSendProtocol(protocol string) string {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "http1", "http/1.1", "h1":
+		return "http1"
+	case "http2", "http/2", "h2":
+		return "http2"
+	case "raw":
+		return "raw"
+	default:
+		return "auto"
+	}
+}
+
 func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry) *http.Transport {
+	proto := normalizeSendProtocol(protocol)
+	var nextProtos []string
+	switch proto {
+	case "http1":
+		nextProtos = []string{"http/1.1"}
+	case "http2":
+		nextProtos = []string{"h2"}
+	default:
+		nextProtos = []string{"h2", "http/1.1"}
+	}
 	tr := &http.Transport{
-		ForceAttemptHTTP2:   protocol != "http1",
+		ForceAttemptHTTP2:   proto != "http1",
 		TLSHandshakeTimeout: 15 * time.Second,
 		MaxIdleConns:        64,
 		IdleConnTimeout:     60 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureUpstream, //nolint:gosec // deliberate for testing
 			MinVersion:         tls.VersionTLS10,
+			NextProtos:         nextProtos,
 		},
 	}
-	if protocol == "http1" {
+	if proto == "http1" {
 		tr.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+	} else if proto == "http2" {
+		// Force HTTP/2 ALPN without letting stdlib fallback to HTTP/1.1.
+		_ = http2.ConfigureTransport(tr)
 	}
 	_ = configureUpstreamTransport(tr, cfg.UpstreamProxy)
 	if len(entries) > 0 {
-		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, entries, protocol == "http1")
+		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, entries, proto)
 	}
 	return tr
+}
+
+func buildH2CTransport(cfg SenderConfig) http.RoundTripper {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return &http2.Transport{
+		AllowHTTP: true,
+		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+			return DialUpstreamContext(ctx, addr, cfg.UpstreamProxy, timeout)
+		},
+	}
 }
 
 // NewSender builds a Sender. The zero SenderConfig yields a 30s timeout, no
@@ -148,16 +194,14 @@ func NewSender(cfg SenderConfig) *Sender {
 	client := &http.Client{
 		Timeout:   cfg.Timeout,
 		Transport: tr,
-	}
-	if !cfg.FollowRedirects {
-		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
-		}
+		},
 	}
 	return &Sender{
 		cfg:     cfg,
 		client:  client,
-		trCache: map[string]*http.Transport{"auto": tr},
+		trCache: map[string]http.RoundTripper{"auto": tr},
 		certEnt: entries,
 		mw:      cfg.Middleware,
 	}
@@ -195,22 +239,28 @@ func (s *Sender) SendTo(ctx context.Context, raw []byte, scheme, addr string) *F
 	return s.send(ctx, raw, scheme, addr, true, SendOptions{FollowRedirects: s.cfg.FollowRedirects})
 }
 
-func (s *Sender) clientForOptions(opts SendOptions) (*http.Client, func()) {
-	proto := strings.ToLower(strings.TrimSpace(opts.Protocol))
-	if proto == "" {
-		proto = "auto"
+func (s *Sender) clientForOptions(scheme string, opts SendOptions) (*http.Client, string, func()) {
+	proto := normalizeSendProtocol(opts.Protocol)
+	cacheKey := proto
+	useH2C := proto == "http2" && strings.EqualFold(scheme, "http")
+	if useH2C {
+		cacheKey = "h2c"
 	}
-	if proto == "auto" && opts.FollowRedirects == s.cfg.FollowRedirects && opts.TimeoutMs <= 0 {
-		return s.client, func() {}
+	if cacheKey == "auto" && opts.TimeoutMs <= 0 {
+		return s.client, proto, func() {}
 	}
 	s.trMu.Lock()
 	if s.trCache == nil {
-		s.trCache = make(map[string]*http.Transport)
+		s.trCache = make(map[string]http.RoundTripper)
 	}
-	tr, ok := s.trCache[proto]
+	rt, ok := s.trCache[cacheKey]
 	if !ok {
-		tr = buildTransport(s.cfg, proto, s.certEnt)
-		s.trCache[proto] = tr
+		if useH2C {
+			rt = buildH2CTransport(s.cfg)
+		} else {
+			rt = buildTransport(s.cfg, proto, s.certEnt)
+		}
+		s.trCache[cacheKey] = rt
 	}
 	s.trMu.Unlock()
 
@@ -220,14 +270,12 @@ func (s *Sender) clientForOptions(opts SendOptions) (*http.Client, func()) {
 	}
 	client := &http.Client{
 		Timeout:   timeout,
-		Transport: tr,
-	}
-	if !opts.FollowRedirects {
-		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		Transport: rt,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
-		}
+		},
 	}
-	return client, func() {}
+	return client, proto, func() {}
 }
 
 func withTimingTrace(ctx context.Context, timings *FlowTimings, start time.Time) context.Context {
@@ -258,7 +306,129 @@ func withTimingTrace(ctx context.Context, timings *FlowTimings, start time.Time)
 	return httptrace.WithClientTrace(ctx, trace)
 }
 
+func canonicalRedirectKey(method, rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return strings.ToUpper(method) + " " + rawURL
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = canonicalAuthority(u.Scheme, u.Host)
+	u.Fragment = ""
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return strings.ToUpper(method) + " " + u.String()
+}
+
 func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinned bool, opts SendOptions) *Flow {
+	overallStart := time.Now()
+	policy := NormalizeRedirectPolicy(opts.RedirectPolicy, opts.FollowRedirects)
+	maxHops := EffectiveMaxRedirects(opts.MaxRedirects)
+
+	origScheme, origHost := scheme, host
+	curRaw, curScheme, curHost, curPinned := raw, scheme, host, pinned
+	visited := make(map[string]struct{})
+	var chain []RedirectHop
+	redirectsFollowed := 0
+
+	for hop := 1; ; hop++ {
+		curOpts := opts
+		curOpts.FollowRedirects = false
+		curOpts.RedirectPolicy = RedirectPolicyNever
+		if hop > 1 && !SameOrigin(origScheme, origHost, curScheme, curHost) {
+			curOpts.SkipSession = true
+		}
+
+		curFlow := s.sendSingleHop(ctx, curRaw, curScheme, curHost, curPinned, curOpts)
+		if curFlow == nil {
+			return nil
+		}
+		if hop == 1 {
+			visited[canonicalRedirectKey(curFlow.Method, curFlow.URL)] = struct{}{}
+		}
+
+		loc := ""
+		if curFlow.Response.Headers != nil {
+			loc = curFlow.Response.Headers.Get("Location")
+		}
+		hopRec := RedirectHop{
+			Hop:         hop,
+			Method:      curFlow.Method,
+			URL:         curFlow.URL,
+			Proto:       curFlow.Proto,
+			StatusCode:  curFlow.StatusCode,
+			Location:    loc,
+			DurationMs:  curFlow.Duration,
+			RespHeaders: curFlow.Response.Headers.Clone(),
+			RespRaw:     clipHopRaw(curFlow.Response.Raw),
+		}
+
+		canRedirect := policy != RedirectPolicyNever &&
+			curFlow.Error == "" &&
+			IsRedirectStatus(curFlow.StatusCode) &&
+			strings.TrimSpace(loc) != ""
+
+		if !canRedirect {
+			if len(chain) > 0 {
+				chain = append(chain, hopRec)
+				curFlow.RedirectChain = chain
+				curFlow.Duration = time.Since(overallStart).Milliseconds()
+				if curFlow.Timings != nil {
+					curFlow.Timings.Total = curFlow.Duration
+				}
+			}
+			return curFlow
+		}
+
+		nextTarget, err := BuildRedirectTarget(curRaw, curScheme, curHost, curFlow.StatusCode, loc)
+		if err != nil {
+			hopRec.BlockedReason = err.Error()
+			chain = append(chain, hopRec)
+			curFlow.RedirectChain = chain
+			curFlow.Duration = time.Since(overallStart).Milliseconds()
+			return curFlow
+		}
+
+		if allowed, reason := RedirectAllowed(policy, origScheme, origHost, nextTarget.Scheme, nextTarget.Host, nextTarget.Path, opts.ScopeCheck); !allowed {
+			hopRec.BlockedReason = reason
+			chain = append(chain, hopRec)
+			curFlow.RedirectChain = chain
+			curFlow.Duration = time.Since(overallStart).Milliseconds()
+			return curFlow
+		}
+
+		key := canonicalRedirectKey(nextTarget.Method, nextTarget.URL)
+		if _, seen := visited[key]; seen {
+			msg := fmt.Sprintf("redirect loop detected (%s %s)", nextTarget.Method, nextTarget.URL)
+			hopRec.BlockedReason = msg
+			chain = append(chain, hopRec)
+			curFlow.RedirectChain = chain
+			curFlow.Error = msg
+			curFlow.Duration = time.Since(overallStart).Milliseconds()
+			return curFlow
+		}
+
+		if redirectsFollowed >= maxHops {
+			msg := fmt.Sprintf("exceeded max redirects (%d)", maxHops)
+			hopRec.BlockedReason = msg
+			chain = append(chain, hopRec)
+			curFlow.RedirectChain = chain
+			curFlow.Error = msg
+			curFlow.Duration = time.Since(overallStart).Milliseconds()
+			return curFlow
+		}
+
+		visited[key] = struct{}{}
+		chain = append(chain, hopRec)
+		redirectsFollowed++
+		curRaw = nextTarget.Raw
+		curScheme = nextTarget.Scheme
+		curHost = nextTarget.Host
+		curPinned = false
+	}
+}
+
+func (s *Sender) sendSingleHop(ctx context.Context, raw []byte, scheme, host string, pinned bool, opts SendOptions) *Flow {
 	start := time.Now()
 	timings := &FlowTimings{}
 	f := &Flow{
@@ -308,7 +478,7 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 		retry := func(retryRaw []byte) *Flow {
 			ro := opts
 			ro.SkipSession = true
-			return s.send(ctx, retryRaw, scheme, host, pinned, ro)
+			return s.sendSingleHop(ctx, retryRaw, scheme, host, pinned, ro)
 		}
 		if mw.OnResponseCtx != nil {
 			return mw.OnResponseCtx(ctx, opts.Tool, scheme, host, raw, cur, retry, opts.SkipSession)
@@ -319,7 +489,8 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 		return mw.OnResponse(opts.Tool, scheme, host, raw, cur, retry)
 	}
 
-	if strings.EqualFold(opts.Protocol, "raw") || (opts.PreserveCL && !strings.EqualFold(opts.Protocol, "http2")) {
+	protoMode := normalizeSendProtocol(opts.Protocol)
+	if protoMode == "raw" || (opts.PreserveCL && protoMode != "http2") {
 		res := s.sendRawWire(ctx, raw, scheme, host, opts, start, timings, f)
 		return applyOnResponse(res)
 	}
@@ -354,7 +525,7 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 		ContentLength: req.ContentLength, Truncated: reqTruncated,
 	}
 
-	client, cleanup := s.clientForOptions(opts)
+	client, activeProto, cleanup := s.clientForOptions(scheme, opts)
 	defer cleanup()
 
 	resp, err := client.Do(req)
@@ -370,6 +541,9 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 	respTruncated := errors.Is(respBodyErr, errBodyTooLarge)
 	if respBodyErr != nil && !respTruncated && f.Error == "" {
 		f.Error = "response body: " + respBodyErr.Error()
+	}
+	if activeProto == "http2" && resp.ProtoMajor != 2 && f.Error == "" {
+		f.Error = fmt.Sprintf("HTTP/2 required by protocol setting, but server negotiated %s", resp.Proto)
 	}
 	f.StatusCode = resp.StatusCode
 	f.Proto = resp.Proto
@@ -401,23 +575,8 @@ func (s *Sender) sendRawWire(ctx context.Context, raw []byte, scheme, host strin
 
 	wireBytes := raw
 	if !opts.PreserveCL {
-		if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
-			bodyLen := len(raw) - (idx + 4)
-			headStr := string(raw[:idx])
-			lines := strings.Split(headStr, "\r\n")
-			replaced := false
-			for i, l := range lines {
-				if strings.HasPrefix(strings.ToLower(l), "content-length:") {
-					lines[i] = fmt.Sprintf("Content-Length: %d", bodyLen)
-					replaced = true
-				}
-			}
-			if !replaced && bodyLen > 0 {
-				lines = append(lines, fmt.Sprintf("Content-Length: %d", bodyLen))
-			}
-			wireBytes = append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), raw[idx+4:]...)
-			f.Request.Raw = wireBytes
-		}
+		wireBytes = syncRawContentLength(raw)
+		f.Request.Raw = wireBytes
 	}
 
 	timeout := s.cfg.Timeout
@@ -505,4 +664,74 @@ func (s *Sender) sendRawWire(ctx context.Context, raw []byte, scheme, host strin
 	timings.Total = f.Duration
 	f.Timings = timings
 	return f
+}
+
+// syncRawContentLength updates Content-Length to match the raw body length when safe.
+// Requests with duplicate Content-Length headers or Transfer-Encoding headers are left
+// untouched so intentional smuggling payloads are never silently normalized. Empty GET
+// or HEAD requests never gain Content-Length: 0.
+func syncRawContentLength(raw []byte) []byte {
+	crlfIdx := bytes.Index(raw, []byte("\r\n\r\n"))
+	lfIdx := bytes.Index(raw, []byte("\n\n"))
+	sepIdx := -1
+	eol := "\r\n"
+	if crlfIdx >= 0 && (lfIdx < 0 || crlfIdx < lfIdx) {
+		sepIdx = crlfIdx
+		eol = "\r\n"
+	} else if lfIdx >= 0 {
+		sepIdx = lfIdx
+		eol = "\n"
+	} else {
+		return raw
+	}
+	body := raw[sepIdx+len(eol)*2:]
+	bodyLen := len(body)
+	lines := strings.Split(string(raw[:sepIdx]), eol)
+	if len(lines) == 0 {
+		return raw
+	}
+	method := ""
+	if parts := strings.Fields(lines[0]); len(parts) > 0 {
+		method = strings.ToUpper(parts[0])
+	}
+	var clIndices []int
+	hasTE := false
+	for i := 1; i < len(lines); i++ {
+		if k, _, ok := strings.Cut(lines[i], ":"); ok {
+			low := strings.ToLower(strings.TrimSpace(k))
+			if low == "content-length" {
+				clIndices = append(clIndices, i)
+			} else if low == "transfer-encoding" {
+				hasTE = true
+			}
+		}
+	}
+	if len(clIndices) > 1 || hasTE {
+		return raw
+	}
+	if bodyLen > 0 {
+		if len(clIndices) == 1 {
+			idx := clIndices[0]
+			origKey, _, _ := strings.Cut(lines[idx], ":")
+			lines[idx] = origKey + ": " + strconv.Itoa(bodyLen)
+		} else {
+			lines = append(lines, "Content-Length: "+strconv.Itoa(bodyLen))
+		}
+	} else if len(clIndices) == 1 {
+		idx := clIndices[0]
+		if method == http.MethodGet || method == http.MethodHead {
+			lines = append(lines[:idx], lines[idx+1:]...)
+		} else {
+			origKey, _, _ := strings.Cut(lines[idx], ":")
+			lines[idx] = origKey + ": 0"
+		}
+	} else {
+		return raw
+	}
+	out := make([]byte, 0, len(raw)+32)
+	out = append(out, strings.Join(lines, eol)...)
+	out = append(out, eol...)
+	out = append(out, eol...)
+	out = append(out, body...)
+	return out
 }

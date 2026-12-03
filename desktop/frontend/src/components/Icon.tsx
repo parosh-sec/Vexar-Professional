@@ -35,6 +35,7 @@ export type IconName =
   | "x"
   | "chevron-right"
   | "chevron-down"
+  | "arrow-right"
   | "copy"
   | "external-link"
   | "trash"
@@ -233,6 +234,7 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   maximize: <path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3" />,
   minimize: <path d="M4 14h6m0 0v6m0-6L3 21m17-11h-6m0 0V4m0 6l7-7" />,
+  "arrow-right": <path d="M5 12h14m-6-6 6 6-6 6" />,
 };
 
 interface Props extends Omit<SVGProps<SVGSVGElement>, "name"> {

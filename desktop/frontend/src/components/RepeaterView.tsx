@@ -1,15 +1,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, DiffResult, FlowView, on, RepeaterSendSummary, RepeaterTab } from "../lib/api";
+import { api, copyText, DiffResult, FlowView, on, RedirectPolicy, RepeaterSendSummary, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import DiffLines from "./DiffLines";
 import RequestInspector from "./RequestInspector";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
-import ContextMenu from "./ContextMenu";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
-import { buildRequestUrl, convertBodyFormat, convertHttpMethod, updateRawContentLength } from "../lib/httpMessage";
+import {
+  analyzeContentLength,
+  applyAutoContentLength,
+  buildRequestUrl,
+  convertBodyFormat,
+  convertHttpMethod,
+  requestToCurl,
+  requestToFetch,
+  requestToGo,
+  requestToPython,
+} from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 import { promptDialog } from "../lib/dialogs";
 import { isTypingTarget } from "../lib/shortcuts";
@@ -30,7 +40,40 @@ interface LocalTab {
   notes: string;
   protocol: string;
   followRedirects: boolean;
+  redirectPolicy: RedirectPolicy;
+  maxRedirects: number;
   preserveCL: boolean;
+}
+
+const VALID_REDIRECT_POLICIES = new Set<RedirectPolicy>(["never", "same-site", "in-scope", "always"]);
+
+function normalizeRedirectPolicy(policy?: string, follow?: boolean): RedirectPolicy {
+  const clean = (policy || "").trim().toLowerCase() as RedirectPolicy;
+  if (VALID_REDIRECT_POLICIES.has(clean)) return clean;
+  return follow ? "always" : "never";
+}
+
+function splitRawBody(raw: string): string {
+  const crlf = raw.indexOf("\r\n\r\n");
+  if (crlf >= 0) return raw.slice(crlf + 4);
+  const lf = raw.indexOf("\n\n");
+  if (lf >= 0) return raw.slice(lf + 2);
+  return "";
+}
+
+function findHeaderCI(headers: Record<string, string> | undefined, name: string): string {
+  if (!headers) return "";
+  const low = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === low) return v;
+  }
+  return "";
+}
+
+function isRedirectResponse(resp: FlowView | null | undefined): boolean {
+  if (!resp || resp.error) return false;
+  if (![301, 302, 303, 307, 308].includes(resp.statusCode)) return false;
+  return findHeaderCI(resp.respHeaders, "location").trim() !== "";
 }
 
 interface RaceResultItem {
@@ -107,9 +150,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const sendBtnRef = useRef<HTMLButtonElement>(null);
   const [sendMenuPos, setSendMenuPos] = useState({ x: 0, y: 0 });
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
-  const actionsMenuRef = useRef<HTMLDivElement>(null);
   const actionsBtnRef = useRef<HTMLButtonElement>(null);
   const [actionsMenuPos, setActionsMenuPos] = useState({ x: 0, y: 0 });
+  const [selectedHopIdx, setSelectedHopIdx] = useState<number | null>(null);
 
   // Tab & Group Context Menu state
   const [tabCtx, setTabCtx] = useState<{ x: number; y: number; tab: LocalTab } | null>(null);
@@ -135,19 +178,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   }, [actionsMenuOpen]);
 
   useEffect(() => {
-    if (!sendMenuOpen && !actionsMenuOpen) return;
+    if (!sendMenuOpen) return;
     const handleClick = (e: MouseEvent) => {
-      if (sendMenuOpen && sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
+      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
         setSendMenuOpen(false);
-      }
-      if (actionsMenuOpen && actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
-        setActionsMenuOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setSendMenuOpen(false);
-        setActionsMenuOpen(false);
       }
     };
     const timer = setTimeout(() => {
@@ -159,7 +198,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       window.removeEventListener("mousedown", handleClick);
       window.removeEventListener("keydown", onKey);
     };
-  }, [sendMenuOpen, actionsMenuOpen]);
+  }, [sendMenuOpen]);
 
   // Tab renaming
   const [editingTabId, setEditingTabId] = useState<number | null>(null);
@@ -174,7 +213,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   useEffect(() => {
     onWorkspaceChange(
-      tabs.map(({ id, name, scheme, host, raw, group, notes, protocol, followRedirects, preserveCL }) => ({
+      tabs.map(({ id, name, scheme, host, raw, group, notes, protocol, redirectPolicy, maxRedirects, preserveCL }) => ({
         id,
         name,
         scheme,
@@ -183,7 +222,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         group,
         notes,
         protocol,
-        followRedirects,
+        followRedirects: redirectPolicy !== "never",
+        redirectPolicy,
+        maxRedirects,
         preserveCL,
       }))
     );
@@ -196,36 +237,42 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       if (!activeTab.isBinary) {
         void api.repeaterUpdate(activeTab.id, activeTab.scheme, activeTab.host, activeTab.raw).catch(() => {});
       }
-      void api.repeaterUpdateMeta(
+      void api.repeaterUpdateConfig(
         activeTab.id,
         activeTab.name,
         activeTab.group,
         activeTab.notes,
         activeTab.protocol || "auto",
-        activeTab.followRedirects,
+        activeTab.redirectPolicy,
+        activeTab.maxRedirects,
         activeTab.preserveCL
       ).catch(() => {});
     }, 450);
     return () => window.clearTimeout(timer);
   }, [active, tabs]);
 
-  const toLocalTab = (t: RepeaterTab & { response?: FlowView | null; prevResponse?: FlowView | null }, fallbackGroup = "Default"): LocalTab => ({
-    id: t.id,
-    name: t.name,
-    scheme: t.scheme,
-    host: t.host,
-    raw: t.raw,
-    rawBase64: t.rawBase64,
-    isBinary: t.isBinary,
-    group: t.group || fallbackGroup,
-    response: t.response ?? null,
-    prevResponse: t.prevResponse ?? null,
-    sending: false,
-    notes: t.notes || "",
-    protocol: t.protocol || "auto",
-    followRedirects: Boolean(t.followRedirects),
-    preserveCL: Boolean(t.preserveCL),
-  });
+  const toLocalTab = (t: RepeaterTab & { response?: FlowView | null; prevResponse?: FlowView | null }, fallbackGroup = "Default"): LocalTab => {
+    const policy = normalizeRedirectPolicy(t.redirectPolicy, t.followRedirects);
+    return {
+      id: t.id,
+      name: t.name,
+      scheme: t.scheme,
+      host: t.host,
+      raw: t.raw,
+      rawBase64: t.rawBase64,
+      isBinary: t.isBinary,
+      group: t.group || fallbackGroup,
+      response: t.response ?? null,
+      prevResponse: t.prevResponse ?? null,
+      sending: false,
+      notes: t.notes || "",
+      protocol: t.protocol || "auto",
+      followRedirects: policy !== "never",
+      redirectPolicy: policy,
+      maxRedirects: t.maxRedirects && t.maxRedirects > 0 ? t.maxRedirects : 10,
+      preserveCL: Boolean(t.preserveCL),
+    };
+  };
 
   useEffect(() => {
     const loadWorkspace = () => {
@@ -311,7 +358,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     const grp = targetGroup || (activeGroup === "All" ? "Default" : activeGroup);
     const lt = toLocalTab(t, grp);
     lt.group = grp;
-    void api.repeaterUpdateMeta(lt.id, lt.name, lt.group, lt.notes, lt.protocol, lt.followRedirects, lt.preserveCL).catch(() => {});
+    void api.repeaterUpdateConfig(lt.id, lt.name, lt.group, lt.notes, lt.protocol, lt.redirectPolicy, lt.maxRedirects, lt.preserveCL).catch(() => {});
     setTabs((prev) => [...prev, lt]);
     setActive(t.id);
   };
@@ -354,16 +401,19 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     restored.notes = last.notes;
     restored.protocol = last.protocol;
     restored.followRedirects = last.followRedirects;
+    restored.redirectPolicy = last.redirectPolicy;
+    restored.maxRedirects = last.maxRedirects;
     restored.preserveCL = last.preserveCL;
     restored.response = last.response;
     restored.prevResponse = last.prevResponse;
-    await api.repeaterUpdateMeta(
+    await api.repeaterUpdateConfig(
       restored.id,
       restored.name,
       restored.group,
       restored.notes,
       restored.protocol,
-      restored.followRedirects,
+      restored.redirectPolicy,
+      restored.maxRedirects,
       restored.preserveCL
     ).catch(() => {});
     setTabs((prev) => [...prev, restored]);
@@ -376,31 +426,69 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   const send = async (t: LocalTab) => {
     setShowPreviousResponse(false);
+    setSelectedHopIdx(null);
     if (active === t.id) { sendSelectionSeq.current++; setSelectedSendIndex(null); setSelectedSend(null); }
-    const outgoingRaw = t.preserveCL ? t.raw : updateRawContentLength(t.raw);
+    const outgoingRaw = t.preserveCL ? t.raw : applyAutoContentLength(t.raw);
     if (outgoingRaw !== t.raw) patch(t.id, { raw: outgoingRaw });
     patch(t.id, { sending: true });
     try {
       await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
-      await api.repeaterUpdateMeta(
+      await api.repeaterUpdateConfig(
         t.id,
         t.name,
         t.group,
         t.notes,
         t.protocol || "auto",
-        t.followRedirects,
+        t.redirectPolicy,
+        t.maxRedirects,
         t.preserveCL
       );
-      const resp = await api.repeaterSendWithOptions(
+      const resp = await api.repeaterSendConfigured(
         t.id,
         t.protocol || "auto",
-        t.followRedirects,
+        t.redirectPolicy,
+        t.maxRedirects,
         t.preserveCL
       );
       patch(t.id, { prevResponse: t.response, response: resp, sending: false });
     } catch (e: any) {
       patch(t.id, { sending: false });
       notify(`Repeater send failed: ${e?.message ?? e}`, "error");
+    }
+  };
+
+  const followRedirect = async (t: LocalTab) => {
+    setShowPreviousResponse(false);
+    setSelectedHopIdx(null);
+    if (active === t.id) { sendSelectionSeq.current++; setSelectedSendIndex(null); setSelectedSend(null); }
+    const outgoingRaw = t.preserveCL ? t.raw : applyAutoContentLength(t.raw);
+    patch(t.id, { sending: true });
+    try {
+      await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
+      await api.repeaterUpdateConfig(
+        t.id,
+        t.name,
+        t.group,
+        t.notes,
+        t.protocol || "auto",
+        t.redirectPolicy,
+        t.maxRedirects,
+        t.preserveCL
+      );
+      const res = await api.repeaterFollowRedirect(t.id);
+      patch(t.id, {
+        scheme: res.tab.scheme,
+        host: res.tab.host,
+        raw: res.tab.raw,
+        rawBase64: res.tab.rawBase64,
+        isBinary: res.tab.isBinary,
+        prevResponse: t.response,
+        response: res.response,
+        sending: false,
+      });
+    } catch (e: any) {
+      patch(t.id, { sending: false });
+      notify(`Follow redirect failed: ${e?.message ?? e}`, "error");
     }
   };
 
@@ -490,8 +578,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       created.notes = t.notes;
       created.protocol = t.protocol;
       created.followRedirects = t.followRedirects;
+      created.redirectPolicy = t.redirectPolicy;
+      created.maxRedirects = t.maxRedirects;
       created.preserveCL = t.preserveCL;
-      void api.repeaterUpdateMeta(created.id, created.name, created.group, created.notes, created.protocol, created.followRedirects, created.preserveCL).catch(() => {});
+      void api.repeaterUpdateConfig(created.id, created.name, created.group, created.notes, created.protocol, created.redirectPolicy, created.maxRedirects, created.preserveCL).catch(() => {});
       setTabs((prev) => [...prev, created]);
       setActive(created.id);
       notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
@@ -524,8 +614,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       item.group = raceGroup;
       item.protocol = t.protocol;
       item.followRedirects = t.followRedirects;
+      item.redirectPolicy = t.redirectPolicy;
+      item.maxRedirects = t.maxRedirects;
       item.preserveCL = t.preserveCL;
-      void api.repeaterUpdateMeta(item.id, item.name, item.group, item.notes, item.protocol, item.followRedirects, item.preserveCL).catch(() => {});
+      void api.repeaterUpdateConfig(item.id, item.name, item.group, item.notes, item.protocol, item.redirectPolicy, item.maxRedirects, item.preserveCL).catch(() => {});
       created.push(item);
     }
     setTabs((prev) => [...prev, ...created]);
@@ -615,6 +707,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     sendSelectionTab.current = null;
     setSelectedSendIndex(null);
     setSelectedSend(null);
+    setSelectedHopIdx(null);
     setSendPageOffset(-1);
   }, [active]);
   useEffect(() => {
@@ -652,45 +745,111 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       {showPreviousResponse ? "Previous" : "Latest"}
     </button>
   ) : null;
+  const redirectChain = displayedResponse?.redirectChain ?? [];
+  const inspectedHop =
+    selectedHopIdx !== null && selectedHopIdx >= 0 && selectedHopIdx < redirectChain.length
+      ? redirectChain[selectedHopIdx]
+      : null;
+  const effectiveProto = inspectedHop?.proto || displayedResponse?.proto || "";
+  const effectiveStatus = inspectedHop ? inspectedHop.statusCode : displayedResponse?.statusCode ?? 0;
+  const effectiveDuration = inspectedHop ? inspectedHop.durationMs : displayedResponse?.durationMs ?? 0;
+  const effectiveRespLength = inspectedHop
+    ? (inspectedHop.respRaw ? inspectedHop.respRaw.length : 0)
+    : displayedResponse?.respLength ?? 0;
+  const effectiveRespHeaders = inspectedHop?.respHeaders
+    ? Object.fromEntries(Object.entries(inspectedHop.respHeaders).map(([k, vs]) => [k, Array.isArray(vs) ? vs.join(", ") : String(vs)]))
+    : displayedResponse?.respHeaders;
+
   const responseMetricsBadge = displayedResponse ? (
     <span
       className="msg-meta-strip mono"
       title={
         displayedResponse.timings
-          ? `DNS: ${displayedResponse.timings.dnsMs}ms | TCP: ${displayedResponse.timings.connectMs}ms | TLS: ${displayedResponse.timings.tlsMs}ms | TTFB: ${displayedResponse.timings.ttfbMs}ms | Total: ${displayedResponse.timings.totalMs}ms`
-          : `Status ${displayedResponse.statusCode} · ${displayedResponse.respLength.toLocaleString()} bytes · ${displayedResponse.durationMs} ms`
+          ? `Protocol: ${effectiveProto || "HTTP/1.1"} · DNS ${displayedResponse.timings.dnsMs}ms · TCP ${displayedResponse.timings.connectMs}ms · TLS ${displayedResponse.timings.tlsMs}ms · TTFB ${displayedResponse.timings.ttfbMs}ms · Total ${displayedResponse.timings.totalMs}ms`
+          : `Protocol: ${effectiveProto || "HTTP/1.1"} · Status ${effectiveStatus} · ${effectiveRespLength.toLocaleString()} bytes · ${effectiveDuration} ms`
       }
     >
+      {effectiveProto && (
+        <span className="msg-proto-badge" title="Actual negotiated wire protocol">
+          {effectiveProto}
+          {displayedResponse.altSvcH3 ? " · H3" : ""}
+        </span>
+      )}
       <span
         style={{
           fontWeight: 700,
           color:
-            displayedResponse.error
+            displayedResponse.error && !inspectedHop
               ? "var(--err)"
-              : displayedResponse.statusCode >= 500
+              : effectiveStatus >= 500
                 ? "var(--tok-status-5xx)"
-                : displayedResponse.statusCode >= 400
+                : effectiveStatus >= 400
                   ? "var(--tok-status-4xx)"
-                  : displayedResponse.statusCode >= 300
+                  : effectiveStatus >= 300
                     ? "var(--tok-status-3xx)"
-                    : displayedResponse.statusCode >= 200
+                    : effectiveStatus >= 200
                       ? "var(--tok-status-2xx)"
                       : "var(--text)",
         }}
       >
-        {displayedResponse.error ? "ERR" : displayedResponse.statusCode || "—"}
+        {displayedResponse.error && !inspectedHop && !effectiveStatus ? "ERR" : effectiveStatus || "—"}
       </span>
-      <span className="dim">{displayedResponse.respLength.toLocaleString()} B</span>
-      <span className="dim">{displayedResponse.durationMs} ms</span>
-      {displayedResponse.timings && (
+      <span className="dim">{effectiveRespLength.toLocaleString()} B</span>
+      <span className="dim">{effectiveDuration} ms</span>
+      {!inspectedHop && displayedResponse.timings && (
         <span className="dim">
           TLS {displayedResponse.timings.tlsMs}ms · TTFB {displayedResponse.timings.ttfbMs}ms
         </span>
       )}
     </span>
   ) : null;
-  const displayedResponseText = displayedResponse?.error || displayedResponse?.responseRaw || "";
-  useEffect(() => setShowPreviousResponse(false), [active]);
+
+  const redirectChainBanner =
+    redirectChain.length > 0 ? (
+      <div className="repeater-redirect-bar">
+        <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>
+          Redirect Chain:
+        </span>
+        {redirectChain.map((hop, idx) => {
+          const isFinal = idx === redirectChain.length - 1;
+          const activeChip = inspectedHop ? selectedHopIdx === idx : isFinal;
+          return (
+            <button
+              key={`hop-${hop.hop}-${idx}`}
+              type="button"
+              className={`repeater-hop-chip${activeChip ? " active" : ""}${hop.blockedReason ? " blocked" : ""}`}
+              onClick={() => setSelectedHopIdx(isFinal ? null : idx)}
+              title={
+                hop.blockedReason
+                  ? `${hop.method} ${hop.url}\n${hop.blockedReason}`
+                  : hop.location
+                    ? `${hop.method} ${hop.url}\nLocation: ${hop.location}`
+                    : `${hop.method} ${hop.url}`
+              }
+            >
+              <span>#{hop.hop}</span>
+              <span className="mono">{hop.statusCode || "ERR"}</span>
+              {hop.blockedReason ? <span>Stopped</span> : isFinal && !hop.location ? <span>Final</span> : null}
+            </button>
+          );
+        })}
+        {redirectChain.find((h) => h.blockedReason)?.blockedReason && (
+          <span className="repeater-redirect-reason">
+            {redirectChain.find((h) => h.blockedReason)?.blockedReason}
+          </span>
+        )}
+      </div>
+    ) : null;
+
+  const displayedResponseText = inspectedHop
+    ? inspectedHop.respRaw || inspectedHop.blockedReason || ""
+    : displayedResponse?.error && !displayedResponse?.responseRaw
+      ? displayedResponse.error
+      : displayedResponse?.responseRaw || "";
+  useEffect(() => {
+    setShowPreviousResponse(false);
+    setSelectedHopIdx(null);
+  }, [active]);
 
   const sendCurrentToIntruder = () => {
     if (!cur || !onSendToIntruder) return;
@@ -958,7 +1117,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         <div className="split-v">
           {/* Main Action Toolbar */}
           <div className="toolbar repeater-commandbar">
-            {/* Group 1: Primary Request Action (Send + Dropdown + Cancel) */}
+            {/* Group 1: Primary Request Action (Send + Dropdown + Follow Redirect + Cancel) */}
             <div className="repeater-toolbar-group send-control-group" style={{ position: "relative" }}>
               <div className="row" style={{ gap: 1 }}>
                 <button
@@ -991,6 +1150,19 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   ▾
                 </button>
               </div>
+
+              {isRedirectResponse(displayedResponse) && !viewingHistory && (
+                <button
+                  type="button"
+                  className="repeater-follow-btn"
+                  disabled={cur.sending || raceBusy}
+                  onClick={() => void followRedirect(cur)}
+                  title={`Follow ${displayedResponse?.statusCode} redirect to ${findHeaderCI(displayedResponse?.respHeaders, "location")}`}
+                >
+                  <Icon name="arrow-right" size={12} />
+                  Follow Redirect
+                </button>
+              )}
 
               {(cur.sending || raceBusy) && (
                 <button
@@ -1146,25 +1318,45 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 />
               </label>
 
-              <label className={`check-pill ${cur.followRedirects ? "checked" : ""}`} title="Follow 3xx HTTP redirects">
-                <input
-                  type="checkbox"
-                  checked={cur.followRedirects}
-                  onChange={(e) => patch(cur.id, { followRedirects: e.target.checked })}
-                />
+              <label
+                className="repeater-group-select"
+                title="Redirect following policy (Manual shows Follow Redirect button next to Send)"
+              >
                 <span>Redirects</span>
+                <SelectMenu
+                  ariaLabel="Redirect policy"
+                  value={cur.redirectPolicy}
+                  options={[
+                    { value: "never", label: "Manual" },
+                    { value: "same-site", label: "Same-Site" },
+                    { value: "in-scope", label: "In-Scope" },
+                    { value: "always", label: "Always" },
+                  ]}
+                  onChange={(val) => {
+                    const nextPolicy = val as RedirectPolicy;
+                    patch(cur.id, { redirectPolicy: nextPolicy, followRedirects: nextPolicy !== "never" });
+                  }}
+                />
               </label>
 
               <label
                 className={`check-pill ${!cur.preserveCL ? "checked" : ""}`}
-                title="Automatically recalculate Content-Length before sending (uncheck to preserve manual Content-Length for smuggling tests)"
+                title={
+                  !cur.preserveCL
+                    ? "Auto CL (On): Updates Content-Length on edits; leaves smuggling CL+TE headers untouched."
+                    : "Manual CL (Off): Preserves exact Content-Length / raw framing untouched."
+                }
               >
                 <input
                   type="checkbox"
                   checked={!cur.preserveCL}
-                  onChange={(e) => patch(cur.id, { preserveCL: !e.target.checked })}
+                  onChange={(e) => {
+                    const auto = e.target.checked;
+                    const nextRaw = auto ? applyAutoContentLength(cur.raw) : cur.raw;
+                    patch(cur.id, { preserveCL: !auto, raw: nextRaw });
+                  }}
                 />
-                <span>Auto CL</span>
+                <span>{cur.preserveCL ? "Manual CL" : "Auto CL"}</span>
               </label>
             </div>
 
@@ -1179,122 +1371,144 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 onClick={(e) => {
                   e.stopPropagation();
                   setSendMenuOpen(false);
+                  if (actionsMenuOpen) {
+                    setActionsMenuOpen(false);
+                    return;
+                  }
                   const rect = e.currentTarget.getBoundingClientRect();
                   setActionsMenuPos({
                     x: Math.max(8, Math.min(rect.left, window.innerWidth - 260)),
-                    y: Math.min(rect.bottom + 4, window.innerHeight - 260),
+                    y: Math.min(rect.bottom + 4, window.innerHeight - 280),
                   });
-                  setActionsMenuOpen((v) => !v);
+                  setActionsMenuOpen(true);
                 }}
-                title="Request transformations and send-to actions"
+                title="Request transformations, copy code snippets, and tool transfers"
               >
                 <Icon name="code" size={13} /> Actions ▾
               </button>
 
-              {actionsMenuOpen &&
-                createPortal(
-                  <div
-                    ref={actionsMenuRef}
-                    className="export-menu send-options-menu"
-                    style={{
-                      position: "fixed",
-                      top: actionsMenuPos.y,
-                      left: actionsMenuPos.x,
-                      minWidth: 250,
-                      zIndex: 10001,
-                    }}
-                  >
-                    <div className="send-menu-header">Request Transformations</div>
-                    <button
-                      className="export-menu-item"
-                      disabled={viewingHistory}
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        patch(cur.id, { raw: convertHttpMethod(cur.raw), rawBase64: undefined, isBinary: false });
-                      }}
-                    >
-                      <span>Change Method (GET ↔ POST)</span>
-                    </button>
-                    <button
-                      className="export-menu-item"
-                      disabled={viewingHistory}
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        patch(cur.id, { raw: convertBodyFormat(cur.raw, "urlencoded"), rawBase64: undefined, isBinary: false });
-                      }}
-                    >
-                      <span>Convert Body → URL-encoded</span>
-                    </button>
-                    <button
-                      className="export-menu-item"
-                      disabled={viewingHistory}
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        patch(cur.id, { raw: convertBodyFormat(cur.raw, "multipart"), rawBase64: undefined, isBinary: false });
-                      }}
-                    >
-                      <span>Convert Body → Multipart</span>
-                    </button>
-                    <button
-                      className="export-menu-item"
-                      disabled={viewingHistory}
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        patch(cur.id, { raw: convertBodyFormat(cur.raw, "json"), rawBase64: undefined, isBinary: false });
-                      }}
-                    >
-                      <span>Convert Body → JSON</span>
-                    </button>
-                    <button
-                      className="export-menu-item"
-                      disabled={viewingHistory}
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        patch(cur.id, { raw: updateRawContentLength(cur.raw), rawBase64: undefined, isBinary: false });
-                      }}
-                    >
-                      <span>Recalculate Content-Length</span>
-                    </button>
-                    <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
-                    <button
-                      className="export-menu-item"
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        sendCurrentToIntruder();
-                      }}
-                    >
-                      <span>Send to Intruder</span>
-                      <span className="ext">Ctrl+I</span>
-                    </button>
-                    {actions.sendToComparer && (
-                      <button
-                        className="export-menu-item"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          actions.sendToComparer?.(cur.raw, "a");
-                        }}
-                      >
-                        <span>Send Request to Comparer (A)</span>
-                      </button>
-                    )}
-                    {actions.addToOrganizer && (
-                      <button
-                        className="export-menu-item"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          actions.addToOrganizer?.({
-                            flowId: cur.response?.id && cur.response.id > 0 ? cur.response.id : undefined,
-                            label: `${cur.name} (${cur.host})`,
-                            raw: cur.raw,
-                          });
-                        }}
-                      >
-                        <span>Add to Organizer</span>
-                      </button>
-                    )}
-                  </div>,
-                  document.body
-                )}
+              {actionsMenuOpen && (() => {
+                const clInfo = analyzeContentLength(cur.raw);
+                const reqUrl = buildRequestUrl(cur.raw, `${cur.scheme}://${cur.host}`);
+                const actionItems: ContextMenuItem[] = [
+                  {
+                    label: "Change Method (GET ↔ POST)",
+                    icon: "replay",
+                    disabled: viewingHistory,
+                    onClick: () => patch(cur.id, { raw: convertHttpMethod(cur.raw), rawBase64: undefined, isBinary: false }),
+                  },
+                  {
+                    label: "Convert Body Encoding",
+                    icon: "code",
+                    disabled: viewingHistory,
+                    submenu: [
+                      {
+                        label: "URL-encoded (form)",
+                        onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "urlencoded"), rawBase64: undefined, isBinary: false }),
+                      },
+                      {
+                        label: "Multipart (form-data)",
+                        onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "multipart"), rawBase64: undefined, isBinary: false }),
+                      },
+                      {
+                        label: "JSON (application/json)",
+                        onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "json"), rawBase64: undefined, isBinary: false }),
+                      },
+                    ],
+                  },
+                  {
+                    label: clInfo.hasConflict || clInfo.hasTransferEncoding
+                      ? "Recalculate Content-Length (TE/Conflicting CL preserved)"
+                      : "Recalculate Content-Length",
+                    icon: "check",
+                    disabled: viewingHistory || clInfo.hasConflict || clInfo.hasTransferEncoding,
+                    onClick: () => patch(cur.id, { raw: applyAutoContentLength(cur.raw), rawBase64: undefined, isBinary: false }),
+                  },
+                  {
+                    label: `Max Redirect Hops (${cur.maxRedirects})`,
+                    icon: "arrow-right",
+                    submenu: [3, 5, 10, 15, 25].map((limit) => ({
+                      label: `${limit} hops`,
+                      checked: cur.maxRedirects === limit,
+                      onClick: () => patch(cur.id, { maxRedirects: limit }),
+                    })),
+                  },
+                  { separator: true },
+                  ...(reqUrl
+                    ? [
+                        {
+                          label: "Copy URL",
+                          icon: "copy" as const,
+                          onClick: () => void copyText(reqUrl).then((ok) => ok && notify("Copied request URL.", "ok")),
+                        },
+                      ]
+                    : []),
+                  {
+                    label: "Copy as cURL",
+                    icon: "code",
+                    onClick: () => void copyText(requestToCurl(cur.raw, reqUrl)).then((ok) => ok && notify("Copied cURL command.", "ok")),
+                  },
+                  {
+                    label: "Copy as Code",
+                    icon: "code",
+                    submenu: [
+                      {
+                        label: "Python (requests)",
+                        onClick: () => void copyText(requestToPython(cur.raw, reqUrl)).then((ok) => ok && notify("Copied Python snippet.", "ok")),
+                      },
+                      {
+                        label: "JavaScript (fetch)",
+                        onClick: () => void copyText(requestToFetch(cur.raw, reqUrl)).then((ok) => ok && notify("Copied fetch snippet.", "ok")),
+                      },
+                      {
+                        label: "Go (net/http)",
+                        onClick: () => void copyText(requestToGo(cur.raw, reqUrl)).then((ok) => ok && notify("Copied Go snippet.", "ok")),
+                      },
+                    ],
+                  },
+                  { separator: true },
+                  {
+                    label: "Send to Intruder",
+                    icon: "zap",
+                    hint: "Ctrl+I",
+                    onClick: sendCurrentToIntruder,
+                  },
+                  ...(actions.sendToComparer
+                    ? [
+                        {
+                          label: "Send Request to Comparer",
+                          icon: "compare" as const,
+                          submenu: [
+                            { label: "Set as Item A", onClick: () => actions.sendToComparer?.(cur.raw, "a") },
+                            { label: "Set as Item B", onClick: () => actions.sendToComparer?.(cur.raw, "b") },
+                          ],
+                        },
+                      ]
+                    : []),
+                  ...(actions.addToOrganizer
+                    ? [
+                        {
+                          label: "Add to Organizer",
+                          icon: "folder-open" as const,
+                          onClick: () =>
+                            actions.addToOrganizer?.({
+                              flowId: cur.response?.id && cur.response.id > 0 ? cur.response.id : undefined,
+                              label: `${cur.name} (${cur.host})`,
+                              raw: cur.raw,
+                            }),
+                        },
+                      ]
+                    : []),
+                ];
+                return (
+                  <ContextMenu
+                    x={actionsMenuPos.x}
+                    y={actionsMenuPos.y}
+                    items={actionItems}
+                    onClose={() => setActionsMenuOpen(false)}
+                  />
+                );
+              })()}
 
               <button
                 type="button"
@@ -1486,9 +1700,11 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     editable={!viewingHistory}
                     onChange={!viewingHistory ? (v) => {
                       const oldHost = requestHost(cur.raw);
-                      const nextHost = requestHost(v);
+                      const bodyChanged = splitRawBody(v) !== splitRawBody(cur.raw);
+                      const nextRaw = !cur.preserveCL && bodyChanged ? applyAutoContentLength(v) : v;
+                      const nextHost = requestHost(nextRaw);
                       patch(cur.id, {
-                        raw: v,
+                        raw: nextRaw,
                         rawBase64: undefined,
                         isBinary: false,
                         host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host,
@@ -1502,15 +1718,16 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     messageKind="response"
                     allowHeadersMode
                     allowPreviewMode
-                    headersMap={displayedResponse?.respHeaders}
+                    headersMap={effectiveRespHeaders}
                     mime={displayedResponse?.mime}
-                    urlHint={displayedResponse?.url || `${cur.scheme}://${cur.host}`}
+                    urlHint={inspectedHop?.url || displayedResponse?.url || `${cur.scheme}://${cur.host}`}
                     flowId={displayedResponse?.id && displayedResponse.id > 0 ? displayedResponse.id : undefined}
                     toolbarPrefix={previousToggle}
                     toolbarSuffix={responseMetricsBadge}
+                    banner={redirectChainBanner}
                     value={displayedResponseText}
-                    rawBase64={displayedResponse?.respRawBase64}
-                    isBinary={displayedResponse?.isBinaryResp}
+                    rawBase64={inspectedHop ? undefined : displayedResponse?.respRawBase64}
+                    isBinary={inspectedHop ? false : displayedResponse?.isBinaryResp}
                     placeholder="Send the request to see the response."
                   />
                 }

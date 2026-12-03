@@ -87,6 +87,21 @@ export interface FlowTimings {
   totalMs: number;
 }
 
+export type RedirectPolicy = "never" | "same-site" | "in-scope" | "always";
+
+export interface RedirectHop {
+  hop: number;
+  method: string;
+  url: string;
+  proto?: string;
+  statusCode: number;
+  location?: string;
+  durationMs: number;
+  respHeaders?: Record<string, string[]>;
+  respRaw?: string;
+  blockedReason?: string;
+}
+
 export interface FlowView {
   id: number;
   scheme: string;
@@ -97,6 +112,7 @@ export interface FlowView {
   statusCode: number;
   durationMs: number;
   timings?: FlowTimings;
+  redirectChain?: RedirectHop[];
   listener?: string;
   edited?: boolean;
   error?: string;
@@ -163,7 +179,14 @@ export interface RepeaterTab {
   notes?: string;
   protocol?: string;
   followRedirects?: boolean;
+  redirectPolicy?: RedirectPolicy;
+  maxRedirects?: number;
   preserveCL?: boolean;
+}
+
+export interface RepeaterFollowResult {
+  tab: RepeaterTab;
+  response: FlowView;
 }
 
 export interface RepeaterWorkspaceTab extends RepeaterTab {
@@ -883,6 +906,16 @@ interface WailsBackend {
     followRedirects: boolean,
     preserveCL: boolean
   ): Promise<boolean>;
+  RepeaterUpdateConfig(
+    id: number,
+    name: string,
+    group: string,
+    notes: string,
+    protocol: string,
+    redirectPolicy: RedirectPolicy,
+    maxRedirects: number,
+    preserveCL: boolean
+  ): Promise<boolean>;
   RepeaterSend(id: number): Promise<FlowView>;
   RepeaterSendWithOptions(
     id: number,
@@ -890,6 +923,14 @@ interface WailsBackend {
     followRedirects: boolean,
     preserveCL: boolean
   ): Promise<FlowView>;
+  RepeaterSendConfigured(
+    id: number,
+    protocol: string,
+    redirectPolicy: RedirectPolicy,
+    maxRedirects: number,
+    preserveCL: boolean
+  ): Promise<FlowView>;
+  RepeaterFollowRedirect(id: number): Promise<RepeaterFollowResult>;
   RepeaterSendGroup(ids: number[], inParallel: boolean): Promise<FlowView[]>;
   RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence" | "single_packet"): Promise<FlowView[]>;
   RepeaterAbort(id: number): Promise<void>;
@@ -1156,6 +1197,16 @@ export const api = {
     followRedirects: boolean,
     preserveCL: boolean
   ) => backend().RepeaterUpdateMeta(id, name, group, notes, protocol, followRedirects, preserveCL),
+  repeaterUpdateConfig: (
+    id: number,
+    name: string,
+    group: string,
+    notes: string,
+    protocol: string,
+    redirectPolicy: RedirectPolicy,
+    maxRedirects: number,
+    preserveCL: boolean
+  ) => backend().RepeaterUpdateConfig(id, name, group, notes, protocol, redirectPolicy, maxRedirects, preserveCL),
   repeaterSend: (id: number) => backend().RepeaterSend(id),
   repeaterSendWithOptions: (
     id: number,
@@ -1163,6 +1214,14 @@ export const api = {
     followRedirects: boolean,
     preserveCL: boolean
   ) => backend().RepeaterSendWithOptions(id, protocol, followRedirects, preserveCL),
+  repeaterSendConfigured: (
+    id: number,
+    protocol: string,
+    redirectPolicy: RedirectPolicy,
+    maxRedirects: number,
+    preserveCL: boolean
+  ) => backend().RepeaterSendConfigured(id, protocol, redirectPolicy, maxRedirects, preserveCL),
+  repeaterFollowRedirect: (id: number) => backend().RepeaterFollowRedirect(id),
   repeaterSendGroup: (ids: number[], inParallel: boolean) =>
     backend().RepeaterSendGroup(ids, inParallel),
   repeaterSendGroupMode: (ids: number[], mode: "parallel" | "sequence" | "single_packet") =>

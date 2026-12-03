@@ -253,13 +253,23 @@ export function serializeRawHttp(msg, opts = {}) {
   }
 
   const headers = (msg.headers || []).map((h) => ({ name: h.name, value: h.value }));
-  if (!opts.preserveContentLength) {
+  const clIndices = [];
+  let hasTE = false;
+  headers.forEach((h, idx) => {
+    const low = h.name.toLowerCase();
+    if (low === "content-length") clIndices.push(idx);
+    else if (low === "transfer-encoding") hasTE = true;
+  });
+  const hasConflict = clIndices.length > 1 || (clIndices.length >= 1 && hasTE);
+
+  if (!opts.preserveContentLength && !hasConflict && !hasTE) {
     const byteLen = new TextEncoder().encode(body).length;
-    const clIdx = headers.findIndex((h) => h.name.toLowerCase() === "content-length");
+    const clIdx = clIndices.length === 1 ? clIndices[0] : -1;
+    const methodUpper = (msg.method || "").toUpperCase();
     if (byteLen > 0) {
       if (clIdx >= 0) headers[clIdx] = { name: headers[clIdx].name, value: String(byteLen) };
       else headers.push({ name: "Content-Length", value: String(byteLen) });
-    } else if (clIdx >= 0 && (msg.method || "").toUpperCase() === "GET") {
+    } else if (clIdx >= 0 && (methodUpper === "GET" || methodUpper === "HEAD")) {
       headers.splice(clIdx, 1);
     } else if (clIdx >= 0) {
       headers[clIdx] = { name: headers[clIdx].name, value: "0" };
@@ -268,6 +278,109 @@ export function serializeRawHttp(msg, opts = {}) {
 
   const lines = [startLine, ...headers.map((h) => `${h.name}: ${h.value}`)];
   return lines.join(eol) + eol + eol + body;
+}
+
+function splitRawMessageParts(raw) {
+  const src = String(raw ?? "");
+  const crlfIdx = src.indexOf("\r\n\r\n");
+  const lfIdx = src.indexOf("\n\n");
+  let sepIdx = -1;
+  let sepLen = 0;
+  let eol = "\r\n";
+  if (crlfIdx >= 0 && (lfIdx < 0 || crlfIdx < lfIdx)) {
+    sepIdx = crlfIdx;
+    sepLen = 4;
+    eol = "\r\n";
+  } else if (lfIdx >= 0) {
+    sepIdx = lfIdx;
+    sepLen = 2;
+    eol = "\n";
+  } else {
+    eol = src.includes("\r\n") ? "\r\n" : "\n";
+  }
+  const headText = sepIdx >= 0 ? src.slice(0, sepIdx) : src;
+  const body = sepIdx >= 0 ? src.slice(sepIdx + sepLen) : "";
+  const hasBlankSep = sepIdx >= 0;
+  const rawLines = headText.split(/\r\n|\n/);
+  return { src, eol, hasBlankSep, headLines: rawLines, body };
+}
+
+export function analyzeContentLength(raw) {
+  const { headLines, body } = splitRawMessageParts(raw);
+  const startLine = headLines[0] || "";
+  const methodMatch = /^([A-Za-z!#$%&'*+.^_`|~-]+)\s+/.exec(startLine);
+  const method = methodMatch ? methodMatch[1].toUpperCase() : "GET";
+  const clLines = [];
+  let hasTransferEncoding = false;
+  for (let i = 1; i < headLines.length; i++) {
+    const line = headLines[i];
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    if (name === "content-length") clLines.push({ lineIdx: i, value });
+    else if (name === "transfer-encoding") hasTransferEncoding = true;
+  }
+  const bodyBytes = new TextEncoder().encode(body).length;
+  const hasConflict = clLines.length > 1 || (clLines.length >= 1 && hasTransferEncoding);
+  const declared = clLines.length === 1 ? clLines[0].value : null;
+  const mismatch =
+    clLines.length === 1 &&
+    !hasConflict &&
+    (!/^\d+$/.test(declared || "") || Number(declared) !== bodyBytes);
+  return {
+    method,
+    clCount: clLines.length,
+    hasTransferEncoding,
+    hasConflict,
+    bodyBytes,
+    declared,
+    mismatch,
+  };
+}
+
+export function applyAutoContentLength(raw) {
+  const src = String(raw ?? "");
+  if (!src.trim()) return src;
+  const { eol, hasBlankSep, headLines, body } = splitRawMessageParts(src);
+  if (headLines.length === 0) return src;
+  const info = analyzeContentLength(src);
+  if (info.hasConflict || info.hasTransferEncoding) {
+    return src;
+  }
+
+  let nextHeadLines = [...headLines];
+  const clLineIndex = nextHeadLines.findIndex(
+    (line, idx) => idx > 0 && line.toLowerCase().startsWith("content-length:"),
+  );
+
+  if (info.bodyBytes > 0) {
+    if (clLineIndex >= 0) {
+      const colon = nextHeadLines[clLineIndex].indexOf(":");
+      const origName = nextHeadLines[clLineIndex].slice(0, colon);
+      nextHeadLines[clLineIndex] = `${origName}: ${info.bodyBytes}`;
+    } else {
+      nextHeadLines.push(`Content-Length: ${info.bodyBytes}`);
+    }
+  } else {
+    if (clLineIndex >= 0) {
+      if (info.method === "GET" || info.method === "HEAD") {
+        nextHeadLines.splice(clLineIndex, 1);
+      } else {
+        const colon = nextHeadLines[clLineIndex].indexOf(":");
+        const origName = nextHeadLines[clLineIndex].slice(0, colon);
+        nextHeadLines[clLineIndex] = `${origName}: 0`;
+      }
+    } else {
+      return src;
+    }
+  }
+
+  const headOut = nextHeadLines.join(eol);
+  if (!hasBlankSep && body === "") {
+    return headOut + eol + eol;
+  }
+  return headOut + eol + eol + body;
 }
 
 export function applyInspectorEdits(raw, edits) {
@@ -323,8 +436,7 @@ export function applyInspectorEdits(raw, edits) {
 }
 
 export function updateRawContentLength(raw) {
-  const msg = parseRawHttp(raw);
-  return serializeRawHttp(msg, { preserveContentLength: false, rebuildTarget: false });
+  return applyAutoContentLength(raw);
 }
 
 export function convertHttpMethod(raw) {

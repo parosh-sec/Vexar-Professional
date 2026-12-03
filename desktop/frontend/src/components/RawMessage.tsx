@@ -17,7 +17,7 @@ import {
   updateRawContentLength,
 } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
-import { EditorSettings, getEditorSettings, updateEditorSettings } from "../lib/editorSettings";
+import { getEditorSettings } from "../lib/editorSettings";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
 export type MsgRepresentation = "raw" | "pretty" | "headers" | "hex" | "preview";
@@ -50,6 +50,7 @@ interface RawMessageProps {
   schemeHint?: string;
   toolbarPrefix?: ReactNode;
   toolbarSuffix?: ReactNode;
+  banner?: ReactNode;
   alwaysColor?: boolean;
   editorRef?: RefObject<HTMLTextAreaElement> | MutableRefObject<CodeEditorHandle | any>;
   editorAttributes?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>, "aria-describedby" | "onContextMenu" | "onKeyDown">;
@@ -118,6 +119,7 @@ export default function RawMessage({
   schemeHint,
   toolbarPrefix,
   toolbarSuffix,
+  banner,
   alwaysColor = false,
   editorRef,
   editorAttributes,
@@ -127,30 +129,18 @@ export default function RawMessage({
   onInspectNotes,
 }: RawMessageProps) {
   const actions = useWorkbenchActions();
-  const [editorSettings, setEditorSettings] = useState<EditorSettings>(getEditorSettings);
-  const [localColorMode, setLocalColorMode] = useState<"highlight" | "raw" | null>(defaultMode ?? null);
+  const [localColorMode, setLocalColorMode] = useState<"highlight" | "raw">(
+    () => (alwaysColor ? "highlight" : defaultMode ?? (getEditorSettings().syntaxColors ? "highlight" : "raw")),
+  );
   const [viewMode, setViewMode] = useState<MsgRepresentation>("raw");
   const [headerFilter, setHeaderFilter] = useState("");
   const [forceTextEdit, setForceTextEdit] = useState(false);
-  const [wordWrap, setWordWrap] = useState<boolean>(editorSettings.wrap);
+  const [wordWrap, setWordWrap] = useState<boolean>(() => getEditorSettings().wrap);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   const localHandleRef = useRef<CodeEditorHandle | null>(null);
   const activeHandleRef = useRef<CodeEditorHandle | null>(null);
   const headerFilterInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    const changed = (event: Event) => {
-      const next = (event as CustomEvent<EditorSettings>).detail;
-      setEditorSettings(next);
-      setWordWrap(next.wrap);
-      if (defaultMode === undefined) {
-        setLocalColorMode(null);
-      }
-    };
-    window.addEventListener("vexar:editor-settings", changed);
-    return () => window.removeEventListener("vexar:editor-settings", changed);
-  }, [defaultMode]);
 
   const detectedBinary = Boolean(isBinary || containsBinaryBytes(value));
   useEffect(() => {
@@ -241,23 +231,14 @@ export default function RawMessage({
     if (viewMode === "pretty" && !isJson) setViewMode("raw");
   }, [viewMode, isJson]);
 
-  const effectiveColored = alwaysColor
-    ? localColorMode !== "raw"
-    : localColorMode
-      ? localColorMode === "highlight"
-      : editorSettings.syntaxColors;
+  const effectiveColored = localColorMode === "highlight";
 
   const setSyntaxColorPreference = (colored: boolean) => {
     setLocalColorMode(colored ? "highlight" : "raw");
-    if (!alwaysColor) {
-      updateEditorSettings({ syntaxColors: colored });
-    }
   };
 
   const toggleWrapPreference = () => {
-    const next = !wordWrap;
-    setWordWrap(next);
-    updateEditorSettings({ wrap: next });
+    setWordWrap((prev) => !prev);
   };
 
   const canEditText = editable && (!detectedBinary || forceTextEdit) && viewMode === "raw";
@@ -415,6 +396,11 @@ export default function RawMessage({
         });
       }
       items.push({
+        label: "Copy as cURL",
+        icon: "code",
+        onClick: () => void copyText(requestToCurl(value, urlHint)).then((ok) => ok && notify("Copied cURL command.", "ok")),
+      });
+      items.push({
         label: "Copy as Code",
         icon: "code",
         submenu: [
@@ -525,6 +511,20 @@ export default function RawMessage({
         icon: "copy",
         onClick: () => void handleCopy(),
       });
+      if (headersRaw) {
+        items.push({
+          label: "Copy Headers",
+          icon: "copy",
+          onClick: () => void copyText(headersRaw).then((ok) => ok && notify("Headers copied.", "ok")),
+        });
+      }
+      if (body) {
+        items.push({
+          label: "Copy Body",
+          icon: "copy",
+          onClick: () => void copyText(body).then((ok) => ok && notify("Body copied.", "ok")),
+        });
+      }
       items.push({
         label: isRequest ? "Save Request…" : isResponse ? "Save Response…" : "Save Message…",
         icon: "download",
@@ -687,6 +687,8 @@ export default function RawMessage({
           </button>
         </div>
       </div>
+
+      {banner}
 
       {detectedBinary && (
         <div className="binary-guard-banner">

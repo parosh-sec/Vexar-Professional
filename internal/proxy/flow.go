@@ -57,12 +57,13 @@ type Flow struct {
 	Path     string       `json:"path"` // path + raw query
 	URL      string       `json:"url"`  // full reconstructed URL
 	Started  time.Time    `json:"started"`
-	Duration int64        `json:"durationMs"`
-	Timings  *FlowTimings `json:"timings,omitempty"`
-	Listener    string       `json:"listener,omitempty"`
-	Edited      bool         `json:"edited,omitempty"`
-	IsStreaming bool         `json:"isStreaming,omitempty"`
-	Proto       string       `json:"proto,omitempty"`
+	Duration      int64         `json:"durationMs"`
+	Timings       *FlowTimings  `json:"timings,omitempty"`
+	RedirectChain []RedirectHop `json:"redirectChain,omitempty"`
+	Listener      string        `json:"listener,omitempty"`
+	Edited        bool          `json:"edited,omitempty"`
+	IsStreaming   bool          `json:"isStreaming,omitempty"`
+	Proto         string        `json:"proto,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`
@@ -88,6 +89,22 @@ type Flow struct {
 	// relaying a truncated response without rebuilding it from StatusCode.
 	responseProto  string
 	responseStatus string
+}
+
+// RedirectHop captures one HTTP transaction step in a redirect sequence so the
+// user can inspect the original 3xx status, Location, headers, and any block/loop
+// condition alongside the final response.
+type RedirectHop struct {
+	Hop           int         `json:"hop"`
+	Method        string      `json:"method"`
+	URL           string      `json:"url"`
+	Proto         string      `json:"proto,omitempty"`
+	StatusCode    int         `json:"statusCode"`
+	Location      string      `json:"location,omitempty"`
+	DurationMs    int64       `json:"durationMs"`
+	RespHeaders   http.Header `json:"respHeaders,omitempty"`
+	RespRaw       string      `json:"respRaw,omitempty"`
+	BlockedReason string      `json:"blockedReason,omitempty"`
 }
 
 // Message is a serialisable snapshot of one side of a transaction. Headers are

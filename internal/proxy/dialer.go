@@ -156,7 +156,7 @@ func certificatesForHost(entries []clientCertEntry, host string) []tls.Certifica
 }
 
 // DialTLSContextHost builds a per-host mTLS DialTLSContext function if client certificates exist.
-func newMTLSDialFunc(upstream string, insecureUpstream bool, entries []clientCertEntry, forceH1 bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+func newMTLSDialFunc(upstream string, insecureUpstream bool, entries []clientCertEntry, protocol string) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := DialUpstreamContext(ctx, addr, upstream, 15*time.Second)
 		if err != nil {
@@ -168,7 +168,12 @@ func newMTLSDialFunc(upstream string, insecureUpstream bool, entries []clientCer
 			MinVersion:         tls.VersionTLS10,
 			Certificates:       certificatesForHost(entries, addr),
 		}
-		if !forceH1 {
+		switch protocol {
+		case "http1":
+			cfg.NextProtos = []string{"http/1.1"}
+		case "http2":
+			cfg.NextProtos = []string{"h2"}
+		default:
 			cfg.NextProtos = []string{"h2", "http/1.1"}
 		}
 		tconn := tls.Client(conn, cfg)

@@ -4,6 +4,7 @@ package repeater
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/vexar/vexar/internal/proxy"
@@ -21,6 +22,8 @@ type Tab struct {
 	Notes           string `json:"notes,omitempty"`
 	Protocol        string `json:"protocol,omitempty"`
 	FollowRedirects bool   `json:"followRedirects,omitempty"`
+	RedirectPolicy  string `json:"redirectPolicy,omitempty"`
+	MaxRedirects    int    `json:"maxRedirects,omitempty"`
 	PreserveCL      bool   `json:"preserveCL,omitempty"`
 
 	// History holds past sends, newest last.
@@ -126,6 +129,31 @@ func (r *Repeater) UpdateMeta(id int64, name, group, notes, protocol string, fol
 	t.Notes = notes
 	t.Protocol = protocol
 	t.FollowRedirects = followRedirects
+	t.RedirectPolicy = proxy.NormalizeRedirectPolicy("", followRedirects)
+	t.PreserveCL = preserveCL
+	return true
+}
+
+// UpdateMetaConfig updates tab metadata and full transport/redirect policy options.
+func (r *Repeater) UpdateMetaConfig(id int64, name, group, notes, protocol, redirectPolicy string, maxRedirects int, preserveCL bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tabs[id]
+	if !ok {
+		return false
+	}
+	if name != "" {
+		t.Name = name
+	}
+	if group != "" {
+		t.Group = group
+	}
+	policy := proxy.NormalizeRedirectPolicy(redirectPolicy, false)
+	t.Notes = notes
+	t.Protocol = protocol
+	t.RedirectPolicy = policy
+	t.MaxRedirects = proxy.EffectiveMaxRedirects(maxRedirects)
+	t.FollowRedirects = policy != proxy.RedirectPolicyNever
 	t.PreserveCL = preserveCL
 	return true
 }
@@ -139,14 +167,73 @@ func (r *Repeater) Send(ctx context.Context, id int64) (*proxy.Flow, bool) {
 		r.mu.Unlock()
 		return nil, false
 	}
+	policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
 	opts := proxy.SendOptions{
 		Protocol:        t.Protocol,
-		FollowRedirects: t.FollowRedirects,
+		FollowRedirects: policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:  policy,
+		MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
 		PreserveCL:      t.PreserveCL,
 		Tool:            "repeater",
 	}
 	r.mu.Unlock()
 	return r.SendWithOptions(ctx, id, opts)
+}
+
+// FollowRedirectHop converts the tab to the next redirect target indicated by
+// its latest 3xx response (updating scheme, host, method, and headers safely)
+// and dispatches one single-hop request.
+func (r *Repeater) FollowRedirectHop(ctx context.Context, id int64, opts proxy.SendOptions) (*Tab, *proxy.Flow, error) {
+	r.mu.Lock()
+	t, ok := r.tabs[id]
+	if !ok {
+		r.mu.Unlock()
+		return nil, nil, fmt.Errorf("repeater tab %d not found", id)
+	}
+	if len(t.History) == 0 {
+		r.mu.Unlock()
+		return nil, nil, fmt.Errorf("no response available to follow")
+	}
+	last := t.History[len(t.History)-1]
+	if !proxy.IsRedirectStatus(last.StatusCode) {
+		r.mu.Unlock()
+		return nil, nil, fmt.Errorf("last status %d is not a redirect", last.StatusCode)
+	}
+	loc := ""
+	if last.Response.Headers != nil {
+		loc = last.Response.Headers.Get("Location")
+	}
+	baseRaw := t.Raw
+	if len(last.Request.Raw) > 0 {
+		baseRaw = last.Request.Raw
+	}
+	target, err := proxy.BuildRedirectTarget(baseRaw, last.Scheme, last.Host, last.StatusCode, loc)
+	if err != nil {
+		r.mu.Unlock()
+		return nil, nil, err
+	}
+	t.Scheme = target.Scheme
+	t.Host = target.Host
+	t.Raw = target.Raw
+	opts.Protocol = t.Protocol
+	opts.PreserveCL = t.PreserveCL
+	opts.FollowRedirects = false
+	opts.RedirectPolicy = proxy.RedirectPolicyNever
+	if opts.Tool == "" {
+		opts.Tool = "repeater"
+	}
+	sender := r.sender
+	copyTab := *t
+	copyTab.Raw = append([]byte(nil), t.Raw...)
+	r.mu.Unlock()
+
+	f := sender.SendWithOptions(ctx, target.Raw, target.Scheme, target.Host, opts)
+	r.mu.Lock()
+	if cur, ok := r.tabs[id]; ok {
+		appendTabHistory(cur, f)
+	}
+	r.mu.Unlock()
+	return &copyTab, f, nil
 }
 
 const MaxTabHistory = 200

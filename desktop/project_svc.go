@@ -56,10 +56,15 @@ func (a *App) SaveProject() error {
 func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
 	tabs := make([]*repeater.Tab, 0, len(workspace))
 	for _, t := range workspace {
+		policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
 		tabs = append(tabs, &repeater.Tab{
 			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
 			Raw: []byte(t.Raw), Group: t.Group,
-			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
+			Notes: t.Notes, Protocol: t.Protocol,
+			FollowRedirects: policy != proxy.RedirectPolicyNever,
+			RedirectPolicy:  policy,
+			MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
+			PreserveCL:      t.PreserveCL,
 		})
 	}
 	a.rep.Sync(tabs)
@@ -91,10 +96,15 @@ func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
 	sort.Slice(repTabs, func(i, j int) bool { return repTabs[i].ID < repTabs[j].ID })
 	repDTOs := make([]project.RepeaterDTO, 0, len(repTabs))
 	for _, t := range repTabs {
+		policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
 		d := project.RepeaterDTO{
 			ID: t.ID, Name: t.Name, Scheme: t.Scheme, Host: t.Host,
 			Raw: t.Raw, Group: t.Group,
-			Notes: t.Notes, Protocol: t.Protocol, FollowRedirects: t.FollowRedirects, PreserveCL: t.PreserveCL,
+			Notes: t.Notes, Protocol: t.Protocol,
+			FollowRedirects: policy != proxy.RedirectPolicyNever,
+			RedirectPolicy:  policy,
+			MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
+			PreserveCL:      t.PreserveCL,
 		}
 		for _, sent := range t.History {
 			d.History = append(d.History, project.FromFlow(sent))
@@ -228,10 +238,15 @@ func (a *App) applyProjectMetadata(f project.File) error {
 	a.ensureOrg().Restore(f.Organizer)
 	repTabs := make([]*repeater.Tab, 0, len(f.Repeater))
 	for _, d := range f.Repeater {
+		policy := proxy.NormalizeRedirectPolicy(d.RedirectPolicy, d.FollowRedirects)
 		t := &repeater.Tab{
 			ID: d.ID, Name: d.Name, Scheme: d.Scheme, Host: d.Host,
 			Raw: d.Raw, Group: d.Group,
-			Notes: d.Notes, Protocol: d.Protocol, FollowRedirects: d.FollowRedirects, PreserveCL: d.PreserveCL,
+			Notes: d.Notes, Protocol: d.Protocol,
+			FollowRedirects: policy != proxy.RedirectPolicyNever,
+			RedirectPolicy:  policy,
+			MaxRedirects:    proxy.EffectiveMaxRedirects(d.MaxRedirects),
+			PreserveCL:      d.PreserveCL,
 		}
 		for _, sent := range d.History {
 			t.History = append(t.History, sent.ToFlow())

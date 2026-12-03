@@ -170,7 +170,8 @@ CREATE TABLE IF NOT EXISTS flows (
   error TEXT NOT NULL DEFAULT '',
   req_truncated INTEGER NOT NULL DEFAULT 0,
   resp_truncated INTEGER NOT NULL DEFAULT 0,
-  fts_truncated INTEGER NOT NULL DEFAULT 0
+  fts_truncated INTEGER NOT NULL DEFAULT 0,
+  proto TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_flows_host_status ON flows(host, status_code, id DESC);
 CREATE INDEX IF NOT EXISTS idx_flows_method_id ON flows(method, id DESC);
@@ -207,8 +208,9 @@ CREATE TABLE IF NOT EXISTS workspace_blobs (
 	if _, err := d.sql.Exec(baseDDL); err != nil {
 		return fmt.Errorf("storage: init schema: %w", err)
 	}
-	// Migrate pre-fts_truncated workspaces cleanly (ignore error when column already exists).
+	// Migrate older workspaces cleanly (ignore error when column already exists).
 	_, _ = d.sql.Exec(`ALTER TABLE flows ADD COLUMN fts_truncated INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE flows ADD COLUMN proto TEXT NOT NULL DEFAULT '';`)
 	if _, err := d.sql.Exec(fmt.Sprintf("PRAGMA user_version = %d;", SchemaVersion)); err != nil {
 		return fmt.Errorf("storage: set user_version: %w", err)
 	}
@@ -435,8 +437,8 @@ func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmtFlow, err := tx.Prepare(`INSERT OR REPLACE INTO flows
-		(id, started_ns, scheme, method, host, path, url, status_code, duration_ms, req_len, resp_len, mime, listener, has_params, edited, comment, highlight, error, req_truncated, resp_truncated, fts_truncated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(id, started_ns, scheme, method, host, path, url, status_code, duration_ms, req_len, resp_len, mime, listener, has_params, edited, comment, highlight, error, req_truncated, resp_truncated, fts_truncated, proto)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -477,7 +479,7 @@ func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
 			f.ID, f.Started.UnixNano(), f.Scheme, f.Method, f.Host, f.Path, f.URL,
 			f.StatusCode, f.Duration, len(f.Request.Body), len(f.Response.Body),
 			mimeOf(f), f.Listener, boolInt(hasParams(f)), boolInt(f.Edited),
-			f.Comment, f.Highlight, f.Error, boolInt(f.Request.Truncated), boolInt(f.Response.Truncated), boolInt(ftsTrunc),
+			f.Comment, f.Highlight, f.Error, boolInt(f.Request.Truncated), boolInt(f.Response.Truncated), boolInt(ftsTrunc), dto.Proto,
 		); err != nil {
 			return err
 		}
@@ -605,7 +607,7 @@ func (d *DB) ListFlowSummaries(recentFull int) ([]*proxy.Flow, error) {
 	cutoffIdx := max(0, total-recentFull)
 	rows, err := d.sql.Query(`SELECT
 		f.id, f.started_ns, f.scheme, f.method, f.host, f.path, f.url, f.status_code, f.duration_ms,
-		f.req_len, f.resp_len, f.mime, f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated
+		f.req_len, f.resp_len, f.mime, f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated, f.proto
 		FROM flows f ORDER BY f.id ASC`)
 	if err != nil {
 		return nil, err
@@ -622,7 +624,7 @@ func (d *DB) ListFlowSummaries(recentFull int) ([]*proxy.Flow, error) {
 			&f.ID, &startedNs, &f.Scheme, &f.Method, &f.Host, &f.Path, &f.URL,
 			&f.StatusCode, &f.Duration, &reqLen, &respLen, &mime,
 			&f.Listener, &editedInt, &f.Comment, &f.Highlight, &f.Error,
-			&reqTrunc, &respTrunc,
+			&reqTrunc, &respTrunc, &f.Proto,
 		); err != nil {
 			return nil, err
 		}
@@ -658,7 +660,7 @@ func (d *DB) ListFlows() ([]*proxy.Flow, error) {
 	}
 	rows, err := d.sql.Query(`SELECT
 		f.id, f.started_ns, f.scheme, f.method, f.host, f.path, f.url, f.status_code, f.duration_ms,
-		f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated,
+		f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated, f.proto,
 		p.req_headers, p.resp_headers, p.req_raw, p.req_body, p.resp_raw, p.resp_body
 		FROM flows f JOIN flow_payloads p ON p.flow_id = f.id ORDER BY f.id ASC`)
 	if err != nil {
@@ -674,7 +676,7 @@ func (d *DB) ListFlows() ([]*proxy.Flow, error) {
 		if err := rows.Scan(
 			&dto.ID, &startedNs, &dto.Scheme, &dto.Method, &dto.Host, &dto.Path, &dto.URL,
 			&dto.StatusCode, &dto.DurationMs, &dto.Listener, &editedInt, &dto.Comment, &dto.Highlight, &dto.Error,
-			&reqTrunc, &respTrunc, &reqHdrGZ, &respHdrGZ, &reqRawGZ, &reqBodyGZ, &respRawGZ, &respBodyGZ,
+			&reqTrunc, &respTrunc, &dto.Proto, &reqHdrGZ, &respHdrGZ, &reqRawGZ, &reqBodyGZ, &respRawGZ, &respBodyGZ,
 		); err != nil {
 			return nil, err
 		}
@@ -725,13 +727,13 @@ func (d *DB) GetFlow(id int64) (*proxy.Flow, bool) {
 	var reqHdrGZ, respHdrGZ, reqRawGZ, reqBodyGZ, respRawGZ, respBodyGZ []byte
 	row := d.sql.QueryRow(`SELECT
 		f.id, f.started_ns, f.scheme, f.method, f.host, f.path, f.url, f.status_code, f.duration_ms,
-		f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated,
+		f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated, f.proto,
 		p.req_headers, p.resp_headers, p.req_raw, p.req_body, p.resp_raw, p.resp_body
 		FROM flows f JOIN flow_payloads p ON p.flow_id = f.id WHERE f.id = ?`, id)
 	if err := row.Scan(
 		&dto.ID, &startedNs, &dto.Scheme, &dto.Method, &dto.Host, &dto.Path, &dto.URL,
 		&dto.StatusCode, &dto.DurationMs, &dto.Listener, &editedInt, &dto.Comment, &dto.Highlight, &dto.Error,
-		&reqTrunc, &respTrunc, &reqHdrGZ, &respHdrGZ, &reqRawGZ, &reqBodyGZ, &respRawGZ, &respBodyGZ,
+		&reqTrunc, &respTrunc, &dto.Proto, &reqHdrGZ, &respHdrGZ, &reqRawGZ, &reqBodyGZ, &respRawGZ, &respBodyGZ,
 	); err != nil {
 		return nil, false
 	}
