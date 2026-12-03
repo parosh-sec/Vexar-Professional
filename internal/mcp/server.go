@@ -173,6 +173,8 @@ type IntruderAttackRequest struct {
 	ExtractGrep      string                 `json:"extract_grep,omitempty"`
 	ExtractGreps     []string               `json:"extract_greps,omitempty"`
 	FollowRedirects  bool                   `json:"follow_redirects,omitempty"`
+	RedirectPolicy   string                 `json:"redirect_policy,omitempty"`
+	MaxRedirects     int                    `json:"max_redirects,omitempty"`
 	RetryOnRateLimit bool                   `json:"retry_on_rate_limit,omitempty"`
 	Protocol         string                 `json:"protocol,omitempty"`
 	IncludeBaseline  bool                   `json:"include_baseline,omitempty"`

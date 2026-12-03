@@ -544,6 +544,8 @@ func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) tool
 		ID              int64  `json:"id"`
 		Protocol        string `json:"protocol"`
 		FollowRedirects *bool  `json:"follow_redirects"`
+		RedirectPolicy  string `json:"redirect_policy"`
+		MaxRedirects    int    `json:"max_redirects"`
 		PreserveCL      *bool  `json:"preserve_cl"`
 		SkipMiddleware  *bool  `json:"skip_middleware"`
 		TimeoutMs       int    `json:"timeout_ms"`
@@ -581,21 +583,31 @@ func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) tool
 	if msg, ok := s.reserveBudget(1); !ok {
 		return errorResult("%s", msg)
 	}
-	hasOverrides := proto != "" || a.FollowRedirects != nil || a.PreserveCL != nil || a.SkipMiddleware != nil || a.TimeoutMs > 0
+	hasOverrides := proto != "" || a.FollowRedirects != nil || strings.TrimSpace(a.RedirectPolicy) != "" || a.MaxRedirects > 0 || a.PreserveCL != nil || a.SkipMiddleware != nil || a.TimeoutMs > 0
 	var f *proxy.Flow
 	if hasOverrides {
+		policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
+		if strings.TrimSpace(a.RedirectPolicy) != "" {
+			policy = proxy.NormalizeRedirectPolicy(a.RedirectPolicy, false)
+		} else if a.FollowRedirects != nil {
+			policy = proxy.NormalizeRedirectPolicy("", *a.FollowRedirects)
+		}
+		maxRedirects := proxy.EffectiveMaxRedirects(t.MaxRedirects)
+		if a.MaxRedirects > 0 {
+			maxRedirects = proxy.EffectiveMaxRedirects(a.MaxRedirects)
+		}
 		opts := proxy.SendOptions{
 			Protocol:        t.Protocol,
-			FollowRedirects: t.FollowRedirects,
+			FollowRedirects: policy != proxy.RedirectPolicyNever,
+			RedirectPolicy:  policy,
+			MaxRedirects:    maxRedirects,
+			ScopeCheck:      s.mcpScopeCheck(),
 			PreserveCL:      t.PreserveCL,
 			TimeoutMs:       a.TimeoutMs,
 			Tool:            "repeater",
 		}
 		if proto != "" {
 			opts.Protocol = proto
-		}
-		if a.FollowRedirects != nil {
-			opts.FollowRedirects = *a.FollowRedirects
 		}
 		if a.PreserveCL != nil {
 			opts.PreserveCL = *a.PreserveCL

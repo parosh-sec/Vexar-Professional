@@ -22,10 +22,16 @@ import (
 
 // Target represents a request to be dispatched in a race attack.
 type Target struct {
-	ID     int64  `json:"id"`
-	Scheme string `json:"scheme"`
-	Host   string `json:"host"`
-	Raw    []byte `json:"raw"`
+	ID              int64                                     `json:"id"`
+	Scheme          string                                    `json:"scheme"`
+	Host            string                                    `json:"host"`
+	Raw             []byte                                    `json:"raw"`
+	Protocol        string                                    `json:"protocol,omitempty"`
+	PreserveCL      bool                                      `json:"preserveCL,omitempty"`
+	FollowRedirects bool                                      `json:"followRedirects,omitempty"`
+	RedirectPolicy  string                                    `json:"redirectPolicy,omitempty"`
+	MaxRedirects    int                                       `json:"maxRedirects,omitempty"`
+	ScopeCheck      func(scheme, host, path string) bool      `json:"-"`
 }
 
 // Engine dispatches concurrent requests for race condition exploitation.
@@ -70,11 +76,19 @@ func (e *Engine) SendRace(ctx context.Context, targets []Target, mode string) ([
 
 	switch mode {
 	case "single_packet", "single_packet_h2":
+		prepared := make([]Target, len(targets))
+		for i, t := range targets {
+			cp := t
+			if !cp.PreserveCL {
+				cp.Raw = proxy.SyncRawContentLength(cp.Raw)
+			}
+			prepared[i] = cp
+		}
 		// Check if all targets target the same host and scheme
-		firstHost := targets[0].Host
-		firstScheme := targets[0].Scheme
+		firstHost := prepared[0].Host
+		firstScheme := prepared[0].Scheme
 		sameTarget := true
-		for _, t := range targets[1:] {
+		for _, t := range prepared[1:] {
 			if t.Host != firstHost || t.Scheme != firstScheme {
 				sameTarget = false
 				break
@@ -82,13 +96,13 @@ func (e *Engine) SendRace(ctx context.Context, targets []Target, mode string) ([
 		}
 
 		if sameTarget && strings.EqualFold(firstScheme, "https") {
-			flows, err := e.sendSinglePacketH2(ctx, targets)
+			flows, err := e.sendSinglePacketH2(ctx, prepared)
 			if err == nil {
 				return flows, nil
 			}
 			// If H2 negotiation failed or was rejected, fall back to barrier parallel
 		}
-		return e.sendBarrierParallel(ctx, targets)
+		return e.sendBarrierParallel(ctx, prepared)
 
 	case "parallel":
 		return e.sendBarrierParallel(ctx, targets)
@@ -108,7 +122,14 @@ func (e *Engine) sendSequential(ctx context.Context, targets []Target) ([]*proxy
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		flows[i] = sender.Send(ctx, t.Raw, t.Scheme, t.Host)
+		flows[i] = sender.SendWithOptions(ctx, t.Raw, t.Scheme, t.Host, proxy.SendOptions{
+			Protocol:        t.Protocol,
+			PreserveCL:      t.PreserveCL,
+			FollowRedirects: t.FollowRedirects,
+			RedirectPolicy:  t.RedirectPolicy,
+			MaxRedirects:    t.MaxRedirects,
+			ScopeCheck:      t.ScopeCheck,
+		})
 	}
 	return flows, nil
 }
@@ -138,7 +159,14 @@ func (e *Engine) sendBarrierParallel(ctx context.Context, targets []Target) ([]*
 				}
 				return
 			}
-			flows[idx] = sender.Send(ctx, target.Raw, target.Scheme, target.Host)
+			flows[idx] = sender.SendWithOptions(ctx, target.Raw, target.Scheme, target.Host, proxy.SendOptions{
+				Protocol:        target.Protocol,
+				PreserveCL:      target.PreserveCL,
+				FollowRedirects: target.FollowRedirects,
+				RedirectPolicy:  target.RedirectPolicy,
+				MaxRedirects:    target.MaxRedirects,
+				ScopeCheck:      target.ScopeCheck,
+			})
 		}(i, t)
 	}
 

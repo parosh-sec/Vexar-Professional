@@ -4,7 +4,6 @@ import RawMessage from "./RawMessage";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
-import { convertHttpMethod, updateRawContentLength } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 
 interface Props {
@@ -479,16 +478,6 @@ export default function InterceptView({
             <span className="mono grow" title={current.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {current.url}
             </span>
-            {current.direction === "request" && (
-              <>
-                <button onClick={() => setDraft(convertHttpMethod(draft))} style={{ fontSize: 11, padding: "3px 7px" }} title="Switch HTTP method GET <-> POST">
-                  GET↔POST
-                </button>
-                <button onClick={() => setDraft(updateRawContentLength(draft))} style={{ fontSize: 11, padding: "3px 7px" }} title="Recalculate Content-Length header">
-                  Auto CL
-                </button>
-              </>
-            )}
             <span className="dim">{draft.length} bytes</span>
           </div>
 

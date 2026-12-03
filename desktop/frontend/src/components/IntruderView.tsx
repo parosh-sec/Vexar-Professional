@@ -12,6 +12,7 @@ import {
   stripIntruderMarkersWithSelection,
 } from "../lib/intruderRequest.js";
 import { specToPSet } from "../lib/intruderSpec.js";
+import { setRequestHttpVersion } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
 import {
   api,
@@ -23,6 +24,7 @@ import {
   IntruderConfig,
   IntruderResult,
   IntruderRunMeta,
+  RedirectPolicy,
   PayloadSpec,
   Processor,
   ProcessorStep,
@@ -282,7 +284,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [threads, setThreads] = useState(10);
   const [delayMs, setDelayMs] = useState(0);
   const [protocol, setProtocol] = useState("auto");
-  const [followRedirects, setFollowRedirects] = useState(false);
+  const [redirectPolicy, setRedirectPolicy] = useState<RedirectPolicy>("never");
+  const [maxRedirects, setMaxRedirects] = useState(10);
   const [retryRateLimit, setRetryRateLimit] = useState(false);
   const [includeBaseline, setIncludeBaseline] = useState(true);
   const [maxRequests, setMaxRequests] = useState(0);
@@ -464,7 +467,12 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     setGrep(saved.grepMatch);
     setExtract((saved.extractGreps || []).join("\n") || saved.extractGrep || "");
     if (saved.protocol) setProtocol(saved.protocol);
-    if (saved.followRedirects !== undefined) setFollowRedirects(saved.followRedirects);
+    if (saved.redirectPolicy) {
+      setRedirectPolicy(saved.redirectPolicy);
+    } else if (saved.followRedirects !== undefined) {
+      setRedirectPolicy(saved.followRedirects ? "always" : "never");
+    }
+    if (saved.maxRedirects !== undefined && saved.maxRedirects > 0) setMaxRedirects(saved.maxRedirects);
     if (saved.retryOnRateLimit !== undefined) setRetryRateLimit(saved.retryOnRateLimit);
     if (saved.includeBaseline !== undefined) setIncludeBaseline(saved.includeBaseline);
     if (saved.maxRequests !== undefined) setMaxRequests(saved.maxRequests);
@@ -702,7 +710,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       threads: chainEnabled ? 1 : threads,
       delayMs,
       protocol,
-      followRedirects,
+      followRedirects: redirectPolicy !== "never",
+      redirectPolicy,
+      maxRedirects,
       retryOnRateLimit: retryRateLimit,
       includeBaseline,
       maxRequests,
@@ -1515,7 +1525,28 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 { value: "raw", label: "Raw Wire" },
                 { value: "single_packet", label: "H2 Single-Packet Attack" },
               ]}
-              onChange={setProtocol}
+              onChange={(val) => {
+                setProtocol(val);
+                if (val === "http2" || val === "single_packet") {
+                  setTemplate((prev) => setRequestHttpVersion(prev, "HTTP/2"));
+                } else if (val === "http1" || val === "auto") {
+                  setTemplate((prev) => setRequestHttpVersion(prev, "HTTP/1.1"));
+                }
+              }}
+            />
+          </label>
+          <label className="field" style={{ minWidth: 145 }}>
+            Redirect Policy
+            <SelectMenu
+              ariaLabel="Redirect policy"
+              value={redirectPolicy}
+              options={[
+                { value: "never", label: "Manual / Off" },
+                { value: "same-site", label: "Same-Site" },
+                { value: "in-scope", label: "In-Scope" },
+                { value: "always", label: "Always" },
+              ]}
+              onChange={(val) => setRedirectPolicy(val as RedirectPolicy)}
             />
           </label>
           <label className="field" style={{ minWidth: 175 }}>
@@ -1552,14 +1583,6 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               onChange={(e) => setIncludeBaseline(e.target.checked)}
             />
             <span>Baseline #0 Delta</span>
-          </label>
-          <label className={`check-pill ${followRedirects ? "checked" : ""}`}>
-            <input
-              type="checkbox"
-              checked={followRedirects}
-              onChange={(e) => setFollowRedirects(e.target.checked)}
-            />
-            <span>Follow Redirects</span>
           </label>
           <label className={`check-pill ${retryRateLimit ? "checked" : ""}`}>
             <input

@@ -243,8 +243,10 @@ export default function HistoryView({
   visibleRef.current = isVisible;
 
   // Export menus & busy state
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [batchExportOpen, setBatchExportOpen] = useState(false);
+  const [exportMenuPos, setExportMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [batchExportPos, setBatchExportPos] = useState<{ x: number; y: number } | null>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const batchExportBtnRef = useRef<HTMLButtonElement>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
 
@@ -400,8 +402,8 @@ export default function HistoryView({
   };
 
   const runExport = async (ids: number[] | null, format: "har" | "curl" | "csv" | "raw" | "json") => {
-    setExportMenuOpen(false);
-    setBatchExportOpen(false);
+    setExportMenuPos(null);
+    setBatchExportPos(null);
     if (ids !== null && ids.length === 0) {
       notify("No flows to export.", "warn");
       return;
@@ -1303,52 +1305,41 @@ export default function HistoryView({
         </button>
         <div className="export-dropdown">
           <button
+            ref={exportBtnRef}
+            type="button"
             className="icon-btn"
+            aria-expanded={exportMenuPos !== null}
             title="Export filtered traffic in multiple formats"
-            onClick={() => setExportMenuOpen((v) => !v)}
+            onClick={() => {
+              setBatchExportPos(null);
+              if (exportMenuPos) {
+                setExportMenuPos(null);
+                return;
+              }
+              const rect = exportBtnRef.current?.getBoundingClientRect();
+              if (rect) {
+                setExportMenuPos({ x: rect.left, y: rect.bottom + 4 });
+              }
+            }}
             disabled={exportBusy || total === 0}
           >
             <Icon name="download" size={13} />
             <span>{exportProgress ? `Exporting ${exportProgress.done}/${exportProgress.total}` : "Export ▾"}</span>
           </button>
-          {exportMenuOpen && (
-            <div className="export-menu" onMouseLeave={() => setExportMenuOpen(false)}>
-              <button
-                className="export-menu-item"
-                onClick={() => runExport(null, "har")}
-              >
-                <span>HAR 1.2 Archive</span>
-                <span className="ext">.har</span>
-              </button>
-              <button
-                className="export-menu-item"
-                onClick={() => runExport(null, "curl")}
-              >
-                <span>cURL Commands Script</span>
-                <span className="ext">.sh</span>
-              </button>
-              <button
-                className="export-menu-item"
-                onClick={() => runExport(null, "csv")}
-              >
-                <span>CSV Spreadsheet</span>
-                <span className="ext">.csv</span>
-              </button>
-              <button
-                className="export-menu-item"
-                onClick={() => runExport(null, "raw")}
-              >
-                <span>Raw HTTP Traffic</span>
-                <span className="ext">.txt</span>
-              </button>
-              <button
-                className="export-menu-item"
-                onClick={() => runExport(null, "json")}
-              >
-                <span>JSON Flows Dump</span>
-                <span className="ext">.json</span>
-              </button>
-            </div>
+          {exportMenuPos && (
+            <ContextMenu
+              x={exportMenuPos.x}
+              y={exportMenuPos.y}
+              anchorRef={exportBtnRef}
+              onClose={() => setExportMenuPos(null)}
+              items={[
+                { label: "HAR 1.2 Archive", hint: ".har", onClick: () => void runExport(null, "har") },
+                { label: "cURL Commands Script", hint: ".sh", onClick: () => void runExport(null, "curl") },
+                { label: "CSV Spreadsheet", hint: ".csv", onClick: () => void runExport(null, "csv") },
+                { label: "Raw HTTP Traffic", hint: ".txt", onClick: () => void runExport(null, "raw") },
+                { label: "JSON Flows Dump", hint: ".json", onClick: () => void runExport(null, "json") },
+              ]}
+            />
           )}
         </div>
       </div>
@@ -1370,51 +1361,39 @@ export default function HistoryView({
           </button>
           <div className="export-dropdown">
             <button
-              onClick={() => setBatchExportOpen((v) => !v)}
+              ref={batchExportBtnRef}
+              type="button"
+              aria-expanded={batchExportPos !== null}
+              onClick={() => {
+                setExportMenuPos(null);
+                if (batchExportPos) {
+                  setBatchExportPos(null);
+                  return;
+                }
+                const rect = batchExportBtnRef.current?.getBoundingClientRect();
+                if (rect) {
+                  setBatchExportPos({ x: rect.left, y: rect.bottom + 4 });
+                }
+              }}
               disabled={exportBusy}
-              style={{ fontWeight: 600 }}
             >
               <Icon name="download" size={12} />
               Export Selected ▾
             </button>
-            {batchExportOpen && (
-              <div className="export-menu" onMouseLeave={() => setBatchExportOpen(false)}>
-                <button
-                  className="export-menu-item"
-                  onClick={() => runExport(Array.from(selectedIds), "har")}
-                >
-                  <span>HAR 1.2 Archive</span>
-                  <span className="ext">.har</span>
-                </button>
-                <button
-                  className="export-menu-item"
-                  onClick={() => runExport(Array.from(selectedIds), "curl")}
-                >
-                  <span>cURL Command Script</span>
-                  <span className="ext">.sh</span>
-                </button>
-                <button
-                  className="export-menu-item"
-                  onClick={() => runExport(Array.from(selectedIds), "csv")}
-                >
-                  <span>CSV Spreadsheet</span>
-                  <span className="ext">.csv</span>
-                </button>
-                <button
-                  className="export-menu-item"
-                  onClick={() => runExport(Array.from(selectedIds), "raw")}
-                >
-                  <span>Raw HTTP Exchanges</span>
-                  <span className="ext">.txt</span>
-                </button>
-                <button
-                  className="export-menu-item"
-                  onClick={() => runExport(Array.from(selectedIds), "json")}
-                >
-                  <span>JSON Flows</span>
-                  <span className="ext">.json</span>
-                </button>
-              </div>
+            {batchExportPos && (
+              <ContextMenu
+                x={batchExportPos.x}
+                y={batchExportPos.y}
+                anchorRef={batchExportBtnRef}
+                onClose={() => setBatchExportPos(null)}
+                items={[
+                  { label: "HAR 1.2 Archive", hint: ".har", onClick: () => void runExport(Array.from(selectedIds), "har") },
+                  { label: "cURL Command Script", hint: ".sh", onClick: () => void runExport(Array.from(selectedIds), "curl") },
+                  { label: "CSV Spreadsheet", hint: ".csv", onClick: () => void runExport(Array.from(selectedIds), "csv") },
+                  { label: "Raw HTTP Exchanges", hint: ".txt", onClick: () => void runExport(Array.from(selectedIds), "raw") },
+                  { label: "JSON Flows", hint: ".json", onClick: () => void runExport(Array.from(selectedIds), "json") },
+                ]}
+              />
             )}
           </div>
         </div>

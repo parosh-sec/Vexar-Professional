@@ -448,8 +448,11 @@ func TestMCPPhase1WireControlRawBase64AndBaselineDiff(t *testing.T) {
 	if !ok || res.IsError {
 		t.Fatalf("send_request failed: %+v", res)
 	}
-	if !gotOpts.PreserveCL || !gotOpts.FollowRedirects || !gotOpts.SkipMiddleware || gotOpts.Protocol != "http1" {
+	if !gotOpts.PreserveCL || !gotOpts.FollowRedirects || gotOpts.RedirectPolicy != proxy.RedirectPolicyAlways || !gotOpts.SkipMiddleware || gotOpts.Protocol != "http1" {
 		t.Fatalf("unexpected SendOptions: %+v", gotOpts)
+	}
+	if gotOpts.ScopeCheck == nil || !gotOpts.ScopeCheck("https", "app.example.com:443", "/") {
+		t.Fatalf("expected MCP ScopeCheck wired cleanly")
 	}
 	if strings.Count(string(gotRaw), "Content-Length:") != 2 {
 		t.Fatalf("expected duplicate Content-Length headers preserved, got:\n%s", string(gotRaw))
@@ -457,6 +460,20 @@ func TestMCPPhase1WireControlRawBase64AndBaselineDiff(t *testing.T) {
 	txt := res.Content[0]["text"]
 	if !strings.Contains(txt, "Status: 200 -> 403") || !strings.Contains(txt, `X-Role: user -> admin`) || !strings.Contains(txt, `"error":"denied"`) {
 		t.Fatalf("expected inline baseline diff summary, got:\n%s", txt)
+	}
+
+	argsPolicy, _ := json.Marshal(map[string]any{
+		"raw":             smuggleReq,
+		"scheme":          "https",
+		"host":            "app.example.com",
+		"redirect_policy": "in-scope",
+		"max_redirects":   4,
+	})
+	if resP, okP := s.callTool("send_request", argsPolicy); !okP || resP.IsError {
+		t.Fatalf("send_request with redirect_policy failed: %+v", resP)
+	}
+	if gotOpts.RedirectPolicy != proxy.RedirectPolicyInScope || gotOpts.MaxRedirects != 4 || !gotOpts.FollowRedirects {
+		t.Fatalf("expected redirect_policy=in-scope & max_redirects=4, got %+v", gotOpts)
 	}
 
 	// 2. raw_base64 passes exact bytes unmodified.

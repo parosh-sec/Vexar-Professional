@@ -932,6 +932,8 @@ func mcpIntruderConfig(req mcp.IntruderAttackRequest) IntruderConfig {
 		ExtractGrep:      req.ExtractGrep,
 		ExtractGreps:     req.ExtractGreps,
 		FollowRedirects:  req.FollowRedirects,
+		RedirectPolicy:   req.RedirectPolicy,
+		MaxRedirects:     req.MaxRedirects,
 		RetryOnRateLimit: req.RetryOnRateLimit,
 		Protocol:         req.Protocol,
 		IncludeBaseline:  req.IncludeBaseline,

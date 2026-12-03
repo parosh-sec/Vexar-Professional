@@ -436,6 +436,8 @@ export interface IntruderConfig {
   threads: number;
   delayMs: number;
   followRedirects?: boolean;
+  redirectPolicy?: RedirectPolicy;
+  maxRedirects?: number;
   retryOnRateLimit?: boolean;
   protocol?: string;
   includeBaseline?: boolean;

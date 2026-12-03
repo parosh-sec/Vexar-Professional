@@ -87,6 +87,15 @@ type Config struct {
 	// FollowRedirects chases 3xx Location redirects during intruder runs.
 	FollowRedirects bool
 
+	// RedirectPolicy controls redirect behavior ("never", "same-site", "in-scope", "always").
+	RedirectPolicy string
+
+	// MaxRedirects caps hops when following redirects (defaults to 10).
+	MaxRedirects int
+
+	// ScopeCheck validates destination URLs when RedirectPolicy is "in-scope".
+	ScopeCheck func(scheme, host, path string) bool
+
 	// RetryOnRateLimit retries HTTP 429/503 responses with brief backoff.
 	RetryOnRateLimit bool
 
@@ -691,9 +700,13 @@ func (a *Attack) Truncated() bool {
 
 func (a *Attack) dispatch(ctx context.Context, j job, lim *pool.Limiter) Result {
 	raw := a.tmpl.Render(j.values)
+	policy := proxy.NormalizeRedirectPolicy(a.cfg.RedirectPolicy, a.cfg.FollowRedirects)
 	opts := proxy.SendOptions{
 		Protocol:        a.cfg.Protocol,
-		FollowRedirects: a.cfg.FollowRedirects,
+		FollowRedirects: policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:  policy,
+		MaxRedirects:    proxy.EffectiveMaxRedirects(a.cfg.MaxRedirects),
+		ScopeCheck:      a.cfg.ScopeCheck,
 	}
 	var f *proxy.Flow
 retryLoop:

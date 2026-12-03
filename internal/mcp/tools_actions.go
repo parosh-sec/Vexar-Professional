@@ -226,6 +226,8 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		Host            string `json:"host"`
 		Protocol        string `json:"protocol"`
 		FollowRedirects bool   `json:"follow_redirects"`
+		RedirectPolicy  string `json:"redirect_policy"`
+		MaxRedirects    int    `json:"max_redirects"`
 		PreserveCL      bool   `json:"preserve_cl"`
 		SkipMiddleware  bool   `json:"skip_middleware"`
 		TimeoutMs       int    `json:"timeout_ms"`
@@ -316,9 +318,13 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		return errorResult("%s", msg)
 	}
 
+	policy := proxy.NormalizeRedirectPolicy(a.RedirectPolicy, a.FollowRedirects)
 	sendOpts := proxy.SendOptions{
 		Protocol:        proto,
-		FollowRedirects: a.FollowRedirects,
+		FollowRedirects: policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:  policy,
+		MaxRedirects:    a.MaxRedirects,
+		ScopeCheck:      s.mcpScopeCheck(),
 		PreserveCL:      a.PreserveCL,
 		SkipMiddleware:  a.SkipMiddleware,
 		TimeoutMs:       a.TimeoutMs,
@@ -354,8 +360,15 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 	}
 }
 
+func (s *Server) mcpScopeCheck() func(scheme, host, path string) bool {
+	return func(scheme, host, path string) bool {
+		_, ok := s.allowedURL(scheme, host, path)
+		return ok
+	}
+}
+
 func (s *Server) dispatchSend(ctx context.Context, raw []byte, scheme, host string, opts proxy.SendOptions) *proxy.Flow {
-	hasCustom := (opts.Protocol != "" && opts.Protocol != "auto") || opts.FollowRedirects || opts.PreserveCL || opts.SkipMiddleware || opts.TimeoutMs > 0 || opts.SkipSession
+	hasCustom := (opts.Protocol != "" && opts.Protocol != "auto") || opts.FollowRedirects || (opts.RedirectPolicy != "" && opts.RedirectPolicy != proxy.RedirectPolicyNever) || opts.MaxRedirects > 0 || opts.PreserveCL || opts.SkipMiddleware || opts.TimeoutMs > 0 || opts.SkipSession
 	if s.deps.SendWithOptionsCtx != nil {
 		return s.deps.SendWithOptionsCtx(ctx, raw, scheme, host, opts)
 	}
@@ -525,20 +538,13 @@ func normalizeRawWithOptions(raw string, preserveCL bool) []byte {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		if !preserveCL {
-			if k, _, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-				continue
-			}
-		}
 		out = append(out, l)
 	}
-	if !preserveCL {
-		method, _, _ := strings.Cut(out[0], " ")
-		if body != "" || method == "POST" || method == "PUT" || method == "PATCH" {
-			out = append(out, fmt.Sprintf("Content-Length: %d", len(body)))
-		}
+	normalized := []byte(strings.Join(out, "\r\n") + "\r\n\r\n" + body)
+	if preserveCL {
+		return normalized
 	}
-	return []byte(strings.Join(out, "\r\n") + "\r\n\r\n" + body)
+	return proxy.SyncRawContentLength(normalized)
 }
 
 func (s *Server) addFinding(args json.RawMessage) toolResult {

@@ -671,10 +671,14 @@ func (s *Sender) sendRawWire(ctx context.Context, raw []byte, scheme, host strin
 	return f
 }
 
-// syncRawContentLength updates Content-Length to match the raw body length when safe.
+// SyncRawContentLength updates Content-Length to match the raw body length when safe.
 // Requests with duplicate Content-Length headers or Transfer-Encoding headers are left
 // untouched so intentional smuggling payloads are never silently normalized. Empty GET
 // or HEAD requests never gain Content-Length: 0.
+func SyncRawContentLength(raw []byte) []byte {
+	return syncRawContentLength(raw)
+}
+
 func syncRawContentLength(raw []byte) []byte {
 	crlfIdx := bytes.Index(raw, []byte("\r\n\r\n"))
 	lfIdx := bytes.Index(raw, []byte("\n\n"))

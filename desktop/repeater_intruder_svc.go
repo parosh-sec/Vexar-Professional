@@ -302,11 +302,18 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 		}
 		for i, id := range ids {
 			if t, ok := tabMap[id]; ok {
+				policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
 				targets[i] = race.Target{
-					ID:     id,
-					Scheme: t.Scheme,
-					Host:   t.Host,
-					Raw:    append([]byte(nil), t.Raw...),
+					ID:              id,
+					Scheme:          t.Scheme,
+					Host:            t.Host,
+					Raw:             append([]byte(nil), t.Raw...),
+					Protocol:        t.Protocol,
+					PreserveCL:      t.PreserveCL,
+					FollowRedirects: policy != proxy.RedirectPolicyNever,
+					RedirectPolicy:  policy,
+					MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
+					ScopeCheck:      a.inScopeRedirectCheck(),
 				}
 			}
 		}
@@ -379,6 +386,8 @@ type IntruderConfig struct {
 	// DelayMs waits this long between dispatches (WAF/rate-limit courtesy).
 	DelayMs          int    `json:"delayMs"`
 	FollowRedirects  bool   `json:"followRedirects,omitempty"`
+	RedirectPolicy   string `json:"redirectPolicy,omitempty"`
+	MaxRedirects     int    `json:"maxRedirects,omitempty"`
 	RetryOnRateLimit bool   `json:"retryOnRateLimit,omitempty"`
 	Protocol         string `json:"protocol,omitempty"`
 	IncludeBaseline  bool   `json:"includeBaseline,omitempty"`
@@ -846,6 +855,7 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		s := a.ensurePools().Get(cfg.PoolID)
 		poolSpec = &s
 	}
+	policy := proxy.NormalizeRedirectPolicy(cfg.RedirectPolicy, cfg.FollowRedirects)
 	att, err := intruder.NewAttack(tmpl, intruder.Config{
 		Type:             intruder.AttackType(cfg.Type),
 		Scheme:           cfg.Scheme,
@@ -861,7 +871,10 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		DelayMs:          cfg.DelayMs,
 		InsecureUpstream: netCfg.InsecureUpstream,
 		UpstreamProxy:    netCfg.UpstreamProxy,
-		FollowRedirects:  cfg.FollowRedirects,
+		FollowRedirects:  policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:   policy,
+		MaxRedirects:     proxy.EffectiveMaxRedirects(cfg.MaxRedirects),
+		ScopeCheck:       a.inScopeRedirectCheck(),
 		RetryOnRateLimit: cfg.RetryOnRateLimit,
 		Protocol:         cfg.Protocol,
 		IncludeBaseline:  cfg.IncludeBaseline,
