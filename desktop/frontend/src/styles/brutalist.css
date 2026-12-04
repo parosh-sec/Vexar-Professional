@@ -1,0 +1,117 @@
+/* Surface and ink are separate so yellow actions can carry dark lettering. */
+:root[data-appearance="brutalist"] {
+  --bg: #101010;
+  --bg-elev: #191919;
+  --bg-elev-2: #222;
+  --bg-elev-3: #303030;
+  --editor-bg: #171717;
+  --table-bg: var(--bg-elev);
+  --text: #f5f5f5;
+  --text-dim: #c9c9c9;
+  --text-muted: #aaa;
+  --border: #656565;
+  --border-strong: #858585;
+  --border-subtle: #393939;
+  --hover-bg: #292929;
+  --ambient: var(--bg);
+  --glass-bg: var(--bg-elev);
+  --glass-bg-strong: var(--bg-elev-2);
+  --glass-highlight: inset 0 0 transparent;
+  --surface-shadow: 1px 1px 0 var(--border);
+  --overlay-shadow: 3px 3px 0 var(--border-strong);
+  --selection: color-mix(in srgb, var(--action-fill) 16%, var(--table-bg));
+  --focus-ink: var(--text);
+}
+
+:root[data-appearance="brutalist"][data-theme="light"] {
+  --bg: #f5f5f2;
+  --bg-elev: #fff;
+  --bg-elev-2: #f5f5f2;
+  --bg-elev-3: #e6e6e1;
+  --editor-bg: #fff;
+  --text: #111;
+  --text-dim: #393939;
+  --text-muted: #525252;
+  --border: #595959;
+  --border-strong: #171717;
+  --border-subtle: #ccc;
+  --hover-bg: #eaeaea;
+  --selection: color-mix(in srgb, var(--action-fill) 47%, white);
+}
+
+[data-appearance="brutalist"] :is(.app-header, .toolbar, .msg-head, .hist-table th,
+  .workspace-nav, .rep-header, .modal-head, .settings-sidebar-header) {
+  border-bottom-color: var(--border-strong);
+  box-shadow: inset 0 -1px var(--border-strong);
+}
+
+[data-appearance="brutalist"] :is(.app-header-brand, .start-session-brand) {
+  color: var(--text);
+}
+[data-appearance="brutalist"] .app-header-brand-name {
+  color: inherit;
+  font-weight: 900;
+}
+[data-appearance="brutalist"] :is(.app-header-brand-badge, .start-session-mark) {
+  background: var(--action-fill);
+  color: var(--action-ink);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+[data-appearance="brutalist"] :is(button, input, textarea, select, summary, kbd,
+  .pill, .badge, .status-dot, .http-badge, .check-pill, .seg-control, .msg-seg,
+  .ctx-hint, .empty-state-icon, .app-header-brand-badge, .start-session-mark,
+  .settings-section, .rule-card, .msg, .vexar-tooltip, .toast, .modal, .modal-card,
+  .glass-panel, .vexar-dialog-card, .floating-tool-window, .msg-proto-badge) {
+  border-radius: var(--radius);
+}
+
+[data-appearance="brutalist"] :is(button, .tab, summary) {
+  font-weight: 650;
+}
+[data-appearance="brutalist"] :is(.header-tab-pill, .sidebar-nav-item,
+  .settings-nav-btn, .msg-head-title, .settings-section h3, .workspace-brand) {
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+[data-appearance="brutalist"] :is(button.primary, .btn-primary, .header-tab-pill.active,
+  .sidebar-nav-item.active, .settings-nav-btn.active, .tab.active,
+  .seg-control button.active:where(:not(.seg-ok, .seg-warn)), .msg-seg button[aria-pressed="true"],
+  .repeater-scheme-switch button.active, input[type="checkbox"]:checked) {
+  background: var(--action-fill);
+  color: var(--action-ink);
+  border-color: var(--border-strong);
+}
+[data-appearance="brutalist"] :is(button.primary, .btn-primary) {
+  box-shadow: 2px 2px 0 var(--border-strong);
+}
+[data-appearance="brutalist"] :is(button.primary, .btn-primary):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--action-fill) 92%, var(--action-ink));
+}
+[data-appearance="brutalist"] button:active:not(:disabled) {
+  box-shadow: none;
+}
+[data-appearance="brutalist"] :is(button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ink);
+  outline-offset: 1px;
+}
+
+[data-appearance="brutalist"] .hist-table tr.sel,
+[data-appearance="brutalist"] :is(.results-table tr.sel, .race-table tr.selected,
+  .intruder-results-table tr.sel) td {
+  background: var(--selection);
+}
+[data-appearance="brutalist"] .http-badge {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+[data-appearance="brutalist"] .msg {
+  border-color: var(--border-strong);
+}
+[data-appearance="brutalist"] .split-divider {
+  background: var(--border);
+}
+
+[data-appearance="brutalist"] input[type="checkbox"]:checked::before {
+  border-color: var(--action-ink);
+}

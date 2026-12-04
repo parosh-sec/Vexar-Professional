@@ -431,7 +431,7 @@ export default function WebSocketView() {
                   <LazyCodeEditor
                     value={renderFormattedPayload(selFrame)}
                     language={formatView === "json" ? "json" : "plain"}
-                    wordWrap={formatView !== "hex"}
+                    wordWrap={formatView === "hex" ? false : undefined}
                     ariaLabel="Frame payload"
                   />
                   {formatView === "hex" && (

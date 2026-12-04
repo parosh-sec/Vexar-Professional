@@ -58,14 +58,9 @@
 .results-table tr:hover td,
 .race-table tr:hover td,
 .intruder-results-table tr:hover td {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--hover-bg);
 }
 
-[data-theme="light"] .results-table tr:hover td,
-[data-theme="light"] .race-table tr:hover td,
-[data-theme="light"] .intruder-results-table tr:hover td {
-  background: rgba(0, 0, 0, 0.03);
-}
 
 .results-table tr.sel td,
 .race-table tr.selected td,

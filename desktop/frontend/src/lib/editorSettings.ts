@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 export interface EditorSettings {
   fontFamily: string;
   fontSize: number;
@@ -60,4 +62,15 @@ export function applyEditorSettings(settings: EditorSettings): void {
   root.style.setProperty("--editor-word-break", settings.wrap ? "break-all" : "normal");
   try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {}
   window.dispatchEvent(new CustomEvent("vexar:editor-settings", { detail: settings }));
+}
+
+export function useEditorSettings(): EditorSettings {
+  const [settings, setSettings] = useState(getEditorSettings);
+  useEffect(() => {
+    const receive = (event: Event) => setSettings((event as CustomEvent<EditorSettings>).detail);
+    window.addEventListener("vexar:editor-settings", receive);
+    setSettings(getEditorSettings());
+    return () => window.removeEventListener("vexar:editor-settings", receive);
+  }, []);
+  return settings;
 }

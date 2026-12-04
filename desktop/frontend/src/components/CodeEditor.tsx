@@ -19,7 +19,7 @@ import { HighlightStyle, StreamLanguage, StringStream, syntaxHighlighting } from
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Tag, tags as t } from "@lezer/highlight";
-import { EditorSettings, getEditorSettings } from "../lib/editorSettings";
+import { useEditorSettings } from "../lib/editorSettings";
 import {
   computeMinimalDiffAndMapSelection,
   detectBodyLanguage,
@@ -524,7 +524,7 @@ const vexarEditorTheme = EditorView.theme({
     color: "var(--text)",
   },
   ".cm-activeLine": {
-    backgroundColor: "rgba(255, 255, 255, 0.035)",
+    backgroundColor: "var(--hover-bg)",
   },
   ".cm-selectionLayer": {
     zIndex: "0",
@@ -543,7 +543,7 @@ const vexarEditorTheme = EditorView.theme({
     backgroundColor: "rgba(148, 163, 184, 0.28)",
   },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-    backgroundColor: "rgba(224, 93, 38, 0.42)",
+    backgroundColor: "var(--accent-border)",
   },
   ".cm-cursor, .cm-dropCursor": {
     borderLeftColor: "var(--accent)",
@@ -593,19 +593,19 @@ const vexarEditorTheme = EditorView.theme({
     outline: "1px solid rgba(229, 160, 0, 0.55)",
   },
   ".cm-searchMatch.cm-searchMatch-selected": {
-    backgroundColor: "rgba(224, 93, 38, 0.45)",
+    backgroundColor: "var(--accent-border)",
   },
   ".cm-payload-range": {
-    backgroundColor: "rgba(224, 93, 38, 0.16)",
-    borderBottom: "1px solid rgba(224, 93, 38, 0.5)",
+    backgroundColor: "var(--accent-subtle)",
+    borderBottom: "1px solid var(--accent-border)",
     borderRadius: "2px",
   },
   ".cm-payload-marker": {
-    backgroundColor: "rgba(224, 93, 38, 0.30)",
+    backgroundColor: "var(--accent-border)",
     color: "var(--accent-2, #ff884d)",
     borderRadius: "2px",
     fontWeight: "inherit",
-    boxShadow: "inset 0 0 0 1px rgba(224, 93, 38, 0.65)",
+    boxShadow: "inset 0 0 0 1px var(--accent-border)",
   },
 });
 
@@ -674,7 +674,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     language = "http",
     editable = false,
     onChange,
-    syntaxColors = true,
+    syntaxColors,
     wordWrap,
     editLineEndings = "crlf",
     placeholder,
@@ -692,7 +692,8 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   lineEndingRef.current = editLineEndings;
   const lastEmittedRef = useRef<string | null>(null);
 
-  const settings = useMemo(() => getEditorSettings(), []);
+  const settings = useEditorSettings();
+  const effectiveColors = syntaxColors ?? settings.syntaxColors;
   const effectiveWrap = wordWrap ?? settings.wrap;
 
   const langComp = useRef(new Compartment());
@@ -813,7 +814,6 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     const parent = hostRef.current;
     if (!parent) return;
 
-    const initialSettings: EditorSettings = getEditorSettings();
     const blinkRate = document.documentElement.getAttribute("data-reduced-effects") === "1" ? 0 : 1200;
     const state = EditorState.create({
       doc: lfValue,
@@ -829,13 +829,13 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         vexarEditorTheme,
         search({ top: true }),
         keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-        tabComp.current.of(EditorState.tabSize.of(initialSettings.tabSize)),
+        tabComp.current.of(EditorState.tabSize.of(settings.tabSize)),
         readOnlyComp.current.of([
           EditorState.readOnly.of(!editable),
           EditorView.editable.of(editable),
         ]),
         wrapComp.current.of(effectiveWrap ? EditorView.lineWrapping : []),
-        langComp.current.of(createHttpLanguage(bodyLang, syntaxColors, initialPhase)),
+        langComp.current.of(createHttpLanguage(bodyLang, effectiveColors, initialPhase)),
         markerComp.current.of(buildPayloadMarkerPlugin(payloadMarkers?.text, payloadMarkers?.paired)),
         EditorView.contentAttributes.of({
           "aria-label": ariaLabel || "HTTP message",
@@ -857,26 +857,16 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     viewRef.current = view;
     (parent as any).__vexarEditorView = view;
 
-    const onSettings = (e: Event) => {
-      const s = (e as CustomEvent<EditorSettings>).detail;
-      view.dispatch({
-        effects: [
-          tabComp.current.reconfigure(EditorState.tabSize.of(s.tabSize)),
-          ...(wordWrap === undefined
-            ? [wrapComp.current.reconfigure(s.wrap ? EditorView.lineWrapping : [])]
-            : []),
-        ],
-      });
-    };
-    window.addEventListener("vexar:editor-settings", onSettings);
-
     return () => {
-      window.removeEventListener("vexar:editor-settings", onSettings);
       delete (parent as any).__vexarEditorView;
       view.destroy();
       viewRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: tabComp.current.reconfigure(EditorState.tabSize.of(settings.tabSize)) });
+  }, [settings.tabSize]);
 
   // Sync external document updates without recreating the CodeMirror view
   useEffect(() => {
@@ -898,9 +888,9 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: langComp.current.reconfigure(createHttpLanguage(bodyLang, syntaxColors, initialPhase)),
+      effects: langComp.current.reconfigure(createHttpLanguage(bodyLang, effectiveColors, initialPhase)),
     });
-  }, [bodyLang, syntaxColors, initialPhase]);
+  }, [bodyLang, effectiveColors, initialPhase]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

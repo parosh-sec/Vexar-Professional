@@ -6,14 +6,15 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-elev);
+  background: var(--editor-bg);
+  border-radius: var(--radius);
   border: 1px solid var(--border);
 }
 
 .msg-head {
   padding: 5px 10px;
   min-height: 36px;
-  background: var(--bg-elev-2);
+  background: var(--glass-bg);
   border-bottom: 1px solid var(--border);
   color: var(--text);
   font-size: calc(11.5px * var(--ui-font-scale, 1));
@@ -110,7 +111,7 @@
 .msg-btn[aria-pressed="true"] {
   background: var(--accent-subtle);
   color: var(--accent);
-  border-color: rgba(224, 93, 38, 0.35);
+  border-color: var(--accent-border);
 }
 
 .msg-footer {
@@ -120,7 +121,7 @@
   min-height: 26px;
   height: 26px;
   padding: 0 10px;
-  background: var(--bg-elev-2);
+  background: var(--glass-bg);
   border-top: 1px solid var(--border);
   font-size: calc(11px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
@@ -345,26 +346,26 @@
   background-color: rgba(148, 163, 184, 0.28) !important;
 }
 .cm-host .cm-editor.cm-focused .cm-selectionBackground {
-  background-color: rgba(224, 93, 38, 0.40) !important;
+  background-color: var(--accent-border) !important;
 }
 [data-theme="light"] .cm-host .cm-editor.cm-focused .cm-selectionBackground {
-  background-color: rgba(216, 86, 29, 0.26) !important;
+  background-color: var(--accent-border) !important;
 }
 [data-theme="light"] .cm-host .cm-searchMatch {
   background-color: rgba(234, 179, 8, 0.34) !important;
   outline: 1px solid rgba(180, 83, 9, 0.55) !important;
 }
 [data-theme="light"] .cm-host .cm-searchMatch.cm-searchMatch-selected {
-  background-color: rgba(216, 86, 29, 0.34) !important;
+  background-color: var(--accent-border) !important;
 }
 [data-theme="light"] .cm-host .cm-payload-range {
-  background-color: rgba(216, 86, 29, 0.14);
-  border-bottom: 1px solid rgba(216, 86, 29, 0.55);
+  background-color: var(--accent-subtle);
+  border-bottom: 1px solid var(--accent-border);
 }
 [data-theme="light"] .cm-host .cm-payload-marker {
-  background-color: rgba(216, 86, 29, 0.22);
-  color: #b84310;
-  box-shadow: inset 0 0 0 1px rgba(216, 86, 29, 0.55);
+  background-color: var(--accent-subtle);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 .cm-empty-placeholder {
   position: absolute;

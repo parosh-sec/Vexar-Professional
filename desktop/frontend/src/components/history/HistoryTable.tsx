@@ -190,7 +190,7 @@ export default function HistoryTable({
                 </td>
                 <td className="dim">{r.id}</td>
                 <td className="method">
-                  {r.method}
+                  <span className="http-badge" data-method={r.method}>{r.method}</span>
                   {r.highlight === "ai" ? (
                     <span className="ai-tag" title={r.comment || "Sent through MCP"}>
                       MCP
@@ -205,7 +205,7 @@ export default function HistoryTable({
                 <td title={r.host}>{r.host}</td>
                 <td title={r.path}>{r.path}</td>
                 <td className={statusClass(r.statusCode)}>
-                  {r.error ? "ERR" : r.statusCode || "—"}
+                  <span className="http-badge">{r.error ? "ERR" : r.statusCode || "—"}</span>
                 </td>
                 <td className="dim">{r.length}</td>
                 <td className="dim">{r.durationMs}ms</td>

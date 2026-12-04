@@ -52,7 +52,7 @@ export default class ErrorBoundary extends Component<Props, State> {
             justifyContent: "center",
             background: "var(--bg, #1c1d22)",
             color: "var(--text, #f0f2f5)",
-            fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
+            fontFamily: "var(--sans, system-ui, -apple-system, sans-serif)",
             padding: 24,
           }}
         >
@@ -60,11 +60,11 @@ export default class ErrorBoundary extends Component<Props, State> {
             style={{
               maxWidth: 600,
               width: "100%",
-              background: "var(--bg-elev-1, #24262d)",
+              background: "var(--glass-bg-strong, #24262d)",
               border: "1px solid var(--border, #383c48)",
               borderRadius: "var(--radius-lg, 8px)",
               padding: 24,
-              boxShadow: "0 12px 36px rgba(0,0,0,0.35)",
+              boxShadow: "var(--overlay-shadow)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
@@ -84,7 +84,7 @@ export default class ErrorBoundary extends Component<Props, State> {
                   borderRadius: 4,
                   padding: 12,
                   fontSize: 11,
-                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                  fontFamily: "var(--mono, ui-monospace, monospace)",
                   color: "var(--err, #ff7733)",
                   overflowX: "auto",
                   maxHeight: 180,
@@ -102,7 +102,7 @@ export default class ErrorBoundary extends Component<Props, State> {
                 onClick={this.handleReload}
                 style={{
                   background: "var(--accent, #e05d26)",
-                  color: "#ffffff",
+                  color: "var(--on-accent)",
                   border: "none",
                   borderRadius: 4,
                   padding: "8px 16px",

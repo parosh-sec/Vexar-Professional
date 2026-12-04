@@ -18,7 +18,7 @@ import {
   updateRawContentLength,
 } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
-import { getEditorSettings } from "../lib/editorSettings";
+import { applyEditorSettings, getEditorSettings, useEditorSettings } from "../lib/editorSettings";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
 export type MsgRepresentation = "raw" | "pretty" | "headers" | "hex" | "preview";
@@ -39,7 +39,6 @@ interface RawMessageProps {
   editable?: boolean;
   onChange?: (v: string) => void;
   placeholder?: string;
-  defaultMode?: "highlight" | "raw";
   messageKind?: "request" | "response" | "auto";
   allowHeadersMode?: boolean;
   allowPreviewMode?: boolean;
@@ -54,7 +53,6 @@ interface RawMessageProps {
   footerPrefix?: ReactNode;
   footerSuffix?: ReactNode;
   banner?: ReactNode;
-  alwaysColor?: boolean;
   editorRef?: RefObject<HTMLTextAreaElement> | MutableRefObject<CodeEditorHandle | any>;
   editorAttributes?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>, "aria-describedby" | "onContextMenu" | "onKeyDown">;
   editLineEndings?: "lf" | "crlf";
@@ -110,7 +108,6 @@ export default function RawMessage({
   editable = false,
   onChange,
   placeholder,
-  defaultMode,
   messageKind = "auto",
   allowHeadersMode = false,
   allowPreviewMode = false,
@@ -125,7 +122,6 @@ export default function RawMessage({
   footerPrefix,
   footerSuffix,
   banner,
-  alwaysColor = false,
   editorRef,
   editorAttributes,
   editLineEndings = "crlf",
@@ -134,13 +130,10 @@ export default function RawMessage({
   onInspectNotes,
 }: RawMessageProps) {
   const actions = useWorkbenchActions();
-  const [localColorMode, setLocalColorMode] = useState<"highlight" | "raw">(
-    () => (alwaysColor ? "highlight" : defaultMode ?? (getEditorSettings().syntaxColors ? "highlight" : "raw")),
-  );
+  const { syntaxColors: effectiveColored, wrap: wordWrap } = useEditorSettings();
   const [viewMode, setViewMode] = useState<MsgRepresentation>("raw");
   const [headerFilter, setHeaderFilter] = useState("");
   const [forceTextEdit, setForceTextEdit] = useState(false);
-  const [wordWrap, setWordWrap] = useState<boolean>(() => getEditorSettings().wrap);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   const localHandleRef = useRef<CodeEditorHandle | null>(null);
@@ -236,14 +229,12 @@ export default function RawMessage({
     if (viewMode === "pretty" && !isJson) setViewMode("raw");
   }, [viewMode, isJson]);
 
-  const effectiveColored = localColorMode === "highlight";
-
   const setSyntaxColorPreference = (colored: boolean) => {
-    setLocalColorMode(colored ? "highlight" : "raw");
+    applyEditorSettings({ ...getEditorSettings(), syntaxColors: colored });
   };
 
   const toggleWrapPreference = () => {
-    setWordWrap((prev) => !prev);
+    applyEditorSettings({ ...getEditorSettings(), wrap: !wordWrap });
   };
 
   const canEditText = editable && (!detectedBinary || forceTextEdit) && viewMode === "raw";

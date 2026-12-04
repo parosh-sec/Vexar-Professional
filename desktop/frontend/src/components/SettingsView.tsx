@@ -18,15 +18,18 @@ import {
   getFontSize,
   RADIUS_MODES,
   RadiusKey,
-  SURFACE_MODES,
-  SurfaceKey,
+  INTERFACE_STYLES,
+  InterfaceStyle,
+  GLASS_FINISHES,
+  GlassFinish,
   UI_FONTS,
   UIFontKey,
 } from "../lib/theme";
 import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
-import { applyEditorSettings, EDITOR_FONTS, EditorSettings, getEditorSettings } from "../lib/editorSettings";
+import { applyEditorSettings, EDITOR_FONTS, useEditorSettings } from "../lib/editorSettings";
 import ScopeEditor from "./ScopeEditor";
+import LazyCodeEditor from "./LazyCodeEditor";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
 
@@ -36,6 +39,17 @@ function platformName(p?: string): string {
   if (p === "windows") return "Windows";
   return "this computer";
 }
+
+const EDITOR_PREVIEW = [
+  "POST /api/items?include=details HTTP/1.1",
+  "Host: example.test",
+  "Content-Type: application/json",
+  "Accept: application/json, application/problem+json;q=0.9, text/plain;q=0.8, */*;q=0.5",
+  "",
+  "{",
+  '\t"item": 7',
+  "}",
+].join("\n");
 
 type SettingsCategory = "cert" | "proxy" | "scope" | "session" | "scan" | "performance" | "appearance" | "shortcuts" | "browser";
 
@@ -69,7 +83,7 @@ export default function SettingsView() {
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
   const [appearance, setAppearance] = useState<AppearanceSettings>(getAppearanceSettings());
-  const [editor, setEditor] = useState<EditorSettings>(getEditorSettings());
+  const editor = useEditorSettings();
   const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
   const [scanRetention, setScanRetention] = useState(2500);
   const [perf, setPerf] = useState<PerformanceSettings | null>(null);
@@ -165,10 +179,6 @@ export default function SettingsView() {
     }
   };
 
-  const updateEditor = (next: EditorSettings) => {
-    setEditor(next);
-    applyEditorSettings(next);
-  };
 
   const exportCA = async () => {
     setCaMsg(null);
@@ -971,18 +981,41 @@ export default function SettingsView() {
                       Reset Defaults
                     </button>
                   </div>
+                  <div className="appearance-options-grid">
+                    <label className="field">Interface Style
+                      <SelectMenu
+                        ariaLabel="Interface style"
+                        value={appearance.interfaceStyle}
+                        options={Object.entries(INTERFACE_STYLES).map(([value, label]) => ({ value, label }))}
+                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, interfaceStyle: val as InterfaceStyle }))}
+                      />
+                    </label>
+                    {appearance.interfaceStyle === "glass" && (
+                      <label className="field">Glass Finish
+                        <SelectMenu
+                          ariaLabel="Glass finish"
+                          value={appearance.glassFinish}
+                          options={Object.entries(GLASS_FINISHES).map(([value, label]) => ({ value, label }))}
+                          disabled={appearance.reducedEffects}
+                          title={appearance.reducedEffects ? "Turn off Reduced Effects to enable glass finishes" : undefined}
+                          onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, glassFinish: val as GlassFinish }))}
+                        />
+                      </label>
+                    )}
+                  </div>
                   <div className="field" style={{ gap: 6 }}>
                     <span className="dim" style={{ fontSize: 12 }}>Accent Color</span>
                     <div className="appearance-accent-grid">
                       {(Object.keys(ACCENT_PRESETS) as AccentKey[]).map((key) => {
                         const p = ACCENT_PRESETS[key];
-                        const active = appearance.accent === key;
+                        const accentField = appearance.interfaceStyle === "brutalist" ? "brutalistAccent" : "accent";
+                        const active = appearance[accentField] === key;
                         return (
                           <button
                             key={key}
                             type="button"
                             className={`appearance-accent-btn ${active ? "primary" : ""}`}
-                            onClick={() => setAppearance(applyAppearanceSettings({ ...appearance, accent: key }))}
+                            onClick={() => setAppearance(applyAppearanceSettings({ ...appearance, [accentField]: key }))}
                           >
                             <span style={{ width: 10, height: 10, borderRadius: "50%", background: p.swatch, display: "inline-block", flexShrink: 0, border: "1px solid rgba(255,255,255,0.4)" }} />
                             <span>{p.label}</span>
@@ -1006,14 +1039,6 @@ export default function SettingsView() {
                         value={appearance.density}
                         options={(Object.keys(DENSITY_MODES) as DensityKey[]).map((k) => ({ value: k, label: DENSITY_MODES[k].label }))}
                         onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, density: val as DensityKey }))}
-                      />
-                    </label>
-                    <label className="field">Overlay Surface
-                      <SelectMenu
-                        ariaLabel="Overlay surface blur"
-                        value={appearance.surface}
-                        options={(Object.keys(SURFACE_MODES) as SurfaceKey[]).map((k) => ({ value: k, label: SURFACE_MODES[k].label }))}
-                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, surface: val as SurfaceKey }))}
                       />
                     </label>
                     <label className="field">Corner Style
@@ -1044,7 +1069,7 @@ export default function SettingsView() {
                       ariaLabel="Editor font"
                       value={editor.fontFamily}
                       options={EDITOR_FONTS.map((f) => ({ value: f.value, label: f.label }))}
-                      onChange={(val) => updateEditor({ ...editor, fontFamily: val })}
+                      onChange={(val) => applyEditorSettings({ ...editor, fontFamily: val })}
                     />
                   </label>
                   <label className="field">Size
@@ -1053,7 +1078,7 @@ export default function SettingsView() {
                       min={10}
                       max={22}
                       value={editor.fontSize}
-                      onChange={(n) => updateEditor({ ...editor, fontSize: n })}
+                      onChange={(n) => applyEditorSettings({ ...editor, fontSize: n })}
                     />
                   </label>
                   <label className="field">Line spacing
@@ -1065,7 +1090,7 @@ export default function SettingsView() {
                         { value: "1.5", label: "Standard" },
                         { value: "1.75", label: "Spacious" },
                       ]}
-                      onChange={(val) => updateEditor({ ...editor, lineHeight: Number(val) })}
+                      onChange={(val) => applyEditorSettings({ ...editor, lineHeight: Number(val) })}
                     />
                   </label>
                   <label className="field">Tab width
@@ -1077,17 +1102,22 @@ export default function SettingsView() {
                         { value: "4", label: "4 spaces" },
                         { value: "8", label: "8 spaces" },
                       ]}
-                      onChange={(val) => updateEditor({ ...editor, tabSize: Number(val) })}
+                      onChange={(val) => applyEditorSettings({ ...editor, tabSize: Number(val) })}
                     />
                   </label>
                 </div>
                 <div className="row wrap" style={{ gap: 10 }}>
                   <label className={`check-pill ${editor.wrap ? "checked" : ""}`}><input type="checkbox" checked={editor.wrap}
-                    onChange={(e) => updateEditor({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
+                    onChange={(e) => applyEditorSettings({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
                   <label className={`check-pill ${editor.syntaxColors ? "checked" : ""}`}><input type="checkbox" checked={editor.syntaxColors}
-                    onChange={(e) => updateEditor({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
+                    onChange={(e) => applyEditorSettings({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
                 </div>
-                <pre className="editor-settings-preview">GET /api/items?id=7 HTTP/1.1{"\n"}Host: example.com{"\n"}Accept: application/json</pre>
+                <div className="editor-settings-preview">
+                  <LazyCodeEditor
+                    ariaLabel="HTTP message editor preview"
+                    value={EDITOR_PREVIEW}
+                  />
+                </div>
               </section>
             </div>
           )}

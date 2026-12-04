@@ -85,12 +85,9 @@
 }
 
 .hist-table tr:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--hover-bg);
 }
 
-[data-theme="light"] .hist-table tr:hover {
-  background: rgba(0, 0, 0, 0.03);
-}
 
 .hist-table tr.sel {
   background: var(--accent-subtle);
@@ -157,22 +154,22 @@
 }
 
 .status-2 {
-  color: var(--ok);
+  color: var(--tok-status-2xx);
   font-weight: 600;
 }
 
 .status-3 {
-  color: var(--accent);
+  color: var(--tok-status-3xx);
   font-weight: 600;
 }
 
 .status-4 {
-  color: var(--warn);
+  color: var(--tok-status-4xx);
   font-weight: 600;
 }
 
 .status-5 {
-  color: var(--err);
+  color: var(--tok-status-5xx);
   font-weight: 600;
 }
 
@@ -187,4 +184,22 @@
 .virtual-spacer-row:hover {
   background: transparent !important;
   pointer-events: none;
+}
+
+.http-badge {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.http-badge[data-method] { color: var(--tok-method-other); }
+.http-badge[data-method="GET" i] { color: var(--tok-method-get); }
+.http-badge[data-method="POST" i] { color: var(--tok-method-post); }
+.http-badge[data-method="PUT" i] { color: var(--tok-method-put); }
+.http-badge[data-method="PATCH" i] { color: var(--tok-method-patch); }
+.http-badge[data-method="DELETE" i] { color: var(--tok-method-delete); }
+
+.hist-table tr.sel > td:first-child {
+  box-shadow: inset 2px 0 var(--accent);
 }

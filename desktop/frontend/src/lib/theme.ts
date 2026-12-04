@@ -58,26 +58,31 @@ export function applyFontSize(size: FontSize): FontSize {
   return size;
 }
 
-export type AccentKey = "orange" | "blue" | "emerald" | "amber" | "crimson" | "slate";
+export type AccentKey = "yellow" | "orange" | "blue" | "emerald" | "amber" | "crimson" | "slate";
 export type UIFontKey = "modern" | "classic" | "humanist" | "mono";
 export type DensityKey = "compact" | "standard" | "comfortable";
-export type SurfaceKey = "solid" | "frosted" | "deep";
+export type InterfaceStyle = "brutalist" | "solid" | "glass";
+export type GlassFinish = "frosted" | "deep";
 export type RadiusKey = "sharp" | "balanced" | "rounded";
 
 export interface AppearanceSettings {
   accent: AccentKey;
+  brutalistAccent: AccentKey;
   uiFont: UIFontKey;
   density: DensityKey;
-  surface: SurfaceKey;
+  interfaceStyle: InterfaceStyle;
+  glassFinish: GlassFinish;
   radius: RadiusKey;
   reducedEffects?: boolean;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   accent: "orange",
+  brutalistAccent: "yellow",
   uiFont: "modern",
   density: "standard",
-  surface: "frosted",
+  interfaceStyle: "solid",
+  glassFinish: "frosted",
   radius: "balanced",
   reducedEffects: false,
 };
@@ -86,11 +91,17 @@ export const ACCENT_PRESETS: Record<
   AccentKey,
   { label: string; swatch: string; dark: [string, string, string, string]; light: [string, string, string, string] }
 > = {
+  yellow: {
+    label: "Signal Yellow",
+    swatch: "#ffe500",
+    dark: ["#ffe500", "#f1d600", "#39330f", "#ffe500"],
+    light: ["#594e00", "#473e00", "#fff176", "#594e00"],
+  },
   orange: {
     label: "Ember Orange",
-    swatch: "#e05d26",
-    dark: ["#e05d26", "#c54c1b", "rgba(224, 93, 26, 0.16)", "#ff7733"],
-    light: ["#d45017", "#b63f0e", "rgba(212, 80, 23, 0.12)", "#e86429"],
+    swatch: "#e85d20",
+    dark: ["#f4773d", "#f58856", "rgba(244, 119, 61, 0.15)", "#ff995f"],
+    light: ["#b74612", "#a43c0d", "rgba(232, 93, 32, 0.12)", "#ad4211"],
   },
   blue: {
     label: "Cobalt Blue",
@@ -149,10 +160,15 @@ export const DENSITY_MODES: Record<DensityKey, { label: string; controlH: string
   comfortable: { label: "Comfortable", controlH: "34px", cellY: "7px" },
 };
 
-export const SURFACE_MODES: Record<SurfaceKey, { label: string; blur: string }> = {
-  solid: { label: "Solid Crisp", blur: "0px" },
-  frosted: { label: "Frosted Glass", blur: "26px" },
-  deep: { label: "Deep Blur", blur: "36px" },
+export const INTERFACE_STYLES: Record<InterfaceStyle, string> = {
+  solid: "Solid Crisp",
+  brutalist: "Brutalist",
+  glass: "Glass",
+};
+
+export const GLASS_FINISHES: Record<GlassFinish, string> = {
+  frosted: "Frosted",
+  deep: "Deep Blur",
 };
 
 export const RADIUS_MODES: Record<RadiusKey, { label: string; sm: string; base: string; lg: string }> = {
@@ -167,11 +183,20 @@ export function getAppearanceSettings(): AppearanceSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "null");
     if (!raw || typeof raw !== "object") return { ...DEFAULT_APPEARANCE };
+    // Earlier profiles stored both the style and its glass finish in "surface".
+    const savedStyle = raw.interfaceStyle ?? raw.surface;
+    let interfaceStyle = DEFAULT_APPEARANCE.interfaceStyle;
+    if (savedStyle === "glass" || savedStyle === "frosted" || savedStyle === "deep") interfaceStyle = "glass";
+    if (savedStyle === "solid" || savedStyle === "brutalist") interfaceStyle = savedStyle;
+    const savedFinish = raw.glassFinish ?? raw.surface;
+    const glassFinish = savedFinish === "deep" ? "deep" : "frosted";
     return {
+      interfaceStyle,
+      glassFinish,
+      brutalistAccent: ACCENT_PRESETS[raw.brutalistAccent as AccentKey] ? raw.brutalistAccent : "yellow",
       accent: ACCENT_PRESETS[raw.accent as AccentKey] ? raw.accent : DEFAULT_APPEARANCE.accent,
       uiFont: UI_FONTS[raw.uiFont as UIFontKey] ? raw.uiFont : DEFAULT_APPEARANCE.uiFont,
       density: DENSITY_MODES[raw.density as DensityKey] ? raw.density : DEFAULT_APPEARANCE.density,
-      surface: SURFACE_MODES[raw.surface as SurfaceKey] ? raw.surface : DEFAULT_APPEARANCE.surface,
       radius: RADIUS_MODES[raw.radius as RadiusKey] ? raw.radius : DEFAULT_APPEARANCE.radius,
       reducedEffects: Boolean(raw.reducedEffects),
     };
@@ -184,8 +209,14 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
   if (typeof document !== "undefined") {
     const root = document.documentElement;
     const isLight = root.getAttribute("data-theme") === "light";
-    const acc = ACCENT_PRESETS[settings.accent] || ACCENT_PRESETS.orange;
+    const brutalist = settings.interfaceStyle === "brutalist";
+    const accent = brutalist ? settings.brutalistAccent : settings.accent;
+    const acc = ACCENT_PRESETS[accent];
     const [aMain, aDim, aSub, a2] = isLight ? acc.light : acc.dark;
+    root.dataset.appearance = settings.interfaceStyle;
+    root.style.setProperty("--accent-swatch", acc.swatch);
+    root.style.setProperty("--action-fill", accent === "yellow" ? acc.swatch : aMain);
+    root.style.setProperty("--action-ink", accent === "yellow" || !isLight ? "#111" : "#fff");
     root.style.setProperty("--accent", aMain);
     root.style.setProperty("--accent-dim", aDim);
     root.style.setProperty("--accent-subtle", aSub);
@@ -199,9 +230,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     root.style.setProperty("--ui-cell-y", d.cellY);
 
     const reduced = Boolean(settings.reducedEffects);
-    const s = reduced ? SURFACE_MODES.solid : (SURFACE_MODES[settings.surface] || SURFACE_MODES.frosted);
-    root.style.setProperty("--glass-blur", s.blur);
-    root.setAttribute("data-surface", reduced ? "solid" : settings.surface);
+    root.dataset.surface = settings.interfaceStyle === "glass" && !reduced ? settings.glassFinish : "solid";
     if (reduced) {
       root.setAttribute("data-reduced-effects", "1");
     } else {
@@ -209,9 +238,11 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     }
 
     const r = RADIUS_MODES[settings.radius] || RADIUS_MODES.balanced;
-    root.style.setProperty("--radius-sm", r.sm);
-    root.style.setProperty("--radius", r.base);
-    root.style.setProperty("--radius-lg", r.lg);
+    // Keep each corner preference distinct within the tighter brutalist range.
+    const corner = { sharp: "0px", balanced: "1px", rounded: "3px" }[settings.radius];
+    root.style.setProperty("--radius-sm", brutalist ? corner : r.sm);
+    root.style.setProperty("--radius", brutalist ? corner : r.base);
+    root.style.setProperty("--radius-lg", brutalist ? corner : r.lg);
 
     try {
       localStorage.setItem(APPEARANCE_KEY, JSON.stringify(settings));
