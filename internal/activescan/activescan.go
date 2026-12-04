@@ -327,6 +327,16 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.OnExchange != nil {
 		currentTrafficID = cfg.OnExchange(currentCheck, cfg.Raw, baseFlow)
 	}
+	if baseFlow == nil || baseFlow.Error != "" {
+		msg := "baseline request failed"
+		if baseFlow != nil && baseFlow.Error != "" {
+			msg = baseFlow.Error
+		}
+		return nil, errors.New("activescan: " + msg)
+	}
+	if isWAFBlockedBaseline(baseFlow) {
+		return nil, fmt.Errorf("activescan: baseline blocked by WAF/rate-limit (HTTP %d)", baseFlow.StatusCode)
+	}
 	r := &runner{
 		ctx:        ctx,
 		sender:     sender,
@@ -344,8 +354,14 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	r.baseLower = strings.ToLower(r.baseBody)
 	r.baseBBody = r.baseBody
 	if cfg.Aggressive && enabled("boolean_sql") {
-		if b2 := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host); b2 != nil && b2.Error == "" {
-			r.baseBBody = b2.Response.DecodedBodyString()
+		if cfg.BeforeSend == nil || cfg.BeforeSend() {
+			b2 := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host)
+			if cfg.OnExchange != nil {
+				cfg.OnExchange("Baseline stability check (boolean_sql)", cfg.Raw, b2)
+			}
+			if b2 != nil && b2.Error == "" {
+				r.baseBBody = b2.Response.DecodedBodyString()
+			}
 		}
 	}
 	progress("Baseline response received")
@@ -475,6 +491,41 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		}
 	}
 	return r.findings, nil
+}
+
+func isWAFBlockedBaseline(f *proxy.Flow) bool {
+	if f == nil || f.Error != "" {
+		return false
+	}
+	if f.StatusCode == 429 {
+		return true
+	}
+	if f.StatusCode != 403 && f.StatusCode != 503 {
+		return false
+	}
+	if strings.EqualFold(f.Response.Headers.Get("Cf-Mitigated"), "challenge") {
+		return true
+	}
+	srv := strings.ToLower(f.Response.Headers.Get("Server"))
+	lower := strings.ToLower(f.Response.DecodedBodyString())
+	if strings.Contains(srv, "cloudflare") && (f.StatusCode == 503 || strings.Contains(lower, "just a moment") || strings.Contains(lower, "attention required") || strings.Contains(lower, "cf-error") || strings.Contains(lower, "cf-browser-verification") || strings.Contains(lower, "_cf_chl_opt") || strings.Contains(lower, "you have been blocked")) {
+		return true
+	}
+	for _, m := range []string{
+		"just a moment...",
+		"cf-browser-verification",
+		"_cf_chl_opt",
+		"attention required! | cloudflare",
+		"sorry, you have been blocked",
+		"access denied | cloudflare",
+		"checking your browser before accessing",
+		"request blocked by waf",
+	} {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *runner) fork(label string) *runner {

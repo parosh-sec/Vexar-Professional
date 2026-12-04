@@ -50,11 +50,15 @@ export default function InterceptView({
     api.getInterceptResponses().then(setInterceptResponses).catch(() => {});
     api.getInterceptRules().then(setRules).catch(() => {});
     const offArmed = on("intercept:armed", refreshArmed);
+    const offChanged = on("intercept:changed", () => {
+      refreshArmed();
+      api.getInterceptRules().then(setRules).catch(() => {});
+    });
     const offProxy = on("proxy:status", (status: ProxyStatus) => {
       if (!status.running) { setArmed([]); setQueue([]); onQueueChange(0); }
       else refreshArmed();
     });
-    return () => { off(); offArmed(); offProxy(); };
+    return () => { off(); offArmed(); offChanged(); offProxy(); };
   }, [onQueueChange]);
 
   const current = queue[0];
@@ -498,7 +502,7 @@ export default function InterceptView({
                       { label: "Forward Request", icon: "play", hint: "Ctrl+Space", onClick: forward },
                       { label: "Drop Request", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
                       { label: "Send Held Request to Repeater", icon: "repeat", hint: "Ctrl+R", onClick: sendHeldToRepeater },
-                      { label: "Send Held Request to Intruder", icon: "zap", hint: "Ctrl+I", onClick: sendHeldToIntruder },
+                      { label: "Send Held Request to Intruder", icon: "crosshair", hint: "Ctrl+I", onClick: sendHeldToIntruder },
                       {
                         label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request",
                         icon: "pause",

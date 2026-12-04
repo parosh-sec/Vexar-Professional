@@ -505,7 +505,7 @@ body {
 .header-tab-pill.active {
   background: var(--accent-subtle);
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 500;
   border-color: rgba(224, 93, 38, 0.45);
 }
 
@@ -950,6 +950,10 @@ body {
   color: var(--accent);
 }
 
+.scan-job-status.paused {
+  color: var(--warn);
+}
+
 .scan-job-status.error {
   color: var(--err);
 }
@@ -1137,19 +1141,22 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  height: auto;
   min-height: var(--ui-control-h, 30px);
   background: var(--bg-elev-2);
   color: var(--text);
   border: 1px solid var(--border-strong);
   box-shadow: none;
   border-radius: var(--radius);
-  padding: 5px 12px;
+  padding: 5px 11px;
   cursor: pointer;
-  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-family: inherit;
-  font-weight: 600;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  font-weight: 500;
+  line-height: 1.25;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   user-select: none;
+  white-space: nowrap;
 }
 
 button:hover:not(:disabled) {
@@ -1188,7 +1195,7 @@ button.primary {
   background: var(--accent);
   color: #ffffff;
   border: 1px solid var(--accent-dim);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 button.primary:hover:not(:disabled) {
@@ -1215,10 +1222,17 @@ textarea {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   padding: 5px 10px;
-  min-height: 30px;
+  min-height: var(--ui-control-h, 30px);
   font-family: inherit;
-  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+}
+
+input:where(:not([type="checkbox"]):not([type="radio"]):not([type="range"])),
+select {
+  height: var(--ui-control-h, 30px);
 }
 
 input:where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]))::placeholder,
@@ -1324,12 +1338,17 @@ input[type="checkbox"]:disabled {
   flex: 1;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 36px 24px;
   overflow: auto;
+  background:
+    radial-gradient(640px 320px at 50% 18%, rgba(234, 88, 12, 0.08), transparent 72%),
+    var(--bg);
 }
 
 .start-session-card {
   width: min(100%, 560px);
+  display: flex;
+  flex-direction: column;
 }
 
 .start-session-brand {
@@ -1337,73 +1356,112 @@ input[type="checkbox"]:disabled {
   align-items: center;
   gap: 10px;
   font-weight: 800;
-  letter-spacing: .04em;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  letter-spacing: 0.05em;
   color: var(--text);
 }
 
 .start-session-mark {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(234, 88, 12, 0.14);
+  border: 1px solid rgba(234, 88, 12, 0.36);
   color: var(--accent);
-  font-size: calc(24px * var(--ui-font-scale, 1));
+  font-size: calc(20px * var(--ui-font-scale, 1));
   font-weight: 900;
+  line-height: 1;
 }
 
 .start-session h1 {
-  margin: 28px 0 3px;
+  margin: 24px 0 8px;
   font-size: calc(27px * var(--ui-font-scale, 1));
-  letter-spacing: -.03em;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.025em;
+  color: var(--text);
 }
 
 .start-session p {
-  margin: 0 0 22px;
+  margin: 0 0 24px;
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
+  line-height: 1.5;
+  color: var(--text-dim);
 }
 
 .start-session-options {
   display: grid;
-  gap: 9px;
+  gap: 12px;
 }
 
 .start-session-option {
   display: flex;
   gap: 14px;
   align-items: center;
+  justify-content: flex-start;
   width: 100%;
-  padding: 16px;
+  height: auto;
+  min-height: 72px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
   text-align: left;
+  white-space: normal;
+  line-height: 1.4;
   background: var(--bg-elev);
-  border-color: var(--border-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.start-session-option>span {
+.start-session-option:hover:not(:disabled) {
+  background: var(--bg-elev-2);
+  border-color: var(--accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.start-session-option svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.start-session-option > span {
   display: grid;
   flex: 1;
-  gap: 2px;
+  min-width: 0;
+  gap: 4px;
 }
 
 .start-session-option strong {
   font-size: calc(14px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
 }
 
 .start-session-option small {
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.4;
   color: var(--text-dim);
+  white-space: normal;
 }
 
 .start-session-network {
   display: grid;
-  gap: 9px;
+  gap: 10px;
   margin-top: 22px;
-  padding: 17px;
+  padding: 18px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-elev);
 }
 
-.start-session-network>label:first-child {
+.start-session-network > label:first-child {
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
 }
 
 .start-session-network input:not([type="checkbox"]) {
@@ -1414,6 +1472,8 @@ input[type="checkbox"]:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  line-height: 1.4;
   color: var(--text-dim);
 }
 

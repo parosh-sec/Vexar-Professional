@@ -56,17 +56,56 @@ type TaskFlowRecord struct {
 	ResponseRaw string
 }
 
+type crawlTaskState struct {
+	cancel   context.CancelFunc
+	gate     *scanGate
+	progress crawler.Progress
+	log      []*TaskFlowRecord
+	nextID   int64
+}
+
+type discTaskState struct {
+	cancel   context.CancelFunc
+	gate     *scanGate
+	progress DiscoveryProgress
+	log      []*TaskFlowRecord
+	nextID   int64
+}
+
+// CrawlTaskEntryEvent wraps a single crawler visit row with its taskId.
+type CrawlTaskEntryEvent struct {
+	TaskID string          `json:"taskId"`
+	Entry  TaskFlowSummary `json:"entry"`
+}
+
+// CrawlTaskProgressEvent wraps crawler progress with its taskId.
+type CrawlTaskProgressEvent struct {
+	TaskID   string           `json:"taskId"`
+	Progress crawler.Progress `json:"progress"`
+}
+
+// DiscoveryTaskEntryEvent wraps a single discovery probe row with its taskId.
+type DiscoveryTaskEntryEvent struct {
+	TaskID string          `json:"taskId"`
+	Entry  TaskFlowSummary `json:"entry"`
+}
+
+// DiscoveryTaskProgressEvent wraps content discovery progress with its taskId.
+type DiscoveryTaskProgressEvent struct {
+	TaskID   string            `json:"taskId"`
+	Progress DiscoveryProgress `json:"progress"`
+}
+
 const maxTaskLogEntries = 5000
 
-func clipTaskRaw(b []byte) string {
-	const limit = 256 * 1024
+func clipTaskRaw(b []byte, limit int) string {
 	if len(b) <= limit {
 		return string(b)
 	}
 	return string(b[:limit])
 }
 
-func makeTaskRecord(id int64, method, urlStr, pathStr, kind string, linksFound int, f *proxy.Flow, errStr string) *TaskFlowRecord {
+func (a *App) makeTaskRecord(id int64, method, urlStr, pathStr, kind string, linksFound int, f *proxy.Flow, errStr string) *TaskFlowRecord {
 	rec := &TaskFlowRecord{
 		Summary: TaskFlowSummary{
 			ID:         id,
@@ -101,15 +140,25 @@ func makeTaskRecord(id int64, method, urlStr, pathStr, kind string, linksFound i
 		rec.Summary.Length = len(f.Response.Body)
 		rec.Summary.DurationMs = f.Duration
 		rec.Summary.ContentType = f.Response.Headers.Get("Content-Type")
-		rec.Summary.FlowID = f.ID
+		inStore := false
+		if a.store != nil && f.ID > 0 {
+			if _, ok := a.store.Get(f.ID); ok {
+				rec.Summary.FlowID = f.ID
+				inStore = true
+			}
+		}
 		if f.Error != "" {
 			rec.Summary.Error = f.Error
 		}
-		rec.RequestRaw = clipTaskRaw(f.Request.Raw)
-		if len(f.Response.Raw) > 0 {
-			rec.ResponseRaw = clipTaskRaw(f.Response.Raw)
-		} else if len(f.Response.Body) > 0 {
-			rec.ResponseRaw = clipTaskRaw(f.Response.Body)
+		// Avoid duplicating raw bytes in RAM for flows already persisted in a.store;
+		// cap ephemeral non-hit probe buffers at 64 KiB.
+		if !inStore {
+			rec.RequestRaw = clipTaskRaw(f.Request.Raw, 64*1024)
+			if len(f.Response.Raw) > 0 {
+				rec.ResponseRaw = clipTaskRaw(f.Response.Raw, 64*1024)
+			} else if len(f.Response.Body) > 0 {
+				rec.ResponseRaw = clipTaskRaw(f.Response.Body, 64*1024)
+			}
 		}
 	}
 	if rec.Summary.Path == "" && urlStr != "" {
@@ -123,6 +172,29 @@ func makeTaskRecord(id int64, method, urlStr, pathStr, kind string, linksFound i
 	return rec
 }
 
+func (a *App) resolveTaskDetail(r *TaskFlowRecord) *TaskFlowDetail {
+	detail := &TaskFlowDetail{
+		TaskFlowSummary: r.Summary,
+		RequestRaw:      r.RequestRaw,
+		ResponseRaw:     r.ResponseRaw,
+	}
+	if (detail.RequestRaw == "" || detail.ResponseRaw == "") && r.Summary.FlowID > 0 && a.store != nil {
+		if f, ok := a.store.Get(r.Summary.FlowID); ok && f != nil {
+			if detail.RequestRaw == "" {
+				detail.RequestRaw = clipTaskRaw(f.Request.Raw, 256*1024)
+			}
+			if detail.ResponseRaw == "" {
+				if len(f.Response.Raw) > 0 {
+					detail.ResponseRaw = clipTaskRaw(f.Response.Raw, 256*1024)
+				} else if len(f.Response.Body) > 0 {
+					detail.ResponseRaw = clipTaskRaw(f.Response.Body, 256*1024)
+				}
+			}
+		}
+	}
+	return detail
+}
+
 func appendTaskRecord(log []*TaskFlowRecord, rec *TaskFlowRecord) []*TaskFlowRecord {
 	if len(log) >= maxTaskLogEntries {
 		log = append(log[:0], log[len(log)-maxTaskLogEntries+1:]...)
@@ -130,21 +202,102 @@ func appendTaskRecord(log []*TaskFlowRecord, rec *TaskFlowRecord) []*TaskFlowRec
 	return append(log, rec)
 }
 
-// StartCrawl begins autonomous target spidering (browser CDP, fast HTTP, or passive history mode) within scope.
-func (a *App) StartCrawl(cfg crawler.Config) error {
+func (a *App) ensureCrawlTaskLocked(taskID string) *crawlTaskState {
+	if taskID == "" {
+		taskID = "default"
+	}
+	if a.crawlTasks == nil {
+		a.crawlTasks = make(map[string]*crawlTaskState)
+	}
+	st := a.crawlTasks[taskID]
+	if st == nil {
+		st = &crawlTaskState{}
+		a.crawlTasks[taskID] = st
+	}
+	return st
+}
+
+func (a *App) resetCrawlTaskLog(taskID, current, mode string) {
 	a.crawlMu.Lock()
-	if a.crawlCancel != nil {
-		a.crawlCancel()
+	st := a.ensureCrawlTaskLocked(taskID)
+	st.log = nil
+	st.nextID = 0
+	st.progress = crawler.Progress{Status: "running", Current: current, Mode: mode}
+	snap := st.progress
+	a.crawlMu.Unlock()
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "crawler:task:progress", CrawlTaskProgressEvent{TaskID: taskID, Progress: snap})
+	}
+}
+
+func (a *App) recordCrawlTaskEntry(taskID, kind string, f *proxy.Flow, linksFound int) {
+	if f == nil {
+		return
+	}
+	a.crawlMu.Lock()
+	st := a.ensureCrawlTaskLocked(taskID)
+	st.nextID++
+	rec := a.makeTaskRecord(st.nextID, f.Method, f.URL, f.Path, kind, linksFound, f, f.Error)
+	st.log = appendTaskRecord(st.log, rec)
+	a.crawlMu.Unlock()
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "crawler:task:entry", CrawlTaskEntryEvent{TaskID: taskID, Entry: rec.Summary})
+	}
+}
+
+func (a *App) finishCrawlTaskProgress(taskID, status, mode string, visited, found int) {
+	a.crawlMu.Lock()
+	st := a.ensureCrawlTaskLocked(taskID)
+	st.progress = crawler.Progress{Status: status, Mode: mode, Visited: visited, Found: found}
+	snap := st.progress
+	a.crawlMu.Unlock()
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "crawler:task:progress", CrawlTaskProgressEvent{TaskID: taskID, Progress: snap})
+	}
+}
+
+func (a *App) ensureDiscTaskLocked(taskID string) *discTaskState {
+	if taskID == "" {
+		taskID = "default"
+	}
+	if a.discTasks == nil {
+		a.discTasks = make(map[string]*discTaskState)
+	}
+	st := a.discTasks[taskID]
+	if st == nil {
+		st = &discTaskState{}
+		a.discTasks[taskID] = st
+	}
+	return st
+}
+
+// StartCrawlTask launches a crawler job scoped cleanly to taskID.
+func (a *App) StartCrawlTask(taskID string, cfg crawler.Config) error {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.crawlMu.Lock()
+	st := a.ensureCrawlTaskLocked(taskID)
+	if st.cancel != nil {
+		st.cancel()
 	}
 	baseCtx := a.ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(baseCtx)
-	a.crawlCancel = cancel
-	a.crawlProgress = crawler.Progress{Status: "running", Current: cfg.SeedURL}
-	a.crawlLog = nil
-	a.crawlNextID = 0
+	gate := &scanGate{}
+	st.cancel = cancel
+	st.gate = gate
+	st.progress = crawler.Progress{Status: "running", Current: cfg.SeedURL}
+	st.log = nil
+	st.nextID = 0
+	if taskID == "default" {
+		a.crawlCancel = cancel
+		a.crawlProgress = st.progress
+		a.crawlLog = nil
+		a.crawlNextID = 0
+	}
 	a.crawlMu.Unlock()
 
 	netCfg := a.GetNetworkSettings()
@@ -152,7 +305,12 @@ func (a *App) StartCrawl(cfg crawler.Config) error {
 	cfg.InsecureUpstream = netCfg.InsecureUpstream
 	cfg.UpstreamProxy = netCfg.UpstreamProxy
 	cfg.CA = a.ca
-	cfg.ProxyAddr = netCfg.ListenerAddr
+	cfg.Middleware = a.outboundMiddleware()
+	cfg.ProxyAddr = ""
+	if pst := a.GetStatus(); pst.Running {
+		cfg.ProxyAddr = pst.Addr
+	}
+	cfg.WaitIfPaused = gate.WaitIfPaused
 	if sc.Enabled {
 		cfg.ScopeInclude = sc.Include
 		cfg.ScopeExclude = sc.Exclude
@@ -162,17 +320,25 @@ func (a *App) StartCrawl(cfg crawler.Config) error {
 	}
 	cfg.OnVisit = func(ev crawler.VisitEvent) {
 		a.crawlMu.Lock()
-		a.crawlNextID++
-		id := a.crawlNextID
+		task := a.ensureCrawlTaskLocked(taskID)
+		task.nextID++
+		id := task.nextID
 		errMsg := ""
 		if ev.Flow != nil {
 			errMsg = ev.Flow.Error
 		}
-		rec := makeTaskRecord(id, ev.Method, ev.URL, "", ev.Kind, ev.LinksFound, ev.Flow, errMsg)
-		a.crawlLog = appendTaskRecord(a.crawlLog, rec)
+		rec := a.makeTaskRecord(id, ev.Method, ev.URL, "", ev.Kind, ev.LinksFound, ev.Flow, errMsg)
+		task.log = appendTaskRecord(task.log, rec)
+		if taskID == "default" {
+			a.crawlNextID = task.nextID
+			a.crawlLog = task.log
+		}
 		a.crawlMu.Unlock()
 		if a.ctx != nil {
-			wruntime.EventsEmit(a.ctx, "crawler:entry", rec.Summary)
+			wruntime.EventsEmit(a.ctx, "crawler:task:entry", CrawlTaskEntryEvent{TaskID: taskID, Entry: rec.Summary})
+			if taskID == "default" {
+				wruntime.EventsEmit(a.ctx, "crawler:entry", rec.Summary)
+			}
 		}
 	}
 
@@ -181,13 +347,26 @@ func (a *App) StartCrawl(cfg crawler.Config) error {
 		res, err := crawler.Crawl(ctx, cfg, func(f *proxy.Flow) {
 			if f != nil {
 				a.store.Add(f)
+				if a.scanner != nil {
+					a.scanner.Inspect(f)
+				}
 			}
 		}, func(p crawler.Progress) {
 			a.crawlMu.Lock()
-			a.crawlProgress = p
+			task := a.ensureCrawlTaskLocked(taskID)
+			if gate.Paused() && p.Status == "running" {
+				p.Status = "paused"
+			}
+			task.progress = p
+			if taskID == "default" {
+				a.crawlProgress = p
+			}
 			a.crawlMu.Unlock()
 			if a.ctx != nil {
-				wruntime.EventsEmit(a.ctx, "crawler:progress", p)
+				wruntime.EventsEmit(a.ctx, "crawler:task:progress", CrawlTaskProgressEvent{TaskID: taskID, Progress: p})
+				if taskID == "default" {
+					wruntime.EventsEmit(a.ctx, "crawler:progress", p)
+				}
 			}
 		})
 		if a.scanner != nil {
@@ -214,77 +393,222 @@ func (a *App) StartCrawl(cfg crawler.Config) error {
 			}
 		}
 		a.crawlMu.Lock()
+		task := a.ensureCrawlTaskLocked(taskID)
 		if err != nil && !errors.Is(err, context.Canceled) {
-			a.crawlProgress.Status = "error"
-			a.crawlProgress.Error = err.Error()
+			task.progress.Status = "error"
+			task.progress.Error = err.Error()
 		} else if errors.Is(err, context.Canceled) {
-			a.crawlProgress.Status = "stopped"
+			task.progress.Status = "stopped"
 		} else {
-			a.crawlProgress.Status = "completed"
-			a.crawlProgress.Visited = res.Visited
-			a.crawlProgress.Found = len(res.URLs)
-			a.crawlProgress.Mode = res.Mode
+			task.progress.Status = "completed"
+			task.progress.Visited = res.Visited
+			task.progress.Found = len(res.URLs)
+			task.progress.Mode = res.Mode
+			if task.progress.Current == cfg.SeedURL && res.Mode != "passive-history" {
+				task.progress.Current = ""
+			}
 		}
-		final := a.crawlProgress
-		a.crawlCancel = nil
+		final := task.progress
+		task.cancel = nil
+		if taskID == "default" {
+			a.crawlProgress = final
+			a.crawlCancel = nil
+		}
 		a.crawlMu.Unlock()
 		if a.ctx != nil {
-			wruntime.EventsEmit(a.ctx, "crawler:progress", final)
+			wruntime.EventsEmit(a.ctx, "crawler:task:progress", CrawlTaskProgressEvent{TaskID: taskID, Progress: final})
+			if taskID == "default" {
+				wruntime.EventsEmit(a.ctx, "crawler:progress", final)
+			}
 		}
 	}()
 	return nil
 }
 
-// StopCrawl aborts an active crawl job.
-func (a *App) StopCrawl() {
+// StartCrawl begins autonomous target spidering on the default task slot.
+func (a *App) StartCrawl(cfg crawler.Config) error {
+	return a.StartCrawlTask("default", cfg)
+}
+
+// PauseCrawlTask pauses or resumes an active crawl task without losing progress.
+func (a *App) PauseCrawlTask(taskID string, paused bool) crawler.Progress {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	a.crawlMu.Lock()
-	if a.crawlCancel != nil {
+	st := a.crawlTasks[taskID]
+	var snap crawler.Progress
+	if st != nil {
+		if st.gate != nil {
+			st.gate.SetPaused(paused)
+		}
+		if paused && st.progress.Status == "running" {
+			st.progress.Status = "paused"
+		} else if !paused && st.progress.Status == "paused" {
+			st.progress.Status = "running"
+		}
+		snap = st.progress
+		if taskID == "default" {
+			a.crawlProgress = snap
+		}
+	}
+	a.crawlMu.Unlock()
+	if a.ctx != nil && snap.Status != "" {
+		wruntime.EventsEmit(a.ctx, "crawler:task:progress", CrawlTaskProgressEvent{TaskID: taskID, Progress: snap})
+		if taskID == "default" {
+			wruntime.EventsEmit(a.ctx, "crawler:progress", snap)
+		}
+	}
+	return snap
+}
+
+// StopCrawlTask aborts a specific active crawl job.
+func (a *App) StopCrawlTask(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.crawlMu.Lock()
+	st := a.crawlTasks[taskID]
+	var snap *crawler.Progress
+	if st != nil {
+		if st.gate != nil {
+			st.gate.SetPaused(false)
+		}
+		if st.cancel != nil {
+			st.cancel()
+			st.cancel = nil
+		}
+		if st.progress.Status == "running" || st.progress.Status == "paused" {
+			st.progress.Status = "stopped"
+			cp := st.progress
+			snap = &cp
+		}
+	}
+	if taskID == "default" && a.crawlCancel != nil {
 		a.crawlCancel()
 		a.crawlCancel = nil
 	}
+	if taskID == "default" && snap != nil {
+		a.crawlProgress = *snap
+	}
 	a.crawlMu.Unlock()
+	if a.ctx != nil && snap != nil {
+		wruntime.EventsEmit(a.ctx, "crawler:task:progress", CrawlTaskProgressEvent{TaskID: taskID, Progress: *snap})
+		if taskID == "default" {
+			wruntime.EventsEmit(a.ctx, "crawler:progress", *snap)
+		}
+	}
 }
 
-// GetCrawlProgress returns the latest crawler status snapshot.
+// StopCrawl aborts the default active crawl job.
+func (a *App) StopCrawl() {
+	a.StopCrawlTask("default")
+}
+
+// GetCrawlTaskProgress returns the crawler status snapshot for taskID.
+func (a *App) GetCrawlTaskProgress(taskID string) crawler.Progress {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.crawlMu.Lock()
+	defer a.crawlMu.Unlock()
+	if st := a.crawlTasks[taskID]; st != nil {
+		return st.progress
+	}
+	if taskID == "default" {
+		return a.crawlProgress
+	}
+	return crawler.Progress{}
+}
+
+// GetCrawlProgress returns the default crawler status snapshot.
 func (a *App) GetCrawlProgress() crawler.Progress {
-	a.crawlMu.Lock()
-	defer a.crawlMu.Unlock()
-	return a.crawlProgress
+	return a.GetCrawlTaskProgress("default")
 }
 
-// GetCrawlEntries returns captured Crawler per-request summaries for UI inspection.
-func (a *App) GetCrawlEntries() []TaskFlowSummary {
+// GetCrawlTaskEntries returns Crawler summaries for taskID.
+func (a *App) GetCrawlTaskEntries(taskID string) []TaskFlowSummary {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	a.crawlMu.Lock()
 	defer a.crawlMu.Unlock()
-	out := make([]TaskFlowSummary, len(a.crawlLog))
-	for i, r := range a.crawlLog {
+	var list []*TaskFlowRecord
+	if st := a.crawlTasks[taskID]; st != nil {
+		list = st.log
+	} else if taskID == "default" {
+		list = a.crawlLog
+	}
+	out := make([]TaskFlowSummary, len(list))
+	for i, r := range list {
 		out[i] = r.Summary
 	}
 	return out
 }
 
-// GetCrawlEntry returns the full HTTP request/response raw messages for one Crawler row.
-func (a *App) GetCrawlEntry(id int64) (*TaskFlowDetail, error) {
-	a.crawlMu.Lock()
-	defer a.crawlMu.Unlock()
-	for _, r := range a.crawlLog {
-		if r.Summary.ID == id {
-			return &TaskFlowDetail{TaskFlowSummary: r.Summary, RequestRaw: r.RequestRaw, ResponseRaw: r.ResponseRaw}, nil
-		}
-	}
-	return nil, errors.New("crawler entry not found")
+// GetCrawlEntries returns captured Crawler per-request summaries for UI inspection.
+func (a *App) GetCrawlEntries() []TaskFlowSummary {
+	return a.GetCrawlTaskEntries("default")
 }
 
-// ClearCrawlLog clears stored Crawler per-request entries.
-func (a *App) ClearCrawlLog() {
+// GetCrawlTaskEntry returns full HTTP request/response raw messages for one task row.
+func (a *App) GetCrawlTaskEntry(taskID string, id int64) (*TaskFlowDetail, error) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	a.crawlMu.Lock()
-	a.crawlLog = nil
-	a.crawlNextID = 0
+	var list []*TaskFlowRecord
+	if st := a.crawlTasks[taskID]; st != nil {
+		list = st.log
+	} else if taskID == "default" {
+		list = a.crawlLog
+	}
+	var hit *TaskFlowRecord
+	for _, r := range list {
+		if r.Summary.ID == id {
+			hit = r
+			break
+		}
+	}
+	a.crawlMu.Unlock()
+	if hit == nil {
+		return nil, errors.New("crawler entry not found")
+	}
+	return a.resolveTaskDetail(hit), nil
+}
+
+// GetCrawlEntry returns full HTTP request/response raw messages for the default task row.
+func (a *App) GetCrawlEntry(id int64) (*TaskFlowDetail, error) {
+	return a.GetCrawlTaskEntry("default", id)
+}
+
+// ClearCrawlTaskLog clears stored Crawler entries for taskID.
+func (a *App) ClearCrawlTaskLog(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.crawlMu.Lock()
+	if st := a.crawlTasks[taskID]; st != nil {
+		st.log = nil
+		st.nextID = 0
+	}
+	if taskID == "default" {
+		a.crawlLog = nil
+		a.crawlNextID = 0
+	}
 	a.crawlMu.Unlock()
 }
 
-// RunContentDiscovery probes paths under BaseURL with soft-404 calibration and adds discovered flows to History.
-func (a *App) RunContentDiscovery(cfg discovery.Config) ([]discovery.Hit, error) {
+// ClearCrawlLog clears stored default Crawler per-request entries.
+func (a *App) ClearCrawlLog() {
+	a.ClearCrawlTaskLog("default")
+}
+
+// RunContentDiscoveryTask runs content discovery scoped to taskID so multiple tasks stay isolated.
+func (a *App) RunContentDiscoveryTask(taskID string, cfg discovery.Config) ([]discovery.Hit, error) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	netCfg := a.GetNetworkSettings()
 	cfg.InsecureUpstream = netCfg.InsecureUpstream
 	cfg.UpstreamProxy = netCfg.UpstreamProxy
@@ -293,21 +617,38 @@ func (a *App) RunContentDiscovery(cfg discovery.Config) ([]discovery.Hit, error)
 		baseCtx = context.Background()
 	}
 	a.discMu.Lock()
-	if a.discCancel != nil {
-		a.discCancel()
+	st := a.ensureDiscTaskLocked(taskID)
+	if st.cancel != nil {
+		st.cancel()
 	}
 	ctx, cancel := context.WithCancel(baseCtx)
-	a.discCancel = cancel
-	a.discProgress = DiscoveryProgress{Running: true, Status: "running"}
-	a.discLog = nil
-	a.discNextID = 0
+	gate := &scanGate{}
+	st.cancel = cancel
+	st.gate = gate
+	st.progress = DiscoveryProgress{Running: true, Status: "running"}
+	st.log = nil
+	st.nextID = 0
+	if taskID == "default" {
+		a.discCancel = cancel
+		a.discProgress = st.progress
+		a.discLog = nil
+		a.discNextID = 0
+	}
 	a.discMu.Unlock()
+	cfg.WaitIfPaused = gate.WaitIfPaused
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "discovery:task:progress", DiscoveryTaskProgressEvent{TaskID: taskID, Progress: st.progress})
+		if taskID == "default" {
+			wruntime.EventsEmit(a.ctx, "discovery:progress", st.progress)
+		}
+	}
 
 	cfg.OnProbe = func(ev discovery.ProbeEvent) {
 		a.discMu.Lock()
-		a.discNextID++
-		id := a.discNextID
-		rec := makeTaskRecord(id, "GET", ev.URL, ev.Path, ev.Kind, 0, ev.Flow, ev.Error)
+		task := a.ensureDiscTaskLocked(taskID)
+		task.nextID++
+		id := task.nextID
+		rec := a.makeTaskRecord(id, "GET", ev.URL, ev.Path, ev.Kind, 0, ev.Flow, ev.Error)
 		if rec.Summary.StatusCode == 0 {
 			rec.Summary.StatusCode = ev.StatusCode
 		}
@@ -320,56 +661,92 @@ func (a *App) RunContentDiscovery(cfg discovery.Config) ([]discovery.Hit, error)
 		if rec.Summary.ContentType == "" {
 			rec.Summary.ContentType = ev.ContentType
 		}
-		a.discLog = appendTaskRecord(a.discLog, rec)
+		task.log = appendTaskRecord(task.log, rec)
+		if taskID == "default" {
+			a.discNextID = task.nextID
+			a.discLog = task.log
+		}
 		a.discMu.Unlock()
 		if a.ctx != nil {
-			wruntime.EventsEmit(a.ctx, "discovery:entry", rec.Summary)
+			wruntime.EventsEmit(a.ctx, "discovery:task:entry", DiscoveryTaskEntryEvent{TaskID: taskID, Entry: rec.Summary})
+			if taskID == "default" {
+				wruntime.EventsEmit(a.ctx, "discovery:entry", rec.Summary)
+			}
 		}
 	}
 
 	defer func() {
 		cancel()
 		a.discMu.Lock()
-		a.discCancel = nil
-		a.discProgress.Running = false
-		if a.discProgress.Status == "running" {
-			a.discProgress.Status = "completed"
+		task := a.ensureDiscTaskLocked(taskID)
+		task.cancel = nil
+		task.progress.Running = false
+		if task.progress.Status == "running" {
+			task.progress.Status = "completed"
 		}
-		final := a.discProgress
+		final := task.progress
+		if taskID == "default" {
+			a.discCancel = nil
+			a.discProgress = final
+		}
 		a.discMu.Unlock()
 		if a.ctx != nil {
-			wruntime.EventsEmit(a.ctx, "discovery:progress", final)
+			wruntime.EventsEmit(a.ctx, "discovery:task:progress", DiscoveryTaskProgressEvent{TaskID: taskID, Progress: final})
+			if taskID == "default" {
+				wruntime.EventsEmit(a.ctx, "discovery:progress", final)
+			}
 		}
 	}()
 
 	cfg.OnProgress = func(done, total, rl int) {
 		a.discMu.Lock()
-		a.discProgress.Done = done
-		a.discProgress.Total = total
-		a.discProgress.RateLimited = rl
-		snap := a.discProgress
+		task := a.ensureDiscTaskLocked(taskID)
+		task.progress.Done = done
+		task.progress.Total = total
+		task.progress.RateLimited = rl
+		if gate.Paused() && task.progress.Status == "running" {
+			task.progress.Status = "paused"
+		}
+		snap := task.progress
+		if taskID == "default" {
+			a.discProgress = snap
+		}
 		a.discMu.Unlock()
 		if a.ctx != nil && (done == total || done%10 == 0) {
-			wruntime.EventsEmit(a.ctx, "discovery:progress", snap)
+			wruntime.EventsEmit(a.ctx, "discovery:task:progress", DiscoveryTaskProgressEvent{TaskID: taskID, Progress: snap})
+			if taskID == "default" {
+				wruntime.EventsEmit(a.ctx, "discovery:progress", snap)
+			}
 		}
 	}
 
 	hits, err := discovery.Run(ctx, cfg, func(_ discovery.Hit) {
 		a.discMu.Lock()
-		a.discProgress.Found++
+		task := a.ensureDiscTaskLocked(taskID)
+		task.progress.Found++
+		if taskID == "default" {
+			a.discProgress.Found = task.progress.Found
+		}
 		a.discMu.Unlock()
 	}, func(f *proxy.Flow) {
 		if f != nil {
 			a.store.Add(f)
+			if a.scanner != nil {
+				a.scanner.Inspect(f)
+			}
 		}
 	})
 	a.discMu.Lock()
+	task := a.ensureDiscTaskLocked(taskID)
 	if errors.Is(err, context.Canceled) {
-		a.discProgress.Status = "stopped"
+		task.progress.Status = "stopped"
 	} else if err != nil {
-		a.discProgress.Status = "error"
+		task.progress.Status = "error"
 	} else {
-		a.discProgress.Status = "completed"
+		task.progress.Status = "completed"
+	}
+	if taskID == "default" {
+		a.discProgress.Status = task.progress.Status
 	}
 	a.discMu.Unlock()
 	if hits == nil {
@@ -378,52 +755,181 @@ func (a *App) RunContentDiscovery(cfg discovery.Config) ([]discovery.Hit, error)
 	return hits, err
 }
 
-// StopContentDiscovery cancels any running content discovery job.
-func (a *App) StopContentDiscovery() {
+// RunContentDiscovery probes paths under BaseURL on the default task slot.
+func (a *App) RunContentDiscovery(cfg discovery.Config) ([]discovery.Hit, error) {
+	return a.RunContentDiscoveryTask("default", cfg)
+}
+
+// PauseContentDiscoveryTask pauses or resumes a running content discovery task.
+func (a *App) PauseContentDiscoveryTask(taskID string, paused bool) DiscoveryProgress {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	a.discMu.Lock()
-	if a.discCancel != nil {
+	st := a.discTasks[taskID]
+	var snap DiscoveryProgress
+	if st != nil {
+		if st.gate != nil {
+			st.gate.SetPaused(paused)
+		}
+		if paused && st.progress.Status == "running" {
+			st.progress.Status = "paused"
+		} else if !paused && st.progress.Status == "paused" {
+			st.progress.Status = "running"
+		}
+		snap = st.progress
+		if taskID == "default" {
+			a.discProgress = snap
+		}
+	}
+	a.discMu.Unlock()
+	if a.ctx != nil && snap.Status != "" {
+		wruntime.EventsEmit(a.ctx, "discovery:task:progress", DiscoveryTaskProgressEvent{TaskID: taskID, Progress: snap})
+		if taskID == "default" {
+			wruntime.EventsEmit(a.ctx, "discovery:progress", snap)
+		}
+	}
+	return snap
+}
+
+// StopContentDiscoveryTask cancels a specific running content discovery task.
+func (a *App) StopContentDiscoveryTask(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.discMu.Lock()
+	st := a.discTasks[taskID]
+	var snap *DiscoveryProgress
+	if st != nil {
+		if st.gate != nil {
+			st.gate.SetPaused(false)
+		}
+		if st.cancel != nil {
+			st.cancel()
+			st.cancel = nil
+		}
+		st.progress.Running = false
+		st.progress.Status = "stopped"
+		cp := st.progress
+		snap = &cp
+	}
+	if taskID == "default" && a.discCancel != nil {
 		a.discCancel()
+		a.discCancel = nil
+		a.discProgress.Running = false
 		a.discProgress.Status = "stopped"
 	}
 	a.discMu.Unlock()
+	if a.ctx != nil && snap != nil {
+		wruntime.EventsEmit(a.ctx, "discovery:task:progress", DiscoveryTaskProgressEvent{TaskID: taskID, Progress: *snap})
+		if taskID == "default" {
+			wruntime.EventsEmit(a.ctx, "discovery:progress", *snap)
+		}
+	}
 }
 
-// GetDiscoveryProgress returns the latest content discovery progress snapshot.
+// StopContentDiscovery cancels the default running content discovery job.
+func (a *App) StopContentDiscovery() {
+	a.StopContentDiscoveryTask("default")
+}
+
+// GetDiscoveryTaskProgress returns the content discovery progress snapshot for taskID.
+func (a *App) GetDiscoveryTaskProgress(taskID string) DiscoveryProgress {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.discMu.Lock()
+	defer a.discMu.Unlock()
+	if st := a.discTasks[taskID]; st != nil {
+		return st.progress
+	}
+	if taskID == "default" {
+		return a.discProgress
+	}
+	return DiscoveryProgress{}
+}
+
+// GetDiscoveryProgress returns the default content discovery progress snapshot.
 func (a *App) GetDiscoveryProgress() DiscoveryProgress {
-	a.discMu.Lock()
-	defer a.discMu.Unlock()
-	return a.discProgress
+	return a.GetDiscoveryTaskProgress("default")
 }
 
-// GetDiscoveryEntries returns captured Content Discovery per-probe summaries for UI inspection.
-func (a *App) GetDiscoveryEntries() []TaskFlowSummary {
+// GetDiscoveryTaskEntries returns captured Content Discovery summaries for taskID.
+func (a *App) GetDiscoveryTaskEntries(taskID string) []TaskFlowSummary {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	a.discMu.Lock()
 	defer a.discMu.Unlock()
-	out := make([]TaskFlowSummary, len(a.discLog))
-	for i, r := range a.discLog {
+	var list []*TaskFlowRecord
+	if st := a.discTasks[taskID]; st != nil {
+		list = st.log
+	} else if taskID == "default" {
+		list = a.discLog
+	}
+	out := make([]TaskFlowSummary, len(list))
+	for i, r := range list {
 		out[i] = r.Summary
 	}
 	return out
 }
 
-// GetDiscoveryEntry returns the full HTTP request/response raw messages for one Content Discovery probe.
-func (a *App) GetDiscoveryEntry(id int64) (*TaskFlowDetail, error) {
+// GetDiscoveryEntries returns captured Content Discovery per-probe summaries for UI inspection.
+func (a *App) GetDiscoveryEntries() []TaskFlowSummary {
+	return a.GetDiscoveryTaskEntries("default")
+}
+
+// GetDiscoveryTaskEntry returns full HTTP request/response raw messages for one Content Discovery probe.
+func (a *App) GetDiscoveryTaskEntry(taskID string, id int64) (*TaskFlowDetail, error) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
 	a.discMu.Lock()
-	defer a.discMu.Unlock()
-	for _, r := range a.discLog {
+	var list []*TaskFlowRecord
+	if st := a.discTasks[taskID]; st != nil {
+		list = st.log
+	} else if taskID == "default" {
+		list = a.discLog
+	}
+	var hit *TaskFlowRecord
+	for _, r := range list {
 		if r.Summary.ID == id {
-			return &TaskFlowDetail{TaskFlowSummary: r.Summary, RequestRaw: r.RequestRaw, ResponseRaw: r.ResponseRaw}, nil
+			hit = r
+			break
 		}
 	}
-	return nil, errors.New("discovery entry not found")
+	a.discMu.Unlock()
+	if hit == nil {
+		return nil, errors.New("discovery entry not found")
+	}
+	return a.resolveTaskDetail(hit), nil
+}
+
+// GetDiscoveryEntry returns the full HTTP request/response raw messages for one default Content Discovery probe.
+func (a *App) GetDiscoveryEntry(id int64) (*TaskFlowDetail, error) {
+	return a.GetDiscoveryTaskEntry("default", id)
+}
+
+// ClearDiscoveryTaskLog clears stored Content Discovery entries for taskID.
+func (a *App) ClearDiscoveryTaskLog(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "default"
+	}
+	a.discMu.Lock()
+	if st := a.discTasks[taskID]; st != nil {
+		st.log = nil
+		st.nextID = 0
+	}
+	if taskID == "default" {
+		a.discLog = nil
+		a.discNextID = 0
+	}
+	a.discMu.Unlock()
 }
 
 // ClearDiscoveryLog clears stored Content Discovery per-probe entries.
 func (a *App) ClearDiscoveryLog() {
-	a.discMu.Lock()
-	a.discLog = nil
-	a.discNextID = 0
-	a.discMu.Unlock()
+	a.ClearDiscoveryTaskLog("default")
 }
 
 // GetDiscoveryPresets returns available built-in content discovery wordlists.

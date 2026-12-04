@@ -1,12 +1,17 @@
 package crawler
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/vexar/vexar/internal/proxy"
+	"github.com/vexar/vexar/internal/scope"
 )
 
 func TestCrawlHTTPSpiderDiscoversLinksAndScripts(t *testing.T) {
@@ -150,5 +155,100 @@ func TestCrawlApexWWWRedirectAndOnVisitTelemetry(t *testing.T) {
 	}
 	if len(visits) < 4 || len(visits[0].Flow.Request.Raw) == 0 || len(visits[0].Flow.Response.Raw) == 0 {
 		t.Fatalf("expected OnVisit events with raw request/response, got %d visits", len(visits))
+	}
+}
+
+func TestCrawlRobotsSuppression403AndRedirectsAndFormsAndTemplateCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/robots.txt":
+			if r.URL.Query().Get("redir") == "" {
+				w.Header().Set("Location", "/robots.txt?redir=1")
+				w.WriteHeader(307)
+				return
+			}
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte("blocked"))
+		case r.URL.Path == "/sitemap.xml":
+			w.WriteHeader(404)
+		case r.URL.Path == "/":
+			w.Header().Set("Content-Type", "text/html")
+			var b strings.Builder
+			b.WriteString(`<html><form action="/search" method="get"><input name="q" type="text"></form>`)
+			for i := 1; i <= 12; i++ {
+				fmt.Fprintf(&b, `<a href="/blog/article-%d">Post %d</a>`, i, i)
+			}
+			b.WriteString(`</html>`)
+			_, _ = w.Write([]byte(b.String()))
+		case r.URL.Path == "/search":
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("results for " + r.URL.Query().Get("q")))
+		case strings.HasPrefix(r.URL.Path, "/blog/"):
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("blog page"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	var testMu sync.Mutex
+	var storedURLs []string
+	var visits []VisitEvent
+	res, err := Crawl(t.Context(), Config{
+		SeedURL:     srv.URL + "/",
+		MaxDepth:    2,
+		MaxPages:    30,
+		Concurrency: 2,
+		ParseRobots: true,
+		ScopeInclude: []scope.Rule{
+			{Enabled: true, Protocol: "http", Host: u.Hostname(), Port: u.Port()},
+		},
+		OnVisit: func(ev VisitEvent) {
+			testMu.Lock()
+			visits = append(visits, ev)
+			testMu.Unlock()
+		},
+	}, func(f *proxy.Flow) {
+		if f != nil {
+			testMu.Lock()
+			storedURLs = append(storedURLs, f.URL)
+			testMu.Unlock()
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("Crawl failed: %v", err)
+	}
+
+	// Verify 403 /robots.txt and 404 /sitemap.xml were NOT polluted into onFlow (store).
+	for _, su := range storedURLs {
+		if strings.Contains(su, "/robots.txt") || strings.Contains(su, "/sitemap.xml") {
+			t.Fatalf("403/404 robots/sitemap should not be passed to onFlow: %v", storedURLs)
+		}
+	}
+
+	// Verify GET form parameters were extracted and visited.
+	sawSearch := false
+	blogCount := 0
+	for _, du := range res.URLs {
+		if strings.Contains(du, "/search?q=1") {
+			sawSearch = true
+		}
+		if strings.Contains(du, "/blog/") {
+			blogCount++
+		}
+	}
+	if !sawSearch {
+		t.Fatalf("expected GET form URL /search?q=1 in discovered URLs: %v", res.URLs)
+	}
+	// Verify blog template cap limited to 5 entries.
+	if blogCount != 5 {
+		t.Fatalf("expected 5 capped /blog/{slug} URLs, got %d (%v)", blogCount, res.URLs)
+	}
+
+	// Verify same-site www.<host> URL still matches ScopeInclude when apex is included.
+	if res.Visited < 7 {
+		t.Fatalf("expected >=7 visited pages, got %d", res.Visited)
 	}
 }

@@ -38,6 +38,8 @@ export type IconName =
   | "arrow-right"
   | "copy"
   | "external-link"
+  | "duplicate"
+  | "crosshair"
   | "trash"
   | "check"
   | "alert"
@@ -191,6 +193,19 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   "external-link": <path d="M14 3h7v7M21 3l-9 9M10 5H5a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2v-5" />,
+  duplicate: (
+    <>
+      <rect x="8" y="8" width="12" height="12" rx="2" />
+      <path d="M16 8V5a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2h3M14 11.5v5M11.5 14h5" />
+    </>
+  ),
+  crosshair: (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="2.5" />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+    </>
+  ),
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13a2 2 0 002 2h6a2 2 0 002-2l1-13M10 11v7M14 11v7" />,
   check: <path d="M4 12l5 5L20 6" />,
   alert: (

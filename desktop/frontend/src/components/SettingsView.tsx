@@ -53,7 +53,7 @@ const CATEGORIES: CategoryDef[] = [
   { key: "scan", label: "Scanning", icon: "search" },
   { key: "performance", label: "Performance", icon: "zap" },
   { key: "appearance", label: "Appearance", icon: "sun" },
-  { key: "shortcuts", label: "Shortcuts", icon: "zap" },
+  { key: "shortcuts", label: "Shortcuts", icon: "terminal" },
   { key: "browser", label: "Browser", icon: "terminal" },
 ];
 
@@ -118,6 +118,7 @@ export default function SettingsView() {
 
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
     const offProxy = on("proxy:status", (s: { running: boolean }) => setProxyRunning(s.running));
+    const offSession = on("session:changed", loadSessionAndNetworkExtras);
     const offProject = on("project:loaded", () => {
       api.getScanDefaults().then(setScanDefaults).catch(() => { });
       api.getScanRetention().then(setScanRetention).catch(() => { });
@@ -126,6 +127,7 @@ export default function SettingsView() {
     return () => {
       offTrust();
       offProxy();
+      offSession();
       offProject();
     };
   }, []);

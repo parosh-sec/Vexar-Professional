@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -452,6 +454,12 @@ type IntruderRunDoneEvent struct {
 	Status string `json:"status"`
 }
 
+// IntruderRunStatusEvent notifies the UI when an attack is paused, resumed, or stopped.
+type IntruderRunStatusEvent struct {
+	RunID  int64  `json:"runId"`
+	Status string `json:"status"`
+}
+
 type intruderRunState struct {
 	id         int64
 	seq        int
@@ -511,7 +519,11 @@ func (a *App) StartIntruderAttack(cfg IntruderConfig) (IntruderRunMeta, error) {
 	if a.intruderRuns == nil {
 		a.intruderRuns = make(map[int64]*intruderRunState)
 	}
-	runID := now.UnixNano()
+	// Use UnixMilli (<< 2^53) instead of UnixNano so Wails JS JSON preserves exact precision.
+	runID := now.UnixMilli()
+	if runID <= a.intruderRunID {
+		runID = a.intruderRunID + 1
+	}
 	if runID <= a.intruderRunID {
 		runID = a.intruderRunID + 1
 	}
@@ -699,16 +711,64 @@ func (a *App) ListIntruderRuns() []IntruderRunMeta {
 func (a *App) GetIntruderRunFlow(runID int64, index int) (*FlowView, error) {
 	a.intruderResultMu.Lock()
 	var f *FlowView
+	var cfg IntruderConfig
+	var summary *intruder.Result
+	flowCap := a.intruderFlowLimit
+	if flowCap <= 0 {
+		flowCap = 1000
+	}
 	if run, ok := a.intruderRuns[runID]; ok {
 		f = run.flows[index]
+		cfg = run.config
+		if f == nil {
+			for i := range run.results {
+				if run.results[i].Index == index {
+					cp := run.results[i]
+					summary = &cp
+					break
+				}
+			}
+		}
 	} else if runID == a.intruderRunID || runID == 0 {
 		f = a.intruderFlows[index]
+		cfg = a.intruderConfig
+		if f == nil {
+			for i := range a.intruderResults {
+				if a.intruderResults[i].Index == index {
+					cp := a.intruderResults[i]
+					summary = &cp
+					break
+				}
+			}
+		}
 	}
 	a.intruderResultMu.Unlock()
-	if f == nil {
-		return nil, fmt.Errorf("attack result %d is no longer retained", index)
+	if f != nil {
+		return f, nil
 	}
-	return f, nil
+	if summary != nil {
+		reqRaw := ""
+		if cfg.Template != "" {
+			if tmpl, err := intruder.Parse([]byte(cfg.Template), cfg.Marker); err == nil {
+				reqRaw = string(tmpl.Render(summary.Payloads))
+			}
+		}
+		notice := fmt.Sprintf("[Full response body was evicted beyond Intruder raw flow cache limit (%d flows). Raise Settings -> Performance -> Intruder raw cache to retain more exchanges.]", flowCap)
+		if summary.Error != "" {
+			notice = summary.Error
+		}
+		return &FlowView{
+			Scheme:      cfg.Scheme,
+			Host:        cfg.Host,
+			StatusCode:  summary.StatusCode,
+			DurationMs:  summary.DurationMs,
+			RequestRaw:  reqRaw,
+			ResponseRaw: notice,
+			RespLength:  summary.Length,
+			Error:       summary.Error,
+		}, nil
+	}
+	return nil, fmt.Errorf("attack result %d is no longer retained", index)
 }
 
 // GetIntruderFlow opens a recent attack result for the latest attack run.
@@ -737,9 +797,165 @@ func intruderInspectionView(f *proxy.Flow) *FlowView {
 	return view
 }
 
+// IntruderSearchFilter defines full-text and attribute filters evaluated across
+// retained Intruder attack results and captured Request/Response bodies.
+type IntruderSearchFilter struct {
+	Query      string `json:"query"`
+	Regex      bool   `json:"regex"`
+	Scope      string `json:"scope"`      // "", "all", "payload", "request", "response", "extracted"
+	MatchOnly  bool   `json:"matchOnly"`  // only results where grepMatch matched
+	HasExtract bool   `json:"hasExtract"` // only results with non-empty extracted values
+	StatusExpr string `json:"statusExpr"` // comma-separated: "200, 3xx, !404, 200-299, err"
+}
+
+func matchIntruderStatusExpr(expr string, statusCode int, errMsg string) bool {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return true
+	}
+	parts := strings.Split(trimmed, ",")
+	var positives []string
+	for _, raw := range parts {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "!") {
+			if matchStatusToken(tok[1:], statusCode, errMsg) {
+				return false
+			}
+			continue
+		}
+		positives = append(positives, tok)
+	}
+	if len(positives) == 0 {
+		return true
+	}
+	for _, tok := range positives {
+		if matchStatusToken(tok, statusCode, errMsg) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchStatusToken(tok string, statusCode int, errMsg string) bool {
+	if tok == "err" || tok == "error" {
+		return errMsg != "" || statusCode == 0
+	}
+	if len(tok) == 3 && strings.HasSuffix(tok, "xx") && tok[0] >= '1' && tok[0] <= '5' {
+		base := int(tok[0]-'0') * 100
+		return statusCode >= base && statusCode < base+100
+	}
+	if loStr, hiStr, ok := strings.Cut(tok, "-"); ok {
+		lo, err1 := strconv.Atoi(strings.TrimSpace(loStr))
+		hi, err2 := strconv.Atoi(strings.TrimSpace(hiStr))
+		return err1 == nil && err2 == nil && statusCode >= lo && statusCode <= hi
+	}
+	if code, err := strconv.Atoi(tok); err == nil {
+		return statusCode == code
+	}
+	return false
+}
+
+// FilterIntruderRun filters retained Intruder results by grep/extract flags, status expressions,
+// and full-text or regex search across payloads, extracted values, and Request/Response raw bodies.
+func (a *App) FilterIntruderRun(runID int64, filter IntruderSearchFilter) ([]int, error) {
+	query := strings.TrimSpace(filter.Query)
+	var re *regexp.Regexp
+	if query != "" && filter.Regex {
+		var err error
+		re, err = regexp.Compile("(?i)" + query)
+		if err != nil {
+			return nil, fmt.Errorf("invalid regex: %w", err)
+		}
+	}
+	queryLower := strings.ToLower(query)
+
+	a.intruderResultMu.Lock()
+	var resultsCopy []intruder.Result
+	var flowsCopy map[int]*FlowView
+	if run, ok := a.intruderRuns[runID]; ok {
+		resultsCopy = make([]intruder.Result, len(run.results))
+		copy(resultsCopy, run.results)
+		flowsCopy = make(map[int]*FlowView, len(run.flows))
+		for k, v := range run.flows {
+			flowsCopy[k] = v
+		}
+	} else if runID == a.intruderRunID || runID == 0 {
+		resultsCopy = make([]intruder.Result, len(a.intruderResults))
+		copy(resultsCopy, a.intruderResults)
+		flowsCopy = make(map[int]*FlowView, len(a.intruderFlows))
+		for k, v := range a.intruderFlows {
+			flowsCopy[k] = v
+		}
+	}
+	a.intruderResultMu.Unlock()
+
+	matchText := func(s string) bool {
+		if query == "" {
+			return true
+		}
+		if re != nil {
+			return re.MatchString(s)
+		}
+		return strings.Contains(strings.ToLower(s), queryLower)
+	}
+
+	out := make([]int, 0, len(resultsCopy))
+	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
+	if scope == "" {
+		scope = "all"
+	}
+	for _, r := range resultsCopy {
+		if filter.MatchOnly && !r.Matched {
+			continue
+		}
+		extractedCombined := r.Extracted
+		if len(r.ExtractedValues) > 0 {
+			extractedCombined = strings.TrimSpace(strings.Join(r.ExtractedValues, " "))
+		}
+		if filter.HasExtract && extractedCombined == "" {
+			continue
+		}
+		if !matchIntruderStatusExpr(filter.StatusExpr, r.StatusCode, r.Error) {
+			continue
+		}
+		if query != "" {
+			f := flowsCopy[r.Index]
+			payloadStr := strings.Join(r.Payloads, " ")
+			reqRaw := ""
+			respRaw := ""
+			if f != nil {
+				reqRaw = f.RequestRaw
+				respRaw = f.ResponseRaw
+			}
+			var hit bool
+			switch scope {
+			case "payload":
+				hit = matchText(payloadStr)
+			case "extracted":
+				hit = matchText(extractedCombined)
+			case "request":
+				hit = matchText(reqRaw)
+			case "response":
+				hit = matchText(respRaw)
+			default:
+				hit = matchText(payloadStr) || matchText(extractedCombined) || matchText(r.Error) || matchText(reqRaw) || matchText(respRaw)
+			}
+			if !hit {
+				continue
+			}
+		}
+		out = append(out, r.Index)
+	}
+	return out, nil
+}
+
 // PauseIntruderRun freezes or resumes a specific running attack.
 func (a *App) PauseIntruderRun(runID int64, paused bool) {
 	a.intruderResultMu.Lock()
+	var emittedStatus string
 	run, ok := a.intruderRuns[runID]
 	if ok && run.attack != nil && (run.status == "running" || run.status == "paused") {
 		run.attack.SetPaused(paused)
@@ -748,11 +964,15 @@ func (a *App) PauseIntruderRun(runID int64, paused bool) {
 		} else {
 			run.status = "running"
 		}
+		emittedStatus = run.status
 		if runID == a.intruderRunID {
 			a.intruderStatus = run.status
 		}
 	}
 	a.intruderResultMu.Unlock()
+	if emittedStatus != "" && a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "intruder:run:status", IntruderRunStatusEvent{RunID: runID, Status: emittedStatus})
+	}
 }
 
 // PauseIntruder freezes (true) or resumes (false) dispatching on the latest attack.
@@ -785,10 +1005,12 @@ func (a *App) StopIntruderRun(runID int64) {
 	a.intruderResultMu.Lock()
 	run, ok := a.intruderRuns[runID]
 	var cancel context.CancelFunc
+	var emittedStatus string
 	if ok {
 		cancel = run.cancel
 		if run.status == "running" || run.status == "paused" {
 			run.status = "stopped"
+			emittedStatus = "stopped"
 		}
 		if runID == a.intruderRunID && (a.intruderStatus == "running" || a.intruderStatus == "paused") {
 			a.intruderStatus = "stopped"
@@ -797,6 +1019,9 @@ func (a *App) StopIntruderRun(runID int64) {
 	a.intruderResultMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if emittedStatus != "" && a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "intruder:run:status", IntruderRunStatusEvent{RunID: runID, Status: emittedStatus})
 	}
 }
 

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-v2.3.0}"
+VERSION="${1:-v2.4.0}"
 VER_NUM="${VERSION#v}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist-release"
 STAGE_DIR="$(mktemp -d "${ROOT_DIR}/.dist-staging.XXXXXX")"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+echo "--> Rebuilding CLI binary (vexar-cli)..."
+(cd "${ROOT_DIR}" && go build -o "${ROOT_DIR}/vexar-cli" ./cmd/vexar)
 
 if [[ ! -x "${ROOT_DIR}/desktop/build/bin/vexar" ]]; then
   echo "error: missing executable ${ROOT_DIR}/desktop/build/bin/vexar" >&2

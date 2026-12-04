@@ -1,10 +1,42 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.3.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.4.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.4.0
+
+VEXAR Professional v2.4.0 delivers an enterprise-grade Scanner & Crawler engine overhaul, full **72-tool** MCP Pro parity with hardened security guards, coordinated backend Crawl & Audit workflows with live WAF protection, floating pop-out results windows, SecLists wordlist search integration, and a decluttered History & Scanner workspace.
+
+---
+
+### Release Artifacts (`v2.4.0`)
+
+| Artifact | Type | Target Platform | Description |
+|---|---|---|---|
+| **`vexar_2.4.0_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
+| **`vexar-v2.4.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
+| **`vexar-cli-v2.4.0-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
+| **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
+| **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
+| **`vexar-extension-v2.4.0.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
+
+### What's New in v2.4.0
+
+#### 1. Autonomous Crawler, Coordinated Crawl & Audit, and WAF Protections
+- **Autonomous Challenge & SPA Escalation (`internal/crawler`)**: Added `Auto (HTTP+CDP)` engine mode (`AutoBrowser`), Cloudflare/WAF interstitial challenge detection and retry without taint query strings (`isWAFChallengeHTML`), CDP cookie & User-Agent harvesting (`Network.getCookies`), synthetic `200 OK` DOM flow capture (`buildCDPSyntheticFlow`), apex ↔ `www.` redirect equivalence under active `ScopeInclude` rules, `<form>` GET parameter extraction, `/robots.txt` / `/sitemap.xml` redirect following (suppressing `403`/`404` noise from the audit store), and dynamic route template capping (`crawlTemplateKey`).
+- **Coordinated `StartCrawlAudit` & Live Audit Queue (`desktop/sitescan.go`, `internal/activescan`)**: Moved Phase 1 (Crawl) → Phase 2 (Audit) orchestration into Go (`StartCrawlAudit`, `ProceedCrawlToAudit`, `PauseCrawlAudit`, `StopCrawlAudit`) with `Plus` fallback for REST endpoints, per-endpoint `SiteAuditItem` queue (`SkipSiteScanItem`), `PlanSite` filtering of blocked `401/403/404/429/502/503` responses + path template deduplication (`normalizeSitePath`), baseline WAF fast-skip (`isWAFBlockedBaseline`), and sustained WAF block auto-pause (`sitescan:waf-paused`).
+
+#### 2. Hardened 72-Tool MCP Server & Real-Time UI Sync
+- **18 New Pro Automation Tools (72 Total)**: Added full MCP coverage across Crawler (`start_crawl_task`, `control_crawl_task`, `get_crawl_entries`), Content Discovery (`start_discovery_task`, `control_discovery_task`, `get_discovery_entries`), SecLists Wordlists (`search_wordlists`), Scanner (`run_passive_audit`, `start_active_scan`, `start_site_scan`, `control_scan`, `get_scan_traffic`, `manage_bchecks`), Intruder (`control_intruder_run`, `filter_intruder_results`), OAST (`oast_poll`), Tamper (`set_tamper_enabled`), and Target Discovery (`extract_target_discovery`).
+- **Security & Parity Fixes**: Hardened redirect SSRF checks (`RedirectAllowed`), `targetMatcher` URL-level matching, JSON/form body credential masking before truncation (`render()`), immutable `session.Engine.Rules()` snapshots, OAST auto-start, Repeater pre-update scope/budget gating, and live UI event sync (`tamper:changed`, `organizer:changed`, `rules:changed`, `intercept:changed`, `session:changed`).
+
+#### 3. Workspace Declutter, SecLists Search & Pop-Out Windows
+- **Scanner & History Overhaul**: Added a collapsible `New Scan` launcher drawer in `ScannerView`, live visiting-URL status badges, `Audit Queue` and `Finish Crawl & Start Audit` controls, streamlined `HistoryView` toolbar (`HTTPQL`/`Bambda`/`Dedup` segmented group) with expanded vertical table split, separated Target `Discovery` (`Crawler` + `Content Discovery`) from `APIs & Secrets`, draggable/resizable pop-out results windows (`FloatingToolWindow`), and searchable SecLists wordlist loading.
+
+---
 
 ## Version 2.3.0
 
-VEXAR Professional v2.3.0 transforms VEXAR into a dedicated, high-signal AI bug-hunting execution engine with a focused **54-tool MCP suite**, multi-attack Burp-style Intruder concurrency, wire-level request smuggling controls, deterministic surface mining, live headless Chromium XSS/DOM/CSP verification, and full Proxy Intercept / Session Rule mutation parity across Desktop GUI and headless CLI.
+VEXAR Professional v2.3.0 transforms VEXAR into a dedicated, high-signal AI bug-hunting execution engine with a focused **54-tool MCP suite**, concurrent multi-attack Intruder execution, wire-level request smuggling controls, deterministic surface mining, live headless Chromium XSS/DOM/CSP verification, and full Proxy Intercept / Session Rule mutation parity across Desktop GUI and headless CLI.
 
 ---
 
@@ -30,7 +62,7 @@ VEXAR Professional v2.3.0 transforms VEXAR into a dedicated, high-signal AI bug-
 - **Intercept, Rules, Session & Transform Parity**: Added **`intercept_control`** (`status`, `list`, `forward` with optional edited bytes, `drop`, `forward_all`, `set_enabled`), upgraded **`add_rule`** (`add`/`enable`/`disable`/`remove`/`clear` with strict phase/part validation), added **`manage_session_rules`** (`list`/`add`/`enable`/`disable`/`remove`/`replace`/`clear`), and added stateless **`transform_data`** encoding/hashing pipelines (`url_*`, `base64_*`, `base64url_*`, `hex_*`, `html_*`, `gzip_*`, `md5`, `sha1`, `sha256`, `hmac_sha256`, `json_escape`, `unicode_escape`).
 
 #### 2. Intruder Multi-Attack Desktop Workspace, Editor & UI Polish
-- **Burp-Style Simultaneous Intruder Attacks**: Separate Request / Payload Sets / Settings / Attack Configuration workspace, independent pop-out **Attack Results** tabs/windows per concurrent run (`StartIntruderAttack`, `ListIntruderRuns`, `GetIntruderRunResultsPage`, `GetIntruderRunFlow`), thread/delay controls, and full inspector preview per hit.
+- **Concurrent Simultaneous Intruder Attacks**: Separate Request / Payload Sets / Settings / Attack Configuration workspace, independent pop-out **Attack Results** tabs/windows per concurrent run (`StartIntruderAttack`, `ListIntruderRuns`, `GetIntruderRunResultsPage`, `GetIntruderRunFlow`), thread/delay controls, and full inspector preview per hit.
 - **Editor & Layout Fixes**: Fixed marker insertion/removal cursor drift (`computeMinimalDiffAndMapSelection`, `stripIntruderMarkersWithSelection`), disabled monospace ligatures in `CodeEditor`, cleaned Settings Performance labels (`"Balanced / Standard (16 GB RAM)"`), fixed `NumberStepper` CSS sizing, and added **"Flag for AI Review"** quick handoff in History.
 
 ---

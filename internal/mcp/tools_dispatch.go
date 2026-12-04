@@ -178,6 +178,44 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.browserVerifyTool(tctx, args), true
 	case "transform_data":
 		return s.transformDataTool(args), true
+	case "start_crawl_task":
+		return s.startCrawlTaskTool(args), true
+	case "control_crawl_task":
+		return s.controlCrawlTaskTool(args), true
+	case "get_crawl_entries":
+		return s.getCrawlEntriesTool(args), true
+	case "start_discovery_task":
+		tctx, cancel := withToolTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		return s.startDiscoveryTaskTool(tctx, args), true
+	case "control_discovery_task":
+		return s.controlDiscoveryTaskTool(args), true
+	case "get_discovery_entries":
+		return s.getDiscoveryEntriesTool(args), true
+	case "search_wordlists":
+		return s.searchWordlistsTool(args), true
+	case "run_passive_audit":
+		return s.runPassiveAuditTool(args), true
+	case "start_active_scan":
+		return s.startActiveScanTool(args), true
+	case "start_site_scan":
+		return s.startSiteScanTool(args), true
+	case "control_scan":
+		return s.controlScanTool(args), true
+	case "get_scan_traffic":
+		return s.getScanTrafficTool(args), true
+	case "manage_bchecks":
+		return s.manageBChecksTool(args), true
+	case "control_intruder_run":
+		return s.controlIntruderRunTool(args), true
+	case "filter_intruder_results":
+		return s.filterIntruderResultsTool(args), true
+	case "oast_poll":
+		return s.oastPollTool(args), true
+	case "set_tamper_enabled":
+		return s.setTamperEnabledTool(args), true
+	case "extract_target_discovery":
+		return s.extractTargetDiscoveryTool(args), true
 	}
 	return toolResult{}, false
 }

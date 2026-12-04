@@ -54,7 +54,7 @@ const PRIMARY_NAV: { key: TabKey; label: string; icon: IconName; shortcut?: stri
   { key: "websocket", label: "WebSocket", icon: "radio", shortcut: "Ctrl+3" },
   { key: "sitemap", label: "Target", icon: "sitemap", shortcut: "Ctrl+4" },
   { key: "repeater", label: "Repeater", icon: "replay", shortcut: "Ctrl+R" },
-  { key: "intruder", label: "Intruder", icon: "zap", shortcut: "Ctrl+I" },
+  { key: "intruder", label: "Intruder", icon: "crosshair", shortcut: "Ctrl+I" },
   { key: "findings", label: "Scanner", icon: "search", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST", icon: "radio", shortcut: "Ctrl+8" },
   { key: "settings", label: "Settings", icon: "settings" },
@@ -68,7 +68,7 @@ const TABS: NavItem<TabKey>[] = [
   { key: "organizer", label: "Organizer", icon: "check", group: "traffic" },
 
   { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
-  { key: "intruder", label: "Intruder", icon: "zap", group: "attack", shortcut: "Ctrl+I" },
+  { key: "intruder", label: "Intruder", icon: "crosshair", group: "attack", shortcut: "Ctrl+I" },
   { key: "findings", label: "Scanner", icon: "search", group: "attack", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST Engine", icon: "radio", group: "attack", shortcut: "Ctrl+8" },
 
@@ -100,7 +100,12 @@ export default function App() {
   useEffect(() => {
     const refreshHeld = () => api.getPendingHeld().then((held) => setQueueCount(held.length)).catch(() => { });
     refreshHeld();
-    return on("intercept:hold", refreshHeld);
+    const offHold = on("intercept:hold", refreshHeld);
+    const offChanged = on("intercept:changed", refreshHeld);
+    return () => {
+      offHold();
+      offChanged();
+    };
   }, []);
   const [busy, setBusy] = useState("");
   const [ai, setAi] = useState<MCPStatus | null>(null);
@@ -375,6 +380,11 @@ export default function App() {
     setRepeaterQueue((q) => [...q, repTab]);
     setTab("repeater");
   }, []);
+  const openRepeaterTabs = useCallback((repTabs: RepeaterTab[]) => {
+    if (!repTabs.length) return;
+    setRepeaterQueue((q) => [...q, ...repTabs]);
+    setTab("repeater");
+  }, []);
   const sendToIntruder = useCallback((flow: FlowView) => {
     setIntruderSeed(flow);
     setTab("intruder");
@@ -385,22 +395,28 @@ export default function App() {
   }, []);
 
   const workbenchActions = useMemo<WorkbenchActions>(() => ({
+    openRepeaterTabs,
     sendToRepeater: ({ flowId, raw, scheme, host }) => {
       if (flowId && flowId > 0 && !raw) {
         sendToRepeater(flowId);
         return;
       }
+      const openFromRaw = () => {
+        if (!raw) return;
+        const parsed = parseRawHttp(raw);
+        const targetHost = host || parsed.headers.find((h) => h.name.toLowerCase() === "host")?.value || "example.com";
+        const targetScheme = scheme || (parsed.url.startsWith("http://") ? "http" : "https");
+        void api.repeaterNewTab(targetScheme, targetHost, raw)
+          .then((created) => openRepeaterTab(created))
+          .catch((e: any) => notify(`Send to Repeater failed: ${e?.message ?? e}`, "error"));
+      };
       if (flowId && flowId > 0) {
-        sendToRepeater(flowId);
+        void api.repeaterFromFlow(flowId)
+          .then((created) => openRepeaterTab(created))
+          .catch(() => openFromRaw());
         return;
       }
-      if (!raw) return;
-      const parsed = parseRawHttp(raw);
-      const targetHost = host || parsed.headers.find((h) => h.name.toLowerCase() === "host")?.value || "example.com";
-      const targetScheme = scheme || (parsed.url.startsWith("http://") ? "http" : "https");
-      void api.repeaterNewTab(targetScheme, targetHost, raw)
-        .then((created) => openRepeaterTab(created))
-        .catch((e: any) => notify(`Send to Repeater failed: ${e?.message ?? e}`, "error"));
+      openFromRaw();
     },
     sendToIntruder: ({ flowId, raw, scheme, host, url }) => {
       if (flowId && flowId > 0) {
@@ -468,7 +484,7 @@ export default function App() {
         .then(() => notify("Added item to Organizer.", "ok"))
         .catch((e: any) => notify(`Organizer failed: ${e?.message ?? e}`, "error"));
     },
-  }), [sendToRepeater, openRepeaterTab, sendToIntruder]);
+  }), [sendToRepeater, openRepeaterTab, openRepeaterTabs, sendToIntruder]);
 
   const run = async (label: string, fn: () => Promise<unknown>) => {
     setBusy(label);

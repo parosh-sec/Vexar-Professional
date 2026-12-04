@@ -1,6 +1,6 @@
 # Feature improvement sequence
 
-Improve one workflow at a time. For each item, inspect the current VEXAR behavior, compare the corresponding Burp Suite workflow, define a small acceptance check, implement it, and verify it in the desktop build. Keep the comparison grounded in [PortSwigger's message editor documentation](https://portswigger.net/burp/documentation/desktop/tools/message-editor) and the relevant tool page.
+Improve one workflow at a time. For each item, inspect the current VEXAR behavior, define a small acceptance check, implement it, and verify it in the desktop build.
 
 | Order | Workflow | Small deliverable | Acceptance check |
 | --- | --- | --- | --- |

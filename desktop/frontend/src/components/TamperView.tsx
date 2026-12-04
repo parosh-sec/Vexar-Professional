@@ -262,8 +262,20 @@ export default function TamperView() {
     const unsub = on("tamper:log", (entry: TamperLogEntry) => {
       setLogs((prev) => [entry, ...prev.slice(0, 999)]);
     });
+    const unsubChanged = on("tamper:changed", () => {
+      api.tamperGetScript()
+        .then(([code, isEnabled]) => {
+          if (code) setScript(code);
+          setEnabled(isEnabled);
+        })
+        .catch(() => {});
+      api.tamperGetLibrary().then((items) => setLibrary(items || [])).catch(() => {});
+    });
 
-    return unsub;
+    return () => {
+      unsub();
+      unsubChanged();
+    };
   }, []);
 
   // Auto-scroll console if enabled

@@ -49,6 +49,30 @@ func (g *scanGate) Paused() bool {
 	return g.paused
 }
 
+// WaitIfPaused blocks while paused, returning false only if ctx is cancelled.
+func (g *scanGate) WaitIfPaused(ctx context.Context) bool {
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		g.mu.Lock()
+		if !g.paused {
+			g.mu.Unlock()
+			return true
+		}
+		if g.change == nil {
+			g.change = make(chan struct{})
+		}
+		ch := g.change
+		g.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 func (g *scanGate) BeforeSend(ctx context.Context, host string, delay time.Duration) bool {
 	for {
 		if ctx.Err() != nil {

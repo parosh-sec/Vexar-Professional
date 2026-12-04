@@ -5,6 +5,16 @@ import Icon from "./Icon";
 
 const SECLISTS_DIR_KEY = "vexar.seclists.dir";
 
+const CATEGORY_FILTERS: { id: string; label: string }[] = [
+  { id: "", label: "All" },
+  { id: "Discovery/Web-Content", label: "Web Content" },
+  { id: "apis", label: "APIs" },
+  { id: "Fuzzing", label: "Fuzzing" },
+  { id: "vulns", label: "XSS / SQLi / LFI" },
+  { id: "Passwords", label: "Passwords" },
+  { id: "Usernames", label: "Usernames" },
+];
+
 interface SecListsPickerProps {
   mode: "file-path" | "load-lines";
   defaultFilter?: string;
@@ -12,6 +22,15 @@ interface SecListsPickerProps {
   onLoadLines?: (lines: string[], label: string) => void;
   onSelectBuiltinDiscoveryPreset?: (presetKey: string, lines: string[]) => void;
   onClose?: () => void;
+}
+
+function initialCategoryFromDefault(defaultFilter: string): string {
+  const f = defaultFilter.trim().toLowerCase();
+  if (f === "discovery") return "Discovery/Web-Content";
+  if (f === "fuzzing") return "Fuzzing";
+  if (f === "passwords") return "Passwords";
+  if (f === "usernames") return "Usernames";
+  return "";
 }
 
 export default function SecListsPicker({
@@ -35,8 +54,12 @@ export default function SecListsPicker({
       return "";
     }
   });
-  const [query, setQuery] = useState(defaultFilter);
+  const [category, setCategory] = useState<string>(() => initialCategoryFromDefault(defaultFilter));
+  const [query, setQuery] = useState("");
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [files, setFiles] = useState<WordlistFileInfo[]>([]);
+  const [totalMatched, setTotalMatched] = useState(0);
+  const [totalIndexed, setTotalIndexed] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busyPath, setBusyPath] = useState("");
   const [selectedFile, setSelectedFile] = useState<WordlistFileInfo | null>(null);
@@ -60,6 +83,8 @@ export default function SecListsPicker({
   useEffect(() => {
     if (!root) {
       setFiles([]);
+      setTotalMatched(0);
+      setTotalIndexed(0);
       return;
     }
     try {
@@ -68,22 +93,27 @@ export default function SecListsPicker({
     let alive = true;
     const t = window.setTimeout(() => {
       setLoading(true);
-      api.scanWordlistsFolder(root, query)
+      api.searchWordlists(root, category, query, refreshNonce > 0)
         .then((res) => {
-          if (alive) setFiles(res);
+          if (!alive) return;
+          setFiles(res.items);
+          setTotalMatched(res.totalMatched);
+          setTotalIndexed(res.totalIndexed);
         })
         .catch(() => {
-          if (alive) setFiles([]);
+          if (!alive) return;
+          setFiles([]);
+          setTotalMatched(0);
         })
         .finally(() => {
           if (alive) setLoading(false);
         });
-    }, 150);
+    }, 120);
     return () => {
       alive = false;
       window.clearTimeout(t);
     };
-  }, [root, query]);
+  }, [root, category, query, refreshNonce]);
 
   const builtinEntries = useMemo(() => {
     const out: { kind: "discovery" | "intruder"; key: string; label: string; group: string; lines: string[] }[] = [];
@@ -105,11 +135,17 @@ export default function SecListsPicker({
         lines,
       });
     }
-    const q = query.trim().toLowerCase();
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return out
-      .filter((e) => !q || `${e.key} ${e.label} ${e.group}`.toLowerCase().includes(q))
+      .filter((e) => {
+        if (category === "Discovery/Web-Content" && e.kind !== "discovery") return false;
+        if ((category === "Fuzzing" || category === "vulns") && e.kind !== "intruder") return false;
+        if (!tokens.length) return true;
+        const hay = `${e.key} ${e.label} ${e.group}`.toLowerCase();
+        return tokens.every((tok) => hay.includes(tok));
+      })
       .sort((a, b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
-  }, [builtinDiscovery, builtinIntruder, query]);
+  }, [builtinDiscovery, builtinIntruder, query, category]);
 
   const activeBuiltin = useMemo(
     () => builtinEntries.find((e) => selectedBuiltin && e.kind === selectedBuiltin.kind && e.key === selectedBuiltin.key) || builtinEntries[0] || null,
@@ -176,19 +212,26 @@ export default function SecListsPicker({
         <b>Wordlist &amp; SecLists Library</b>
         <div className="seg-control" role="tablist" aria-label="Wordlist sources">
           <button type="button" role="tab" aria-selected={sourceTab === "builtin"} className={sourceTab === "builtin" ? "active" : ""} onClick={() => setSourceTab("builtin")}>
-            Built-in SecLists Packs ({builtinEntries.length})
+            Built-in Packs ({builtinEntries.length})
           </button>
           <button type="button" role="tab" aria-selected={sourceTab === "local"} className={sourceTab === "local" ? "active" : ""} onClick={() => setSourceTab("local")}>
-            Local SecLists Folder
+            Local SecLists{totalIndexed > 0 ? ` (${totalIndexed.toLocaleString()})` : ""}
           </button>
         </div>
-        <input
-          className="mono grow"
-          placeholder="Search wordlists (e.g. api, xss, sqli, admin, raft, passwords)…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{ minWidth: 180 }}
-        />
+        <div className="row grow" style={{ gap: 4, minWidth: 220, alignItems: "center" }}>
+          <input
+            className="mono grow"
+            placeholder="Multi-word search (e.g. raft dir, api fuzz, sqli, admin)…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ minWidth: 160 }}
+          />
+          {query && (
+            <button type="button" onClick={() => setQuery("")} title="Clear search" aria-label="Clear search">
+              ×
+            </button>
+          )}
+        </div>
         {onClose && (
           <button type="button" onClick={onClose} aria-label="Close SecLists browser">
             Close
@@ -196,9 +239,32 @@ export default function SecListsPicker({
         )}
       </div>
 
+      <div className="row wrap" style={{ gap: 5, alignItems: "center" }}>
+        {CATEGORY_FILTERS.map((cat) => (
+          <button
+            key={cat.id || "all"}
+            type="button"
+            className={category === cat.id ? "primary" : ""}
+            onClick={() => setCategory(cat.id)}
+          >
+            {cat.label}
+          </button>
+        ))}
+        <span className="grow" />
+        {sourceTab === "local" && root && (
+          <span className="dim mono" style={{ fontSize: 11 }}>
+            {loading
+              ? "Indexing…"
+              : totalMatched > files.length
+                ? `Top ${files.length} of ${totalMatched.toLocaleString()} matches (${totalIndexed.toLocaleString()} indexed)`
+                : `${totalMatched.toLocaleString()} match${totalMatched === 1 ? "" : "es"} (${totalIndexed.toLocaleString()} indexed)`}
+          </span>
+        )}
+      </div>
+
       {sourceTab === "builtin" ? (
         <div className="seclists-split">
-          <div className="discovery-table-wrap" style={{ flex: "1 1 56%", maxHeight: 230 }}>
+          <div className="discovery-table-wrap" style={{ flex: "1 1 56%", maxHeight: 260 }}>
             <table className="race-table">
               <thead>
                 <tr>
@@ -256,7 +322,7 @@ export default function SecListsPicker({
                 aria-label="Wordlists root directory"
                 value={root}
                 onChange={(e) => setRoot(e.target.value)}
-                style={{ maxWidth: 300 }}
+                style={{ maxWidth: 320 }}
               >
                 {folders.map((f) => (
                   <option key={f} value={f}>{f}</option>
@@ -267,34 +333,38 @@ export default function SecListsPicker({
               <Icon name="folder-open" size={13} />
               Browse SecLists Folder…
             </button>
-            <div className="row wrap" style={{ gap: 4 }}>
-              {["", "Discovery", "Fuzzing", "Passwords", "Usernames"].map((cat) => (
-                <button
-                  key={cat || "all"}
-                  type="button"
-                  className={query.toLowerCase() === cat.toLowerCase() ? "primary" : ""}
-                  onClick={() => setQuery(cat)}
-                >
-                  {cat || "All"}
-                </button>
-              ))}
-            </div>
+            {root && (
+              <button
+                type="button"
+                onClick={() => setRefreshNonce((n) => n + 1)}
+                title="Re-scan SecLists directory on disk"
+              >
+                <Icon name="history" size={13} />
+                Re-index
+              </button>
+            )}
           </div>
 
           {!root ? (
             <div className="dim" style={{ fontSize: 12, lineHeight: 1.5 }}>
               No local SecLists folder found in <span className="mono">/usr/share/seclists</span> or <span className="mono">~/SecLists</span>.
-              Click <b>Browse SecLists Folder…</b> to open your local SecLists repository, or switch to <b>Built-in SecLists Packs</b>.
+              Click <b>Browse SecLists Folder…</b> to open your local SecLists repository, or switch to <b>Built-in Packs</b>.
             </div>
-          ) : loading ? (
-            <div className="dim" style={{ fontSize: 12 }}>Scanning {root}…</div>
+          ) : loading && files.length === 0 ? (
+            <div className="dim" style={{ fontSize: 12 }}>Indexing {root}…</div>
           ) : files.length === 0 ? (
             <div className="dim" style={{ fontSize: 12 }}>
-              No matching <span className="mono">.txt</span> / <span className="mono">.lst</span> files found in <span className="mono">{root}</span>.
+              No matching wordlists in {category ? <span className="mono">{category}</span> : "this folder"}.
+              {category && (
+                <>
+                  {" "}
+                  <button type="button" onClick={() => setCategory("")}>Search All Categories</button>
+                </>
+              )}
             </div>
           ) : (
             <div className="seclists-split">
-              <div className="discovery-table-wrap" style={{ flex: "1 1 58%", maxHeight: 230 }}>
+              <div className="discovery-table-wrap" style={{ flex: "1 1 58%", maxHeight: 260 }}>
                 <table className="race-table">
                   <thead>
                     <tr>

@@ -298,7 +298,7 @@ export default function ScopeEditor() {
     return [
       { label: "Edit rule…", icon: "code", onClick: () => openEditDialog(target, index!) },
       { label: rule.enabled ? "Disable rule" : "Enable rule", icon: rule.enabled ? "pause" : "play", onClick: () => void toggleRuleEnabled(target, index!) },
-      { label: "Duplicate rule", icon: "copy", onClick: () => void duplicateRule(target, index!) },
+      { label: "Duplicate rule", icon: "duplicate", onClick: () => void duplicateRule(target, index!) },
       { label: oppositeLabel, icon: "repeat", onClick: () => void moveRuleOpposite(target, index!) },
       { separator: true },
       { label: "Add new rule…", icon: "shield", onClick: () => openAddDialog(target) },

@@ -106,8 +106,14 @@ def main():
                               'run_auth_compare', 'jwt_attack_variants',
                               'import_openapi', 'import_graphql', 'run_session_macro',
                               'jwt_sign', 'jwt_verify', 'grep_flows', 'extract_attack_surface',
-                              'browser_verify', 'transform_data'}
-            assert len(tools) == 54, len(tools)
+                              'browser_verify', 'transform_data',
+                              'start_crawl_task', 'control_crawl_task', 'get_crawl_entries',
+                              'start_discovery_task', 'control_discovery_task', 'get_discovery_entries',
+                              'search_wordlists', 'run_passive_audit', 'start_active_scan',
+                              'start_site_scan', 'control_scan', 'get_scan_traffic',
+                              'manage_bchecks', 'control_intruder_run', 'filter_intruder_results',
+                              'oast_poll', 'set_tamper_enabled', 'extract_target_discovery'}
+            assert len(tools) == 72, len(tools)
             assert required_tools <= {tool['name'] for tool in tools}
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
@@ -117,7 +123,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 54, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 72, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={
@@ -177,7 +183,7 @@ def main():
             time.sleep(0.15)
             assert 'total results' in call('get_intruder_results', {'limit': 10}).lower()
             assert 'target received' in call('get_intruder_flow', {'index': 0}).lower()
-            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 54 focused tools, surface mining, wire options, and multi-run Intruder')
+            print('PASS: packaged CLI proxy, both stdio bridges, MCP authentication/version, 72 focused tools, surface mining, wire options, and multi-run Intruder')
         finally:
             proc.send_signal(signal.SIGTERM)
             try:

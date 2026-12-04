@@ -13,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/crawler"
+	"github.com/vexar/vexar/internal/discovery"
 	"github.com/vexar/vexar/internal/intruder"
 
 	"github.com/vexar/vexar/internal/mcp"
@@ -22,6 +24,7 @@ import (
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/rules"
+	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
 )
@@ -91,7 +94,10 @@ func (a *App) newMCPServer() *mcp.Server {
 			if a.oastClient == nil {
 				return "", errors.New("oast client not initialized")
 			}
-			return a.oastClient.GeneratePayload(flowID, ruleID), nil
+			a.oastClient.Start()
+			payload := a.oastClient.GeneratePayload(flowID, ruleID)
+			a.oastActivePayload = payload
+			return payload, nil
 		},
 		OASTGetInteractions: func(correlationID string) []oast.Interaction {
 			if a.oastClient == nil {
@@ -127,11 +133,27 @@ func (a *App) newMCPServer() *mcp.Server {
 			src, _ := a.tamperEngine.GetScript()
 			return src
 		},
+		TamperIsEnabled: func() bool {
+			if a.tamperEngine == nil {
+				return false
+			}
+			_, enabled := a.tamperEngine.GetScript()
+			return enabled
+		},
+		TamperSetEnabled: func(enabled bool) {
+			if a.tamperEngine != nil {
+				a.tamperEngine.SetEnabled(enabled)
+			}
+		},
 		TamperSetScript: func(code string) error {
 			if a.tamperEngine == nil {
 				return errors.New("tamper engine not initialized")
 			}
-			return a.tamperEngine.SetScript(code)
+			if err := a.tamperEngine.SetScript(code); err != nil {
+				return err
+			}
+			a.tamperEngine.SetEnabled(strings.TrimSpace(code) != "")
+			return nil
 		},
 		GetScopeConfig: func() scope.Config {
 			cfg := a.GetScope()
@@ -161,7 +183,11 @@ func (a *App) newMCPServer() *mcp.Server {
 				a.AddScopeRule(exclude, pattern)
 			case "remove":
 				if !exclude {
-					a.RemoveTarget(pattern)
+					before := len(a.GetScope().Include)
+					after := len(a.RemoveTarget(pattern).Include)
+					if after == before {
+						return fmt.Errorf("scope target %q not found", pattern)
+					}
 					return nil
 				}
 				cfg := a.GetScope()
@@ -171,11 +197,16 @@ func (a *App) newMCPServer() *mcp.Server {
 				if len(norm) > 0 {
 					target = norm[0]
 				}
+				removed := false
 				for _, r := range cfg.Exclude {
 					if strings.EqualFold(r.ID, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, target) {
+						removed = true
 						continue
 					}
 					kept = append(kept, r)
+				}
+				if !removed {
+					return fmt.Errorf("exclude rule %q not found", pattern)
 				}
 				cfg.Exclude = kept
 				a.SetScope(cfg)
@@ -212,6 +243,15 @@ func (a *App) newMCPServer() *mcp.Server {
 			return st
 		},
 		ConfigureProxy: func(upd mcp.ProxyConfigUpdate) (mcp.ProxyConfigState, error) {
+			if (upd.InterceptRequests != nil || upd.InterceptResponses != nil) && !a.GetStatus().Running {
+				return mcp.ProxyConfigState{}, errors.New("proxy listener is not running; start Proxy before toggling intercept")
+			}
+			var prevReqIntercept, prevRespIntercept, prevWSIntercept bool
+			a.withProxy(func(p *proxy.Proxy) {
+				prevReqIntercept = p.Interceptor().Enabled()
+				prevRespIntercept = p.Interceptor().ResponsesEnabled()
+				prevWSIntercept = p.WSInterceptor().Enabled()
+			})
 			netCfg := a.GetNetworkSettings()
 			needNetUpdate := (upd.UpstreamProxy != nil && *upd.UpstreamProxy != netCfg.UpstreamProxy) ||
 				(upd.InsecureUpstream != nil && *upd.InsecureUpstream != netCfg.InsecureUpstream)
@@ -237,6 +277,9 @@ func (a *App) newMCPServer() *mcp.Server {
 					if _, err := a.StartProxy(next.ListenerAddr); err != nil {
 						return mcp.ProxyConfigState{}, err
 					}
+					a.SetIntercept(prevReqIntercept)
+					a.SetInterceptResponses(prevRespIntercept)
+					a.SetWSIntercept(prevWSIntercept)
 				}
 			}
 			if upd.InterceptRequests != nil {
@@ -244,6 +287,9 @@ func (a *App) newMCPServer() *mcp.Server {
 			}
 			if upd.InterceptResponses != nil {
 				a.SetInterceptResponses(*upd.InterceptResponses)
+			}
+			if upd.InterceptRequests != nil || upd.InterceptResponses != nil {
+				a.emit("intercept:changed", true)
 			}
 			curNet := a.GetNetworkSettings()
 			st := mcp.ProxyConfigState{
@@ -399,7 +445,12 @@ func (a *App) newMCPServer() *mcp.Server {
 			return vars, string(updated), err
 		},
 		NotifyTamperChanged: func() { a.emit("tamper:changed", true) },
-		SendWSFrame:         a.SendWSFrame,
+		SendWSFrame: func(sessionID int64, opcode, dataBase64 string) error {
+			a.mcpMu.Lock()
+			allowAll := a.mcpCfg.AllowAllScope
+			a.mcpMu.Unlock()
+			return a.sendWSFrameInternal(sessionID, opcode, dataBase64, !allowAll)
+		},
 		ListOrganizer:       a.OrganizerList,
 		AddOrganizer: func(flowID int64, title, priority, notes string) (organizer.Item, error) {
 			item, err := a.OrganizerAddFlow(flowID, title, priority)
@@ -470,18 +521,19 @@ func (a *App) newMCPServer() *mcp.Server {
 		InterceptResolve: func(id int64, decision string, editedRaw []byte) bool {
 			found := false
 			a.withProxy(func(p *proxy.Proxy) {
+				if found {
+					return
+				}
 				for _, h := range p.Interceptor().Pending() {
 					if h.ID == id {
 						found = true
+						dec := proxy.DecisionForward
+						if decision == "drop" {
+							dec = proxy.DecisionDrop
+						}
+						p.Interceptor().Resolve(id, dec, editedRaw)
 						break
 					}
-				}
-				if found {
-					dec := proxy.DecisionForward
-					if decision == "drop" {
-						dec = proxy.DecisionDrop
-					}
-					p.Interceptor().Resolve(id, dec, editedRaw)
 				}
 			})
 			if found {
@@ -515,6 +567,282 @@ func (a *App) newMCPServer() *mcp.Server {
 		OnFlowChanged:     func(id int64) { a.emit("history:changed", id) },
 		OnFindingChanged:  func(id int64) { a.emit("scanner:changed", id) },
 		OnRepeaterChanged: func(id int64) { a.emit("repeater:mcp-changed", id) },
+
+		StartCrawlTask:    a.StartCrawlTask,
+		PauseCrawlTask:    a.PauseCrawlTask,
+		StopCrawlTask:     a.StopCrawlTask,
+		GetCrawlProgress:  a.GetCrawlTaskProgress,
+		ClearCrawlTaskLog: a.ClearCrawlTaskLog,
+		GetCrawlEntries: func(taskID string) []mcp.TaskFlowSummary {
+			src := a.GetCrawlTaskEntries(taskID)
+			out := make([]mcp.TaskFlowSummary, len(src))
+			for i, item := range src {
+				out[i] = mcp.TaskFlowSummary{
+					ID: item.ID, Method: item.Method, URL: item.URL, Path: item.Path, Kind: item.Kind,
+					StatusCode: item.StatusCode, Length: item.Length, DurationMs: item.DurationMs,
+					ContentType: item.ContentType, LinksFound: item.LinksFound, FlowID: item.FlowID, Error: item.Error,
+				}
+			}
+			return out
+		},
+		GetCrawlEntry: func(taskID string, id int64) (mcp.TaskFlowDetail, error) {
+			d, err := a.GetCrawlTaskEntry(taskID, id)
+			if err != nil || d == nil {
+				return mcp.TaskFlowDetail{}, err
+			}
+			return mcp.TaskFlowDetail{
+				TaskFlowSummary: mcp.TaskFlowSummary{
+					ID: d.ID, Method: d.Method, URL: d.URL, Path: d.Path, Kind: d.Kind,
+					StatusCode: d.StatusCode, Length: d.Length, DurationMs: d.DurationMs,
+					ContentType: d.ContentType, LinksFound: d.LinksFound, FlowID: d.FlowID, Error: d.Error,
+				},
+				RequestRaw: d.RequestRaw, ResponseRaw: d.ResponseRaw,
+			}, nil
+		},
+		RunDiscoveryTask: func(taskID string, cfg mcp.DiscoveryTaskRequest) ([]mcp.DiscoveryHitItem, error) {
+			hits, err := a.RunContentDiscoveryTask(taskID, discovery.Config{
+				BaseURL: cfg.BaseURL, Preset: cfg.Preset, WordlistPath: cfg.WordlistPath,
+				CustomPaths: cfg.CustomPaths, Extensions: cfg.Extensions, HideStatuses: cfg.HideStatuses,
+				FollowRedirects: cfg.FollowRedirects, Concurrency: cfg.Concurrency, RateLimitMs: cfg.RateLimitMs,
+				AutoThrottle: cfg.AutoThrottle, MaxRequests: cfg.MaxRequests,
+			})
+			out := make([]mcp.DiscoveryHitItem, len(hits))
+			for i, h := range hits {
+				out[i] = mcp.DiscoveryHitItem{
+					FlowID: h.FlowID, Path: h.Path, URL: h.URL, StatusCode: h.StatusCode,
+					Length: h.Length, DurationMs: h.DurationMs, ContentType: h.ContentType,
+				}
+			}
+			return out, err
+		},
+		PauseDiscoveryTask: func(taskID string, paused bool) mcp.DiscoveryTaskProgress {
+			p := a.PauseContentDiscoveryTask(taskID, paused)
+			return mcp.DiscoveryTaskProgress{Running: p.Running, Done: p.Done, Total: p.Total, Found: p.Found, RateLimited: p.RateLimited, Status: p.Status}
+		},
+		StopDiscoveryTask: a.StopContentDiscoveryTask,
+		GetDiscoveryProgress: func(taskID string) mcp.DiscoveryTaskProgress {
+			p := a.GetDiscoveryTaskProgress(taskID)
+			return mcp.DiscoveryTaskProgress{Running: p.Running, Done: p.Done, Total: p.Total, Found: p.Found, RateLimited: p.RateLimited, Status: p.Status}
+		},
+		GetDiscoveryEntries: func(taskID string) []mcp.TaskFlowSummary {
+			src := a.GetDiscoveryTaskEntries(taskID)
+			out := make([]mcp.TaskFlowSummary, len(src))
+			for i, item := range src {
+				out[i] = mcp.TaskFlowSummary{
+					ID: item.ID, Method: item.Method, URL: item.URL, Path: item.Path, Kind: item.Kind,
+					StatusCode: item.StatusCode, Length: item.Length, DurationMs: item.DurationMs,
+					ContentType: item.ContentType, LinksFound: item.LinksFound, FlowID: item.FlowID, Error: item.Error,
+				}
+			}
+			return out
+		},
+		GetDiscoveryEntry: func(taskID string, id int64) (mcp.TaskFlowDetail, error) {
+			d, err := a.GetDiscoveryTaskEntry(taskID, id)
+			if err != nil || d == nil {
+				return mcp.TaskFlowDetail{}, err
+			}
+			return mcp.TaskFlowDetail{
+				TaskFlowSummary: mcp.TaskFlowSummary{
+					ID: d.ID, Method: d.Method, URL: d.URL, Path: d.Path, Kind: d.Kind,
+					StatusCode: d.StatusCode, Length: d.Length, DurationMs: d.DurationMs,
+					ContentType: d.ContentType, LinksFound: d.LinksFound, FlowID: d.FlowID, Error: d.Error,
+				},
+				RequestRaw: d.RequestRaw, ResponseRaw: d.ResponseRaw,
+			}, nil
+		},
+		ClearDiscoveryTaskLog: a.ClearDiscoveryTaskLog,
+		GetDiscoveryPresets:   a.GetDiscoveryPresets,
+		SearchWordlists: func(root, category, query string) ([]mcp.WordlistEntry, int, int, error) {
+			res, err := a.SearchWordlists(root, category, query, false)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			out := make([]mcp.WordlistEntry, len(res.Items))
+			for i, it := range res.Items {
+				out[i] = mcp.WordlistEntry{Path: it.Path, RelPath: it.RelPath, Category: it.Category, SizeBytes: it.SizeKB * 1024}
+			}
+			return out, res.TotalMatched, res.TotalIndexed, nil
+		},
+		StartActiveScan: func(flowID int64, opts mcp.ActiveScanRequest) error {
+			return a.ActiveScanWithOptions(flowID, SingleScanOptions{
+				Aggressive: opts.Aggressive, Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody,
+				SkipJSON: opts.SkipJSON, RateLimitMs: opts.RateLimitMs, MaxRequests: opts.MaxRequests, EnabledChecks: opts.EnabledChecks,
+			})
+		},
+		PauseActiveScan: func(flowID int64, paused bool) error {
+			a.PauseActiveScan(flowID, paused)
+			return nil
+		},
+		StopActiveScan: func(flowID int64) error {
+			a.StopActiveScan(flowID)
+			return nil
+		},
+		GetActiveScanJobs: func() []mcp.ScanJobSummary {
+			src := a.GetActiveScanJobs()
+			out := make([]mcp.ScanJobSummary, len(src))
+			for i, j := range src {
+				out[i] = mcp.ScanJobSummary{
+					FlowID: j.FlowID, URL: j.URL, Status: j.Status, Aggressive: j.Aggressive, Plus: j.Plus,
+					Step: j.Step, TotalSteps: j.TotalSteps, Requests: j.Requests, Found: j.Found, Current: j.Current, Error: j.Error,
+				}
+			}
+			return out
+		},
+		PlanSiteScan: func(host string, opts mcp.SiteScanRequest) (int, int, error) {
+			p, err := a.PlanSiteScan(host, SiteScanOptions{
+				IncludeUnsafe: opts.IncludeUnsafe, IncludeDelete: opts.IncludeDelete, Aggressive: opts.Aggressive,
+				Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
+				RateLimitMs: opts.RateLimitMs, MaxRequests: opts.MaxRequests, ExcludePaths: opts.ExcludePaths, EnabledChecks: opts.EnabledChecks,
+			})
+			return p.Safe, p.Unsafe, err
+		},
+		StartSiteScan: func(host string, opts mcp.SiteScanRequest) error {
+			return a.ScanSite(host, SiteScanOptions{
+				IncludeUnsafe: opts.IncludeUnsafe, IncludeDelete: opts.IncludeDelete, Aggressive: opts.Aggressive,
+				Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
+				RateLimitMs: opts.RateLimitMs, MaxRequests: opts.MaxRequests, ExcludePaths: opts.ExcludePaths, EnabledChecks: opts.EnabledChecks,
+			})
+		},
+		PauseSiteScan: func(paused bool) error {
+			a.PauseSiteScan(paused)
+			return nil
+		},
+		StopSiteScan: func() error {
+			a.StopSiteScan()
+			return nil
+		},
+		GetSiteScanJob: func() *mcp.SiteScanJobSummary {
+			j := a.GetSiteScanJob()
+			if j == nil {
+				return nil
+			}
+			return &mcp.SiteScanJobSummary{Host: j.Host, Status: j.Status, Done: j.Done, Total: j.Total, Found: j.Found, Requests: j.Requests, Errors: j.Errors, Current: j.Current}
+		},
+		GetScanTraffic: func(limit, offset int) []mcp.ScanTrafficSummaryItem {
+			all := a.GetScanTraffic()
+			if offset < len(all) {
+				all = all[offset:]
+			} else {
+				all = nil
+			}
+			if limit > 0 && len(all) > limit {
+				all = all[:limit]
+			}
+			out := make([]mcp.ScanTrafficSummaryItem, len(all))
+			for i, item := range all {
+				out[i] = mcp.ScanTrafficSummaryItem{
+					ID: item.ID, Source: item.Source, FlowID: item.FlowID, Check: item.Check, Method: item.Method,
+					URL: item.URL, StatusCode: item.StatusCode, DurationMs: item.DurationMs, ResponseBytes: item.ResponseBytes, Error: item.Error,
+				}
+			}
+			return out
+		},
+		GetScanTrafficEntry: func(id int64) (mcp.ScanTrafficDetail, error) {
+			d, err := a.GetScanTrafficEntry(id)
+			if err != nil {
+				return mcp.ScanTrafficDetail{}, err
+			}
+			return mcp.ScanTrafficDetail{
+				ScanTrafficSummaryItem: mcp.ScanTrafficSummaryItem{
+					ID: d.ID, Source: d.Source, FlowID: d.FlowID, Check: d.Check, Method: d.Method,
+					URL: d.URL, StatusCode: d.StatusCode, DurationMs: d.DurationMs, ResponseBytes: d.ResponseBytes, Error: d.Error,
+				},
+				RequestRaw: d.RequestRaw, ResponseRaw: d.ResponseRaw,
+			}, nil
+		},
+		RunPassiveAudit: func(seedOrHost string) (int, int, error) {
+			res, err := a.RunPassiveAudit(seedOrHost)
+			return res.FlowsInspected, res.NewFindings, err
+		},
+		GetBChecks: func() []mcp.BCheckRule {
+			src := a.GetBChecks()
+			out := make([]mcp.BCheckRule, len(src))
+			for i, r := range src {
+				out[i] = mcp.BCheckRule{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: string(r.Severity), Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex}
+			}
+			return out
+		},
+		SetBChecks: func(rules []mcp.BCheckRule) error {
+			in := make([]activescan.BCheck, len(rules))
+			for i, r := range rules {
+				in[i] = activescan.BCheck{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: scanner.Severity(r.Severity), Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex}
+			}
+			return a.SetBChecks(in)
+		},
+		ParseBCheckYAML: func(yamlSource string) ([]mcp.BCheckRule, error) {
+			parsed, err := a.ParseBCheckYAML(yamlSource)
+			out := make([]mcp.BCheckRule, len(parsed))
+			for i, r := range parsed {
+				out[i] = mcp.BCheckRule{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: string(r.Severity), Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex}
+			}
+			return out, err
+		},
+		PauseIntruderRun: func(runID string, paused bool) error {
+			if runID == "" {
+				a.PauseIntruder(paused)
+				return nil
+			}
+			parsedID, err := strconv.ParseInt(runID, 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid run_id %q", runID)
+			}
+			a.PauseIntruderRun(parsedID, paused)
+			return nil
+		},
+		CloseIntruderRun: func(runID string) error {
+			parsedID, err := strconv.ParseInt(runID, 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid run_id %q", runID)
+			}
+			a.CloseIntruderRun(parsedID)
+			return nil
+		},
+		FilterIntruderRun: func(runID string, filter mcp.IntruderFilterRequest) ([]mcp.IntruderResultSummary, error) {
+			var parsedID int64
+			if runID != "" {
+				var err error
+				parsedID, err = strconv.ParseInt(runID, 10, 64)
+				if err != nil {
+					return nil, fmt.Errorf("invalid run_id %q", runID)
+				}
+			}
+			indices, err := a.FilterIntruderRun(parsedID, IntruderSearchFilter{
+				Query: filter.Query, Regex: filter.Regex, Scope: filter.Scope,
+				MatchOnly: filter.MatchOnly, HasExtract: filter.HasExtract, StatusExpr: filter.StatusExpr,
+			})
+			if err != nil {
+				return nil, err
+			}
+			idxSet := make(map[int]bool, len(indices))
+			for _, idx := range indices {
+				idxSet[idx] = true
+			}
+			a.intruderResultMu.Lock()
+			var src []intruder.Result
+			if run, ok := a.intruderRuns[parsedID]; ok {
+				src = run.results
+			} else if parsedID == a.intruderRunID || parsedID == 0 {
+				src = a.intruderResults
+			}
+			var matched []intruder.Result
+			for _, r := range src {
+				if idxSet[r.Index] {
+					matched = append(matched, r)
+				}
+			}
+			a.intruderResultMu.Unlock()
+			return mapIntruderResults(matched), nil
+		},
+		OASTPoll: a.OASTPoll,
+		OASTGetStatus: func() map[string]any {
+			st := a.OASTGetStatus()
+			return map[string]any{
+				"running": st.Running, "server_url": st.ServerURL, "status_message": st.StatusMessage,
+				"active_payload": st.ActivePayload, "count": st.Count,
+			}
+		},
+		OASTGetPayloads:      a.OASTGetPayloads,
+		ExtractTargetSecrets: a.ExtractTargetDiscovery,
 	}, func() mcp.Options {
 		a.mcpMu.Lock()
 		defer a.mcpMu.Unlock()
@@ -725,6 +1053,9 @@ func (a *App) SetMCPSettings(enabled bool, level string, mask, allowDelete bool)
 	toggled := cfg.Enabled != enabled
 	needsStart := enabled && (a.mcpSvc == nil || a.mcpSvc.Addr() == "" || a.mcpSvc.ServeErr() != nil)
 	cfg.Enabled, cfg.Level, cfg.Mask, cfg.AllowDelete = enabled, level, mask, allowDelete
+	if mask {
+		cfg.FullRaw = false
+	}
 	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
 		a.mcpMu.Unlock()
 		return a.GetMCPStatus(), err

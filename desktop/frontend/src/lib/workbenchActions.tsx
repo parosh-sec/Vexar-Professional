@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { RepeaterTab } from "./api";
 
 export interface RepeaterTargetSeed {
   flowId?: number;
@@ -24,6 +25,7 @@ export interface OrganizerTargetSeed {
 
 export interface WorkbenchActions {
   sendToRepeater?: (seed: RepeaterTargetSeed) => void;
+  openRepeaterTabs?: (tabs: RepeaterTab[]) => void;
   sendToIntruder?: (seed: IntruderTargetSeed) => void;
   sendToScanner?: (flowId: number) => void;
   sendToComparer?: (text: string, slot?: "a" | "b") => void;

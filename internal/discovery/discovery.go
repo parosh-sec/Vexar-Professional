@@ -122,15 +122,17 @@ type Config struct {
 	WordlistPath     string                 `json:"wordlistPath,omitempty"`
 	CustomPaths      []string               `json:"customPaths,omitempty"`
 	Extensions       []string               `json:"extensions,omitempty"`
-	HideStatuses     []int                  `json:"hideStatuses,omitempty"`
-	Concurrency      int                    `json:"concurrency"`
+	HideStatuses     []int                     `json:"hideStatuses,omitempty"`
+	FollowRedirects  bool                      `json:"followRedirects,omitempty"`
+	Concurrency      int                       `json:"concurrency"`
 	RateLimitMs      int                    `json:"rateLimitMs,omitempty"`
 	AutoThrottle     bool                   `json:"autoThrottle,omitempty"`
 	MaxRequests      int                    `json:"maxRequests,omitempty"`
 	InsecureUpstream bool                   `json:"insecureUpstream"`
 	UpstreamProxy    string                 `json:"upstreamProxy,omitempty"`
-	BeforeSend       func() bool               `json:"-"`
-	OnProgress       func(done, total, rl int) `json:"-"`
+	BeforeSend       func() bool                `json:"-"`
+	WaitIfPaused     func(context.Context) bool `json:"-"`
+	OnProgress       func(done, total, rl int)  `json:"-"`
 	OnProbe          func(ProbeEvent)          `json:"-"`
 }
 
@@ -285,6 +287,9 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 			if ctx.Err() != nil {
 				return false
 			}
+			if cfg.WaitIfPaused != nil && !cfg.WaitIfPaused(ctx) {
+				return false
+			}
 			rateMu.Lock()
 			now := time.Now()
 			ready := nextSend
@@ -310,6 +315,65 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 		}
 	}
 
+	// Resolve initial same-site canonical redirect (e.g. apex.com -> www.apex.com) when enabled
+	// so directory probing doesn't hit 307/301 loops against the wrong host.
+	emitProbe := func(kind, rel string, f *proxy.Flow) {
+		if cfg.OnProbe == nil {
+			return
+		}
+		evPath := rel
+		if !strings.HasPrefix(evPath, "/") {
+			evPath = strings.TrimRight(u.Path, "/") + "/" + rel
+		}
+		ev := ProbeEvent{Kind: kind, Path: evPath, Flow: f}
+		if f != nil {
+			ev.URL = f.URL
+			ev.StatusCode = f.StatusCode
+			ev.Length = len(f.Response.Body)
+			ev.DurationMs = f.Duration
+			ev.ContentType = f.Response.Headers.Get("Content-Type")
+			ev.Error = f.Error
+		}
+		cfg.OnProbe(ev)
+	}
+
+	if cfg.FollowRedirects {
+		curURL := u.String()
+		for hop := 0; hop < 3; hop++ {
+			curParsed, perr := url.Parse(curURL)
+			if perr != nil || curParsed.Host == "" {
+				break
+			}
+			uri := curParsed.RequestURI()
+			if uri == "" {
+				uri = "/"
+			}
+			raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\nAccept: */*\r\nConnection: close\r\n\r\n", uri, curParsed.Host)
+			f := sender.Send(ctx, raw, curParsed.Scheme, curParsed.Host)
+			if f == nil || f.Error != "" {
+				break
+			}
+			if f.StatusCode >= 300 && f.StatusCode < 400 {
+				loc := strings.TrimSpace(f.Response.Headers.Get("Location"))
+				if loc == "" {
+					break
+				}
+				ref, rerr := url.Parse(loc)
+				if rerr != nil {
+					break
+				}
+				nextU := curParsed.ResolveReference(ref)
+				if (nextU.Scheme == "http" || nextU.Scheme == "https") && strings.TrimPrefix(strings.ToLower(nextU.Hostname()), "www.") == strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+					emitProbe("redirect", curParsed.RequestURI(), f)
+					u = nextU
+					curURL = nextU.String()
+					continue
+				}
+			}
+			break
+		}
+	}
+
 	basePath := strings.TrimRight(u.Path, "/")
 	probePath := func(rel string) *proxy.Flow {
 		if !waitTurn() {
@@ -321,6 +385,19 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 		fullPath := basePath + "/" + rel
 		raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\nAccept: */*\r\nConnection: close\r\n\r\n", fullPath, u.Host)
 		f := sender.Send(ctx, raw, u.Scheme, u.Host)
+		if cfg.FollowRedirects && f != nil && f.Error == "" && f.StatusCode >= 300 && f.StatusCode < 400 {
+			if loc := strings.TrimSpace(f.Response.Headers.Get("Location")); loc != "" {
+				if ref, rerr := url.Parse(loc); rerr == nil {
+					nextU := u.ResolveReference(ref)
+					if (nextU.Scheme == "http" || nextU.Scheme == "https") && strings.EqualFold(nextU.Hostname(), u.Hostname()) {
+						raw2 := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\nAccept: */*\r\nConnection: close\r\n\r\n", nextU.RequestURI(), nextU.Host)
+						if f2 := sender.Send(ctx, raw2, nextU.Scheme, nextU.Host); f2 != nil {
+							f = f2
+						}
+					}
+				}
+			}
+		}
 		if f != nil && f.Error == "" && (f.StatusCode == 429 || (f.StatusCode == 503 && f.Response.Headers.Get("Retry-After") != "")) {
 			rateLimitedTotal.Add(1)
 			c429 := consecutive429.Add(1)
@@ -352,21 +429,6 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 	c2 := fmt.Sprintf("_vexar_missing_canary_%d/probe", time.Now().UnixNano()+1)
 	cal1 := probePath(c1)
 	cal2 := probePath(c2)
-	emitProbe := func(kind, rel string, f *proxy.Flow) {
-		if cfg.OnProbe == nil {
-			return
-		}
-		ev := ProbeEvent{Kind: kind, Path: basePath + "/" + rel, Flow: f}
-		if f != nil {
-			ev.URL = f.URL
-			ev.StatusCode = f.StatusCode
-			ev.Length = len(f.Response.Body)
-			ev.DurationMs = f.Duration
-			ev.ContentType = f.Response.Headers.Get("Content-Type")
-			ev.Error = f.Error
-		}
-		cfg.OnProbe(ev)
-	}
 	if cal1 != nil {
 		emitProbe("calibration", c1, cal1)
 	}

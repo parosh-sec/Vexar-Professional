@@ -122,6 +122,51 @@ type Deps struct {
 	GetIntruderRunResult func(runID string, offset, limit int) (status string, total int, results []IntruderResultSummary)
 	GetIntruderFlow      func(runID string, index int) (*proxy.Flow, error)
 	VerifyBrowser        func(ctx context.Context, req crawler.VerifyRequest) (*crawler.VerifyResult, error)
+
+	// Crawler & Content Discovery parity
+	StartCrawlTask    func(taskID string, cfg crawler.Config) error
+	PauseCrawlTask    func(taskID string, paused bool) crawler.Progress
+	StopCrawlTask     func(taskID string)
+	GetCrawlProgress  func(taskID string) crawler.Progress
+	GetCrawlEntries   func(taskID string) []TaskFlowSummary
+	GetCrawlEntry     func(taskID string, id int64) (TaskFlowDetail, error)
+	ClearCrawlTaskLog func(taskID string)
+
+	RunDiscoveryTask      func(taskID string, cfg DiscoveryTaskRequest) ([]DiscoveryHitItem, error)
+	PauseDiscoveryTask    func(taskID string, paused bool) DiscoveryTaskProgress
+	StopDiscoveryTask     func(taskID string)
+	GetDiscoveryProgress  func(taskID string) DiscoveryTaskProgress
+	GetDiscoveryEntries   func(taskID string) []TaskFlowSummary
+	GetDiscoveryEntry     func(taskID string, id int64) (TaskFlowDetail, error)
+	ClearDiscoveryTaskLog func(taskID string)
+	GetDiscoveryPresets   func() map[string][]string
+	SearchWordlists       func(root, category, query string) ([]WordlistEntry, int, int, error)
+
+	// Active/Site Scan, Passive Audit, BChecks & Intruder/OAST/Tamper extensions
+	StartActiveScan      func(flowID int64, opts ActiveScanRequest) error
+	PauseActiveScan      func(flowID int64, paused bool) error
+	StopActiveScan       func(flowID int64) error
+	GetActiveScanJobs    func() []ScanJobSummary
+	PlanSiteScan         func(host string, opts SiteScanRequest) (safe, unsafe int, err error)
+	StartSiteScan        func(host string, opts SiteScanRequest) error
+	PauseSiteScan        func(paused bool) error
+	StopSiteScan         func() error
+	GetSiteScanJob       func() *SiteScanJobSummary
+	GetScanTraffic       func(limit, offset int) []ScanTrafficSummaryItem
+	GetScanTrafficEntry  func(id int64) (ScanTrafficDetail, error)
+	RunPassiveAudit      func(seedOrHost string) (flowsInspected, newFindings int, err error)
+	GetBChecks           func() []BCheckRule
+	SetBChecks           func([]BCheckRule) error
+	ParseBCheckYAML      func(yamlSource string) ([]BCheckRule, error)
+	PauseIntruderRun     func(runID string, paused bool) error
+	CloseIntruderRun     func(runID string) error
+	FilterIntruderRun    func(runID string, filter IntruderFilterRequest) ([]IntruderResultSummary, error)
+	OASTPoll             func() (int, error)
+	OASTGetStatus        func() map[string]any
+	OASTGetPayloads      func() []oast.PayloadRecord
+	TamperIsEnabled      func() bool
+	TamperSetEnabled     func(enabled bool)
+	ExtractTargetSecrets func() []scanner.DiscoveryItem
 }
 
 type IntruderRunSummary struct {
@@ -131,6 +176,158 @@ type IntruderRunSummary struct {
 	Completed int    `json:"completed"`
 	Planned   int    `json:"planned"`
 	StartedAt int64  `json:"started_at,omitempty"`
+}
+
+type TaskFlowSummary struct {
+	ID          int64  `json:"id"`
+	Method      string `json:"method"`
+	URL         string `json:"url"`
+	Path        string `json:"path"`
+	Kind        string `json:"kind"`
+	StatusCode  int    `json:"status_code"`
+	Length      int    `json:"length"`
+	DurationMs  int64  `json:"duration_ms"`
+	ContentType string `json:"content_type,omitempty"`
+	LinksFound  int    `json:"links_found,omitempty"`
+	FlowID      int64  `json:"flow_id,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+type TaskFlowDetail struct {
+	TaskFlowSummary
+	RequestRaw  string `json:"request_raw"`
+	ResponseRaw string `json:"response_raw"`
+}
+
+type DiscoveryTaskRequest struct {
+	BaseURL         string   `json:"base_url"`
+	Preset          string   `json:"preset"`
+	WordlistPath    string   `json:"wordlist_path,omitempty"`
+	CustomPaths     []string `json:"custom_paths,omitempty"`
+	Extensions      []string `json:"extensions,omitempty"`
+	HideStatuses    []int    `json:"hide_statuses,omitempty"`
+	FollowRedirects bool     `json:"follow_redirects,omitempty"`
+	Concurrency     int      `json:"concurrency,omitempty"`
+	RateLimitMs     int      `json:"rate_limit_ms,omitempty"`
+	AutoThrottle    bool     `json:"auto_throttle,omitempty"`
+	MaxRequests     int      `json:"max_requests,omitempty"`
+}
+
+type DiscoveryTaskProgress struct {
+	Running     bool   `json:"running"`
+	Done        int    `json:"done"`
+	Total       int    `json:"total"`
+	Found       int    `json:"found"`
+	RateLimited int    `json:"rate_limited"`
+	Status      string `json:"status"`
+}
+
+type DiscoveryHitItem struct {
+	FlowID      int64  `json:"flow_id,omitempty"`
+	Path        string `json:"path"`
+	URL         string `json:"url"`
+	StatusCode  int    `json:"status_code"`
+	Length      int    `json:"length"`
+	DurationMs  int64  `json:"duration_ms"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
+type WordlistEntry struct {
+	Path      string `json:"path"`
+	RelPath   string `json:"rel_path"`
+	Category  string `json:"category"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+type ActiveScanRequest struct {
+	Aggressive    bool     `json:"aggressive"`
+	Plus          bool     `json:"plus"`
+	SkipQuery     bool     `json:"skip_query"`
+	SkipBody      bool     `json:"skip_body"`
+	SkipJSON      bool     `json:"skip_json"`
+	RateLimitMs   int      `json:"rate_limit_ms"`
+	MaxRequests   int      `json:"max_requests"`
+	EnabledChecks []string `json:"enabled_checks,omitempty"`
+}
+
+type SiteScanRequest struct {
+	IncludeUnsafe bool     `json:"include_unsafe"`
+	IncludeDelete bool     `json:"include_delete"`
+	Aggressive    bool     `json:"aggressive"`
+	Plus          bool     `json:"plus"`
+	SkipQuery     bool     `json:"skip_query"`
+	SkipBody      bool     `json:"skip_body"`
+	SkipJSON      bool     `json:"skip_json"`
+	RateLimitMs   int      `json:"rate_limit_ms"`
+	MaxRequests   int      `json:"max_requests"`
+	ExcludePaths  []string `json:"exclude_paths,omitempty"`
+	EnabledChecks []string `json:"enabled_checks,omitempty"`
+}
+
+type ScanJobSummary struct {
+	FlowID     int64  `json:"flow_id"`
+	URL        string `json:"url"`
+	Status     string `json:"status"`
+	Aggressive bool   `json:"aggressive"`
+	Plus       bool   `json:"plus"`
+	Step       int    `json:"step"`
+	TotalSteps int    `json:"total_steps"`
+	Requests   int    `json:"requests"`
+	Found      int    `json:"found"`
+	Current    string `json:"current,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type SiteScanJobSummary struct {
+	Host     string `json:"host"`
+	Status   string `json:"status"`
+	Done     int    `json:"done"`
+	Total    int    `json:"total"`
+	Found    int    `json:"found"`
+	Requests int    `json:"requests"`
+	Errors   int    `json:"errors"`
+	Current  string `json:"current,omitempty"`
+}
+
+type ScanTrafficSummaryItem struct {
+	ID            int64  `json:"id"`
+	Source        string `json:"source"`
+	FlowID        int64  `json:"flow_id"`
+	Check         string `json:"check"`
+	Method        string `json:"method"`
+	URL           string `json:"url"`
+	StatusCode    int    `json:"status_code"`
+	DurationMs    int64  `json:"duration_ms"`
+	ResponseBytes int    `json:"response_bytes"`
+	Error         string `json:"error,omitempty"`
+}
+
+type ScanTrafficDetail struct {
+	ScanTrafficSummaryItem
+	RequestRaw  string `json:"request_raw"`
+	ResponseRaw string `json:"response_raw"`
+}
+
+type BCheckRule struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	Severity    string `json:"severity"`
+	Method      string `json:"method"`
+	PathSuffix  string `json:"path_suffix"`
+	MatchStatus int    `json:"match_status,omitempty"`
+	MatchRegex  string `json:"match_regex,omitempty"`
+}
+
+type IntruderFilterRequest struct {
+	Query      string `json:"query"`
+	Regex      bool   `json:"regex"`
+	Scope      string `json:"scope"`
+	MatchOnly  bool   `json:"match_only"`
+	HasExtract bool   `json:"has_extract"`
+	StatusExpr string `json:"status_expr"`
+	Offset     int    `json:"offset"`
+	Limit      int    `json:"limit"`
 }
 
 // HeldInterceptItem summarizes a request or response currently paused by Intercept.

@@ -362,6 +362,7 @@ func (s *Server) browserVerifyTool(ctx context.Context, args json.RawMessage) to
 	if s.maskingEnabled() {
 		res.InitialURL = s.maskTarget(res.InitialURL)
 		res.FinalURL = s.maskTarget(res.FinalURL)
+		res.Title = s.secrets.maskPayload(res.Title)
 		res.DOMSnippet = s.secrets.maskPayload(res.DOMSnippet)
 		for i := range res.Dialogs {
 			res.Dialogs[i].Message = s.secrets.maskPayload(res.Dialogs[i].Message)
@@ -369,6 +370,7 @@ func (s *Server) browserVerifyTool(ctx context.Context, args json.RawMessage) to
 		}
 		for i := range res.Console {
 			res.Console[i].Text = s.secrets.maskPayload(res.Console[i].Text)
+			res.Console[i].Source = s.maskTarget(res.Console[i].Source)
 		}
 		for i := range res.DOMFindings {
 			res.DOMFindings[i].URL = s.maskTarget(res.DOMFindings[i].URL)

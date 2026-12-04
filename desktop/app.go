@@ -43,7 +43,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "2.3.0"
+const appVersion = "2.4.0"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -103,6 +103,11 @@ type App struct {
 	siteScanLast   *SiteScanProgress
 	siteScanGate   *scanGate
 	siteScanJob    *SiteScanJob
+	siteScanItems  []SiteAuditItem
+	siteScanSkipped map[int64]bool
+	crawlAuditState CrawlAuditState
+	crawlAuditCrawlCancel context.CancelFunc
+	crawlAuditCancel context.CancelFunc
 	// siteScanStopped is set by StopSiteScan so the done event can tell an
 	// explicit stop apart from a clean finish.
 	siteScanStopped bool
@@ -150,11 +155,13 @@ type App struct {
 
 	suppressEvents atomic.Bool
 	crawlMu        sync.Mutex
+	crawlTasks     map[string]*crawlTaskState
 	crawlCancel    context.CancelFunc
 	crawlProgress  crawler.Progress
 	crawlLog       []*TaskFlowRecord
 	crawlNextID    int64
 	discMu         sync.Mutex
+	discTasks      map[string]*discTaskState
 	discCancel     context.CancelFunc
 	discProgress   DiscoveryProgress
 	discLog        []*TaskFlowRecord
@@ -719,10 +726,10 @@ func (a *App) targetMatcher() func(host string) bool {
 	// checkTargetFlow also validates full scheme/path/Exclude rules.
 	m := scope.Matcher(cfg.Hosts)
 	return func(host string) bool {
-		if m != nil && m(host) {
-			return true
+		if um != nil {
+			return um("https", host, "/") || um("http", host, "/")
 		}
-		return um("https", host, "/") || um("http", host, "/")
+		return m != nil && m(host)
 	}
 }
 
@@ -1039,12 +1046,18 @@ func (a *App) GetWSSessions() []WSSession { return a.ws.List() }
 // SendWSFrame replays a text or binary client frame on an open, in-scope
 // WebSocket connection. The payload is base64 so binary data survives Wails.
 func (a *App) SendWSFrame(sessionID int64, opcode, dataBase64 string) error {
+	return a.sendWSFrameInternal(sessionID, opcode, dataBase64, true)
+}
+
+func (a *App) sendWSFrameInternal(sessionID int64, opcode, dataBase64 string, checkScope bool) error {
 	host, open, found := a.ws.Info(sessionID)
 	if !found || !open {
 		return errors.New("WebSocket session is no longer open")
 	}
-	if err := a.checkTarget(host); err != nil {
-		return err
+	if checkScope {
+		if err := a.checkTarget(host); err != nil {
+			return err
+		}
 	}
 	if len(dataBase64) > 90000 {
 		return errors.New("WebSocket replay payload exceeds 64 KiB")

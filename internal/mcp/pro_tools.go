@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -55,11 +56,27 @@ func (s *Server) addScopeRule(args json.RawMessage) toolResult {
 			return errorResult("provide a non-empty 'pattern' string")
 		}
 		if !o.AllowAllScope {
+			if cfg := func() *scope.Config {
+				if s.deps.GetScopeConfig != nil {
+					c := s.deps.GetScopeConfig()
+					return &c
+				}
+				return nil
+			}(); cfg != nil && cfg.Advanced {
+				if strings.Contains(pat, ".*") || strings.Contains(pat, "127.") || strings.Contains(pat, "169.254.") {
+					return errorResult("refusing regex loopback/metadata/wildcard pattern %q via MCP; enable AllowAllScope to allow", pat)
+				}
+			}
+			if _, ipNet, err := net.ParseCIDR(pat); err == nil {
+				if ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() || ipNet.IP.IsUnspecified() || strings.HasPrefix(ipNet.String(), "0.0.0.0/") {
+					return errorResult("refusing CIDR covering loopback, link-local, or unspecified range %q via MCP; enable AllowAllScope to allow", pat)
+				}
+			}
 			patHost := hostOnly(pat)
 			if parsed := scope.ParseInput(pat); parsed.Host != "" {
 				patHost = parsed.Host
 			}
-			if isMetadataHost(patHost) || isLoopbackOrUnspecifiedHost(patHost) || pat == "*" || patHost == "*" {
+			if isMetadataHost(patHost) || isLoopbackOrUnspecifiedHost(patHost) || pat == "*" || patHost == "*" || strings.HasSuffix(strings.ToLower(patHost), ".localhost") {
 				return errorResult("refusing to add loopback, metadata, or catch-all pattern %q via MCP; add it manually in Scope settings or enable AllowAllScope", pat)
 			}
 		}
@@ -190,9 +207,12 @@ func (s *Server) configureProxyTool(args json.RawMessage) toolResult {
 	return res
 }
 
-func estimateIntruderRequests(attackType string, payloads [][]string) int {
+func estimateIntruderRequests(attackType string, positions int, payloads [][]string) int {
 	if len(payloads) == 0 {
 		return 1
+	}
+	if positions < 1 {
+		positions = 1
 	}
 	switch strings.ToLower(strings.TrimSpace(attackType)) {
 	case "cluster_bomb":
@@ -216,6 +236,9 @@ func estimateIntruderRequests(attackType string, payloads [][]string) int {
 		}
 		return max(1, best)
 	default:
+		if strings.EqualFold(strings.TrimSpace(attackType), "sniper") && len(payloads) == 1 {
+			return max(1, len(payloads[0])*positions)
+		}
 		sum := 0
 		for _, p := range payloads {
 			sum += len(p)
@@ -346,7 +369,17 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 		return errorResult("provide non-empty payloads or specs for Intruder")
 	}
 
-	est := estimateIntruderRequests(a.Type, effective)
+	if !s.opts().AllowAllScope {
+		policy := proxy.NormalizeRedirectPolicy(a.RedirectPolicy, a.FollowRedirects)
+		if policy == proxy.RedirectPolicyAlways {
+			if strings.EqualFold(strings.TrimSpace(a.RedirectPolicy), "always") {
+				return errorResult("redirect_policy=\"always\" requires AllowAllScope in MCP settings; use \"in-scope\" or \"same-site\" instead")
+			}
+			a.RedirectPolicy = proxy.RedirectPolicyInScope
+		}
+	}
+
+	est := estimateIntruderRequests(a.Type, tmpl.Positions(), effective)
 	if a.MaxRequests > 0 && est > a.MaxRequests {
 		est = a.MaxRequests
 	}
@@ -482,7 +515,7 @@ func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 		matchedTotal = total
 	} else {
 		const pageSize = 200
-		const maxScan = 5000
+		const maxScan = 50000
 		var collected []IntruderResultSummary
 		for scanOff := 0; scanOff < maxScan; scanOff += pageSize {
 			st, tot, batch := fetchPage(scanOff, pageSize)
@@ -656,6 +689,9 @@ func (s *Server) decodeJWT(args json.RawMessage) toolResult {
 }
 
 func (s *Server) exportScanReportTool(args json.RawMessage) toolResult {
+	if s.deps.Scanner == nil {
+		return errorResult("scanner is unavailable")
+	}
 	var a struct {
 		Format string `json:"format"`
 	}
@@ -666,6 +702,9 @@ func (s *Server) exportScanReportTool(args json.RawMessage) toolResult {
 	report, err := scanner.ExportReport(s.deps.Scanner.Findings(), a.Format)
 	if err != nil {
 		return errorResult("%s", err.Error())
+	}
+	if s.maskingEnabled() {
+		report = s.secrets.maskPayload(report)
 	}
 	capBytes := 80000
 	if s.opts().FullRaw {
@@ -892,14 +931,15 @@ func (s *Server) manageSessionRulesTool(args json.RawMessage) toolResult {
 		for j := range r.Macro.Steps {
 			st := &r.Macro.Steps[j]
 			st.Raw = s.secrets.unmask(st.Raw)
-			if strings.TrimSpace(st.Host) != "" {
-				scheme := st.Scheme
-				if scheme == "" {
-					scheme = "https"
-				}
-				if msg, ok := s.allowedURL(scheme, st.Host, "/"); !ok {
-					return fmt.Errorf("macro step %q target: %s", st.Name, msg)
-				}
+			if strings.TrimSpace(st.Host) == "" {
+				return fmt.Errorf("macro step %q missing host", st.Name)
+			}
+			scheme := st.Scheme
+			if scheme == "" {
+				scheme = "https"
+			}
+			if msg, ok := s.allowedURL(scheme, st.Host, requestPath([]byte(st.Raw))); !ok {
+				return fmt.Errorf("macro step %q target: %s", st.Name, msg)
 			}
 		}
 		return nil
@@ -1103,6 +1143,11 @@ func (s *Server) getSessionStateTool() toolResult {
 		for i := range cookies {
 			cookies[i].Value = s.secrets.mask(cookies[i].Value)
 		}
+		for i := range sessRules {
+			for j := range sessRules[i].Macro.Steps {
+				sessRules[i].Macro.Steps[j].Raw = s.secrets.maskMessage(sessRules[i].Macro.Steps[j].Raw)
+			}
+		}
 	}
 	b, _ := json.MarshalIndent(map[string]any{
 		"cookieJarEnabled": jarOn,
@@ -1155,7 +1200,17 @@ func (s *Server) sendWSFrameTool(args json.RawMessage) toolResult {
 	if targetHost == "" {
 		return errorResult("WebSocket session #%d not found", a.SessionID)
 	}
-	if msg, ok := s.allowed(targetHost); !ok {
+	if msg, ok := s.allowedURL(func() string {
+		if u, err := url.Parse(targetURL); err == nil && u.Scheme != "" {
+			return strings.Replace(strings.ToLower(u.Scheme), "ws", "http", 1)
+		}
+		return "https"
+	}(), targetHost, func() string {
+		if u, err := url.Parse(targetURL); err == nil && u.RequestURI() != "" {
+			return u.RequestURI()
+		}
+		return "/"
+	}()); !ok {
 		return errorResult("%s", msg)
 	}
 	opcode := a.Opcode
@@ -1224,10 +1279,29 @@ func (s *Server) runAuthCompareTool(ctx context.Context, args json.RawMessage) t
 	}
 	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure, UpstreamProxy: upstream})
 
+	if s.deps.Store == nil {
+		return errorResult("history store is unavailable")
+	}
+	o := s.opts()
+	if !o.AllowDelete {
+		for _, id := range a.FlowIDs {
+			if fl, ok := s.deps.Store.Get(id); ok && fl != nil && strings.EqualFold(fl.Method, "DELETE") {
+				return errorResult("flow #%d uses DELETE, which is disabled in MCP settings", id)
+			}
+		}
+	}
 	rows, err := authcompare.Run(ctx, authcompare.Options{
 		Sender:     sender,
 		LookupFlow: s.deps.Store.Get,
 		CheckTarget: func(host string) error {
+			for _, id := range a.FlowIDs {
+				if fl, ok := s.deps.Store.Get(id); ok && fl != nil && hostMatches(hostOnly(fl.Host), hostOnly(host)) {
+					if msg, ok := s.allowedURL(fl.Scheme, fl.Host, fl.Path); !ok {
+						return fmt.Errorf("%s", msg)
+					}
+					return nil
+				}
+			}
 			if msg, ok := s.allowed(host); !ok {
 				return fmt.Errorf("%s", msg)
 			}
@@ -1336,7 +1410,7 @@ func (s *Server) finishSchemaImport(kind string, seeds []apischema.Seed, createT
 			return errorResult("Repeater is unavailable")
 		}
 		for _, seed := range seeds {
-			if msg, ok := s.allowed(seed.Host); !ok {
+			if msg, ok := s.allowedURL(seed.Scheme, seed.Host, requestPath([]byte(seed.Raw))); !ok {
 				return errorResult("%s", msg)
 			}
 		}
@@ -1384,9 +1458,16 @@ func (s *Server) runSessionMacroTool(ctx context.Context, args json.RawMessage) 
 	if err := json.Unmarshal(args, &a); err != nil || len(a.Macro.Steps) == 0 {
 		return errorResult("macro with at least one step is required")
 	}
-	for i, step := range a.Macro.Steps {
+	o := s.opts()
+	for i := range a.Macro.Steps {
+		step := &a.Macro.Steps[i]
+		step.Raw = s.secrets.unmask(step.Raw)
 		if strings.TrimSpace(step.Host) == "" {
 			return errorResult("macro step #%d missing host", i+1)
+		}
+		method, _, _ := strings.Cut(strings.TrimSpace(step.Raw), " ")
+		if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+			return errorResult("macro step #%d: DELETE requests are disabled in MCP settings", i+1)
 		}
 		scheme := step.Scheme
 		if scheme == "" {

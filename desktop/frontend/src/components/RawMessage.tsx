@@ -355,7 +355,7 @@ export default function RawMessage({
 
       items.push({
         label: "Insert OAST Callback Domain",
-        icon: "zap",
+        icon: "radio",
         onClick: async () => {
           try {
             const p = await api.oastGeneratePayload("raw-editor");
@@ -434,7 +434,7 @@ export default function RawMessage({
     if (isRequest && actions.sendToIntruder && (flowId || value)) {
       toolTransfers.push({
         label: "Send to Intruder",
-        icon: "zap",
+        icon: "crosshair",
         onClick: () =>
           actions.sendToIntruder?.({
             flowId,

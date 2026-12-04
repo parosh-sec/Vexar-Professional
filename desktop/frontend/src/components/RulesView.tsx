@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, Rule, RulePart, RulePhase, RulePreview } from "../lib/api";
+import { api, on, Rule, RulePart, RulePhase, RulePreview } from "../lib/api";
 import EmptyState from "./EmptyState";
 import SelectMenu from "./SelectMenu";
 
@@ -47,7 +47,9 @@ export default function RulesView() {
   const [preview, setPreview] = useState<RulePreview | null>(null);
 
   useEffect(() => {
-    api.getRules().then(setRules).catch(() => setRules([]));
+    const refresh = () => api.getRules().then(setRules).catch(() => setRules([]));
+    refresh();
+    return on("rules:changed", refresh);
   }, []);
 
   const patch = (i: number, p: Partial<Rule>) =>

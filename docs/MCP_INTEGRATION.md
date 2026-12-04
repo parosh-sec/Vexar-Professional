@@ -46,17 +46,18 @@ ChatGPT cannot connect directly to a local loopback MCP server. A supported Chat
 - **Middleware Parity:** Outbound MCP requests honor VEXAR's active Cookie Jar, Session Handling Rules, Match & Replace rules, JS Tamper script, and Upstream Proxy configuration.
 - **Activity:** The MCP screen shows a bounded log of tool calls. Restarting the MCP endpoint resets the request counter and activity log.
 
-## Tools (54 Total)
+## Tools (72 Total)
 
 | Category | Read and Inspect | Edit or Test (`ReadWrite`) |
 | --- | --- | --- |
 | **Proxy History, Search & Diff** | `list_flows`, `search_history` (HTTPQL, JS Bambda, Dedup, Scope), `grep_flows`, `extract_attack_surface`, `get_flow`, `get_flow_bytes`, `compare_flows`, `get_sitemap` | `annotate_flow` |
 | **Global Proxy, Intercept & Schemas** | `get_scope`, `configure_proxy` (read state), `intercept_control` (`status`/`list`) | `add_scope_rule` (`add`/`remove`/`clear`, requires `AllowScopeMutation`), `configure_proxy` (requires `AllowScopeMutation`), `intercept_control` (`forward`/`drop`/`forward_all`/`set_enabled`), `run_auth_compare`, `import_openapi`, `import_graphql` |
 | **Manual Replay, Browser & Race** | `list_repeater_tabs`, `get_repeater_tab`, `transform_data` | `send_request` (`protocol`, `preserve_cl`, `raw_base64`, `compare_to_flow_id`), `create_repeater_tab`, `update_repeater_request`, `send_repeater_tab`, `send_race_group`, `browser_verify` (live Chromium DOM/XSS/CSP verifier) |
-| **Intruder & WebSocket** | `get_intruder_results` (`run_id`/`list_runs`/filters), `get_intruder_flow`, `list_websocket_sessions`, `get_websocket_frames`, `get_websocket_frame_bytes` | `start_intruder_attack` (full UI parity + flow selections + markers/specs/grep), `intruder_stop`, `send_websocket_frame` |
+| **Intruder, Wordlists & WebSocket** | `get_intruder_results` (`run_id`/`list_runs`/filters), `filter_intruder_results`, `get_intruder_flow`, `search_wordlists`, `list_websocket_sessions`, `get_websocket_frames`, `get_websocket_frame_bytes` | `start_intruder_attack` (full UI parity + flow selections + markers/specs/grep), `control_intruder_run`, `intruder_stop`, `send_websocket_frame` |
+| **Crawler, Content Discovery & Scanner** | `get_crawl_entries`, `get_discovery_entries`, `get_scan_traffic`, `extract_target_discovery` | `start_crawl_task`, `control_crawl_task`, `start_discovery_task`, `control_discovery_task`, `run_passive_audit`, `start_active_scan`, `start_site_scan`, `control_scan`, `manage_bchecks` |
 | **Findings & Reports** | `list_findings`, `export_scan_report` | `add_finding`, `set_finding_status` |
-| **OAST Callbacks** | `oast_get_interactions` | `oast_generate_payload`, `oast_clear_interactions` |
-| **Session, JWT, Rules & Organizer** | `get_tamper_script`, `list_rules`, `list_organizer_items`, `get_session_state`, `decode_jwt` | `set_tamper_script`, `add_rule` (`add`/`enable`/`disable`/`remove`/`clear`), `manage_session_rules`, `add_to_organizer`, `set_cookie_jar`, `run_session_macro`, `jwt_sign`, `jwt_verify`, `jwt_attack_variants` |
+| **OAST Callbacks** | `oast_get_interactions` | `oast_generate_payload`, `oast_poll`, `oast_clear_interactions` |
+| **Session, JWT, Rules & Organizer** | `get_tamper_script`, `list_rules`, `list_organizer_items`, `get_session_state`, `decode_jwt` | `set_tamper_script`, `set_tamper_enabled`, `add_rule` (`add`/`enable`/`disable`/`remove`/`clear`), `manage_session_rules`, `add_to_organizer`, `set_cookie_jar`, `run_session_macro`, `jwt_sign`, `jwt_verify`, `jwt_attack_variants` |
 
 All edit and network tools require **Read and test**. Live WebSocket sends depend on active Desktop/proxy sessions. `send_repeater_tab` and `send_request` log exchanges into Proxy History tagged `MCP`.
 

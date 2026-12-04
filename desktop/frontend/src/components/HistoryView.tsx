@@ -20,7 +20,7 @@ import {
   ScopeConfig,
 } from "../lib/api";
 import { exportFlowsToCurl } from "../lib/httpMessage";
-import RawMessage from "./RawMessage";
+import HttpExchangeSplit from "./HttpExchangeSplit";
 import LazyCodeEditor from "./LazyCodeEditor";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import HistoryTable from "./history/HistoryTable";
@@ -29,6 +29,8 @@ import EmptyState from "./EmptyState";
 import { notify } from "../lib/toast";
 import { confirmDialog, promptDialog } from "../lib/dialogs";
 import { useCoalescedRefresh } from "../lib/coalesce";
+import { buildHttpFlowMenu } from "../lib/flowMenu";
+import { useWorkbenchActions } from "../lib/workbenchActions";
 import { getRowFromBlocks, mergeAndPruneBlocks, missingBlocksForRange, VIRTUAL_BLOCK_SIZE } from "../lib/historyWindow";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
@@ -138,6 +140,7 @@ export default function HistoryView({
   clearFocus,
   isVisible = true,
 }: Props) {
+  const actions = useWorkbenchActions();
   const [rows, setRows] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState("");
@@ -922,172 +925,167 @@ export default function HistoryView({
   const isMulti = ctx && selectedIds.has(ctx.id) && selectedIds.size > 1;
 
   const ctxItems: ContextMenuItem[] = ctx
-    ? [
-      {
-        label: isMulti ? `Send ${selectedIds.size} to Repeater` : "Send to Repeater",
-        icon: "repeat",
-        hint: "Ctrl+R",
-        onClick: () => {
+    ? buildHttpFlowMenu({
+        target: {
+          flowId: ctx.id,
+          url: ctxRow ? `${ctxRow.scheme || "https"}://${ctxRow.host}${ctxRow.path || "/"}` : undefined,
+          scheme: ctxRow?.scheme,
+          host: ctxRow?.host,
+          method: ctxRow?.method,
+          path: ctxRow?.path,
+        },
+        actions,
+        selectedCount: isMulti ? selectedIds.size : 1,
+        onSendToRepeater: () => {
           if (isMulti) batchSendToRepeater();
           else onSendToRepeater(ctx.id);
         },
-      },
-      {
-        label: "Send to Intruder",
-        icon: "zap",
-        hint: "Ctrl+I",
-        onClick: () => void sendFlowToIntruder(ctx.id),
-      },
-      {
-        label: "Send to Organizer",
-        icon: "check",
-        onClick: async () => {
-          try {
-            await api.organizerAddFlow(ctx.id, "", "medium");
-            notify(`Added flow #${ctx.id} to Organizer.`, "ok");
-          } catch (e: any) {
-            notify(`Organizer failed: ${e?.message ?? e}`, "error");
-          }
-        },
-      },
-      {
-        label: "Flag for AI Review",
-        icon: "zap",
-        onClick: async () => {
-          try {
-            await api.organizerAddFlow(ctx.id, "AI Review", "high");
-            await api.annotateFlow(ctx.id, "Flagged for AI review", "orange");
-            refresh();
-            notify(`Flagged flow #${ctx.id} for AI review in Organizer.`, "ok");
-          } catch (e: any) {
-            notify(`Flag for AI failed: ${e?.message ?? e}`, "error");
-          }
-        },
-      },
-      { separator: true },
-      { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
-      { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
-      { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },
-      { label: "Copy HTTP Response", icon: "copy", onClick: () => void copyRaw(ctx.id, "response") },
-      { label: "Copy Response Body", icon: "code", onClick: () => void copyRaw(ctx.id, "body") },
-      { separator: true },
-      { label: "Save Request to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "request") },
-      { label: "Save Response to file (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "response") },
-      {
-        label: isMulti ? `Export ${selectedIds.size} as HAR` : "Export Flow as HAR",
-        icon: "download",
-        onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "har"),
-      },
-      {
-        label: isMulti ? `Export ${selectedIds.size} as JSON` : "Export Flow as JSON",
-        icon: "download",
-        onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "json"),
-      },
-      { separator: true },
-      { label: "Highlight", icon: "check", submenu: [
-        ...HIGHLIGHTS.map((color) => ({ label: color[0].toUpperCase() + color.slice(1), onClick: () => void setHighlightColor(ctx.id, color) })),
-        { separator: true } as ContextMenuItem,
-        { label: "Clear highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
-      ] },
-      { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
-      { separator: true },
-      {
-        label: "Active scan (safe)",
-        icon: "search",
-        onClick: () => void scanFromMenu(ctx.id, false),
-      },
-      {
-        label: "Active scan+ (aggressive)",
-        icon: "alert",
-        danger: true,
-        onClick: async () => {
-          if (
-            !(await confirmDialog(
-              "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?",
-              { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true }
-            ))
-          )
-            return;
-          void scanFromMenu(ctx.id, true);
-        },
-      },
-      ...(ctxBare
-        ? [
-          { separator: true } as ContextMenuItem,
+        onSendToIntruder: () => void sendFlowToIntruder(ctx.id),
+        extraSendItems: [
           {
-            label: `Filter by Host (${ctxBare})`,
-            icon: "filter" as const,
-            onClick: () => setHostFilter(ctxBare),
+            label: "Active Scan (Safe)",
+            icon: "search",
+            onClick: () => void scanFromMenu(ctx.id, false),
           },
-          ...(ctxRow?.method
-            ? [{
-              label: `Filter by Method (${ctxRow.method})`,
-              icon: "filter" as const,
-              onClick: () => setMethod(ctxRow.method),
-            }]
-            : []),
-          ...(ctxRow?.path && ctxRow.path !== "/"
-            ? [{
-              label: `Filter by Path (${(ctxRow.path || "/").split("?")[0]})`,
-              icon: "filter" as const,
-              onClick: () => setPathFilter((ctxRow.path || "/").split("?")[0]),
-            }]
-            : []),
-          { separator: true } as ContextMenuItem,
-          ctxInTarget
-            ? {
-              label: `Remove ${ctxBare} from scope`,
-              icon: "trash" as const,
-              onClick: async () => {
-                try {
-                  await api.removeTarget(ctxBare);
-                  notify(`${ctxBare} removed from scope.`, "ok");
-                } catch (e: any) {
-                  notify(`Remove target failed: ${e?.message ?? e}`, "error");
-                }
-              },
-            }
-            : {
-              label: `Add ${ctxBare} to scope`,
-              icon: "shield" as const,
-              onClick: async () => {
-                try {
-                  await api.addTarget(ctxBare);
-                  notify(`${ctxBare} added to scope.`, "ok");
-                } catch (e: any) {
-                  notify(`Add target failed: ${e?.message ?? e}`, "error");
-                }
-              },
-            },
           {
-            label: `Exclude ${ctxBare} from scope`,
-            icon: "x" as const,
+            label: "Active Scan+ (Aggressive)",
+            icon: "alert",
+            danger: true,
+            onClick: async () => {
+              if (
+                !(await confirmDialog(
+                  "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?",
+                  { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true }
+                ))
+              )
+                return;
+              void scanFromMenu(ctx.id, true);
+            },
+          },
+          { separator: true },
+          {
+            label: "Organizer",
+            icon: "check",
             onClick: async () => {
               try {
-                await api.addScopeRule(true, ctxBare);
-                notify(`Excluded ${ctxBare} from scope.`, "ok");
+                await api.organizerAddFlow(ctx.id, "", "medium");
+                notify(`Added flow #${ctx.id} to Organizer.`, "ok");
               } catch (e: any) {
-                notify(`Exclude host failed: ${e?.message ?? e}`, "error");
+                notify(`Organizer failed: ${e?.message ?? e}`, "error");
               }
             },
           },
-          ...(ctxRow?.path && ctxRow.path !== "/"
-            ? [{
-              label: `Exclude ${(ctxRow.path || "/").split("?")[0]} from scope`,
-              icon: "x" as const,
-              onClick: async () => {
-                try {
-                  await api.addScopeRule(true, ctxBranchRule);
-                  notify(`Excluded ${ctxBranchRule} from scope.`, "ok");
-                } catch (e: any) {
-                  notify(`Exclude path failed: ${e?.message ?? e}`, "error");
-                }
+          {
+            label: "Flag for AI Review",
+            icon: "bot",
+            onClick: async () => {
+              try {
+                await api.organizerAddFlow(ctx.id, "AI Review", "high");
+                await api.annotateFlow(ctx.id, "Flagged for AI review", "orange");
+                refresh();
+                notify(`Flagged flow #${ctx.id} for AI review in Organizer.`, "ok");
+              } catch (e: any) {
+                notify(`Flag for AI failed: ${e?.message ?? e}`, "error");
+              }
+            },
+          },
+        ],
+        extraCopyItems: [
+          { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
+          { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
+          { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },
+          { label: "Copy HTTP Response", icon: "copy", onClick: () => void copyRaw(ctx.id, "response") },
+          { label: "Copy Response Body", icon: "code", onClick: () => void copyRaw(ctx.id, "body") },
+        ],
+        exportItems: [
+          { label: "Save Request (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "request") },
+          { label: "Save Response (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "response") },
+          { separator: true },
+          {
+            label: isMulti ? `Export ${selectedIds.size} as HAR` : "Export Flow as HAR",
+            icon: "download",
+            onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "har"),
+          },
+          {
+            label: isMulti ? `Export ${selectedIds.size} as JSON` : "Export Flow as JSON",
+            icon: "download",
+            onClick: () => void runExport(isMulti ? Array.from(selectedIds) : [ctx.id], "json"),
+          },
+        ],
+        annotateItems: [
+          {
+            label: "Highlight",
+            icon: "check",
+            submenu: [
+              ...HIGHLIGHTS.map((color) => ({ label: color[0].toUpperCase() + color.slice(1), onClick: () => void setHighlightColor(ctx.id, color) })),
+              { separator: true } as ContextMenuItem,
+              { label: "Clear highlight", icon: "x", onClick: () => void setHighlightColor(ctx.id, "") },
+            ],
+          },
+          { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
+        ],
+        filterScopeItems: ctxBare
+          ? [
+              { label: `Filter Host: ${ctxBare}`, icon: "filter", onClick: () => setHostFilter(ctxBare) },
+              ...(ctxRow?.method ? [{ label: `Filter Method: ${ctxRow.method}`, icon: "filter" as const, onClick: () => setMethod(ctxRow.method) }] : []),
+              ...(ctxRow?.path && ctxRow.path !== "/"
+                ? [{ label: `Filter Path: ${(ctxRow.path || "/").split("?")[0]}`, icon: "filter" as const, onClick: () => setPathFilter((ctxRow.path || "/").split("?")[0]) }]
+                : []),
+              { separator: true },
+              ctxInTarget
+                ? {
+                    label: `Remove ${ctxBare} from scope`,
+                    icon: "trash",
+                    onClick: async () => {
+                      try {
+                        await api.removeTarget(ctxBare);
+                        notify(`${ctxBare} removed from scope.`, "ok");
+                      } catch (e: any) {
+                        notify(`Remove target failed: ${e?.message ?? e}`, "error");
+                      }
+                    },
+                  }
+                : {
+                    label: `Add ${ctxBare} to scope`,
+                    icon: "shield",
+                    onClick: async () => {
+                      try {
+                        await api.addTarget(ctxBare);
+                        notify(`${ctxBare} added to scope.`, "ok");
+                      } catch (e: any) {
+                        notify(`Add target failed: ${e?.message ?? e}`, "error");
+                      }
+                    },
+                  },
+              {
+                label: `Exclude ${ctxBare} from scope`,
+                icon: "x",
+                onClick: async () => {
+                  try {
+                    await api.addScopeRule(true, ctxBare);
+                    notify(`Excluded ${ctxBare} from scope.`, "ok");
+                  } catch (e: any) {
+                    notify(`Exclude host failed: ${e?.message ?? e}`, "error");
+                  }
+                },
               },
-            }]
-            : []),
-        ]
-        : []),
-    ]
+              ...(ctxRow?.path && ctxRow.path !== "/"
+                ? [{
+                    label: `Exclude ${(ctxRow.path || "/").split("?")[0]} from scope`,
+                    icon: "x" as const,
+                    onClick: async () => {
+                      try {
+                        await api.addScopeRule(true, ctxBranchRule);
+                        notify(`Excluded ${ctxBranchRule} from scope.`, "ok");
+                      } catch (e: any) {
+                        notify(`Exclude path failed: ${e?.message ?? e}`, "error");
+                      }
+                    },
+                  }]
+                : []),
+            ]
+          : [],
+      })
     : [];
 
   const activeFilterCount = [filter, hostFilter, pathFilter, httpql, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
@@ -1106,54 +1104,32 @@ export default function HistoryView({
           />
           {filter && <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setFilter("")}>×</button>}
         </div>
-        <SelectMenu
-          ariaLabel="Filter by HTTP Method"
-          title="Filter by HTTP Method"
-          value={method}
-          options={[{ value: "", label: "All Methods" }, ...METHODS.map((m) => ({ value: m, label: m }))]}
-          onChange={setMethod}
-        />
-        <div className="history-col-filter" title="Filter by Host">
-          <input
-            className="mono"
-            aria-label="Filter by Host"
-            placeholder="Host…"
-            value={hostFilter}
-            onChange={(e) => setHostFilter(e.target.value)}
-          />
-          {hostFilter && <button type="button" aria-label="Clear host filter" onClick={() => setHostFilter("")}>×</button>}
+        <div className="seg-control history-mode-group" role="group" aria-label="History query helpers">
+          <button
+            type="button"
+            className={httpqlOpen || httpql ? "active" : ""}
+            onClick={() => setHttpqlOpen((v) => !v)}
+            title="Toggle HTTPQL boolean query bar (e.g. req.method:POST AND resp.code>=400)"
+          >
+            <Icon name="code" size={12} /> HTTPQL{httpql ? " *" : ""}
+          </button>
+          <button
+            type="button"
+            className={bambdaOpen || bambda || customColScript ? "active" : ""}
+            onClick={() => setBambdaOpen((v) => !v)}
+            title="Toggle JS Bambda filter & custom column evaluator"
+          >
+            Bambda{(bambda || customColScript) ? " *" : ""}
+          </button>
+          <button
+            type="button"
+            className={deduplicate ? "active" : ""}
+            onClick={() => setDeduplicate((v) => !v)}
+            title="Group identical method+host+path endpoints"
+          >
+            Dedup
+          </button>
         </div>
-        <div className="history-col-filter" title="Filter by Path">
-          <input
-            className="mono"
-            aria-label="Filter by Path"
-            placeholder="Path…"
-            value={pathFilter}
-            onChange={(e) => setPathFilter(e.target.value)}
-          />
-          {pathFilter && <button type="button" aria-label="Clear path filter" onClick={() => setPathFilter("")}>×</button>}
-        </div>
-        <button
-          className={`history-action ${httpqlOpen || httpql ? "active" : ""}`}
-          onClick={() => setHttpqlOpen((v) => !v)}
-          title="Toggle HTTPQL boolean query bar (e.g. req.method:POST AND resp.code>=400)"
-        >
-          <Icon name="code" size={13} /> HTTPQL{httpql ? " *" : ""}
-        </button>
-        <button
-          className={`history-action ${bambdaOpen || bambda || customColScript ? "active" : ""}`}
-          onClick={() => setBambdaOpen((v) => !v)}
-          title="Toggle JS Bambda filter & custom column evaluator"
-        >
-          Bambda{(bambda || customColScript) ? " *" : ""}
-        </button>
-        <button
-          className={`history-action ${deduplicate ? "active" : ""}`}
-          onClick={() => setDeduplicate((v) => !v)}
-          title="Group identical method+host+path endpoints"
-        >
-          Dedup
-        </button>
         <div className="history-filter-anchor" ref={filterPopover}>
           <button
             className={`history-action ${filtersOpen || activeFilterCount > 0 ? "active" : ""}`}
@@ -1413,6 +1389,22 @@ export default function HistoryView({
             />
           )}
         </div>
+        {(method || hostFilter || pathFilter || inScopeOnly || statusMin || statusMax || hideStatus || mime || extension || hasParameters || annotated || edited) && (
+          <div className="row wrap history-active-chips">
+            <span className="dim" style={{ fontSize: 11 }}>Active filters:</span>
+            {method && <span className="target-chip">Method: {method} <button type="button" onClick={() => setMethod("")}>×</button></span>}
+            {hostFilter && <span className="target-chip mono">Host: {hostFilter} <button type="button" onClick={() => setHostFilter("")}>×</button></span>}
+            {pathFilter && <span className="target-chip mono">Path: {pathFilter} <button type="button" onClick={() => setPathFilter("")}>×</button></span>}
+            {inScopeOnly && <span className="target-chip">In-Scope <button type="button" onClick={() => { setInScopeOnly(false); try { localStorage.setItem("vexar.history.inScope", "0"); } catch {} }}>×</button></span>}
+            {(statusMin || statusMax) && <span className="target-chip">Status: {statusMin || "*"}–{statusMax || "*"} <button type="button" onClick={() => { setStatusMin(""); setStatusMax(""); }}>×</button></span>}
+            {hideStatus && <span className="target-chip">Hide: {hideStatus} <button type="button" onClick={() => setHideStatus("")}>×</button></span>}
+            {mime && <span className="target-chip">MIME: {mime} <button type="button" onClick={() => setMime("")}>×</button></span>}
+            {extension && <span className="target-chip">Ext: {extension} <button type="button" onClick={() => setExtension("")}>×</button></span>}
+            {hasParameters && <span className="target-chip">Has Params <button type="button" onClick={() => setHasParameters(false)}>×</button></span>}
+            {annotated && <span className="target-chip">Annotated <button type="button" onClick={() => setAnnotated(false)}>×</button></span>}
+            {edited && <span className="target-chip">Edited <button type="button" onClick={() => setEdited(false)}>×</button></span>}
+          </div>
+        )}
       </div>
 
       {selectedIds.size > 0 && (
@@ -1473,7 +1465,7 @@ export default function HistoryView({
       <ResizableSplit
         direction={layout}
         storageKey={`history.${layout}`}
-        initialSize={layout === "vertical" ? 48 : 42}
+        initialSize={layout === "vertical" ? 56 : 44}
         first={
           <HistoryTable
             rows={pageRows}
@@ -1506,7 +1498,7 @@ export default function HistoryView({
                   Repeater
                 </button>
                 <button onClick={() => onSendToIntruder(view)} title="Send to Intruder (Ctrl+I)">
-                  <Icon name="zap" size={13} />
+                  <Icon name="crosshair" size={13} />
                   Intruder
                 </button>
                 <button
@@ -1677,43 +1669,26 @@ export default function HistoryView({
                 )}
               </div>
 
-              <ResizableSplit
-                direction="horizontal"
+              <HttpExchangeSplit
                 storageKey="history.reqres"
-                initialSize={50}
-                first={
-                  <RawMessage
-                    title="Request"
-                    messageKind="request"
-                    allowHeadersMode
-                    urlHint={view.url}
-                    flowId={view.id}
-                    hostHint={view.host}
-                    schemeHint={view.scheme}
-                    value={view.requestRaw}
-                    rawBase64={view.reqRawBase64}
-                    isBinary={view.isBinaryReq}
-                  />
-                }
-                second={
-                  <RawMessage
-                    title={
-                      view.error
-                        ? "Response — error"
-                        : `Response — ${view.statusCode}` +
-                        (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
-                    }
-                    messageKind="response"
-                    allowHeadersMode
-                    allowPreviewMode
-                    headersMap={view.respHeaders}
-                    mime={view.mime}
-                    urlHint={view.url}
-                    flowId={view.id}
-                    value={view.error ? view.error : view.responseRaw}
-                    rawBase64={view.error ? undefined : view.respRawBase64}
-                    isBinary={view.error ? false : view.isBinaryResp}
-                  />
+                requestRaw={view.requestRaw}
+                responseRaw={view.responseRaw}
+                error={view.error}
+                urlHint={view.url}
+                hostHint={view.host}
+                schemeHint={view.scheme}
+                flowId={view.id}
+                reqRawBase64={view.reqRawBase64}
+                respRawBase64={view.respRawBase64}
+                isBinaryReq={view.isBinaryReq}
+                isBinaryResp={view.isBinaryResp}
+                respHeaders={view.respHeaders}
+                mime={view.mime}
+                responseTitle={
+                  view.error
+                    ? "Response — error"
+                    : `Response — ${view.statusCode}` +
+                      (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
                 }
               />
             </div>

@@ -342,8 +342,22 @@ func (s *Store) AddBacked(f *proxy.Flow) {
 // Add records a flow, evicting the oldest when at capacity and compressing/
 // spooling aged payloads beyond the hot RAM window.
 func (s *Store) Add(f *proxy.Flow) {
+	if f == nil {
+		return
+	}
 	if s.autoTagger != nil {
 		s.autoTagger.Apply(f)
+	}
+	var pruned bool
+	var maxCap int
+	var snap *proxy.Flow
+	s.mu.Lock()
+	if f.ID <= 0 {
+		id := proxy.AllocateFlowID()
+		for _, exists := s.byID[id]; exists; _, exists = s.byID[id] {
+			id = proxy.AllocateFlowID()
+		}
+		f.ID = id
 	}
 	rec := &flowRecord{
 		flow:      f,
@@ -351,10 +365,6 @@ func (s *Store) Add(f *proxy.Flow) {
 		hasParams: flowHasParams(f),
 		spoolOff:  -1,
 	}
-	var pruned bool
-	var maxCap int
-	var snap *proxy.Flow
-	s.mu.Lock()
 	if s.backend != nil {
 		snap = cloneFlow(f)
 	}
@@ -790,10 +800,6 @@ func (f Filter) matchesMeta(e *proxy.Flow, respLen int, mime string, hasParams b
 		}
 	}
 	return true
-}
-
-func (f Filter) needsFullFlow() bool {
-	return f.SearchBodies || f.parsedQuery != nil || f.Query != "" || f.compiledBambda != nil
 }
 
 func (f Filter) matchesFull(e *proxy.Flow) bool {

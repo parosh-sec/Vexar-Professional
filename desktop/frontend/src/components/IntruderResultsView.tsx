@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
-import RawMessage from "./RawMessage";
+import HttpExchangeSplit from "./HttpExchangeSplit";
+import SortableTh from "./SortableTh";
 import SelectMenu from "./SelectMenu";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import { api, downloadFile, FlowView, IntruderResult, IntruderRunMeta } from "../lib/api";
+import { buildHttpFlowMenu } from "../lib/flowMenu";
+import { useWorkbenchActions } from "../lib/workbenchActions";
 
 const RESULT_PAGE_SIZE = 200;
 const MESSAGE_VIEWS = [
@@ -11,7 +15,8 @@ const MESSAGE_VIEWS = [
   ["response", "Response"],
   ["split", "Side by Side"],
 ] as const;
-type SortColumn = "index" | "statusCode" | "length" | "durationMs";
+type SortColumn = "index" | "statusCode" | "length" | "durationMs" | "matched";
+type SearchScope = "all" | "payload" | "request" | "response" | "extracted";
 
 interface Props {
   run: IntruderRunMeta;
@@ -25,6 +30,7 @@ interface Props {
   onLoadMore?: () => Promise<void>;
   loadingMore?: boolean;
   onPopoutToggle?: () => void;
+  onRerun?: () => void;
 }
 
 export default function IntruderResultsView({
@@ -39,11 +45,21 @@ export default function IntruderResultsView({
   onLoadMore,
   loadingMore = false,
   onPopoutToggle,
+  onRerun,
 }: Props) {
   const inspection = useRef(0);
-  const [resultFilter, setResultFilter] = useState<"all" | "matched" | "errors" | "changed">("all");
+  const actions = useWorkbenchActions();
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [resultFilter, setResultFilter] = useState<"all" | "matched" | "extracted" | "errors" | "changed">("all");
   const [resultFiltersOpen, setResultFiltersOpen] = useState(false);
   const [payloadQuery, setPayloadQuery] = useState("");
+  const [searchScope, setSearchScope] = useState<SearchScope>("all");
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [backendMatches, setBackendMatches] = useState<Set<number> | null>(null);
+  const backendSearchSeq = useRef(0);
+  const [statusExpr, setStatusExpr] = useState("");
+  const [extractQuery, setExtractQuery] = useState("");
   const [statusMin, setStatusMin] = useState("");
   const [statusMax, setStatusMax] = useState("");
   const [lengthMin, setLengthMin] = useState("");
@@ -99,12 +115,57 @@ export default function IntruderResultsView({
     [results, responseGroups]
   );
 
+  const grepMatchCount = useMemo(() => results.filter((r) => r.matched).length, [results]);
+  const extractCount = useMemo(
+    () => results.filter((r) => Boolean(r.extracted || r.extractedValues?.some(Boolean))).length,
+    [results]
+  );
+
+  // Use Go backend search when scanning Request/Response HTTP raw messages, regex, or status expressions.
+  useEffect(() => {
+    const q = payloadQuery.trim();
+    const stExpr = statusExpr.trim();
+    const needsBackend =
+      Boolean(stExpr) ||
+      (Boolean(q) && (searchRegex || searchScope === "all" || searchScope === "request" || searchScope === "response"));
+    if (!needsBackend) {
+      backendSearchSeq.current++;
+      setBackendMatches(null);
+      setSearchError("");
+      return;
+    }
+    const seq = ++backendSearchSeq.current;
+    const timer = window.setTimeout(() => {
+      void api
+        .filterIntruderRun(run.id, {
+          query: q,
+          regex: searchRegex,
+          scope: searchScope,
+          statusExpr: stExpr,
+        })
+        .then((indices) => {
+          if (seq !== backendSearchSeq.current) return;
+          setSearchError("");
+          setBackendMatches(new Set(indices));
+        })
+        .catch((err: any) => {
+          if (seq !== backendSearchSeq.current) return;
+          setSearchError(String(err?.message ?? err));
+        });
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [run.id, payloadQuery, searchScope, searchRegex, statusExpr, results.length]);
+
   const shownResults = useMemo(() => {
     const within = (value: number, min: string, max: string) =>
       (min === "" || !Number.isFinite(Number(min)) || value >= Number(min)) &&
       (max === "" || !Number.isFinite(Number(max)) || value <= Number(max));
+    const q = payloadQuery.trim().toLowerCase();
+    const extQ = extractQuery.trim().toLowerCase();
     const filtered = results.filter((r) => {
+      const extCombined = (r.extractedValues || []).filter(Boolean).join(" ") || r.extracted || "";
       if (resultFilter === "matched" && !r.matched) return false;
+      if (resultFilter === "extracted" && !extCombined) return false;
       if (resultFilter === "errors" && !r.error && r.statusCode < 400) return false;
       if (
         resultFilter === "changed" &&
@@ -115,8 +176,19 @@ export default function IntruderResultsView({
       const group = `${r.error ? "ERR" : r.statusCode}:${r.length}`;
       if (clusterFilter === "rare" && (responseGroups.get(group) || 0) > 2) return false;
       if (clusterFilter.startsWith("group:") && group !== clusterFilter.slice(6)) return false;
+      if (extQ && !extCombined.toLowerCase().includes(extQ)) return false;
+      if (backendMatches !== null) {
+        if (!backendMatches.has(r.index)) return false;
+      } else if (q) {
+        const hay =
+          searchScope === "payload"
+            ? r.payloads.join(" ").toLowerCase()
+            : searchScope === "extracted"
+              ? extCombined.toLowerCase()
+              : `${r.payloads.join(" ")} ${extCombined} ${r.error ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return (
-        r.payloads.join(" ").toLowerCase().includes(payloadQuery.trim().toLowerCase()) &&
         within(r.statusCode, statusMin, statusMax) &&
         within(r.length, lengthMin, lengthMax) &&
         within(r.durationMs, timeMin, timeMax)
@@ -124,7 +196,9 @@ export default function IntruderResultsView({
     });
     const { column, descending } = resultSort;
     return filtered.sort((a, b) => {
-      const difference = a[column] - b[column];
+      const av = column === "matched" ? (a.matched ? 1 : 0) : a[column];
+      const bv = column === "matched" ? (b.matched ? 1 : 0) : b[column];
+      const difference = av - bv;
       return (descending ? -difference : difference) || a.index - b.index;
     });
   }, [
@@ -133,6 +207,9 @@ export default function IntruderResultsView({
     clusterFilter,
     responseGroups,
     payloadQuery,
+    searchScope,
+    extractQuery,
+    backendMatches,
     statusMin,
     statusMax,
     lengthMin,
@@ -155,7 +232,22 @@ export default function IntruderResultsView({
 
   useEffect(
     () => setResultPage(0),
-    [resultFilter, clusterFilter, payloadQuery, statusMin, statusMax, lengthMin, lengthMax, timeMin, timeMax, resultSort]
+    [
+      resultFilter,
+      clusterFilter,
+      payloadQuery,
+      searchScope,
+      searchRegex,
+      statusExpr,
+      extractQuery,
+      statusMin,
+      statusMax,
+      lengthMin,
+      lengthMax,
+      timeMin,
+      timeMax,
+      resultSort,
+    ]
   );
 
   function closeInspection() {
@@ -193,22 +285,15 @@ export default function IntruderResultsView({
     void inspectResult(result.index);
   };
 
-  const sortHeader = (column: SortColumn, label: string) => {
-    const active = resultSort.column === column;
-    const direction = resultSort.descending ? "descending" : "ascending";
-    return (
-      <th scope="col" aria-sort={active ? direction : undefined} className="intruder-sort-header">
-        <button
-          onClick={() =>
-            setResultSort({ column, descending: active && !resultSort.descending })
-          }
-        >
-          {label}
-          {active && <span aria-hidden="true">{resultSort.descending ? "↓" : "↑"}</span>}
-        </button>
-      </th>
-    );
-  };
+  const sortHeader = (column: SortColumn, label: string) => (
+    <SortableTh
+      label={label}
+      active={resultSort.column === column}
+      sortDir={resultSort.descending ? "desc" : "asc"}
+      onClick={() => setResultSort({ column, descending: resultSort.column === column && !resultSort.descending })}
+      title={`Sort by ${label}`}
+    />
+  );
 
   const exportResults = () => {
     const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
@@ -275,6 +360,8 @@ export default function IntruderResultsView({
             title="Groups use exact response status and wire body length"
           >
             {responseGroups.size} response groups
+            {grepMatchCount > 0 ? ` · ${grepMatchCount} grep` : ""}
+            {extractCount > 0 ? ` · ${extractCount} extracted` : ""}
           </span>
         )}
         {resultPageCount > 1 && (
@@ -299,23 +386,51 @@ export default function IntruderResultsView({
           </div>
         )}
         <span className="grow" />
-        {!isPopout && running && (
+        {running ? (
           <>
-            <button onClick={() => onPauseToggle(!paused)}>
+            <button onClick={() => onPauseToggle(!paused)} title={paused ? "Resume attack" : "Pause attack"}>
               {paused ? "Resume" : "Pause"}
             </button>
-            <button className="danger" onClick={onStop}>
+            <button className="danger" onClick={onStop} title="Stop running attack">
               Stop
             </button>
           </>
+        ) : onRerun && (
+          <button onClick={onRerun} title="Load this attack configuration back into Setup">
+            Re-run Setup
+          </button>
         )}
-        <input
-          aria-label="Search result payloads"
-          type="search"
-          placeholder="Search payloads…"
-          value={payloadQuery}
-          onChange={(e) => setPayloadQuery(e.target.value)}
-        />
+        <div className="row" style={{ gap: 4 }}>
+          <input
+            aria-label="Search payloads, requests, or responses"
+            type="search"
+            style={{ width: 220 }}
+            placeholder="Search request, response, payload…"
+            value={payloadQuery}
+            onChange={(e) => setPayloadQuery(e.target.value)}
+          />
+          <SelectMenu
+            ariaLabel="Search scope"
+            value={searchScope}
+            options={[
+              { value: "all", label: "All (HTTP + Payload)" },
+              { value: "response", label: "Response Body/Headers" },
+              { value: "request", label: "Request Body/Headers" },
+              { value: "payload", label: "Payloads Only" },
+              { value: "extracted", label: "Extracted Only" },
+            ]}
+            onChange={(val) => setSearchScope(val as SearchScope)}
+          />
+          <button
+            type="button"
+            aria-pressed={searchRegex}
+            className={searchRegex ? "active mono" : "mono"}
+            title="Use Regular Expression search"
+            onClick={() => setSearchRegex((v) => !v)}
+          >
+            .*
+          </button>
+        </div>
         <button
           aria-expanded={resultFiltersOpen}
           onClick={() => setResultFiltersOpen((open) => !open)}
@@ -341,6 +456,12 @@ export default function IntruderResultsView({
         )}
       </div>
 
+      {searchError && (
+        <div className="err-text" style={{ padding: "4px 12px", fontSize: 11.5 }}>
+          Search error: {searchError}
+        </div>
+      )}
+
       {resultFiltersOpen && (
         <div className="intruder-result-filter-panel">
           <label>
@@ -350,11 +471,31 @@ export default function IntruderResultsView({
               value={resultFilter}
               options={[
                 { value: "all", label: "All Results" },
-                { value: "matched", label: "Grep Matches" },
+                { value: "matched", label: `Grep Matches Only (${grepMatchCount})` },
+                { value: "extracted", label: `Has Extracted Value (${extractCount})` },
                 { value: "errors", label: "Errors and 4xx/5xx" },
                 { value: "changed", label: "Different from First Result" },
               ]}
               onChange={(val) => setResultFilter(val as typeof resultFilter)}
+            />
+          </label>
+          <label>
+            Status Expression
+            <input
+              className="mono"
+              placeholder="200, 3xx, !404"
+              value={statusExpr}
+              onChange={(e) => setStatusExpr(e.target.value)}
+              title="Filter by exact status, range (200-299), wildcard (3xx), or negation (!404)"
+            />
+          </label>
+          <label>
+            Extract Filter
+            <input
+              className="mono"
+              placeholder="Filter extracted text…"
+              value={extractQuery}
+              onChange={(e) => setExtractQuery(e.target.value)}
             />
           </label>
           <label>
@@ -440,6 +581,11 @@ export default function IntruderResultsView({
               setResultFilter("all");
               setClusterFilter("all");
               setPayloadQuery("");
+              setSearchScope("all");
+              setSearchRegex(false);
+              setSearchError("");
+              setStatusExpr("");
+              setExtractQuery("");
               setStatusMin("");
               setStatusMax("");
               setLengthMin("");
@@ -454,7 +600,7 @@ export default function IntruderResultsView({
       )}
 
       {results.length === 0 && !running ? (
-        <EmptyState icon="zap" title="No results yet">
+        <EmptyState icon="crosshair" title="No results yet">
           Results will appear here as requests complete.
         </EmptyState>
       ) : (
@@ -469,6 +615,16 @@ export default function IntruderResultsView({
           first={
             <div className="table-scroll-container">
               <table className="hist-table intruder-results-table">
+                <colgroup>
+                  <col style={{ width: 58 }} />
+                  <col />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 88 }} />
+                  {includeBaseline && <col style={{ width: 76 }} />}
+                  <col style={{ width: 90 }} />
+                  <col style={{ width: 68 }} />
+                  {hasExtract && <col style={{ width: 150 }} />}
+                </colgroup>
                 <thead>
                   <tr>
                     {sortHeader("index", "#")}
@@ -477,7 +633,7 @@ export default function IntruderResultsView({
                     {sortHeader("length", "Bytes")}
                     {includeBaseline && <th scope="col">Delta</th>}
                     {sortHeader("durationMs", "Time (ms)")}
-                    <th scope="col">Match</th>
+                    {sortHeader("matched", "Match")}
                     {hasExtract && <th scope="col">Extract</th>}
                   </tr>
                 </thead>
@@ -487,6 +643,34 @@ export default function IntruderResultsView({
                       key={r.index}
                       className={selectedIndex === r.index ? "sel" : ""}
                       onClick={() => void inspectResult(r.index)}
+                      onContextMenu={async (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const x = e.clientX;
+                        const y = e.clientY;
+                        void inspectResult(r.index);
+                        try {
+                          const flow = run.id > 0
+                            ? await api.getIntruderRunFlow(run.id, r.index)
+                            : await api.getIntruderFlow(r.index);
+                          setCtxMenu({
+                            x,
+                            y,
+                            items: buildHttpFlowMenu({
+                              target: {
+                                url: flow.url,
+                                scheme: flow.scheme,
+                                host: flow.host,
+                                method: flow.method,
+                                path: flow.path,
+                                requestRaw: flow.requestRaw,
+                                responseRaw: flow.responseRaw,
+                              },
+                              actions,
+                            }),
+                          });
+                        } catch {}
+                      }}
                     >
                       <td className="dim">{r.index}</td>
                       <td>
@@ -530,15 +714,42 @@ export default function IntruderResultsView({
                         </td>
                       )}
                       <td className="dim">{r.durationMs.toLocaleString()}</td>
-                      <td className={r.matched ? "matched" : "dim"}>{r.matched ? "✓" : ""}</td>
+                      <td className={r.matched ? "matched" : "dim"}>
+                        {r.matched ? (
+                          <span className="pill" style={{ fontSize: 10, color: "var(--ok)", borderColor: "var(--ok)" }}>
+                            MATCH
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
                       {hasExtract && (
                         <td
-                          className="mono dim"
-                          title={(r.extractedValues || []).join(" | ") || r.extracted || ""}
+                          className="mono"
+                          title={(r.extractedValues || []).filter(Boolean).join(" | ") || r.extracted || ""}
                         >
-                          {(r.extractedValues || []).filter(Boolean).join(" | ") ||
-                            r.extracted ||
-                            "—"}
+                          {(r.extractedValues || []).filter(Boolean).length > 0 ? (
+                            <span className="row" style={{ gap: 4, flexWrap: "nowrap", overflow: "hidden" }}>
+                              {(r.extractedValues || [])
+                                .filter(Boolean)
+                                .slice(0, 3)
+                                .map((val, vi) => (
+                                  <span
+                                    key={vi}
+                                    className="pill mono"
+                                    style={{ fontSize: 10, maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis" }}
+                                  >
+                                    {val}
+                                  </span>
+                                ))}
+                            </span>
+                          ) : r.extracted ? (
+                            <span className="pill mono" style={{ fontSize: 10 }}>
+                              {r.extracted}
+                            </span>
+                          ) : (
+                            <span className="dim">—</span>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -603,47 +814,36 @@ export default function IntruderResultsView({
                     Loading exchange…
                   </p>
                 ) : (
-                  <div
-                    key={selectedIndex}
-                    className={
-                      messageView === "split" ? "intruder-message-split" : "split-v"
-                    }
-                  >
-                    {messageView !== "response" && (
-                      <RawMessage
-                        key="request"
-                        title="Request"
-                        messageKind="request"
-                        allowHeadersMode
-                        urlHint={selectedFlow.url}
-                        hostHint={selectedFlow.host}
-                        schemeHint={selectedFlow.scheme}
-                        value={selectedFlow.requestRaw}
-                        rawBase64={selectedFlow.reqRawBase64}
-                        isBinary={selectedFlow.isBinaryReq}
-                      />
-                    )}
-                    {messageView !== "request" && (
-                      <RawMessage
-                        key="response"
-                        title="Response"
-                        messageKind="response"
-                        allowHeadersMode
-                        allowPreviewMode
-                        headersMap={selectedFlow.respHeaders}
-                        mime={selectedFlow.mime}
-                        urlHint={selectedFlow.url}
-                        value={selectedFlow.responseRaw || selectedFlow.error || ""}
-                        rawBase64={selectedFlow.error ? undefined : selectedFlow.respRawBase64}
-                        isBinary={selectedFlow.error ? false : selectedFlow.isBinaryResp}
-                        placeholder="No response captured."
-                      />
-                    )}
+                  <div key={selectedIndex} className="split-v" style={{ flex: 1, minHeight: 0 }}>
+                    <HttpExchangeSplit
+                      requestRaw={selectedFlow.requestRaw}
+                      responseRaw={selectedFlow.responseRaw}
+                      error={selectedFlow.error}
+                      urlHint={selectedFlow.url}
+                      hostHint={selectedFlow.host}
+                      schemeHint={selectedFlow.scheme}
+                      reqRawBase64={selectedFlow.reqRawBase64}
+                      respRawBase64={selectedFlow.respRawBase64}
+                      isBinaryReq={selectedFlow.isBinaryReq}
+                      isBinaryResp={selectedFlow.isBinaryResp}
+                      respHeaders={selectedFlow.respHeaders}
+                      mime={selectedFlow.mime}
+                      viewMode={messageView}
+                      responsePlaceholder="No response captured."
+                    />
                   </div>
                 )}
               </section>
             )
           }
+        />
+      )}
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={ctxMenu.items}
+          onClose={() => setCtxMenu(null)}
         />
       )}
     </section>

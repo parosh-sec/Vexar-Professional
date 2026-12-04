@@ -281,6 +281,7 @@ export interface CrawlConfig {
   parseRobots?: boolean;
   passiveOnly?: boolean;
   useBrowser: boolean;
+  autoBrowser?: boolean;
 }
 
 export interface CrawlProgress {
@@ -301,6 +302,7 @@ export interface DiscoveryConfig {
   customPaths?: string[];
   extensions?: string[];
   hideStatuses?: number[];
+  followRedirects?: boolean;
   concurrency: number;
   rateLimitMs?: number;
   autoThrottle?: boolean;
@@ -335,6 +337,12 @@ export interface TaskFlowSummary {
 export interface TaskFlowDetail extends TaskFlowSummary {
   requestRaw: string;
   responseRaw: string;
+}
+
+export interface WordlistSearchResult {
+  items: WordlistFileInfo[];
+  totalMatched: number;
+  totalIndexed: number;
 }
 
 export interface WordlistFileInfo {
@@ -515,6 +523,15 @@ export interface IntruderRunMeta {
   config: IntruderConfig;
 }
 
+export interface IntruderSearchFilter {
+  query: string;
+  regex?: boolean;
+  scope?: "all" | "payload" | "request" | "response" | "extracted";
+  matchOnly?: boolean;
+  hasExtract?: boolean;
+  statusExpr?: string;
+}
+
 export interface JwtToken {
   header: Record<string, unknown>;
   payload: Record<string, unknown>;
@@ -580,6 +597,40 @@ export interface SiteScanProgress {
 }
 
 export interface SiteScanJob { host: string; status: string; startedAt: number; finishedAt?: number; done: number; total: number; found: number; requests: number; errors: number; current: string; }
+
+export interface SiteAuditItem {
+  flowId: number;
+  method: string;
+  url: string;
+  statusCode: number;
+  status: "queued" | "running" | "completed" | "skipped" | "skipped-waf" | "error";
+  requests: number;
+  findings: number;
+  reason?: string;
+}
+
+export interface CrawlAuditConfig {
+  taskId?: string;
+  seedUrl: string;
+  maxDepth: number;
+  maxPages: number;
+  concurrency: number;
+  rateLimitMs: number;
+  useBrowser: boolean;
+  autoBrowser?: boolean;
+  parseRobots?: boolean;
+  skipStatic?: boolean;
+  excludePatterns?: string[];
+  siteOpts: SiteScanOptions;
+}
+
+export interface CrawlAuditState {
+  taskId: string;
+  phase: "idle" | "crawling" | "paused" | "auditing" | "completed" | "stopped" | "error";
+  seedUrl: string;
+  host: string;
+  message?: string;
+}
 
 export interface SingleScanOptions {
   aggressive: boolean;
@@ -664,6 +715,14 @@ export interface SiteScanOptions {
   rateLimitMs: number;
   enabledChecks?: string[];
   maxRequests: number;
+  excludePaths?: string[];
+}
+
+export interface PassiveAuditResult {
+  flowsInspected: number;
+  findingsBefore: number;
+  findingsAfter: number;
+  newFindings: number;
 }
 
 export type RulePhase = "request" | "response" | "ws_client" | "ws_server";
@@ -870,10 +929,18 @@ interface WailsBackend {
   GetSiteMapInScope(): Promise<SiteMapNode[]>;
   PlanSiteScan(host: string, opts: SiteScanOptions): Promise<SiteScanPlan>;
   ScanSite(host: string, opts: SiteScanOptions): Promise<void>;
+  RunPassiveAudit(seedOrHost: string): Promise<PassiveAuditResult>;
   StopSiteScan(): Promise<void>;
   PauseSiteScan(paused: boolean): Promise<void>;
   SiteScanStatus(): Promise<SiteScanProgress | null>;
   GetSiteScanJob(): Promise<SiteScanJob | null>;
+  GetSiteScanItems(): Promise<SiteAuditItem[]>;
+  SkipSiteScanItem(flowId: number): Promise<boolean>;
+  StartCrawlAudit(cfg: CrawlAuditConfig): Promise<void>;
+  ProceedCrawlToAudit(): Promise<boolean>;
+  StopCrawlAudit(): Promise<void>;
+  PauseCrawlAudit(paused: boolean): Promise<CrawlAuditState>;
+  GetCrawlAuditState(): Promise<CrawlAuditState>;
   ListHistory(
     text: string,
     methods: string[],
@@ -1005,6 +1072,7 @@ interface WailsBackend {
   CloseIntruderRun(runId: number): Promise<void>;
   GetIntruderFlow(index: number): Promise<FlowView>;
   GetIntruderRunFlow(runId: number, index: number): Promise<FlowView>;
+  FilterIntruderRun(runId: number, filter: IntruderSearchFilter): Promise<number[]>;
   GetIntruderSession(): Promise<IntruderSession>;
   GetIntruderResultsPage(offset: number, limit: number): Promise<IntruderResultsPage>;
   GetIntruderRunResultsPage(runId: number, offset: number, limit: number): Promise<IntruderResultsPage>;
@@ -1068,21 +1136,36 @@ interface WailsBackend {
   SetCookieJar(cookies: StoredCookie[]): Promise<void>;
   ClearCookieJar(): Promise<void>;
   StartCrawl(cfg: CrawlConfig): Promise<void>;
+  StartCrawlTask(taskId: string, cfg: CrawlConfig): Promise<void>;
+  PauseCrawlTask(taskId: string, paused: boolean): Promise<CrawlProgress>;
   StopCrawl(): Promise<void>;
+  StopCrawlTask(taskId: string): Promise<void>;
   GetCrawlProgress(): Promise<CrawlProgress>;
+  GetCrawlTaskProgress(taskId: string): Promise<CrawlProgress>;
   GetCrawlEntries(): Promise<TaskFlowSummary[]>;
+  GetCrawlTaskEntries(taskId: string): Promise<TaskFlowSummary[]>;
   GetCrawlEntry(id: number): Promise<TaskFlowDetail>;
+  GetCrawlTaskEntry(taskId: string, id: number): Promise<TaskFlowDetail>;
   ClearCrawlLog(): Promise<void>;
+  ClearCrawlTaskLog(taskId: string): Promise<void>;
   RunContentDiscovery(cfg: DiscoveryConfig): Promise<DiscoveryHit[]>;
+  RunContentDiscoveryTask(taskId: string, cfg: DiscoveryConfig): Promise<DiscoveryHit[]>;
+  PauseContentDiscoveryTask(taskId: string, paused: boolean): Promise<DiscoveryProgress>;
   StopContentDiscovery(): Promise<void>;
+  StopContentDiscoveryTask(taskId: string): Promise<void>;
   GetDiscoveryProgress(): Promise<DiscoveryProgress>;
+  GetDiscoveryTaskProgress(taskId: string): Promise<DiscoveryProgress>;
   GetDiscoveryEntries(): Promise<TaskFlowSummary[]>;
+  GetDiscoveryTaskEntries(taskId: string): Promise<TaskFlowSummary[]>;
   GetDiscoveryEntry(id: number): Promise<TaskFlowDetail>;
+  GetDiscoveryTaskEntry(taskId: string, id: number): Promise<TaskFlowDetail>;
   ClearDiscoveryLog(): Promise<void>;
+  ClearDiscoveryTaskLog(taskId: string): Promise<void>;
   GetDiscoveryPresets(): Promise<Record<string, string[]>>;
   DetectWordlistsFolders(): Promise<string[]>;
   ChooseWordlistsFolder(): Promise<string>;
   ScanWordlistsFolder(root: string, query: string): Promise<WordlistFileInfo[]>;
+  SearchWordlists(root: string, category: string, query: string, refresh: boolean): Promise<WordlistSearchResult>;
   LoadWordlistFileLines(path: string, maxLines: number): Promise<string[]>;
   PreviewWordlistFile(path: string): Promise<string[]>;
   LoadDiscoveryWordlistFile(): Promise<string[]>;
@@ -1168,10 +1251,19 @@ export const api = {
     backend().PlanSiteScan(host, opts),
   scanSite: (host: string, opts: SiteScanOptions) =>
     backend().ScanSite(host, opts),
+  runPassiveAudit: (seedOrHost: string) =>
+    backend().RunPassiveAudit(seedOrHost),
   stopSiteScan: () => backend().StopSiteScan(),
   pauseSiteScan: (paused: boolean) => backend().PauseSiteScan(paused),
   siteScanStatus: () => backend().SiteScanStatus(),
   getSiteScanJob: () => backend().GetSiteScanJob(),
+  getSiteScanItems: () => backend().GetSiteScanItems().then(asList),
+  skipSiteScanItem: (flowId: number) => backend().SkipSiteScanItem(flowId),
+  startCrawlAudit: (cfg: CrawlAuditConfig) => backend().StartCrawlAudit(cfg),
+  proceedCrawlToAudit: () => backend().ProceedCrawlToAudit(),
+  stopCrawlAudit: () => backend().StopCrawlAudit(),
+  pauseCrawlAudit: (paused: boolean) => backend().PauseCrawlAudit(paused),
+  getCrawlAuditState: () => backend().GetCrawlAuditState(),
   listHistory: (text: string, methods: string[], searchBodies: boolean, hideStatus: number[]) =>
     backend().ListHistory(text, methods, searchBodies, hideStatus).then(asList),
   listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query).then(asHistoryPage),
@@ -1312,6 +1404,7 @@ export const api = {
   closeIntruderRun: (runId: number) => backend().CloseIntruderRun(runId),
   getIntruderFlow: (index: number) => backend().GetIntruderFlow(index),
   getIntruderRunFlow: (runId: number, index: number) => backend().GetIntruderRunFlow(runId, index),
+  filterIntruderRun: (runId: number, filter: IntruderSearchFilter) => backend().FilterIntruderRun(runId, filter).then(asList),
   getIntruderSession: () => backend().GetIntruderSession(),
   getIntruderResultsPage: (offset: number, limit: number) => backend().GetIntruderResultsPage(offset, limit),
   getIntruderRunResultsPage: (runId: number, offset: number, limit: number) => backend().GetIntruderRunResultsPage(runId, offset, limit),
@@ -1372,21 +1465,43 @@ export const api = {
   setCookieJar: (cookies: StoredCookie[]) => backend().SetCookieJar(cookies),
   clearCookieJar: () => backend().ClearCookieJar(),
   startCrawl: (cfg: CrawlConfig) => backend().StartCrawl(cfg),
+  startCrawlTask: (taskId: string, cfg: CrawlConfig) => backend().StartCrawlTask(taskId, cfg),
+  pauseCrawlTask: (taskId: string, paused: boolean) => backend().PauseCrawlTask(taskId, paused),
   stopCrawl: () => backend().StopCrawl(),
+  stopCrawlTask: (taskId: string) => backend().StopCrawlTask(taskId),
   getCrawlProgress: () => backend().GetCrawlProgress(),
+  getCrawlTaskProgress: (taskId: string) => backend().GetCrawlTaskProgress(taskId),
   getCrawlEntries: () => backend().GetCrawlEntries().then(asList),
+  getCrawlTaskEntries: (taskId: string) => backend().GetCrawlTaskEntries(taskId).then(asList),
   getCrawlEntry: (id: number) => backend().GetCrawlEntry(id),
+  getCrawlTaskEntry: (taskId: string, id: number) => backend().GetCrawlTaskEntry(taskId, id),
   clearCrawlLog: () => backend().ClearCrawlLog(),
+  clearCrawlTaskLog: (taskId: string) => backend().ClearCrawlTaskLog(taskId),
   runContentDiscovery: (cfg: DiscoveryConfig) => backend().RunContentDiscovery(cfg).then(asList),
+  runContentDiscoveryTask: (taskId: string, cfg: DiscoveryConfig) => backend().RunContentDiscoveryTask(taskId, cfg).then(asList),
+  pauseContentDiscoveryTask: (taskId: string, paused: boolean) => backend().PauseContentDiscoveryTask(taskId, paused),
   stopContentDiscovery: () => backend().StopContentDiscovery(),
+  stopContentDiscoveryTask: (taskId: string) => backend().StopContentDiscoveryTask(taskId),
   getDiscoveryProgress: () => backend().GetDiscoveryProgress(),
+  getDiscoveryTaskProgress: (taskId: string) => backend().GetDiscoveryTaskProgress(taskId),
   getDiscoveryEntries: () => backend().GetDiscoveryEntries().then(asList),
+  getDiscoveryTaskEntries: (taskId: string) => backend().GetDiscoveryTaskEntries(taskId).then(asList),
   getDiscoveryEntry: (id: number) => backend().GetDiscoveryEntry(id),
+  getDiscoveryTaskEntry: (taskId: string, id: number) => backend().GetDiscoveryTaskEntry(taskId, id),
   clearDiscoveryLog: () => backend().ClearDiscoveryLog(),
+  clearDiscoveryTaskLog: (taskId: string) => backend().ClearDiscoveryTaskLog(taskId),
   getDiscoveryPresets: () => backend().GetDiscoveryPresets(),
   detectWordlistsFolders: () => backend().DetectWordlistsFolders().then(asList),
   chooseWordlistsFolder: () => backend().ChooseWordlistsFolder(),
   scanWordlistsFolder: (root: string, query: string) => backend().ScanWordlistsFolder(root, query).then(asList),
+  searchWordlists: async (root: string, category: string, query: string, refresh = false): Promise<WordlistSearchResult> => {
+    const res = await backend().SearchWordlists(root, category, query, refresh);
+    return {
+      items: asList(res?.items),
+      totalMatched: res?.totalMatched ?? 0,
+      totalIndexed: res?.totalIndexed ?? 0,
+    };
+  },
   loadWordlistFileLines: (path: string, maxLines = 50000) => backend().LoadWordlistFileLines(path, maxLines).then(asList),
   previewWordlistFile: (path: string) => backend().PreviewWordlistFile(path).then(asList),
   loadDiscoveryWordlistFile: () => backend().LoadDiscoveryWordlistFile().then(asList),
@@ -1560,7 +1675,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "2.3.0" },
+        creator: { name: "VEXAR Professional", version: "2.4.0" },
         entries,
       },
     },

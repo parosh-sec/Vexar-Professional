@@ -1,19 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { TaskFlowDetail, TaskFlowSummary } from "../lib/api";
-import RawMessage from "./RawMessage";
-import ResizableSplit from "./ResizableSplit";
+import { buildHttpFlowMenu } from "../lib/flowMenu";
+import { useWorkbenchActions } from "../lib/workbenchActions";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import EmptyState from "./EmptyState";
+import HttpExchangeSplit from "./HttpExchangeSplit";
+import ResizableSplit from "./ResizableSplit";
+import SelectMenu from "./SelectMenu";
+import SortableTh from "./SortableTh";
 
 type SortCol = "id" | "method" | "path" | "statusCode" | "length" | "durationMs" | "kind";
-type KindFilter = "all" | "hits" | "2xx" | "3xx" | "4xx" | "5xx" | "errors";
+type StatusGroup = "all" | "hits" | "2xx" | "3xx" | "4xx" | "5xx" | "errors";
+
+export interface TaskViewerState {
+  search: string;
+  statusGroup: StatusGroup;
+  kindFilter: string;
+  minLength: string;
+  sortCol: SortCol;
+  sortDir: "asc" | "desc";
+  selectedId: number | null;
+}
+
+export const defaultTaskViewerState = (): TaskViewerState => ({
+  search: "",
+  statusGroup: "all",
+  kindFilter: "",
+  minLength: "",
+  sortCol: "id",
+  sortDir: "asc",
+  selectedId: null,
+});
 
 interface Props {
   title: string;
   mode: "crawler" | "discovery";
   entries: TaskFlowSummary[];
   loadDetail: (id: number) => Promise<TaskFlowDetail>;
+  viewState?: TaskViewerState;
+  onViewStateChange?: (next: TaskViewerState) => void;
   onClear?: () => void;
-  onSendToRepeater?: (flowId: number) => void;
+  onConfigure?: () => void;
+  onPopoutToggle?: () => void;
+  isPopout?: boolean;
 }
 
 function statusClass(code: number, err?: string): string {
@@ -25,28 +54,51 @@ function statusClass(code: number, err?: string): string {
   return "dim";
 }
 
+function hostSchemeFromUrl(rawUrl?: string): { scheme?: string; host?: string } {
+  if (!rawUrl) return {};
+  try {
+    const u = new URL(rawUrl);
+    return { scheme: u.protocol.replace(":", ""), host: u.host };
+  } catch {
+    return {};
+  }
+}
+
 export default function TaskResultsViewer({
   title,
   mode,
   entries,
   loadDetail,
+  viewState,
+  onViewStateChange,
   onClear,
-  onSendToRepeater,
+  onConfigure,
+  onPopoutToggle,
+  isPopout = false,
 }: Props) {
-  const [search, setSearch] = useState("");
-  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
-  const [sortCol, setSortCol] = useState<SortCol>("id");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const actions = useWorkbenchActions();
+  const [innerState, setInnerState] = useState<TaskViewerState>(defaultTaskViewerState);
+  const vs = viewState ?? innerState;
+  const patchVs = (patch: Partial<TaskViewerState>) => {
+    const next = { ...vs, ...patch };
+    if (onViewStateChange) onViewStateChange(next);
+    else setInnerState(next);
+  };
+  const { search, statusGroup, kindFilter, minLength, sortCol, sortDir, selectedId } = vs;
+  const setSearch = (v: string) => patchVs({ search: v });
+  const setStatusGroup = (v: StatusGroup) => patchVs({ statusGroup: v });
+  const setKindFilter = (v: string) => patchVs({ kindFilter: v });
+  const setMinLength = (v: string) => patchVs({ minLength: v });
+  const setSelectedId = (v: number | null) => patchVs({ selectedId: v });
   const [detail, setDetail] = useState<TaskFlowDetail | null>(null);
   const [detailErr, setDetailErr] = useState("");
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   const toggleSort = (col: SortCol) => {
     if (sortCol === col) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+      patchVs({ sortDir: sortDir === "asc" ? "desc" : "asc" });
     } else {
-      setSortCol(col);
-      setSortDir(col === "id" ? "asc" : "desc");
+      patchVs({ sortCol: col, sortDir: col === "id" ? "asc" : "desc" });
     }
   };
 
@@ -70,21 +122,29 @@ export default function TaskResultsViewer({
     };
   }, [selectedId, loadDetail]);
 
+  const distinctKinds = useMemo(
+    () => Array.from(new Set(entries.map((e) => e.kind).filter(Boolean))).sort(),
+    [entries]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const minLenNum = minLength !== "" && Number.isFinite(Number(minLength)) ? Number(minLength) : -1;
     const list = entries.filter((row) => {
-      if (kindFilter === "hits") {
+      if (kindFilter && row.kind !== kindFilter) return false;
+      if (minLenNum >= 0 && row.length < minLenNum) return false;
+      if (statusGroup === "hits") {
         if (mode === "discovery" && row.kind !== "hit") return false;
         if (mode === "crawler" && (row.error || row.statusCode < 200 || row.statusCode >= 400)) return false;
-      } else if (kindFilter === "2xx" && (row.statusCode < 200 || row.statusCode >= 300)) {
+      } else if (statusGroup === "2xx" && (row.statusCode < 200 || row.statusCode >= 300)) {
         return false;
-      } else if (kindFilter === "3xx" && (row.statusCode < 300 || row.statusCode >= 400)) {
+      } else if (statusGroup === "3xx" && (row.statusCode < 300 || row.statusCode >= 400)) {
         return false;
-      } else if (kindFilter === "4xx" && (row.statusCode < 400 || row.statusCode >= 500)) {
+      } else if (statusGroup === "4xx" && (row.statusCode < 400 || row.statusCode >= 500)) {
         return false;
-      } else if (kindFilter === "5xx" && row.statusCode < 500) {
+      } else if (statusGroup === "5xx" && row.statusCode < 500) {
         return false;
-      } else if (kindFilter === "errors" && !row.error && row.kind !== "error" && row.kind !== "rate-limited") {
+      } else if (statusGroup === "errors" && !row.error && row.kind !== "error" && row.kind !== "rate-limited") {
         return false;
       }
       if (!q) return true;
@@ -92,7 +152,7 @@ export default function TaskResultsViewer({
         .toLowerCase()
         .includes(q);
     });
-    const sorted = [...list].sort((a, b) => {
+    return [...list].sort((a, b) => {
       let cmp = 0;
       switch (sortCol) {
         case "id":
@@ -120,17 +180,12 @@ export default function TaskResultsViewer({
       if (cmp === 0) cmp = a.id - b.id;
       return sortDir === "asc" ? cmp : -cmp;
     });
-    return sorted;
-  }, [entries, kindFilter, mode, search, sortCol, sortDir]);
-
-  const sortArrow = (col: SortCol) => (sortCol === col ? (sortDir === "asc" ? " ▲" : " ▼") : "");
+  }, [entries, kindFilter, minLength, statusGroup, mode, search, sortCol, sortDir]);
 
   const hitsCount = useMemo(
     () =>
       entries.filter((r) =>
-        mode === "discovery"
-          ? r.kind === "hit"
-          : !r.error && r.statusCode >= 200 && r.statusCode < 400
+        mode === "discovery" ? r.kind === "hit" : !r.error && r.statusCode >= 200 && r.statusCode < 400
       ).length,
     [entries, mode]
   );
@@ -140,68 +195,158 @@ export default function TaskResultsViewer({
     [entries]
   );
 
+  const renderTh = (col: SortCol, label: string) => (
+    <SortableTh
+      label={label}
+      active={sortCol === col}
+      sortDir={sortDir}
+      onClick={() => toggleSort(col)}
+      title={`Sort by ${label}`}
+    />
+  );
+
+  const openRowContextMenu = useCallback(
+    async (e: React.MouseEvent, row: TaskFlowSummary) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const x = e.clientX;
+      const y = e.clientY;
+      setSelectedId(row.id);
+      let rowDetail = detail?.id === row.id ? detail : null;
+      if (!rowDetail) {
+        try {
+          rowDetail = await loadDetail(row.id);
+          setDetail(rowDetail);
+        } catch {}
+      }
+      const { scheme, host } = hostSchemeFromUrl(row.url);
+      const items = buildHttpFlowMenu({
+        target: {
+          flowId: row.flowId,
+          url: row.url,
+          scheme,
+          host,
+          method: row.method,
+          path: row.path,
+          requestRaw: rowDetail?.requestRaw,
+          responseRaw: rowDetail?.responseRaw,
+        },
+        actions,
+        filterScopeItems: [
+          {
+            label: `Filter Result: ${row.kind}`,
+            icon: "filter",
+            onClick: () => setKindFilter(row.kind),
+          },
+          ...(row.path && row.path !== "/"
+            ? [{
+                label: `Search Path: ${row.path.split("?")[0]}`,
+                icon: "search" as const,
+                onClick: () => setSearch(row.path.split("?")[0]),
+              }]
+            : []),
+        ],
+      });
+      setCtxMenu({ x, y, items });
+    },
+    [actions, detail, loadDetail]
+  );
+
+  const detailTarget = hostSchemeFromUrl(detail?.url);
+
   const tablePane = (
     <div className="split-v" style={{ minHeight: 0, overflow: "hidden" }}>
-      <div className="toolbar" style={{ padding: "6px 10px", gap: 8, borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
-        <b>{title}</b>
-        <span className="pill mono">{filtered.length}/{entries.length}</span>
-        <div className="seg-control" role="group" aria-label="Filter results">
-          <button type="button" className={kindFilter === "all" ? "active" : ""} onClick={() => setKindFilter("all")}>All</button>
-          <button type="button" className={kindFilter === "hits" ? "active" : ""} onClick={() => setKindFilter("hits")}>
-            {mode === "discovery" ? `Hits (${hitsCount})` : `OK (${hitsCount})`}
-          </button>
-          <button type="button" className={kindFilter === "3xx" ? "active" : ""} onClick={() => setKindFilter("3xx")}>3xx</button>
-          <button type="button" className={kindFilter === "4xx" ? "active" : ""} onClick={() => setKindFilter("4xx")}>4xx</button>
-          <button type="button" className={kindFilter === "5xx" ? "active" : ""} onClick={() => setKindFilter("5xx")}>5xx</button>
-          {errCount > 0 && (
-            <button type="button" className={kindFilter === "errors" ? "active seg-warn" : ""} onClick={() => setKindFilter("errors")}>
-              Err/429 ({errCount})
+      <div className="task-results-toolbar">
+        <div className="row" style={{ gap: 8, alignItems: "center", minWidth: 0 }}>
+          <b style={{ whiteSpace: "nowrap" }}>{title}</b>
+          <span className="pill mono">{filtered.length}/{entries.length}</span>
+          <span className="grow" />
+          {!isPopout && onConfigure && (
+            <button type="button" onClick={onConfigure}>
+              Configure
+            </button>
+          )}
+          {onClear && entries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedId(null);
+                setDetail(null);
+                onClear();
+              }}
+            >
+              Clear
+            </button>
+          )}
+          {!isPopout && onPopoutToggle && (
+            <button type="button" onClick={onPopoutToggle} title="Open results in movable floating window">
+              Pop out ↗
             </button>
           )}
         </div>
-        <input
-          className="mono grow"
-          style={{ minWidth: 160, maxWidth: 280 }}
-          placeholder="Filter path, status, content-type, error…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        {onClear && entries.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedId(null);
-              setDetail(null);
-              onClear();
-            }}
-          >
-            Clear
-          </button>
-        )}
+        <div className="row wrap" style={{ gap: 7, alignItems: "center", minWidth: 0 }}>
+          <div className="seg-control" role="group" aria-label="Filter status group">
+            <button type="button" className={statusGroup === "all" ? "active" : ""} onClick={() => setStatusGroup("all")}>All</button>
+            <button type="button" className={statusGroup === "hits" ? "active" : ""} onClick={() => setStatusGroup("hits")}>
+              {mode === "discovery" ? `Hits (${hitsCount})` : `OK (${hitsCount})`}
+            </button>
+            <button type="button" className={statusGroup === "3xx" ? "active" : ""} onClick={() => setStatusGroup("3xx")}>3xx</button>
+            <button type="button" className={statusGroup === "4xx" ? "active" : ""} onClick={() => setStatusGroup("4xx")}>4xx</button>
+            <button type="button" className={statusGroup === "5xx" ? "active" : ""} onClick={() => setStatusGroup("5xx")}>5xx</button>
+            {errCount > 0 && (
+              <button type="button" className={statusGroup === "errors" ? "active seg-warn" : ""} onClick={() => setStatusGroup("errors")}>
+                Err/429 ({errCount})
+              </button>
+            )}
+          </div>
+          <SelectMenu
+            ariaLabel="Filter by result kind"
+            value={kindFilter}
+            options={[{ value: "", label: "All Kinds" }, ...distinctKinds.map((k) => ({ value: k, label: k }))]}
+            onChange={setKindFilter}
+          />
+          <input
+            className="mono"
+            type="number"
+            min={0}
+            style={{ width: 112 }}
+            placeholder="Min bytes"
+            title="Minimum response size in bytes"
+            value={minLength}
+            onChange={(e) => setMinLength(e.target.value)}
+          />
+          <input
+            className="mono grow"
+            style={{ minWidth: 160 }}
+            placeholder="Search path, status, type, error…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </div>
 
-      <div className="table-scroll-container" style={{ flex: 1, minHeight: 140 }}>
-        <table className="hist-table" style={{ minWidth: 620 }}>
+      <div className="table-scroll-container" style={{ flex: 1, minHeight: 0 }}>
+        <table className="hist-table" style={{ minWidth: 660 }}>
           <colgroup>
-            <col style={{ width: 58 }} />
-            <col style={{ width: 78 }} />
+            <col style={{ width: 62 }} />
+            <col style={{ width: 82 }} />
             <col />
-            <col style={{ width: 78 }} />
+            <col style={{ width: 82 }} />
+            <col style={{ width: 102 }} />
             <col style={{ width: 92 }} />
-            <col style={{ width: 84 }} />
-            <col style={{ width: 76 }} />
-            <col style={{ width: 100 }} />
+            <col style={{ width: 82 }} />
+            <col style={{ width: mode === "crawler" ? 72 : 148 }} />
           </colgroup>
           <thead>
             <tr>
-              <th className="hist-th-sortable" onClick={() => toggleSort("id")}>#{sortArrow("id")}</th>
-              <th className="hist-th-sortable" onClick={() => toggleSort("method")}>Method{sortArrow("method")}</th>
-              <th className="hist-th-sortable" onClick={() => toggleSort("path")}>Path / URL{sortArrow("path")}</th>
-              <th className="hist-th-sortable" onClick={() => toggleSort("statusCode")}>Status{sortArrow("statusCode")}</th>
-              <th className="hist-th-sortable" onClick={() => toggleSort("kind")}>Result{sortArrow("kind")}</th>
-              <th className="hist-th-sortable" onClick={() => toggleSort("length")}>Length{sortArrow("length")}</th>
-              <th className="hist-th-sortable" onClick={() => toggleSort("durationMs")}>Time{sortArrow("durationMs")}</th>
-              <th>{mode === "crawler" ? "Links" : "Flow"}</th>
+              {renderTh("id", "#")}
+              {renderTh("method", "Method")}
+              {renderTh("path", "Path / URL")}
+              {renderTh("statusCode", "Status")}
+              {renderTh("kind", "Result")}
+              {renderTh("length", "Length")}
+              {renderTh("durationMs", "Time")}
+              <th>{mode === "crawler" ? "Links" : "Content-Type"}</th>
             </tr>
           </thead>
           <tbody>
@@ -210,8 +355,8 @@ export default function TaskResultsViewer({
                 <td colSpan={8}>
                   <EmptyState icon="search" title={entries.length === 0 ? "No requests sent yet" : "No matching requests"}>
                     {entries.length === 0
-                      ? `Start ${mode === "crawler" ? "crawling" : "Content Discovery"} above to inspect every request and response live here.`
-                      : "Adjust your filter or status selection."}
+                      ? `Start ${mode === "crawler" ? "crawling" : "Content Discovery"} to inspect requests and responses live. Right-click any row for Repeater, Intruder, or Copy actions.`
+                      : "Adjust your filters or search query."}
                   </EmptyState>
                 </td>
               </tr>
@@ -221,13 +366,12 @@ export default function TaskResultsViewer({
                   key={row.id}
                   className={selectedId === row.id ? "sel" : undefined}
                   onClick={() => setSelectedId(row.id)}
-                  title={row.error || row.url || row.path}
+                  onContextMenu={(e) => void openRowContextMenu(e, row)}
+                  title={`${row.url || row.path}${row.error ? `\nError: ${row.error}` : ""}\nRight-click for Repeater / Intruder / Copy`}
                 >
                   <td className="dim mono">{row.id}</td>
                   <td className="method">{row.method}</td>
-                  <td className="mono" title={row.url || row.path}>
-                    {row.path || row.url}
-                  </td>
+                  <td className="mono">{row.path || row.url}</td>
                   <td className={`mono ${statusClass(row.statusCode, row.error)}`}>
                     {row.error ? "ERR" : row.statusCode || "—"}
                   </td>
@@ -238,39 +382,8 @@ export default function TaskResultsViewer({
                   </td>
                   <td className="mono dim">{row.length.toLocaleString()} B</td>
                   <td className="mono dim">{row.durationMs} ms</td>
-                  <td className="mono">
-                    {mode === "crawler" ? (
-                      <span className="dim">
-                        {row.linksFound ? `+${row.linksFound}` : "0"}
-                        {row.flowId && onSendToRepeater ? (
-                          <>
-                            {" "}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSendToRepeater(row.flowId!);
-                              }}
-                              title={`Open Flow #${row.flowId} in Repeater`}
-                            >
-                              Rep
-                            </button>
-                          </>
-                        ) : null}
-                      </span>
-                    ) : row.flowId && onSendToRepeater ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSendToRepeater(row.flowId!);
-                        }}
-                      >
-                        Repeater #{row.flowId}
-                      </button>
-                    ) : (
-                      <span className="dim">{row.error ? "error" : "—"}</span>
-                    )}
+                  <td className="mono dim" title={mode === "crawler" ? `${row.linksFound || 0} links` : row.contentType}>
+                    {mode === "crawler" ? (row.linksFound ? `+${row.linksFound}` : "0") : (row.contentType || "—")}
                   </td>
                 </tr>
               ))
@@ -287,45 +400,45 @@ export default function TaskResultsViewer({
         <div className="pad err-text">{detailErr}</div>
       ) : !detail ? (
         <EmptyState icon="globe" title="Select any request above to inspect its Request & Response">
-          Click a row in the table above to inspect raw headers, response body, redirects, or errors.
+          Click a row to inspect raw headers, response body, or redirects; right-click any row or inside the request editor to send to Repeater or Intruder.
         </EmptyState>
       ) : (
-        <div className="split-h" style={{ flex: 1, minHeight: 0 }}>
-          <RawMessage
-            title={`Request #${detail.id} — ${detail.method} ${detail.path}`}
-            messageKind="request"
-            allowHeadersMode
-            urlHint={detail.url}
-            flowId={detail.flowId || undefined}
-            value={detail.requestRaw || `${detail.method} ${detail.path} HTTP/1.1`}
-          />
-          <div className="divider" />
-          <RawMessage
-            title={`Response — ${detail.error ? `Error` : `${detail.statusCode} (${detail.length} B · ${detail.durationMs} ms)`}`}
-            messageKind="response"
-            allowHeadersMode
-            allowPreviewMode
-            urlHint={detail.url}
-            flowId={detail.flowId || undefined}
-            value={detail.responseRaw || (detail.error ? `Transport error:\n${detail.error}` : "No response received.")}
-          />
-        </div>
+        <HttpExchangeSplit
+          requestRaw={detail.requestRaw || `${detail.method} ${detail.path} HTTP/1.1`}
+          responseRaw={detail.responseRaw}
+          error={detail.error}
+          urlHint={detail.url}
+          hostHint={detailTarget.host}
+          schemeHint={detailTarget.scheme}
+          flowId={detail.flowId || undefined}
+          requestTitle={`Request #${detail.id} — ${detail.method} ${detail.path}`}
+          responseTitle={`Response — ${detail.error ? "Error" : `${detail.statusCode} (${detail.length.toLocaleString()} B · ${detail.durationMs} ms)`}`}
+          responsePlaceholder="No response received."
+        />
       )}
     </div>
   );
 
   return (
-    <div className="task-results-panel">
+    <div className="task-results-panel" style={{ height: "100%", flex: 1, minHeight: 0 }}>
       <ResizableSplit
         direction="vertical"
         storageKey={`vexar.${mode}.resultsSplit`}
-        initialSize={54}
-        minSize={25}
+        initialSize={50}
+        minSize={22}
         maxSize={78}
         separatorLabel={`Resize ${mode} results table and HTTP inspector`}
         first={tablePane}
         second={inspectorPane}
       />
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={ctxMenu.items}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   );
 }

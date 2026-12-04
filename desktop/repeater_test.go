@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/vexar/vexar/internal/history"
+	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/repeater"
 )
@@ -54,5 +55,47 @@ func TestRepeaterSendHistoryViews(t *testing.T) {
 	}
 	if _, err := a.GetRepeaterSend(9, 2); err == nil {
 		t.Fatal("out-of-range send should fail")
+	}
+}
+
+func TestFilterIntruderRunFullTextAndStatusExpr(t *testing.T) {
+	a := testApp()
+	if a.intruderRuns == nil {
+		a.intruderRuns = make(map[int64]*intruderRunState)
+	}
+	runID := int64(9991)
+	a.intruderRuns[runID] = &intruderRunState{
+		id:     runID,
+		status: "completed",
+		results: []intruder.Result{
+			{Index: 0, Payloads: []string{"guest"}, StatusCode: 200, Matched: false},
+			{Index: 1, Payloads: []string{"admin"}, StatusCode: 302, Matched: true, ExtractedValues: []string{"tok_abc123"}},
+			{Index: 2, Payloads: []string{"test"}, StatusCode: 404, Matched: false},
+		},
+		flows: map[int]*FlowView{
+			0: {RequestRaw: "GET /login?u=guest HTTP/1.1\r\n", ResponseRaw: "HTTP/1.1 200 OK\r\n\r\nwelcome guest"},
+			1: {RequestRaw: "GET /login?u=admin HTTP/1.1\r\nX-Debug: 1", ResponseRaw: "HTTP/1.1 302 Found\r\nLocation: /panel\r\n\r\ntoken=tok_abc123"},
+			2: {RequestRaw: "GET /login?u=test HTTP/1.1\r\n", ResponseRaw: "HTTP/1.1 404 Not Found\r\n\r\nmissing"},
+		},
+	}
+
+	got, err := a.FilterIntruderRun(runID, IntruderSearchFilter{Query: "/panel", Scope: "response"})
+	if err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected index [1] matching response body/header, got %v err=%v", got, err)
+	}
+	got, err = a.FilterIntruderRun(runID, IntruderSearchFilter{Query: "X-Debug:\\s*1", Scope: "request", Regex: true})
+	if err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected index [1] matching regex request search, got %v err=%v", got, err)
+	}
+	got, err = a.FilterIntruderRun(runID, IntruderSearchFilter{StatusExpr: "2xx,3xx,!404"})
+	if err != nil || len(got) != 2 || got[0] != 0 || got[1] != 1 {
+		t.Fatalf("expected [0,1] matching 2xx,3xx,!404, got %v err=%v", got, err)
+	}
+	got, err = a.FilterIntruderRun(runID, IntruderSearchFilter{MatchOnly: true, HasExtract: true, Query: "tok_abc", Scope: "extracted"})
+	if err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("expected [1] matching grep+extract filters, got %v err=%v", got, err)
+	}
+	if _, err := a.FilterIntruderRun(runID, IntruderSearchFilter{Query: "[unclosed", Regex: true}); err == nil {
+		t.Fatal("expected invalid regex to return error")
 	}
 }

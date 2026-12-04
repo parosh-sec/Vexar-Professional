@@ -61,9 +61,3 @@ export function applyEditorSettings(settings: EditorSettings): void {
   try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {}
   window.dispatchEvent(new CustomEvent("vexar:editor-settings", { detail: settings }));
 }
-
-export function updateEditorSettings(patch: Partial<EditorSettings>): EditorSettings {
-  const next = { ...getEditorSettings(), ...patch };
-  applyEditorSettings(next);
-  return next;
-}

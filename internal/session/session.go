@@ -347,12 +347,25 @@ func (e *Engine) UpdateNetwork(insecure bool, upstream string) {
 // Jar returns the underlying Cookie Jar.
 func (e *Engine) Jar() *Jar { return e.jar }
 
-// Rules returns a copy of installed session handling rules.
+// Rules returns a deep-copied slice of installed session handling rules so
+// callers (such as redaction/serialization) never mutate live rule slices.
 func (e *Engine) Rules() []Rule {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make([]Rule, len(e.rules))
-	copy(out, e.rules)
+	for i, r := range e.rules {
+		cp := r
+		if len(r.Tools) > 0 {
+			cp.Tools = append([]string(nil), r.Tools...)
+		}
+		if len(r.MatchStatuses) > 0 {
+			cp.MatchStatuses = append([]int(nil), r.MatchStatuses...)
+		}
+		if len(r.Macro.Steps) > 0 {
+			cp.Macro.Steps = append([]MacroStep(nil), r.Macro.Steps...)
+		}
+		out[i] = cp
+	}
 	return out
 }
 

@@ -11,7 +11,6 @@ import (
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/project"
-	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/storage"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -229,5 +228,3 @@ func toIntruderResult(r storage.IntruderResultRow) intruder.Result {
 		Error:           r.Error,
 	}
 }
-
-func (a *App) ensureIntruderFlowsSlice(flows []*proxy.Flow) { _ = flows }

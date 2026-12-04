@@ -1,6 +1,11 @@
 package activescan
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/vexar/vexar/internal/proxy"
@@ -77,5 +82,55 @@ func TestPlanSiteSkipPoints(t *testing.T) {
 	skipB := PlanSite(flows, func(string) bool { return true }, SiteOptions{SkipBody: true})
 	if len(skipB.Safe) != 1 || len(skipB.Unsafe) != 0 {
 		t.Fatalf("body skip wrong: safe=%d unsafe=%d", len(skipB.Safe), len(skipB.Unsafe))
+	}
+}
+
+func TestPlanSiteExcludesBlockedRobotsAndCollapsesSlugs(t *testing.T) {
+	const host = "shop.example"
+	blocked := flowOf("GET", host, "/robots.txt", "")
+	blocked.StatusCode = 403
+	notFound := flowOf("GET", host, "/missing?id=1", "")
+	notFound.StatusCode = 404
+	robots200 := flowOf("GET", host, "/robots.txt?v=1", "")
+	robots200.StatusCode = 200
+	blog1 := flowOf("GET", host, "/blog/first-article?ref=1", "")
+	blog2 := flowOf("GET", host, "/blog/second-article?ref=2", "")
+	item1 := flowOf("GET", host, "/items/42/edit?tab=1", "")
+	item2 := flowOf("GET", host, "/items/99/edit?tab=2", "")
+
+	plan := PlanSite([]*proxy.Flow{blocked, notFound, robots200, blog1, blog2, item1, item2}, func(string) bool { return true }, SiteOptions{Plus: true})
+	if len(plan.Safe) != 2 {
+		t.Fatalf("expected 403/404/robots excluded and blog/items slugs collapsed to 2 unique endpoints, got %d", len(plan.Safe))
+	}
+	withBlocked := PlanSite([]*proxy.Flow{blocked, robots200}, func(string) bool { return true }, SiteOptions{Plus: true, IncludeBlocked: true})
+	if len(withBlocked.Safe) != 2 {
+		t.Fatalf("expected IncludeBlocked to preserve both endpoints, got %d", len(withBlocked.Safe))
+	}
+}
+
+func TestActiveScanWAFBaselineSkipsFast(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Server", "cloudflare")
+		w.Header().Set("Cf-Mitigated", "challenge")
+		w.WriteHeader(403)
+		_, _ = w.Write([]byte("<html><title>Just a moment...</title></html>"))
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	raw := []byte("GET /search?q=test HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+	_, err := Run(context.Background(), Config{
+		Scheme:           "http",
+		Host:             host,
+		Raw:              raw,
+		InsecureUpstream: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "blocked by WAF") {
+		t.Fatalf("expected WAF block error, got %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected scan to abort after single baseline send, sent %d requests", hits.Load())
 	}
 }

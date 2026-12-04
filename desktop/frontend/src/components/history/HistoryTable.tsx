@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Entry } from "../../lib/api";
 import EmptyState from "../EmptyState";
+import SortableTh from "../SortableTh";
 
 const HIGHLIGHTS = new Set(["red", "orange", "yellow", "green", "blue", "purple"]);
 
@@ -76,32 +77,23 @@ export default function HistoryTable({
     virtualItems.length > 0 ? Math.max(0, totalSize - virtualItems[virtualItems.length - 1].end) : 0;
 
   const colCount = customColScript ? 9 : 8;
-  const renderSortableTh = (col: string, label: string, title?: string) => {
-    const active = Boolean(onSortChange && sortBy === col);
-    return (
-      <th
-        className={`${onSortChange ? "hist-th-sortable" : ""}${active ? " hist-th-sorted" : ""}`}
-        onClick={() => onSortChange?.(col)}
-        title={title || `Sort by ${label}`}
-        aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
-      >
-        <span className="hist-th-inner">
-          <span>{label}</span>
-          <span className="hist-sort-arrow" aria-hidden="true">
-            {active ? (sortDir === "asc" ? "▲" : "▼") : ""}
-          </span>
-        </span>
-      </th>
-    );
-  };
+  const renderSortableTh = (col: string, label: string, title?: string) => (
+    <SortableTh
+      label={label}
+      active={Boolean(onSortChange && sortBy === col)}
+      sortDir={sortDir}
+      onClick={onSortChange ? () => onSortChange(col) : undefined}
+      title={title || `Sort by ${label}`}
+    />
+  );
 
   return (
     <div className="table-scroll-container" ref={scrollParentRef}>
       <table className="hist-table">
         <colgroup>
           <col style={{ width: 36 }} />
-          <col style={{ width: 70 }} />
-          <col style={{ width: 108 }} />
+          <col style={{ width: 64 }} />
+          <col style={{ width: 102 }} />
           <col style={{ width: 205 }} />
           <col />
           <col style={{ width: 82 }} />

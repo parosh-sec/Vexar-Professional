@@ -137,6 +137,10 @@ var flowSeq atomic.Int64
 // nextFlowID hands out process-unique, monotonically increasing flow IDs.
 func nextFlowID() int64 { return flowSeq.Add(1) }
 
+// AllocateFlowID hands out a process-unique positive flow ID for flows generated
+// outside the proxy listener (for example crawler, discovery, and imported flows).
+func AllocateFlowID() int64 { return nextFlowID() }
+
 // captureBody buffers at most maxBodyBytes for inspection and leaves a reader
 // in place that replays the complete body, so callers can still forward the
 // message downstream. A nil body yields an empty slice. Bodies larger than

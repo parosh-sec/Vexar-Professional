@@ -132,8 +132,8 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 54 {
-		t.Fatalf("tools = %d, want 54", len(tools))
+	if len(tools) != 72 {
+		t.Fatalf("tools = %d, want 72", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
@@ -530,7 +530,10 @@ func TestBudgetAndFindings(t *testing.T) {
 	if text, _ := fx.call(t, "add_finding", map[string]any{"severity": "high", "title": "IDOR in id", "detail": "again", "flow_id": f.ID}); !strings.Contains(text, "already exists") {
 		t.Fatalf("duplicate finding: %s", text)
 	}
-	if _, isErr := fx.call(t, "add_finding", map[string]any{"severity": "critical", "title": "x", "detail": "y", "flow_id": f.ID}); !isErr {
+	if _, isErr := fx.call(t, "add_finding", map[string]any{"severity": "critical", "title": "Critical RCE", "detail": "confirmed", "flow_id": f.ID}); isErr {
+		t.Fatal("critical severity should be accepted")
+	}
+	if _, isErr := fx.call(t, "add_finding", map[string]any{"severity": "bogus", "title": "x", "detail": "y", "flow_id": f.ID}); !isErr {
 		t.Fatal("unknown severity should be rejected")
 	}
 	var ai bool

@@ -138,6 +138,11 @@ func RedirectAllowed(policy, origScheme, origHost, nextScheme, nextHost, nextPat
 	case RedirectPolicyNever:
 		return false, ""
 	case RedirectPolicyAlways:
+		if isRedirectLoopbackOrMetadata(nextHost) && !strings.EqualFold(hostOnly(origHost), hostOnly(nextHost)) {
+			if scopeCheck == nil || !scopeCheck(nextScheme, nextHost, nextPath) {
+				return false, fmt.Sprintf("blocked SSRF redirect to %s://%s%s", nextScheme, nextHost, nextPath)
+			}
+		}
 		return true, ""
 	case RedirectPolicySameSite:
 		if !IsSameSite(origHost, nextHost) {
@@ -350,4 +355,16 @@ func clipHopRaw(raw []byte) string {
 		return string(raw)
 	}
 	return string(raw[:maxHopRespRawBytes])
+}
+
+func isRedirectLoopbackOrMetadata(authority string) bool {
+	h := strings.ToLower(hostOnly(authority))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "metadata.google.internal" || h == "metadata" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 }

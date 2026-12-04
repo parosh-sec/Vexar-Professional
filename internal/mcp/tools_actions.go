@@ -61,25 +61,6 @@ func (s *Server) refundBudget(count int) {
 	s.mu.Unlock()
 }
 
-func (s *Server) makeBudgetMeter() (beforeSend func() bool, used *int, stopped *bool, limit int, o Options) {
-	o = s.opts()
-	limit = s.budget(o)
-	var u int
-	var st bool
-	beforeSend = func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !o.UnlimitedBudget && s.sent >= limit {
-			st = true
-			return false
-		}
-		s.sent++
-		u++
-		return true
-	}
-	return beforeSend, &u, &st, limit, o
-}
-
 func isMetadataHost(h string) bool {
 	h = strings.ToLower(strings.TrimSpace(h))
 	if h == "" {
@@ -170,11 +151,8 @@ func (s *Server) allowedURL(scheme, host, path string) (string, bool) {
 			matched := false
 			if um := scope.URLMatcher(cfg.Include, cfg.Exclude); um != nil {
 				matched = um("https", host, "/") || um("http", host, "/")
-			}
-			if !matched {
-				if m := scope.Matcher(cfg.Hosts); m != nil {
-					matched = m(hOnly)
-				}
+			} else if m := scope.Matcher(cfg.Hosts); m != nil {
+				matched = m(hOnly)
 			}
 			if !matched {
 				return fmt.Sprintf("%s is not one of the user's targets (%s); only targets may be tested.", hOnly, strings.Join(cfg.Hosts, ", ")), false
@@ -299,7 +277,7 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 	if host == "" {
 		return errorResult("can't tell which host to send to: add a Host header or the host argument")
 	}
-	if !strings.Contains(host, ":") || strings.HasSuffix(host, "]") {
+	if _, _, splitErr := net.SplitHostPort(host); splitErr != nil {
 		port := "443"
 		if scheme == "http" {
 			port = "80"
@@ -487,7 +465,9 @@ func (s *Server) summarizeFlowDiff(base, cur *proxy.Flow) (string, map[string]an
 }
 
 func requestPath(raw []byte) string {
-	line, _, _ := strings.Cut(string(raw), "\r\n")
+	trimmed := strings.TrimLeft(string(raw), " \t\r\n")
+	trimmed = strings.ReplaceAll(trimmed, "\r\n", "\n")
+	line, _, _ := strings.Cut(trimmed, "\n")
 	if _, rest, ok := strings.Cut(line, " "); ok {
 		target := rest
 		if p, _, ok := strings.Cut(rest, " "); ok {
@@ -561,11 +541,14 @@ func (s *Server) addFinding(args json.RawMessage) toolResult {
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errorResult("invalid arguments: %v", err)
 	}
+	if s.deps.Scanner == nil || (a.FlowID != 0 && s.deps.Store == nil) {
+		return errorResult("scanner or history store is unavailable")
+	}
 	sev := scanner.Severity(strings.ToLower(a.Severity))
 	switch sev {
-	case scanner.Info, scanner.Low, scanner.Medium, scanner.High:
+	case scanner.Info, scanner.Low, scanner.Medium, scanner.High, scanner.Critical:
 	default:
-		return errorResult("severity must be info, low, medium or high")
+		return errorResult("severity must be info, low, medium, high, or critical")
 	}
 	if strings.TrimSpace(a.Title) == "" || strings.TrimSpace(a.Detail) == "" {
 		return errorResult("title and detail are required")
@@ -791,6 +774,7 @@ func (s *Server) sendRaceGroup(ctx context.Context, args json.RawMessage) toolRe
 			Host:       host,
 			Raw:        raw,
 			PreserveCL: t.PreserveCL,
+			ScopeCheck: s.mcpScopeCheck(),
 		})
 	}
 	if msg, ok := s.reserveBudget(len(raceTargets)); !ok {

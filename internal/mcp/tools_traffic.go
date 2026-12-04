@@ -32,6 +32,12 @@ func (s *Server) listFlows(args json.RawMessage) toolResult {
 	if a.Limit <= 0 || a.Limit > 500 {
 		a.Limit = 50
 	}
+	if a.Offset < 0 {
+		return errorResult("offset must be nonnegative")
+	}
+	if s.deps.Store == nil {
+		return errorResult("history store is unavailable")
+	}
 	entries := s.deps.Store.List(history.Filter{Text: a.Filter, SearchBodies: a.SearchBodies})
 	if a.Host != "" {
 		kept := entries[:0]
@@ -196,24 +202,35 @@ func (s *Server) render(m proxy.Message, limit int) string {
 	head, _, _ := splitMessage(string(m.Raw))
 	body, enc := proxy.DecodeBody(m.Headers, m.Body)
 	var bodyText string
+	truncated := false
+	origBytes := len(body)
 	switch {
 	case len(body) == 0:
 	case !utf8.Valid(body) || strings.ContainsRune(string(body), 0):
 		bodyText = fmt.Sprintf("[binary body, %d bytes]", len(body))
 	default:
 		bodyText = string(body)
-		if len(bodyText) > limit {
-			bodyText = bodyText[:limit] + fmt.Sprintf("\n[... truncated, %d bytes total]", len(body))
-		}
 	}
 	if enc != "" {
 		head += fmt.Sprintf("\r\n[body shown decoded from %s]", enc)
 	}
-	out := head + "\r\n\r\n" + bodyText
 	if s.maskingEnabled() {
-		out = s.secrets.maskMessage(out)
+		head = s.secrets.maskMessage(head)
+		if bodyText != "" && !strings.HasPrefix(bodyText, "[binary body,") {
+			maskedFull := s.secrets.maskMessage(head + "\r\n\r\n" + bodyText)
+			if _, maskedBody, ok := strings.Cut(maskedFull, "\r\n\r\n"); ok {
+				bodyText = maskedBody
+			}
+		}
 	}
-	return out
+	if limit > 0 && len(bodyText) > limit && !strings.HasPrefix(bodyText, "[binary body,") {
+		truncated = true
+		bodyText = clip(bodyText, limit)
+	}
+	if truncated {
+		bodyText += fmt.Sprintf("\n[... truncated, %d bytes total]", origBytes)
+	}
+	return head + "\r\n\r\n" + bodyText
 }
 
 func (s *Server) maskTarget(target string) string {
@@ -296,6 +313,9 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 	if a.Limit < 0 || a.Limit > 500 || a.Offset < 0 {
 		return errorResult("Invalid limit or offset")
 	}
+	if s.deps.Scanner == nil {
+		return errorResult("scanner is unavailable")
+	}
 	fs := make([]scanner.Finding, 0)
 	for _, f := range s.deps.Scanner.Findings() {
 		kind := f.Kind
@@ -328,7 +348,12 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d finding%s (showing %d from offset %d):\n", total, plural(total), len(fs), a.Offset)
-	for _, f := range fs {
+	for i := range fs {
+		f := &fs[i]
+		if s.maskingEnabled() {
+			f.URL = s.maskTarget(f.URL)
+			f.Detail = s.secrets.maskPayload(f.Detail)
+		}
 		src := ""
 		if f.Source == "ai" {
 			src = " [AI]"
@@ -583,18 +608,16 @@ func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) tool
 	if !ok {
 		return errorResult("Repeater tab #%d not found", a.ID)
 	}
-	if strings.Contains(string(t.Raw), "[[VEXAR_SECRET_") {
-		if unmasked := s.secrets.unmask(string(t.Raw)); unmasked != string(t.Raw) {
-			s.deps.Repeater.Update(a.ID, t.Scheme, t.Host, []byte(unmasked))
-			if refreshed, ok := s.repeaterTab(a.ID); ok {
-				t = refreshed
-			}
+	effectiveRaw := t.Raw
+	if strings.Contains(string(effectiveRaw), "[[VEXAR_SECRET_") {
+		if unmasked := s.secrets.unmask(string(effectiveRaw)); unmasked != string(effectiveRaw) {
+			effectiveRaw = []byte(unmasked)
 		}
 	}
-	if msg, ok := s.allowedURL(t.Scheme, t.Host, requestPath(t.Raw)); !ok {
+	if msg, ok := s.allowedURL(t.Scheme, t.Host, requestPath(effectiveRaw)); !ok {
 		return errorResult("%s", msg)
 	}
-	method, _, _ := strings.Cut(strings.TrimSpace(string(t.Raw)), " ")
+	method, _, _ := strings.Cut(strings.TrimSpace(string(effectiveRaw)), " ")
 	o := s.opts()
 	if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
 		return errorResult("DELETE requests are disabled in MCP settings")
@@ -602,42 +625,39 @@ func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) tool
 	if msg, ok := s.reserveBudget(1); !ok {
 		return errorResult("%s", msg)
 	}
-	hasOverrides := proto != "" || a.FollowRedirects != nil || strings.TrimSpace(a.RedirectPolicy) != "" || a.MaxRedirects > 0 || a.PreserveCL != nil || a.SkipMiddleware != nil || a.TimeoutMs > 0
-	var f *proxy.Flow
-	if hasOverrides {
-		policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
-		if strings.TrimSpace(a.RedirectPolicy) != "" {
-			policy = proxy.NormalizeRedirectPolicy(a.RedirectPolicy, false)
-		} else if a.FollowRedirects != nil {
-			policy = proxy.NormalizeRedirectPolicy("", *a.FollowRedirects)
-		}
-		maxRedirects := proxy.EffectiveMaxRedirects(t.MaxRedirects)
-		if a.MaxRedirects > 0 {
-			maxRedirects = proxy.EffectiveMaxRedirects(a.MaxRedirects)
-		}
-		opts := proxy.SendOptions{
-			Protocol:        t.Protocol,
-			FollowRedirects: policy != proxy.RedirectPolicyNever,
-			RedirectPolicy:  policy,
-			MaxRedirects:    maxRedirects,
-			ScopeCheck:      s.mcpScopeCheck(),
-			PreserveCL:      t.PreserveCL,
-			TimeoutMs:       a.TimeoutMs,
-			Tool:            "repeater",
-		}
-		if proto != "" {
-			opts.Protocol = proto
-		}
-		if a.PreserveCL != nil {
-			opts.PreserveCL = *a.PreserveCL
-		}
-		if a.SkipMiddleware != nil {
-			opts.SkipMiddleware = *a.SkipMiddleware
-		}
-		f, ok = s.deps.Repeater.SendWithOptions(ctx, a.ID, opts)
-	} else {
-		f, ok = s.deps.Repeater.Send(ctx, a.ID)
+	if string(effectiveRaw) != string(t.Raw) {
+		s.deps.Repeater.Update(a.ID, t.Scheme, t.Host, effectiveRaw)
 	}
+	policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
+	if strings.TrimSpace(a.RedirectPolicy) != "" {
+		policy = proxy.NormalizeRedirectPolicy(a.RedirectPolicy, false)
+	} else if a.FollowRedirects != nil {
+		policy = proxy.NormalizeRedirectPolicy("", *a.FollowRedirects)
+	}
+	maxRedirects := proxy.EffectiveMaxRedirects(t.MaxRedirects)
+	if a.MaxRedirects > 0 {
+		maxRedirects = proxy.EffectiveMaxRedirects(a.MaxRedirects)
+	}
+	opts := proxy.SendOptions{
+		Protocol:        t.Protocol,
+		FollowRedirects: policy != proxy.RedirectPolicyNever,
+		RedirectPolicy:  policy,
+		MaxRedirects:    maxRedirects,
+		ScopeCheck:      s.mcpScopeCheck(),
+		PreserveCL:      t.PreserveCL,
+		TimeoutMs:       a.TimeoutMs,
+		Tool:            "repeater",
+	}
+	if proto != "" {
+		opts.Protocol = proto
+	}
+	if a.PreserveCL != nil {
+		opts.PreserveCL = *a.PreserveCL
+	}
+	if a.SkipMiddleware != nil {
+		opts.SkipMiddleware = *a.SkipMiddleware
+	}
+	f, ok := s.deps.Repeater.SendWithOptions(ctx, a.ID, opts)
 	if !ok || f == nil {
 		s.refundBudget(1)
 		return errorResult("Repeater tab #%d was closed", a.ID)

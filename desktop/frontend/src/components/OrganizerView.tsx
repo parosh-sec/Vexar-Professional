@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { api, FlowView, on, OrganizerItem } from "../lib/api";
 import { confirmDialog } from "../lib/dialogs";
 import { notify } from "../lib/toast";
+import ContextMenu from "./ContextMenu";
 import EmptyState from "./EmptyState";
+import HttpExchangeSplit from "./HttpExchangeSplit";
 import Icon from "./Icon";
-import RawMessage from "./RawMessage";
 import SelectMenu from "./SelectMenu";
+import { buildHttpFlowMenu } from "../lib/flowMenu";
+import { useWorkbenchActions } from "../lib/workbenchActions";
 
 interface Props {
   onSendToRepeater: (flowId: number) => void;
@@ -13,7 +16,9 @@ interface Props {
 }
 
 export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
+  const actions = useWorkbenchActions();
   const [items, setItems] = useState<OrganizerItem[]>([]);
+  const [ctx, setCtx] = useState<{ x: number; y: number; item: OrganizerItem } | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [linkedFlow, setLinkedFlow] = useState<FlowView | null>(null);
   const [previewSide, setPreviewSide] = useState<"request" | "response">("request");
@@ -29,7 +34,12 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
 
   useEffect(() => {
     refresh();
-    return on("project:loaded", refresh);
+    const offProj = on("project:loaded", refresh);
+    const offOrg = on("organizer:changed", refresh);
+    return () => {
+      offProj();
+      offOrg();
+    };
   }, []);
 
   const visible = items.filter((it) => {
@@ -185,6 +195,11 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                     key={it.id}
                     className={selected?.id === it.id ? "selected" : ""}
                     onClick={() => setSelectedId(it.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setSelectedId(it.id);
+                      setCtx({ x: e.clientX, y: e.clientY, item: it });
+                    }}
                     style={{ cursor: "pointer" }}
                   >
                     <td>
@@ -292,40 +307,54 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                       {linkedFlow.statusCode || "—"} · {linkedFlow.respLength} B
                     </span>
                   </div>
-                  {previewSide === "request" ? (
-                    <RawMessage
-                      title="Request"
-                      messageKind="request"
-                      allowHeadersMode
-                      urlHint={linkedFlow.url}
-                      flowId={linkedFlow.id}
-                      hostHint={linkedFlow.host}
-                      schemeHint={linkedFlow.scheme}
-                      value={linkedFlow.requestRaw}
-                      rawBase64={linkedFlow.reqRawBase64}
-                      isBinary={linkedFlow.isBinaryReq}
-                    />
-                  ) : (
-                    <RawMessage
-                      title="Response"
-                      messageKind="response"
-                      allowHeadersMode
-                      allowPreviewMode
-                      headersMap={linkedFlow.respHeaders}
-                      mime={linkedFlow.mime}
-                      urlHint={linkedFlow.url}
-                      flowId={linkedFlow.id}
-                      value={linkedFlow.responseRaw || linkedFlow.error || ""}
-                      rawBase64={linkedFlow.error ? undefined : linkedFlow.respRawBase64}
-                      isBinary={linkedFlow.error ? false : linkedFlow.isBinaryResp}
-                      placeholder="No response captured."
-                    />
-                  )}
+                  <HttpExchangeSplit
+                    requestRaw={linkedFlow.requestRaw}
+                    responseRaw={linkedFlow.responseRaw || linkedFlow.error || ""}
+                    error={linkedFlow.error}
+                    urlHint={linkedFlow.url}
+                    hostHint={linkedFlow.host}
+                    schemeHint={linkedFlow.scheme}
+                    flowId={linkedFlow.id}
+                    reqRawBase64={linkedFlow.reqRawBase64}
+                    respRawBase64={linkedFlow.error ? undefined : linkedFlow.respRawBase64}
+                    isBinaryReq={linkedFlow.isBinaryReq}
+                    isBinaryResp={linkedFlow.error ? false : linkedFlow.isBinaryResp}
+                    respHeaders={linkedFlow.respHeaders}
+                    mime={linkedFlow.mime}
+                    responsePlaceholder="No response captured."
+                    viewMode={previewSide}
+                  />
                 </div>
               )}
             </div>
           )}
         </div>
+      )}
+      {ctx && (
+        <ContextMenu
+          x={ctx.x}
+          y={ctx.y}
+          onClose={() => setCtx(null)}
+          items={buildHttpFlowMenu({
+            target: {
+              flowId: ctx.item.flowId || 0,
+              method: ctx.item.method,
+              url: ctx.item.url,
+              requestRaw: linkedFlow && linkedFlow.id === ctx.item.flowId ? linkedFlow.requestRaw : undefined,
+              responseRaw: linkedFlow && linkedFlow.id === ctx.item.flowId ? linkedFlow.responseRaw : undefined,
+            },
+            actions,
+            onSendToRepeater: ctx.item.flowId ? () => onSendToRepeater(ctx.item.flowId!) : undefined,
+            extraSendItems: ctx.item.flowId
+              ? [
+                  {
+                    label: `Open in History (#${ctx.item.flowId})`,
+                    onClick: () => onOpenFlow(ctx.item.flowId!),
+                  },
+                ]
+              : undefined,
+          })}
+        />
       )}
     </div>
   );

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/vexar/vexar/internal/intruder"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -19,6 +20,25 @@ type WordlistFileInfo struct {
 	Path     string `json:"path"`
 	Category string `json:"category"`
 	SizeKB   int64  `json:"sizeKb"`
+}
+
+// WordlistSearchResult holds ranked matching wordlists plus folder index counts.
+type WordlistSearchResult struct {
+	Items        []WordlistFileInfo `json:"items"`
+	TotalMatched int                `json:"totalMatched"`
+	TotalIndexed int                `json:"totalIndexed"`
+}
+
+type indexedWordlist struct {
+	info      WordlistFileInfo
+	relLower  string
+	nameLower string
+	catLower  string
+}
+
+var wordlistIndex struct {
+	mu     sync.Mutex
+	byRoot map[string][]indexedWordlist
 }
 
 // DetectWordlistsFolders checks standard local locations for SecLists or user wordlist packs.
@@ -68,19 +88,26 @@ func (a *App) ChooseWordlistsFolder() (string, error) {
 	})
 }
 
-// ScanWordlistsFolder indexes up to 400 wordlist files (.txt, .lst, .dic) under root matching optional search text.
-func (a *App) ScanWordlistsFolder(root string, query string) ([]WordlistFileInfo, error) {
-	root = filepath.Clean(strings.TrimSpace(root))
-	if root == "" {
-		return []WordlistFileInfo{}, nil
-	}
+func indexWordlistsRoot(root string, refresh bool) ([]indexedWordlist, error) {
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return nil, err
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	var out []WordlistFileInfo
-	const maxFiles = 400
+
+	wordlistIndex.mu.Lock()
+	if wordlistIndex.byRoot == nil {
+		wordlistIndex.byRoot = make(map[string][]indexedWordlist)
+	}
+	if !refresh {
+		if cached, ok := wordlistIndex.byRoot[root]; ok {
+			wordlistIndex.mu.Unlock()
+			return cached, nil
+		}
+	}
+	wordlistIndex.mu.Unlock()
+
+	var indexed []indexedWordlist
+	const maxIndexedFiles = 30000
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
@@ -93,7 +120,7 @@ func (a *App) ScanWordlistsFolder(root string, query string) ([]WordlistFileInfo
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))
-		if ext != ".txt" && ext != ".lst" && ext != ".dic" {
+		if ext != ".txt" && ext != ".lst" && ext != ".dic" && ext != ".wordlist" {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -101,9 +128,6 @@ func (a *App) ScanWordlistsFolder(root string, query string) ([]WordlistFileInfo
 			rel = name
 		}
 		relSlash := filepath.ToSlash(rel)
-		if q != "" && !strings.Contains(strings.ToLower(relSlash), q) {
-			return nil
-		}
 		fi, err := d.Info()
 		var sizeKB int64
 		if err == nil {
@@ -115,25 +139,148 @@ func (a *App) ScanWordlistsFolder(root string, query string) ([]WordlistFileInfo
 		} else if len(parts) == 1 {
 			cat = parts[0]
 		}
-		out = append(out, WordlistFileInfo{
+		item := WordlistFileInfo{
 			Name:     name,
 			RelPath:  relSlash,
 			Path:     p,
 			Category: cat,
 			SizeKB:   sizeKB,
+		}
+		indexed = append(indexed, indexedWordlist{
+			info:      item,
+			relLower:  strings.ToLower(relSlash),
+			nameLower: strings.ToLower(name),
+			catLower:  strings.ToLower(cat),
 		})
-		if len(out) >= maxFiles {
+		if len(indexed) >= maxIndexedFiles {
 			return fs.SkipAll
 		}
 		return nil
 	})
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].RelPath < out[j].RelPath
+
+	sort.Slice(indexed, func(i, j int) bool {
+		return indexed[i].relLower < indexed[j].relLower
 	})
-	if out == nil {
-		return []WordlistFileInfo{}, nil
+
+	wordlistIndex.mu.Lock()
+	wordlistIndex.byRoot[root] = indexed
+	wordlistIndex.mu.Unlock()
+	return indexed, nil
+}
+
+func matchesCategoryFilter(item indexedWordlist, cat string) bool {
+	if cat == "" || cat == "all" {
+		return true
 	}
-	return out, nil
+	switch cat {
+	case "apis":
+		return strings.Contains(item.relLower, "api") ||
+			strings.Contains(item.relLower, "swagger") ||
+			strings.Contains(item.relLower, "openapi") ||
+			strings.Contains(item.relLower, "graphql") ||
+			strings.Contains(item.relLower, "rest")
+	case "vulns":
+		return strings.Contains(item.relLower, "xss") ||
+			strings.Contains(item.relLower, "sqli") ||
+			strings.Contains(item.relLower, "sql-injection") ||
+			strings.Contains(item.relLower, "lfi") ||
+			strings.Contains(item.relLower, "ssrf") ||
+			strings.Contains(item.relLower, "xxe") ||
+			strings.Contains(item.relLower, "ssti") ||
+			strings.Contains(item.relLower, "command-injection") ||
+			strings.Contains(item.relLower, "fuzzing/")
+	default:
+		return strings.Contains(item.relLower, cat) || strings.Contains(item.catLower, cat)
+	}
+}
+
+func scoreWordlistCandidate(item indexedWordlist, tokens []string) (int, bool) {
+	score := 0
+	for _, tok := range tokens {
+		if !strings.Contains(item.relLower, tok) {
+			return 0, false
+		}
+		if item.nameLower == tok || strings.TrimSuffix(item.nameLower, filepath.Ext(item.nameLower)) == tok {
+			score += 60
+		} else if strings.HasPrefix(item.nameLower, tok) {
+			score += 35
+		} else if strings.Contains(item.nameLower, tok) {
+			score += 22
+		} else {
+			score += 8
+		}
+	}
+	if strings.Contains(item.relLower, "discovery/web-content/") {
+		score += 18
+	} else if strings.Contains(item.relLower, "fuzzing/") {
+		score += 14
+	} else if strings.Contains(item.relLower, "passwords/") || strings.Contains(item.relLower, "usernames/") {
+		score += 8
+	}
+	if len(item.relLower) < 48 {
+		score += 4
+	}
+	return score, true
+}
+
+// SearchWordlists indexes all wordlists under root (cached) and performs ranked
+// category + multi-token search across paths and filenames.
+func (a *App) SearchWordlists(root string, category string, query string, refresh bool) (WordlistSearchResult, error) {
+	root = filepath.Clean(strings.TrimSpace(root))
+	if root == "" {
+		return WordlistSearchResult{Items: []WordlistFileInfo{}}, nil
+	}
+	indexed, err := indexWordlistsRoot(root, refresh)
+	if err != nil {
+		return WordlistSearchResult{Items: []WordlistFileInfo{}}, err
+	}
+
+	catLower := strings.ToLower(strings.TrimSpace(category))
+	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+
+	type scored struct {
+		info  WordlistFileInfo
+		score int
+	}
+	matches := make([]scored, 0, min(len(indexed), 512))
+	for _, item := range indexed {
+		if !matchesCategoryFilter(item, catLower) {
+			continue
+		}
+		sc, ok := scoreWordlistCandidate(item, tokens)
+		if !ok {
+			continue
+		}
+		matches = append(matches, scored{info: item.info, score: sc})
+	}
+
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].info.RelPath < matches[j].info.RelPath
+	})
+
+	const maxReturn = 500
+	limit := min(len(matches), maxReturn)
+	out := make([]WordlistFileInfo, limit)
+	for i := 0; i < limit; i++ {
+		out[i] = matches[i].info
+	}
+	return WordlistSearchResult{
+		Items:        out,
+		TotalMatched: len(matches),
+		TotalIndexed: len(indexed),
+	}, nil
+}
+
+// ScanWordlistsFolder searches wordlists under root using ranked multi-token search.
+func (a *App) ScanWordlistsFolder(root string, query string) ([]WordlistFileInfo, error) {
+	res, err := a.SearchWordlists(root, "", query, false)
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
 }
 
 // LoadWordlistFileLines loads up to maxLines non-empty lines from a local wordlist file.

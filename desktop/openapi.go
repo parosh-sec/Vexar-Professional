@@ -1,6 +1,9 @@
 package main
 
-import "github.com/vexar/vexar/internal/apischema"
+import (
+	"github.com/vexar/vexar/internal/apischema"
+	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
 
 // parseOpenAPISpec converts an OpenAPI 3.x or Swagger 2.0 JSON spec into Repeater tab seeds.
 func parseOpenAPISpec(raw string) ([]RepeaterTabView, error) {
@@ -50,6 +53,9 @@ func (a *App) createTabsFromSeeds(seeds []apischema.Seed) []RepeaterTabView {
 		tab.Name = s.Name
 		tab.Group = s.Group
 		created = append(created, *tab)
+	}
+	if len(created) > 0 && a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "repeater:workspace-changed", nil)
 	}
 	return created
 }

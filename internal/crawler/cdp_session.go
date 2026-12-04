@@ -221,6 +221,7 @@ type cdpEnvelope struct {
 
 type cdpBrowser struct {
 	mu                 sync.Mutex
+	wsMu               sync.Mutex
 	cmd                *exec.Cmd
 	profileDir         string
 	wsURL              string
@@ -328,7 +329,7 @@ func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*
 		msgCh:        make(chan cdpEnvelope, 128),
 		doneCh:       make(chan struct{}),
 	}
-	go sess.readLoop()
+	go sess.readLoop(ws)
 	if err := sess.initSession(); err != nil {
 		sess.close()
 		return nil, err
@@ -336,11 +337,14 @@ func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*
 	return sess, nil
 }
 
-func (c *cdpBrowser) readLoop() {
+func (c *cdpBrowser) readLoop(ws *websocket.Conn) {
 	defer close(c.doneCh)
+	if ws == nil {
+		return
+	}
 	for {
 		var raw string
-		if err := websocket.Message.Receive(c.ws, &raw); err != nil {
+		if err := websocket.Message.Receive(ws, &raw); err != nil {
 			return
 		}
 		var env cdpEnvelope
@@ -355,9 +359,11 @@ func (c *cdpBrowser) readLoop() {
 }
 
 func (c *cdpBrowser) close() {
-	if c.ws != nil {
-		_ = c.ws.Close()
-		c.ws = nil
+	c.wsMu.Lock()
+	ws := c.ws
+	c.wsMu.Unlock()
+	if ws != nil {
+		_ = ws.Close()
 	}
 	if c.doneCh != nil {
 		select {
@@ -365,6 +371,9 @@ func (c *cdpBrowser) close() {
 		case <-time.After(1 * time.Second):
 		}
 	}
+	c.wsMu.Lock()
+	c.ws = nil
+	c.wsMu.Unlock()
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 		_, _ = c.cmd.Process.Wait()
@@ -375,10 +384,16 @@ func (c *cdpBrowser) close() {
 }
 
 func (c *cdpBrowser) sendCommand(method string, params map[string]any) (int64, error) {
+	c.wsMu.Lock()
 	c.seq++
 	id := c.seq
+	ws := c.ws
+	c.wsMu.Unlock()
+	if ws == nil {
+		return 0, errors.New("crawler: CDP connection closed")
+	}
 	payload, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
-	if err := websocket.Message.Send(c.ws, string(payload)); err != nil {
+	if err := websocket.Message.Send(ws, string(payload)); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -448,7 +463,7 @@ func (c *cdpBrowser) handleCDPEvent(method string, params json.RawMessage) {
 			if c.captureVerify && len(c.dialogs) < 25 {
 				c.dialogs = append(c.dialogs, VerifyDialog{Type: p.Type, Message: p.Message, URL: p.URL})
 			}
-			if c.autoDismissDialogs && c.ws != nil {
+			if c.autoDismissDialogs {
 				_, _ = c.sendCommand("Page.handleJavaScriptDialog", map[string]any{"accept": false})
 			}
 		}
@@ -584,44 +599,94 @@ func (c *cdpBrowser) waitForNavigatedLoad(ctx context.Context, maxWait time.Dura
 	}
 }
 
-func (c *cdpBrowser) visit(ctx context.Context, targetURL string) []string {
+type cdpVisitResult struct {
+	FinalURL  string
+	HTML      string
+	Links     []string
+	Cookies   string
+	UserAgent string
+}
+
+func isWAFChallengeHTML(body string) bool {
+	if body == "" {
+		return false
+	}
+	lower := strings.ToLower(body)
+	for _, m := range []string{
+		"just a moment...",
+		"cf-browser-verification",
+		"_cf_chl_opt",
+		"checking your browser before accessing",
+		"attention required! | cloudflare",
+		"sorry, you have been blocked",
+		"enable javascript and cookies to continue",
+	} {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ws == nil {
-		return nil
+		return cdpVisitResult{}
 	}
-	clear(c.inflight)
-	c.loadFired = false
-	c.lastActivity = time.Now()
 
-	navTarget := targetURL
-	if c.enableTaint {
-		if u, err := url.Parse(targetURL); err == nil {
-			q := u.Query()
-			if !q.Has("vxdom") {
-				q.Set("vxdom", "vxdom771")
+	navigateOnce := func(injectTaint bool) cdpVisitResult {
+		clear(c.inflight)
+		c.loadFired = false
+		c.lastActivity = time.Now()
+
+		navTarget := targetURL
+		if injectTaint {
+			if u, err := url.Parse(targetURL); err == nil {
+				q := u.Query()
+				if !q.Has("vxdom") {
+					q.Set("vxdom", "vxdom771")
+				}
+				if !q.Has("__proto__[vexar_pp_canary]") {
+					q.Set("__proto__[vexar_pp_canary]", "1")
+				}
+				u.RawQuery = q.Encode()
+				if u.Fragment == "" {
+					u.Fragment = "__proto__[vxpp]=1&constructor[prototype][vxpp]=1"
+				}
+				navTarget = u.String()
 			}
-			if !q.Has("__proto__[vexar_pp_canary]") {
-				q.Set("__proto__[vexar_pp_canary]", "1")
-			}
-			u.RawQuery = q.Encode()
-			if u.Fragment == "" {
-				u.Fragment = "__proto__[vxpp]=1&constructor[prototype][vxpp]=1"
-			}
-			navTarget = u.String()
 		}
-	}
 
-	navID, err := c.sendCommand("Page.navigate", map[string]any{"url": navTarget})
-	if err != nil {
-		return nil
-	}
-	if _, err := c.waitCommand(ctx, navID, 8*time.Second); err != nil {
-		return nil
-	}
-	c.waitNetworkIdle(ctx, 2500*time.Millisecond, 250*time.Millisecond)
+		navID, err := c.sendCommand("Page.navigate", map[string]any{"url": navTarget})
+		if err != nil {
+			return cdpVisitResult{}
+		}
+		if _, err := c.waitCommand(ctx, navID, 10*time.Second); err != nil {
+			return cdpVisitResult{}
+		}
+		c.waitNetworkIdle(ctx, 4500*time.Millisecond, 280*time.Millisecond)
 
-	expr := `(function(){
+		// If the page is currently displaying an interstitial JS challenge, give it another settle window.
+		probeID, err := c.sendCommand("Runtime.evaluate", map[string]any{
+			"expression":    `String((document.title || "") + " " + (document.body ? document.body.innerText : "").slice(0, 600))`,
+			"returnByValue": true,
+		})
+		if err == nil {
+			if rawProbe, perr := c.waitCommand(ctx, probeID, 2*time.Second); perr == nil {
+				var pReply struct {
+					Result struct {
+						Value string `json:"value"`
+					} `json:"result"`
+				}
+				if json.Unmarshal(rawProbe, &pReply) == nil && isWAFChallengeHTML(pReply.Result.Value) {
+					c.loadFired = false
+					c.waitNetworkIdle(ctx, 3500*time.Millisecond, 400*time.Millisecond)
+				}
+			}
+		}
+
+		expr := `(function(){
       if (typeof window.__vexarCheckProtoPollution === "function") window.__vexarCheckProtoPollution();
       var dangerous = /(logout|signout|sign[-_ ]?out|log[-_ ]?out|delete|remove|destroy|deactivate|reset)/i;
       var domSig = function() {
@@ -647,38 +712,88 @@ func (c *cdpBrowser) visit(ctx context.Context, targetURL string) []string {
         if (v) found.add(v);
       });
       var outFindings = window.__vexarFindings || [];
-      return JSON.stringify({ links: Array.from(found), findings: outFindings });
+      var rawHTML = "";
+      try { rawHTML = document.documentElement ? document.documentElement.outerHTML : ""; } catch(_) {}
+      return JSON.stringify({
+        finalUrl: location.href,
+        userAgent: navigator.userAgent || "",
+        html: rawHTML.slice(0, 524288),
+        links: Array.from(found),
+        findings: outFindings
+      });
     })()`
-	evalID, err := c.sendCommand("Runtime.evaluate", map[string]any{
-		"expression":    expr,
-		"returnByValue": true,
-	})
-	if err != nil {
-		return nil
-	}
-	rawRes, err := c.waitCommand(ctx, evalID, 4*time.Second)
-	if err != nil {
-		return nil
-	}
-	var reply struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(rawRes, &reply) != nil || reply.Result.Value == "" {
-		return nil
-	}
-	var payload struct {
-		Links    []string     `json:"links"`
-		Findings []DOMFinding `json:"findings"`
-	}
-	if json.Unmarshal([]byte(reply.Result.Value), &payload) == nil {
+		evalID, err := c.sendCommand("Runtime.evaluate", map[string]any{
+			"expression":    expr,
+			"returnByValue": true,
+		})
+		if err != nil {
+			return cdpVisitResult{}
+		}
+		rawRes, err := c.waitCommand(ctx, evalID, 4*time.Second)
+		if err != nil {
+			return cdpVisitResult{}
+		}
+		var reply struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(rawRes, &reply) != nil || reply.Result.Value == "" {
+			return cdpVisitResult{}
+		}
+		var payload struct {
+			FinalURL  string       `json:"finalUrl"`
+			UserAgent string       `json:"userAgent"`
+			HTML      string       `json:"html"`
+			Links     []string     `json:"links"`
+			Findings  []DOMFinding `json:"findings"`
+		}
+		if json.Unmarshal([]byte(reply.Result.Value), &payload) != nil {
+			return cdpVisitResult{}
+		}
 		for _, df := range payload.Findings {
 			c.findings = append(c.findings, df)
 		}
-		return payload.Links
+		out := cdpVisitResult{
+			FinalURL:  payload.FinalURL,
+			HTML:      payload.HTML,
+			Links:     payload.Links,
+			UserAgent: payload.UserAgent,
+		}
+		cookieURL := targetURL
+		if payload.FinalURL != "" && strings.HasPrefix(payload.FinalURL, "http") {
+			cookieURL = payload.FinalURL
+		}
+		if cid, cerr := c.sendCommand("Network.getCookies", map[string]any{"urls": []string{cookieURL}}); cerr == nil {
+			if cRaw, werr := c.waitCommand(ctx, cid, 2*time.Second); werr == nil {
+				var cr struct {
+					Cookies []struct {
+						Name  string `json:"name"`
+						Value string `json:"value"`
+					} `json:"cookies"`
+				}
+				if json.Unmarshal(cRaw, &cr) == nil && len(cr.Cookies) > 0 {
+					parts := make([]string, 0, len(cr.Cookies))
+					for _, ck := range cr.Cookies {
+						if ck.Name != "" {
+							parts = append(parts, ck.Name+"="+ck.Value)
+						}
+					}
+					out.Cookies = strings.Join(parts, "; ")
+				}
+			}
+		}
+		return out
 	}
-	return nil
+
+	res := navigateOnce(c.enableTaint)
+	if c.enableTaint && isWAFChallengeHTML(res.HTML) {
+		// Retry without __proto__ taint query parameters in case WAF blocked the query string.
+		if clean := navigateOnce(false); clean.FinalURL != "" || len(clean.Links) > 0 {
+			return clean
+		}
+	}
+	return res
 }
 
 func (c *cdpBrowser) drainFindings() []DOMFinding {

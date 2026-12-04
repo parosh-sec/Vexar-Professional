@@ -208,6 +208,10 @@ func TestConcurrentIntruderAttacks(t *testing.T) {
 	if r1.ID == r2.ID || r1.Seq == r2.Seq {
 		t.Fatalf("expected distinct run IDs/seqs, got r1=%+v r2=%+v", r1, r2)
 	}
+	const jsMaxSafeInt = int64(9007199254740991)
+	if r1.ID <= 0 || r1.ID > jsMaxSafeInt || r2.ID <= 0 || r2.ID > jsMaxSafeInt {
+		t.Fatalf("run IDs must fit JS MAX_SAFE_INTEGER to avoid Wails precision loss, got r1=%d r2=%d", r1.ID, r2.ID)
+	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -225,6 +229,10 @@ func TestConcurrentIntruderAttacks(t *testing.T) {
 	p2 := a.GetIntruderRunResultsPage(r2.ID, 0, 20)
 	if p1.Total != 3 || p2.Total != 2 {
 		t.Fatalf("unexpected result totals: p1=%d p2=%d", p1.Total, p2.Total)
+	}
+	fv, err := a.GetIntruderRunFlow(r1.ID, 0)
+	if err != nil || fv == nil || !strings.Contains(fv.RequestRaw, "GET /one") {
+		t.Fatalf("expected retained flow for r1[0], got fv=%+v err=%v", fv, err)
 	}
 	a.CloseIntruderRun(r1.ID)
 	if len(a.ListIntruderRuns()) != 1 {

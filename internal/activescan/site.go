@@ -3,6 +3,7 @@ package activescan
 import (
 	"net/http"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -27,6 +28,9 @@ type SiteOptions struct {
 	// IncludeDelete plans DELETE requests (as unsafe). Off by default: a
 	// probe never deletes anything unless the operator explicitly asks.
 	IncludeDelete bool
+	// IncludeBlocked includes 401/403/404/429/502/503 responses and robots/sitemap
+	// paths when explicitly opted in. Off by default so site scans focus on live endpoints.
+	IncludeBlocked bool
 	// SkipQuery/SkipBody/SkipJSON drop those insertion points from planning.
 	SkipQuery bool
 	SkipBody  bool
@@ -53,6 +57,9 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 		if !include(f.Host) || f.Error != "" || f.StatusCode == 0 {
 			continue
 		}
+		if !opts.IncludeBlocked && isBlockedOrNoiseStatus(f.StatusCode) {
+			continue
+		}
 		method := strings.ToUpper(f.Method)
 		if method == http.MethodOptions || method == http.MethodConnect || method == http.MethodTrace {
 			continue
@@ -64,6 +71,12 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 		if err != nil || staticExt[strings.ToLower(path.Ext(req.URL.Path))] {
 			continue
 		}
+		if !opts.IncludeBlocked {
+			lowerPath := strings.ToLower(req.URL.Path)
+			if lowerPath == "/robots.txt" || lowerPath == "/sitemap.xml" {
+				continue
+			}
+		}
 		points := filterPoints(collectPoints(req, readBody(req), 50), opts.SkipQuery, opts.SkipBody, opts.SkipJSON)
 		if len(points) == 0 && !opts.Plus {
 			continue
@@ -73,7 +86,7 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 			names = append(names, p.where+":"+p.label)
 		}
 		sort.Strings(names)
-		key := strings.ToLower(f.Host) + " " + method + " " + req.URL.Path + " " + strings.Join(names, ",")
+		key := strings.ToLower(f.Host) + " " + method + " " + normalizeSitePath(req.URL.Path) + " " + strings.Join(names, ",")
 		if seen[key] {
 			continue
 		}
@@ -85,4 +98,39 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 		}
 	}
 	return plan
+}
+
+func isBlockedOrNoiseStatus(code int) bool {
+	switch code {
+	case 401, 403, 404, 429, 502, 503:
+		return true
+	}
+	return false
+}
+
+var (
+	siteUUIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	siteHexRe  = regexp.MustCompile(`^[0-9a-fA-F]{12,}$`)
+	siteNumRe  = regexp.MustCompile(`^\d+$`)
+)
+
+func normalizeSitePath(p string) string {
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	if len(segs) < 2 {
+		return p
+	}
+	for i, s := range segs {
+		switch {
+		case siteNumRe.MatchString(s):
+			segs[i] = "{id}"
+		case siteUUIDRe.MatchString(s), siteHexRe.MatchString(s):
+			segs[i] = "{uuid}"
+		case i == len(segs)-1 && i > 0:
+			switch strings.ToLower(segs[i-1]) {
+			case "blog", "blogs", "post", "posts", "article", "articles", "news", "product", "products", "item", "items", "tag", "tags", "category", "categories", "user", "users":
+				segs[i] = "{slug}"
+			}
+		}
+	}
+	return "/" + strings.Join(segs, "/")
 }

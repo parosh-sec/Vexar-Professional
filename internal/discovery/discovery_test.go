@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/vexar/vexar/internal/proxy"
@@ -105,5 +106,45 @@ func TestDiscoveryWordlistFileAndHideStatuses(t *testing.T) {
 	}
 	if len(hits) != 1 || hits[0].Path != "/admin-panel" {
 		t.Fatalf("expected only /admin-panel (with 403 hidden), got %+v", hits)
+	}
+}
+
+func TestDiscoveryFollowCanonicalSameSiteRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Location", "/v2/")
+			w.WriteHeader(307)
+		case "/v2/.env":
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("SECRET_TOKEN=ok"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	var probesMu sync.Mutex
+	var probes []ProbeEvent
+	hits, err := Run(t.Context(), Config{
+		BaseURL:         srv.URL + "/",
+		Preset:          "custom",
+		CustomPaths:     []string{".env", "missing"},
+		FollowRedirects: true,
+		Concurrency:     2,
+		OnProbe: func(ev ProbeEvent) {
+			probesMu.Lock()
+			probes = append(probes, ev)
+			probesMu.Unlock()
+		},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Run FollowRedirects failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Path != "/v2/.env" {
+		t.Fatalf("expected resolved base redirect hit /v2/.env, got %+v", hits)
+	}
+	if len(probes) < 4 {
+		t.Fatalf("expected redirect + calibration + probe events, got %d", len(probes))
 	}
 }

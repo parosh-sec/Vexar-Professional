@@ -314,7 +314,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     }).catch((e) => notify(`Could not restore Repeater tabs: ${e?.message ?? e}`, "error"));
     };
     loadWorkspace();
-    return on("project:loaded", loadWorkspace);
+    const offProj = on("project:loaded", loadWorkspace);
+    const offWs = on("repeater:workspace-changed", loadWorkspace);
+    return () => { offProj(); offWs(); };
   }, []);
 
   useEffect(() => on("repeater:mcp-changed", (id: number) => {
@@ -1214,8 +1216,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     {t.response.statusCode}
                   </span>
                 )}
-                <span
-                  className="rep-tab-dup"
+                <button
+                  type="button"
+                  className="ws-tab-btn"
                   onClick={(e) => {
                     e.stopPropagation();
                     if (e.shiftKey) {
@@ -1225,19 +1228,22 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     }
                   }}
                   title="Duplicate tab (Ctrl+D, Shift+Click or right-click for batch)"
+                  aria-label={`Duplicate ${t.name}`}
                 >
-                  <Icon name="copy" size={11} />
-                </span>
-                <span
-                  className="rep-tab-close"
+                  <Icon name="duplicate" size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="ws-tab-btn close"
                   onClick={(e) => {
                     e.stopPropagation();
                     close(t.id);
                   }}
                   title="Close tab"
+                  aria-label={`Close ${t.name}`}
                 >
-                  ✕
-                </span>
+                  <Icon name="x" size={11} />
+                </button>
               </div>
             );
           })}
@@ -1950,13 +1956,13 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               },
               {
                 label: "Duplicate Tab",
-                icon: "copy",
+                icon: "duplicate",
                 hint: "Ctrl+D",
                 onClick: () => void duplicateTab(tabCtx.tab),
               },
               {
                 label: "Duplicate Multiple Tabs…",
-                icon: "copy",
+                icon: "duplicate",
                 hint: "Ctrl+Shift+D",
                 onClick: () => void duplicateTabWithPrompt(tabCtx.tab),
               },

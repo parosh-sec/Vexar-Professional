@@ -329,3 +329,26 @@ func TestStoreListPage10kContractAndSmallFlowScaling(t *testing.T) {
 		t.Fatalf("expected all %d unique flow IDs visited across 10k pages, got %d", total, len(seen))
 	}
 }
+
+func TestStoreAddAssignsUniquePositiveIDsWhenZero(t *testing.T) {
+	s := New(50)
+	var ids []int64
+	for i := 0; i < 5; i++ {
+		f := mkFlow(0, "GET", "crawl.test", fmt.Sprintf("/p%d", i), 200)
+		s.Add(f)
+		if f.ID <= 0 {
+			t.Fatalf("flow %d got non-positive ID %d", i, f.ID)
+		}
+		ids = append(ids, f.ID)
+	}
+	if len(s.Snapshot()) != 5 {
+		t.Fatalf("expected 5 distinct stored flows when input IDs were 0, got %d", len(s.Snapshot()))
+	}
+	seen := make(map[int64]bool)
+	for _, id := range ids {
+		if seen[id] {
+			t.Fatalf("duplicate flow ID %d generated", id)
+		}
+		seen[id] = true
+	}
+}
