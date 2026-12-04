@@ -49,6 +49,7 @@ type resolution struct {
 type Resolution struct {
 	Decision  Decision
 	EditedRaw []byte // when non-nil, replaces the on-the-wire bytes
+	Held      bool   // true when the transaction was paused in the intercept queue
 }
 
 type ArmedRequest struct {
@@ -417,7 +418,7 @@ func (ic *Interceptor) hold(id int64, dir Direction, host, method, url string, r
 	delete(ic.pending, id)
 	ic.mu.Unlock()
 
-	return Resolution{Decision: r.decision, EditedRaw: r.editedRaw}
+	return Resolution{Decision: r.decision, EditedRaw: r.editedRaw, Held: true}
 }
 
 // Resolve applies a Decision to a held item. editedRaw may be nil to forward

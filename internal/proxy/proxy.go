@@ -643,6 +643,9 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	if res.Decision == DecisionDrop {
 		return nil
 	}
+	if res.Held {
+		recording = true
+	}
 	if res.EditedRaw != nil && !reqTruncated {
 		edited, err := rawToRequest(res.EditedRaw, scheme, authority)
 		if err == nil {
@@ -772,6 +775,9 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 			_ = resp.Body.Close()
 		}
 		return nil
+	}
+	if res.Held {
+		recording = true
 	}
 	if res.EditedRaw != nil && !respTruncated {
 		if edited, perr := rawToResponse(res.EditedRaw, outReq); perr == nil {

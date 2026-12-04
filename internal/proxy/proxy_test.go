@@ -519,3 +519,38 @@ func TestProxyForwardsLargeResponsesInFull(t *testing.T) {
 		})
 	}
 }
+
+func TestInterceptedOutOfScopePOSTIsRecordedInHistory(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("logged-in"))
+	}))
+	defer backend.Close()
+
+	p, ca := newProxy(t)
+	// Simulate "Log in-scope only" excluding the login host (e.g. external auth subdomain).
+	p.SetScope(func(host string) bool { return false })
+
+	flows := make(chan *proxy.Flow, 4)
+	p.OnFlow(func(f *proxy.Flow) { flows <- f })
+	p.OnHold(func(h *proxy.Held) {
+		go p.Interceptor().Resolve(h.ID, proxy.DecisionForward, nil)
+	})
+	p.Interceptor().SetEnabled(true)
+
+	client := clientThrough(t, p, ca)
+	resp, err := client.Post(backend.URL+"/login", "application/x-www-form-urlencoded", bytes.NewReader([]byte("user=a&pass=b")))
+	if err != nil {
+		t.Fatalf("POST through proxy: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	select {
+	case f := <-flows:
+		if f.Method != "POST" || f.StatusCode != 200 {
+			t.Fatalf("unexpected captured flow: %+v", f)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("intercepted and forwarded POST was not recorded in history")
+	}
+}
