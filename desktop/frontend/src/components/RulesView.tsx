@@ -193,22 +193,20 @@ export default function RulesView() {
                 </td>
               </tr>
             ))}
-            {rules.length === 0 && (
-              <tr>
-                <td colSpan={8} className="empty">
-                  <EmptyState icon="replace" title="No Rules Defined">
-                    Add match and replace rules to automatically rewrite requests or responses as they pass through the proxy.
-                    <div style={{ marginTop: 12 }}>
-                      <button className="primary" onClick={() => setRules((p) => [...p, emptyRule()])}>
-                        + Add First Rule
-                      </button>
-                    </div>
-                  </EmptyState>
-                </td>
-              </tr>
-            )}
           </tbody>
         </table>
+        {rules.length === 0 && (
+          <div className="table-empty-fill">
+            <EmptyState icon="replace" title="No Rules Defined">
+              Add match and replace rules to automatically rewrite requests or responses as they pass through the proxy.
+              <div style={{ marginTop: 12 }}>
+                <button className="primary" onClick={() => setRules((p) => [...p, emptyRule()])}>
+                  + Add First Rule
+                </button>
+              </div>
+            </EmptyState>
+          </div>
+        )}
       </div>
       <section className="scan-work-panel">
         <div className="row wrap"><b>Dry Run</b><span className="dim">Apply the unsaved rule order to a sample message.</span><span className="grow" />

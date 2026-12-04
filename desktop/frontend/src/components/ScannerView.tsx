@@ -824,7 +824,7 @@ matchRegex: propertySources`);
             {(launchMode === "crawl" || launchMode === "crawl_audit") && (
               <input
                 className="mono"
-                style={{ width: 220 }}
+                style={{ flex: "0 1 270px", minWidth: 235 }}
                 value={launchExcludes}
                 onChange={(e) => setLaunchExcludes(e.target.value)}
                 placeholder="Exclude paths (/logout, /delete)"
@@ -1562,16 +1562,16 @@ matchRegex: propertySources`);
                   <td className="dim" title={f.confidenceReason || ""}>{f.confidence || "Unrated"}</td>
                   <td className="mono">{f.host}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <select
-                      aria-label={`Triage status for ${f.title}`}
+                    <SelectMenu
+                      ariaLabel={`Triage status for ${f.title}`}
                       value={statusOf(f)}
-                      onChange={(e) => void setStatus(f, e.target.value as FindingStatus)}
+                      onChange={(val) => void setStatus(f, val as FindingStatus)}
                       style={{ width: "100%" }}
-                    >
-                      {(["new", "confirmed", "resolved", "false-positive"] as FindingStatus[]).map((s) => (
-                        <option key={s} value={s}>{STATUS_LABEL[s]}</option>
-                      ))}
-                    </select>
+                      options={(["new", "confirmed", "resolved", "false-positive"] as FindingStatus[]).map((s) => ({
+                        value: s,
+                        label: STATUS_LABEL[s],
+                      }))}
+                    />
                   </td>
                   <td onClick={(e) => e.stopPropagation()}>
                     <div className="row" style={{ gap: 4 }}>
@@ -1585,19 +1585,17 @@ matchRegex: propertySources`);
                   </td>
                 </tr>
               ))}
-              {visible.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="empty">
-                    <EmptyState icon="shield" title="No Findings">
-                      {!hasAnyScopeRule
-                        ? "Add a target domain above and run Passive Audit, Crawl & Audit, or active probes from History."
-                        : "No vulnerability findings match your current filters."}
-                    </EmptyState>
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
+          {visible.length === 0 && (
+            <div className="table-empty-fill">
+              <EmptyState icon="shield" title="No Findings">
+                {!hasAnyScopeRule
+                  ? "Add a target domain above and run Passive Audit, Crawl & Audit, or active probes from History."
+                  : "No vulnerability findings match your current filters."}
+              </EmptyState>
+            </div>
+          )}
         </div>
 
         {selectedFinding && (

@@ -222,19 +222,17 @@ export default function HistoryTable({
               <td colSpan={colCount} style={{ height: paddingBottom, padding: 0, border: 0 }} />
             </tr>
           )}
-          {total === 0 && (
-            <tr>
-              <td colSpan={colCount}>
-                <EmptyState icon="globe" title="No traffic matches filter">
-                  {inScopeOnly
-                    ? "No traffic captured matches the current in-scope targets. Try unchecking 'In-scope only' or adding more target domains in Settings."
-                    : "Start the proxy and route a browser through it. Requests appear here as soon as they arrive."}
-                </EmptyState>
-              </td>
-            </tr>
-          )}
         </tbody>
       </table>
+      {total === 0 && (
+        <div className="table-empty-fill">
+          <EmptyState icon="globe" title="No traffic matches filter">
+            {inScopeOnly
+              ? "No traffic captured matches the current in-scope targets. Try unchecking 'In-scope only' or adding more target domains in Settings."
+              : "Start the proxy and route a browser through it. Requests appear here as soon as they arrive."}
+          </EmptyState>
+        </div>
+      )}
     </div>
   );
 }

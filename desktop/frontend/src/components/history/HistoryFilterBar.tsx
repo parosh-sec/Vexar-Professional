@@ -492,18 +492,20 @@ export function HistoryQueryBars(props: HistoryFilterBarProps) {
                     placeholder='flow.statusCode >= 500 && flow.path.includes("/api/")'
                     onChange={(e) => props.setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, script: e.target.value } : r)))}
                   />
-                  <select
+                  <SelectMenu
+                    ariaLabel="Rule highlight color"
                     value={rule.highlight || ""}
-                    onChange={(e) => props.setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, highlight: e.target.value } : r)))}
-                  >
-                    <option value="">No color</option>
-                    <option value="red">Red</option>
-                    <option value="orange">Orange</option>
-                    <option value="yellow">Yellow</option>
-                    <option value="green">Green</option>
-                    <option value="blue">Blue</option>
-                    <option value="purple">Purple</option>
-                  </select>
+                    onChange={(val) => props.setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, highlight: val } : r)))}
+                    options={[
+                      { value: "", label: "No color" },
+                      { value: "red", label: "Red" },
+                      { value: "orange", label: "Orange" },
+                      { value: "yellow", label: "Yellow" },
+                      { value: "green", label: "Green" },
+                      { value: "blue", label: "Blue" },
+                      { value: "purple", label: "Purple" },
+                    ]}
+                  />
                   <input
                     value={rule.comment || ""}
                     placeholder="Auto note"

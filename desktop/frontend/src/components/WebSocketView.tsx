@@ -6,6 +6,8 @@ import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
+import Tooltip from "./Tooltip";
 
 export default function WebSocketView() {
   const [sessions, setSessions] = useState<WSSession[]>([]);
@@ -232,18 +234,27 @@ export default function WebSocketView() {
                 <strong style={{ fontSize: 11.5 }}>
                   Held WS Frame ({currentHeld.direction}) [{heldFrames.length}]
                 </strong>
-                <select value={heldOpcode} onChange={(e) => setHeldOpcode(e.target.value as "text" | "binary")}>
-                  <option value="text">Text</option>
-                  <option value="binary">Binary (base64)</option>
-                </select>
+                <SelectMenu
+                  ariaLabel="Held frame opcode"
+                  value={heldOpcode}
+                  onChange={(val) => setHeldOpcode(val as "text" | "binary")}
+                  options={[
+                    { value: "text", label: "Text" },
+                    { value: "binary", label: "Binary (base64)" },
+                  ]}
+                />
               </div>
-              <textarea
-                className="mono pane"
-                rows={3}
-                value={heldDraft}
-                onChange={(e) => setHeldDraft(e.target.value)}
-                style={{ padding: 6, fontSize: 11 }}
-              />
+              <div style={{ height: 96, display: "flex", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", overflow: "hidden" }}>
+                <LazyCodeEditor
+                  value={heldDraft}
+                  editable
+                  language={heldOpcode === "text" ? "json" : "plain"}
+                  wordWrap
+                  editLineEndings="lf"
+                  ariaLabel="Held WebSocket frame payload"
+                  onChange={setHeldDraft}
+                />
+              </div>
               <div className="row" style={{ gap: 6 }}>
                 <button className="primary" onClick={forwardHeldWS}>Forward</button>
                 <button className="danger" onClick={dropHeldWS}>Drop</button>
@@ -280,17 +291,15 @@ export default function WebSocketView() {
                     </td>
                   </tr>
                 ))}
-                {sessions.length === 0 && (
-                  <tr>
-                    <td colSpan={3}>
-                      <EmptyState icon="radio" title="No WebSocket Traffic">
-                        Connect to a WebSocket endpoint through the proxy to inspect frames live.
-                      </EmptyState>
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            {sessions.length === 0 && (
+              <div className="table-empty-fill">
+                <EmptyState icon="radio" title="No WebSocket Traffic">
+                  Connect to a WebSocket endpoint through the proxy to inspect frames live.
+                </EmptyState>
+              </div>
+            )}
           </div>
         </div>
       }
@@ -310,15 +319,18 @@ export default function WebSocketView() {
                     {sel.open ? "OPEN" : "CLOSED"}
                   </span>
                   <button onClick={() => exportSession(sel)}>Export Frames</button>
-                  <select
-                    value={dirFilter}
-                    onChange={(e) => setDirFilter(e.target.value as any)}
-                    title="Filter direction"
-                  >
-                    <option value="all">All frames</option>
-                    <option value="client">Client to Server</option>
-                    <option value="server">Server to Client</option>
-                  </select>
+                  <Tooltip content="Filter direction">
+                    <SelectMenu
+                      ariaLabel="Filter direction"
+                      value={dirFilter}
+                      onChange={(val) => setDirFilter(val as "all" | "client" | "server")}
+                      options={[
+                        { value: "all", label: "All frames" },
+                        { value: "client", label: "Client to Server" },
+                        { value: "server", label: "Server to Client" },
+                      ]}
+                    />
+                  </Tooltip>
                   <input
                     placeholder="Search frames…"
                     value={filter}
@@ -448,17 +460,23 @@ export default function WebSocketView() {
                   )}
                   <div className="toolbar" style={{ gap: 8 }}>
                     <b>Send frame</b>
-                    <select value={replayOpcode} onChange={(e) => setReplayOpcode(e.target.value as "text" | "binary")}>
-                      <option value="text">Text</option>
-                      <option value="binary">Binary (base64)</option>
-                    </select>
-                    <button
-                      className={fuzzerOpen ? "primary" : ""}
-                      onClick={() => setFuzzerOpen((v) => !v)}
-                      title="Toggle batch WebSocket payload fuzzer"
-                    >
-                      WS Fuzzer
-                    </button>
+                    <SelectMenu
+                      ariaLabel="Replay frame opcode"
+                      value={replayOpcode}
+                      onChange={(val) => setReplayOpcode(val as "text" | "binary")}
+                      options={[
+                        { value: "text", label: "Text" },
+                        { value: "binary", label: "Binary (base64)" },
+                      ]}
+                    />
+                    <Tooltip content="Toggle batch WebSocket payload fuzzer">
+                      <button
+                        className={fuzzerOpen ? "primary" : ""}
+                        onClick={() => setFuzzerOpen((v) => !v)}
+                      >
+                        WS Fuzzer
+                      </button>
+                    </Tooltip>
                     <span className="grow" />
                     {fuzzerOpen ? (
                       <button className="primary" disabled={!sel.open || fuzzBusy} onClick={sendWSFuzzBatch}>
@@ -511,7 +529,18 @@ export default function WebSocketView() {
                       />
                     </div>
                   ) : (
-                    <textarea className="mono" spellCheck={false} value={replayPayload} onChange={(e) => setReplayPayload(e.target.value)} placeholder={replayOpcode === "text" ? "Frame text" : "Base64 frame bytes"} style={{ resize: "vertical", minHeight: 64, maxHeight: 180, margin: 8 }} />
+                    <div style={{ height: 110, margin: 8, display: "flex", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", overflow: "hidden" }}>
+                      <LazyCodeEditor
+                        value={replayPayload}
+                        editable
+                        language={replayOpcode === "text" ? "json" : "plain"}
+                        wordWrap
+                        editLineEndings="lf"
+                        ariaLabel="WebSocket frame payload"
+                        placeholder={replayOpcode === "text" ? "Frame text" : "Base64 frame bytes"}
+                        onChange={setReplayPayload}
+                      />
+                    </div>
                   )}
                 </div>
               ) : (

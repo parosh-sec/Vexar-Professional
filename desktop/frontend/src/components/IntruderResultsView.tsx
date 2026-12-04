@@ -619,10 +619,10 @@ export default function IntruderResultsView({
                   <col style={{ width: 58 }} />
                   <col />
                   <col style={{ width: 112 }} />
-                  <col style={{ width: 88 }} />
-                  {includeBaseline && <col style={{ width: 76 }} />}
-                  <col style={{ width: 90 }} />
-                  <col style={{ width: 68 }} />
+                  <col style={{ width: 92 }} />
+                  {includeBaseline && <col style={{ width: 84 }} />}
+                  <col style={{ width: 94 }} />
+                  <col style={{ width: 78 }} />
                   {hasExtract && <col style={{ width: 150 }} />}
                 </colgroup>
                 <thead>

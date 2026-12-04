@@ -23,6 +23,7 @@ const OrganizerView = lazy(() => import("./components/OrganizerView"));
 const AIView = lazy(() => import("./components/AIView"));
 import Icon, { IconName } from "./components/Icon";
 import Sidebar, { NavItem } from "./components/Sidebar";
+import SelectMenu from "./components/SelectMenu";
 import { ThemeToggle } from "./components/ThemeToggle";
 import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
@@ -684,12 +685,6 @@ export default function App() {
                     </button>
                   );
                 })}
-                {!PRIMARY_NAV.some((p) => p.key === tab) && tab !== "ai" && (
-                  <div className="header-tab-pill active">
-                    <Icon name={TABS.find((t) => t.key === tab)?.icon || "code"} size={14} />
-                    <span>{TABS.find((t) => t.key === tab)?.label || "Tool"}</span>
-                  </div>
-                )}
               </div>
               {tabOverflow.right && (
                 <button
@@ -705,6 +700,17 @@ export default function App() {
             </div>
 
             <div className="app-header-actions">
+              <SelectMenu
+                ariaLabel="Security utilities and extensions"
+                placeholder="Tools"
+                value={!PRIMARY_NAV.some((p) => p.key === tab) && tab !== "ai" ? tab : ""}
+                onChange={(val) => setTab(val as TabKey)}
+                className={`workspace-tools-select${!PRIMARY_NAV.some((p) => p.key === tab) && tab !== "ai" ? " active" : ""}`}
+                options={TABS.filter((t) => !PRIMARY_NAV.some((p) => p.key === t.key) && t.key !== "ai").map((t) => ({
+                  value: t.key,
+                  label: t.label,
+                }))}
+              />
               <button
                 type="button"
                 className={`workspace-mcp-btn${ai?.running ? " running" : ""}${tab === "ai" ? " active" : ""}`}

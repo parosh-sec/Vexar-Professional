@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api, WordlistFileInfo } from "../lib/api";
 import { notify } from "../lib/toast";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
+import Tooltip from "./Tooltip";
 
 const SECLISTS_DIR_KEY = "vexar.seclists.dir";
 
@@ -318,30 +320,28 @@ export default function SecListsPicker({
         <>
           <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
             {folders.length > 0 && (
-              <select
-                aria-label="Wordlists root directory"
+              <SelectMenu
+                ariaLabel="Wordlists root directory"
                 value={root}
-                onChange={(e) => setRoot(e.target.value)}
+                onChange={setRoot}
                 style={{ maxWidth: 320 }}
-              >
-                {folders.map((f) => (
-                  <option key={f} value={f}>{f}</option>
-                ))}
-              </select>
+                options={Array.from(new Set(folders)).map((f) => ({ value: f, label: f }))}
+              />
             )}
             <button type="button" onClick={browseFolder}>
               <Icon name="folder-open" size={13} />
               Browse SecLists Folder…
             </button>
             {root && (
-              <button
-                type="button"
-                onClick={() => setRefreshNonce((n) => n + 1)}
-                title="Re-scan SecLists directory on disk"
-              >
-                <Icon name="history" size={13} />
-                Re-index
-              </button>
+              <Tooltip content="Re-scan SecLists directory on disk">
+                <button
+                  type="button"
+                  onClick={() => setRefreshNonce((n) => n + 1)}
+                >
+                  <Icon name="history" size={13} />
+                  Re-index
+                </button>
+              </Tooltip>
             )}
           </div>
 

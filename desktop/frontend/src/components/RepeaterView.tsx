@@ -9,6 +9,8 @@ import EmptyState from "./EmptyState";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
+import Tooltip from "./Tooltip";
+import RepeaterRacePanel, { RaceResultItem } from "./RepeaterRacePanel";
 import {
   analyzeContentLength,
   applyAutoContentLength,
@@ -75,19 +77,6 @@ function isRedirectResponse(resp: FlowView | null | undefined): boolean {
   if (!resp || resp.error) return false;
   if (![301, 302, 303, 307, 308].includes(resp.statusCode)) return false;
   return findHeaderCI(resp.respHeaders, "location").trim() !== "";
-}
-
-interface RaceResultItem {
-  tabId: number;
-  tabName: string;
-  method: string;
-  path: string;
-  statusCode: number;
-  durationMs: number;
-  length: number;
-  proto?: string;
-  altSvcH3?: boolean;
-  flow: FlowView;
 }
 
 interface Props {
@@ -897,22 +886,26 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   ) : null;
 
   const requestFooterSuffix = cur ? (
-    <button
-      type="button"
-      className={`msg-footer-toggle${!cur.preserveCL ? " is-on" : ""}`}
-      onClick={() => {
-        const auto = cur.preserveCL;
-        const nextRaw = auto ? applyAutoContentLength(cur.raw) : cur.raw;
-        patch(cur.id, { preserveCL: !auto, raw: nextRaw });
-      }}
-      title={
+    <Tooltip
+      content={
         !cur.preserveCL
           ? "Auto-Update Content-Length is On (preserves CL+TE smuggling payloads untouched). Click to switch to Manual CL."
           : "Manual Content-Length mode (raw bytes preserved verbatim). Click to enable Auto CL."
       }
+      placement="top"
     >
-      {cur.preserveCL ? "Manual CL" : "Auto CL"}
-    </button>
+      <button
+        type="button"
+        className={`msg-footer-toggle${!cur.preserveCL ? " is-on" : ""}`}
+        onClick={() => {
+          const auto = cur.preserveCL;
+          const nextRaw = auto ? applyAutoContentLength(cur.raw) : cur.raw;
+          patch(cur.id, { preserveCL: !auto, raw: nextRaw });
+        }}
+      >
+        {cur.preserveCL ? "Manual CL" : "Auto CL"}
+      </button>
+    </Tooltip>
   ) : null;
 
   const redirectChainBanner =
@@ -1247,9 +1240,11 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               </div>
             );
           })}
-          <button className="rep-tab-new" onClick={() => newTab()}>
-            + Tab
-          </button>
+          <Tooltip content="Create a new blank Repeater tab">
+            <button type="button" className="rep-tab-new" aria-label="New Repeater tab" onClick={() => newTab()}>
+              + Tab
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -1260,41 +1255,43 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             {/* Group 1: Primary Request Action (Joined Split Send + Cancel) */}
             <div className="repeater-toolbar-group send-control-group" style={{ position: "relative" }}>
               <div className="send-split">
-                <button
-                  type="button"
-                  className="primary send-btn"
-                  onClick={() => send(cur)}
-                  disabled={cur.sending || raceBusy}
-                  title="Send current request (Ctrl+Space / Ctrl+Enter)"
-                >
-                  <Icon name={cur.sending ? "zap" : "play"} size={13} />
-                  <span>{cur.sending ? "Sending…" : raceBusy ? "Testing…" : "Send"}</span>
-                </button>
-                <button
-                  ref={sendBtnRef}
-                  type="button"
-                  className={`primary send-arrow-btn${sendMenuOpen ? " is-open" : ""}`}
-                  disabled={cur.sending || raceBusy}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setActionsMenuOpen(false);
-                    if (sendMenuOpen) {
-                      setSendMenuOpen(false);
-                      return;
-                    }
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setSendMenuPos({
-                      x: Math.max(8, Math.min(rect.left, window.innerWidth - 332)),
-                      y: Math.min(rect.bottom + 4, window.innerHeight - 280),
-                    });
-                    setSendMenuOpen(true);
-                  }}
-                  title="Send options & group race testing"
-                  aria-label="Send options"
-                  aria-expanded={sendMenuOpen}
-                >
-                  <Icon name="chevron-down" size={13} />
-                </button>
+                <Tooltip content="Send current request (Ctrl+Space / Ctrl+Enter)">
+                  <button
+                    type="button"
+                    className="primary send-btn"
+                    onClick={() => send(cur)}
+                    disabled={cur.sending || raceBusy}
+                  >
+                    <Icon name={cur.sending ? "zap" : "play"} size={13} />
+                    <span>{cur.sending ? "Sending…" : raceBusy ? "Testing…" : "Send"}</span>
+                  </button>
+                </Tooltip>
+                <Tooltip content="Send options & group race testing">
+                  <button
+                    ref={sendBtnRef}
+                    type="button"
+                    className={`primary send-arrow-btn${sendMenuOpen ? " is-open" : ""}`}
+                    disabled={cur.sending || raceBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActionsMenuOpen(false);
+                      if (sendMenuOpen) {
+                        setSendMenuOpen(false);
+                        return;
+                      }
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setSendMenuPos({
+                        x: Math.max(8, Math.min(rect.left, window.innerWidth - 332)),
+                        y: Math.min(rect.bottom + 4, window.innerHeight - 280),
+                      });
+                      setSendMenuOpen(true);
+                    }}
+                    aria-label="Send options"
+                    aria-expanded={sendMenuOpen}
+                  >
+                    <Icon name="chevron-down" size={13} />
+                  </button>
+                </Tooltip>
               </div>
 
               {(cur.sending || raceBusy) && (
@@ -1410,24 +1407,23 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
             {/* Group 2: Protocol & Flexible Target Host */}
             <div className="repeater-target" aria-label="Request destination">
-              <span
-                className="repeater-target-label"
-                title="Network destination (TCP/TLS). Syncs Host header unless Host is customized separately."
-              >
-                Target
-              </span>
+              <Tooltip content="Network destination (TCP/TLS). Syncs Host header unless Host is customized separately.">
+                <span className="repeater-target-label">
+                  Target
+                </span>
+              </Tooltip>
               <div className="repeater-scheme-switch" role="group" aria-label="Transport scheme">
                 {(["http", "https"] as const).map((scheme) => (
-                  <button
-                    key={scheme}
-                    type="button"
-                    className={cur.scheme === scheme ? "active" : ""}
-                    aria-pressed={cur.scheme === scheme}
-                    title={`Use ${scheme.toUpperCase()} transport`}
-                    onClick={() => patch(cur.id, { scheme })}
-                  >
-                    {scheme.toUpperCase()}
-                  </button>
+                  <Tooltip key={scheme} content={`Use ${scheme.toUpperCase()} transport`}>
+                    <button
+                      type="button"
+                      className={cur.scheme === scheme ? "active" : ""}
+                      aria-pressed={cur.scheme === scheme}
+                      onClick={() => patch(cur.id, { scheme })}
+                    >
+                      {scheme.toUpperCase()}
+                    </button>
+                  </Tooltip>
                 ))}
               </div>
               <input
@@ -1516,31 +1512,32 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
             {/* Group 4: Advanced Actions & Inspector */}
             <div className="repeater-toolbar-group" aria-label="Request tools">
-              <button
-                ref={actionsBtnRef}
-                type="button"
-                className={`repeater-tool-btn${actionsMenuOpen ? " is-toggled" : ""}`}
-                aria-expanded={actionsMenuOpen}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSendMenuOpen(false);
-                  if (actionsMenuOpen) {
-                    setActionsMenuOpen(false);
-                    return;
-                  }
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setActionsMenuPos({
-                    x: Math.max(8, Math.min(rect.left, window.innerWidth - 260)),
-                    y: Math.min(rect.bottom + 4, window.innerHeight - 280),
-                  });
-                  setActionsMenuOpen(true);
-                }}
-                title="Request transformations, Content-Length options, copy snippets, and tool transfers"
-              >
-                <Icon name="code" size={13} />
-                <span>Actions</span>
-                <Icon name="chevron-down" size={12} />
-              </button>
+              <Tooltip content="Request transformations, Content-Length options, copy snippets, and tool transfers">
+                <button
+                  ref={actionsBtnRef}
+                  type="button"
+                  className={`repeater-tool-btn${actionsMenuOpen ? " is-toggled" : ""}`}
+                  aria-expanded={actionsMenuOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSendMenuOpen(false);
+                    if (actionsMenuOpen) {
+                      setActionsMenuOpen(false);
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setActionsMenuPos({
+                      x: Math.max(8, Math.min(rect.left, window.innerWidth - 260)),
+                      y: Math.min(rect.bottom + 4, window.innerHeight - 280),
+                    });
+                    setActionsMenuOpen(true);
+                  }}
+                >
+                  <Icon name="code" size={13} />
+                  <span>Actions</span>
+                  <Icon name="chevron-down" size={12} />
+                </button>
+              </Tooltip>
 
               {actionsMenuOpen && (() => {
                 const clInfo = analyzeContentLength(cur.raw);
@@ -1675,15 +1672,16 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 );
               })()}
 
-              <button
-                type="button"
-                className={`repeater-tool-btn${inspectorOpen ? " is-toggled" : ""}`}
-                aria-pressed={inspectorOpen}
-                onClick={() => setInspectorOpen((v) => !v)}
-                title="Toggle structured Request Inspector (Params, Headers, Cookies, Notes)"
-              >
-                Inspector
-              </button>
+              <Tooltip content="Toggle structured Request Inspector (Params, Headers, Cookies, Notes)">
+                <button
+                  type="button"
+                  className={`repeater-tool-btn${inspectorOpen ? " is-toggled" : ""}`}
+                  aria-pressed={inspectorOpen}
+                  onClick={() => setInspectorOpen((v) => !v)}
+                >
+                  Inspector
+                </button>
+              </Tooltip>
             </div>
 
             <span className="grow" />
@@ -1752,89 +1750,13 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
           {/* Race Condition Results Table (when race test was executed) */}
           {raceResults && raceResults.length > 0 && (
-            <div className="race-panel">
-              <div
-                className="row"
-                style={{
-                  justifyContent: "space-between",
-                  padding: "5px 10px",
-                  background: "var(--bg-elev-2)",
-                  borderBottom: "1px solid var(--border)",
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                }}
-              >
-                <div className="row" style={{ gap: 6 }}>
-                  <span>Group results</span>
-                  <span className="dim">({raceResults.length} {groupResultMode === "parallel" ? "parallel" : "sequential"} requests sent)</span>
-                </div>
-                <button
-                  style={{ padding: "1px 6px", fontSize: 10.5 }}
-                  onClick={() => setRaceResults(null)}
-                >
-                  ✕ Close Results
-                </button>
-              </div>
-
-              <div style={{ overflowY: "auto", flex: 1 }}>
-                <table className="race-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 36 }}>#</th>
-                      <th style={{ width: 140 }}>Tab Name</th>
-                      <th>Method & Path</th>
-                      <th style={{ width: 85 }}>Proto</th>
-                      <th style={{ width: 90 }}>Status</th>
-                      <th style={{ width: 90 }}>Latency</th>
-                      <th style={{ width: 90 }}>Length</th>
-                      <th style={{ width: 100, textAlign: "right" }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {raceResults.map((r, i) => {
-                      const isCur = active === r.tabId;
-                      const statusClass = `status-${String(r.statusCode)[0]}xx`;
-                      return (
-                        <tr
-                          key={r.tabId + "-" + i}
-                          className={isCur ? "selected" : ""}
-                          onClick={() => setActive(r.tabId)}
-                          style={{ cursor: "pointer" }}
-                        >
-                          <td className="dim">{i + 1}</td>
-                          <td style={{ fontWeight: 600 }}>{r.tabName}</td>
-                          <td className="mono" title={`${r.method} ${r.path}`}>
-                            {r.method} {r.path}
-                          </td>
-                          <td className="mono dim" style={{ fontSize: 11 }}>
-                            {r.proto || "HTTP/1.1"}
-                            {r.altSvcH3 && <span className="badge" style={{ marginLeft: 4, fontSize: 9, background: "var(--accent-subtle)", color: "var(--accent)" }}>H3</span>}
-                          </td>
-                          <td>
-                            <span className={`status-pill ${statusClass}`}>{r.statusCode}</span>
-                          </td>
-                          <td className="mono" style={{ fontWeight: 600, color: "var(--accent)" }}>
-                            {r.durationMs} ms
-                          </td>
-                          <td className="dim mono">{r.length} B</td>
-                          <td style={{ textAlign: "right" }}>
-                            <button
-                              style={{ padding: "2px 7px", fontSize: 10.5 }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActive(r.tabId);
-                              }}
-                            >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <RepeaterRacePanel
+              results={raceResults}
+              activeTabId={active}
+              mode={groupResultMode}
+              onSelectTab={setActive}
+              onClose={() => setRaceResults(null)}
+            />
           )}
 
           {/* Request and Response Editors */}

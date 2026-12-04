@@ -1,10 +1,12 @@
 :root {
+  color-scheme: dark;
   /* VEXAR Obsidian Slate Palette (Contrasty Minimalist) */
   --bg: #0c0e13;
   --bg-elev: #13161e;
   --bg-elev-2: #191d27;
   --bg-elev-3: #222735;
   --editor-bg: #080a0e;
+  --table-bg: #0c0e13;
   --glass-bg: rgba(15, 18, 25, 0.91);
   --glass-bg-strong: rgba(13, 16, 23, 0.96);
   --glass-blur: 26px;
@@ -73,16 +75,18 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   /* VEXAR high-contrast daylight palette */
   --bg: #e9edf4;
   --bg-elev: #ffffff;
   --bg-elev-2: #f4f6fa;
   --bg-elev-3: #e1e7f0;
   --editor-bg: #ffffff;
-  --glass-bg: rgba(255, 255, 255, 0.92);
-  --glass-bg-strong: rgba(255, 255, 255, 0.96);
-  --border: rgba(15, 23, 42, 0.16);
-  --border-subtle: rgba(15, 23, 42, 0.08);
+  --table-bg: #ffffff;
+  --glass-bg: rgba(255, 255, 255, 0.97);
+  --glass-bg-strong: rgba(255, 255, 255, 0.99);
+  --border: rgba(15, 23, 42, 0.18);
+  --border-subtle: rgba(15, 23, 42, 0.10);
   --border-strong: rgba(15, 23, 42, 0.28);
   --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 
@@ -172,6 +176,15 @@ body {
 }
 
 /* ---- Scrollbars ---- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+[data-theme="light"] * {
+  scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -529,7 +542,8 @@ body {
 
 .workspace-mcp-btn,
 .workspace-proxy-btn,
-.workspace-browser-btn {
+.workspace-browser-btn,
+.workspace-tools-select {
   height: 32px;
   min-height: 32px;
   padding: 0 12px;
@@ -541,6 +555,7 @@ body {
   background: var(--bg-elev-2);
 }
 
+.workspace-tools-select.active,
 .workspace-mcp-btn.active {
   border-color: rgba(224, 93, 38, 0.45);
   background: var(--accent-subtle);

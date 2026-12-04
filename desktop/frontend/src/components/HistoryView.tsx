@@ -22,6 +22,7 @@ import {
 import { exportFlowsToCurl } from "../lib/httpMessage";
 import HttpExchangeSplit from "./HttpExchangeSplit";
 import LazyCodeEditor from "./LazyCodeEditor";
+import RequestInspector from "./RequestInspector";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import HistoryTable from "./history/HistoryTable";
 import { HistoryFilterPopover, HistoryQueryBars } from "./history/HistoryFilterBar";
@@ -141,6 +142,7 @@ export default function HistoryView({
   isVisible = true,
 }: Props) {
   const actions = useWorkbenchActions();
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [rows, setRows] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState("");
@@ -1610,21 +1612,30 @@ export default function HistoryView({
                   onChange={(e) => setComment(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && saveAnnotation()}
                 />
-                <select
-                  title="Highlight colour"
+                <SelectMenu
+                  ariaLabel="Highlight colour"
                   value={highlight}
-                  onChange={(e) => setHighlight(e.target.value)}
-                >
-                  <option value="">No highlight</option>
-                  <option value="red">Red</option>
-                  <option value="orange">Orange</option>
-                  <option value="yellow">Yellow</option>
-                  <option value="green">Green</option>
-                  <option value="blue">Blue</option>
-                  <option value="purple">Purple</option>
-                </select>
+                  onChange={setHighlight}
+                  options={[
+                    { value: "", label: "No highlight" },
+                    { value: "red", label: "Red" },
+                    { value: "orange", label: "Orange" },
+                    { value: "yellow", label: "Yellow" },
+                    { value: "green", label: "Green" },
+                    { value: "blue", label: "Blue" },
+                    { value: "purple", label: "Purple" },
+                  ]}
+                />
                 <button onClick={saveAnnotation} title="Save the note/highlight tag">
                   Save Tag
+                </button>
+                <button
+                  type="button"
+                  className={inspectorOpen ? "primary" : ""}
+                  aria-pressed={inspectorOpen}
+                  onClick={() => setInspectorOpen((v) => !v)}
+                >
+                  Inspector
                 </button>
               </div>
 
@@ -1669,28 +1680,55 @@ export default function HistoryView({
                 )}
               </div>
 
-              <HttpExchangeSplit
-                storageKey="history.reqres"
-                requestRaw={view.requestRaw}
-                responseRaw={view.responseRaw}
-                error={view.error}
-                urlHint={view.url}
-                hostHint={view.host}
-                schemeHint={view.scheme}
-                flowId={view.id}
-                reqRawBase64={view.reqRawBase64}
-                respRawBase64={view.respRawBase64}
-                isBinaryReq={view.isBinaryReq}
-                isBinaryResp={view.isBinaryResp}
-                respHeaders={view.respHeaders}
-                mime={view.mime}
-                responseTitle={
-                  view.error
-                    ? "Response — error"
-                    : `Response — ${view.statusCode}` +
-                      (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
+              {(() => {
+                const exchange = (
+                  <HttpExchangeSplit
+                    storageKey="history.reqres"
+                    requestRaw={view.requestRaw}
+                    responseRaw={view.responseRaw}
+                    error={view.error}
+                    urlHint={view.url}
+                    hostHint={view.host}
+                    schemeHint={view.scheme}
+                    flowId={view.id}
+                    reqRawBase64={view.reqRawBase64}
+                    respRawBase64={view.respRawBase64}
+                    isBinaryReq={view.isBinaryReq}
+                    isBinaryResp={view.isBinaryResp}
+                    respHeaders={view.respHeaders}
+                    mime={view.mime}
+                    responseTitle={
+                      view.error
+                        ? "Response — error"
+                        : `Response — ${view.statusCode}` +
+                          (view.respEncoding ? `, decoded ${view.respEncoding}` : "")
+                    }
+                  />
+                );
+                if (inspectorOpen) {
+                  return (
+                    <ResizableSplit
+                      direction="horizontal"
+                      storageKey="history.inspector"
+                      initialSize={74}
+                      minSize={50}
+                      maxSize={86}
+                      separatorLabel="Resize exchange split and request inspector"
+                      first={exchange}
+                      second={
+                        <RequestInspector
+                          raw={view.requestRaw}
+                          readOnly
+                          onChange={() => {}}
+                          notes={comment}
+                          urlHint={view.url}
+                        />
+                      }
+                    />
+                  );
                 }
-              />
+                return exchange;
+              })()}
             </div>
           ) : (
             <EmptyState icon="search" title="Select a request">

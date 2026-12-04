@@ -325,6 +325,11 @@
 .cm-host .cm-scroller {
   flex: 1;
   min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+[data-theme="light"] .cm-host .cm-scroller {
+  scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
 }
 .cm-host .cm-content {
   min-height: 100%;

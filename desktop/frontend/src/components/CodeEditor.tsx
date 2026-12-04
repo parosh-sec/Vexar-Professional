@@ -855,6 +855,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
 
     const view = new EditorView({ state, parent });
     viewRef.current = view;
+    (parent as any).__vexarEditorView = view;
 
     const onSettings = (e: Event) => {
       const s = (e as CustomEvent<EditorSettings>).detail;
@@ -871,6 +872,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
 
     return () => {
       window.removeEventListener("vexar:editor-settings", onSettings);
+      delete (parent as any).__vexarEditorView;
       view.destroy();
       viewRef.current = null;
     };

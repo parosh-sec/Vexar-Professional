@@ -1334,9 +1334,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               onChange={(val) => patchActive({ type: val as AttackType })}
             />
           </label>
-          <label className="field">
+          <label className="field intruder-marker-field">
             Payload Marker
             <input
+              style={{ maxWidth: 84, textAlign: "center" }}
               value={activeSession.marker}
               onChange={(e) => patchActive({ marker: e.target.value })}
               onBlur={() => {

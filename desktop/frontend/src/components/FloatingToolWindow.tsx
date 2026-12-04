@@ -161,17 +161,19 @@ export default function FloatingToolWindow({
   };
 
   return (
-    <div
-      className={`floating-tool-window ${maximized ? "maximized" : ""}`}
-      role="dialog"
-      aria-label={ariaLabel || title}
-      style={
-        maximized
-          ? { zIndex }
-          : { zIndex, left: rect.x, top: rect.y, width: rect.w, height: rect.h }
-      }
-      onMouseDown={() => onFocus?.()}
-    >
+    <>
+      <div className="floating-tool-scrim" style={{ zIndex: Math.max(1, zIndex - 1) }} aria-hidden="true" />
+      <div
+        className={`floating-tool-window ${maximized ? "maximized" : ""}`}
+        role="dialog"
+        aria-label={ariaLabel || title}
+        style={
+          maximized
+            ? { zIndex }
+            : { zIndex, left: rect.x, top: rect.y, width: rect.w, height: rect.h }
+        }
+        onMouseDown={() => onFocus?.()}
+      >
       <div
         className="floating-tool-head"
         onMouseDown={startDrag}
@@ -227,6 +229,7 @@ export default function FloatingToolWindow({
           <div className="floating-resize se" onMouseDown={(e) => startResize("se", e)} />
         </>
       )}
-    </div>
+      </div>
+    </>
   );
 }

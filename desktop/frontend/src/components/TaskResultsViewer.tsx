@@ -4,6 +4,7 @@ import { buildHttpFlowMenu } from "../lib/flowMenu";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import EmptyState from "./EmptyState";
+import Tooltip from "./Tooltip";
 import HttpExchangeSplit from "./HttpExchangeSplit";
 import ResizableSplit from "./ResizableSplit";
 import SelectMenu from "./SelectMenu";
@@ -279,9 +280,11 @@ export default function TaskResultsViewer({
             </button>
           )}
           {!isPopout && onPopoutToggle && (
-            <button type="button" onClick={onPopoutToggle} title="Open results in movable floating window">
-              Pop out ↗
-            </button>
+            <Tooltip content="Open results in movable floating window">
+              <button type="button" onClick={onPopoutToggle}>
+                Pop out ↗
+              </button>
+            </Tooltip>
           )}
         </div>
         <div className="row wrap" style={{ gap: 7, alignItems: "center", minWidth: 0 }}>
@@ -331,10 +334,10 @@ export default function TaskResultsViewer({
             <col style={{ width: 62 }} />
             <col style={{ width: 82 }} />
             <col />
-            <col style={{ width: 82 }} />
-            <col style={{ width: 102 }} />
-            <col style={{ width: 92 }} />
-            <col style={{ width: 82 }} />
+            <col style={{ width: 88 }} />
+            <col style={{ width: 116 }} />
+            <col style={{ width: 96 }} />
+            <col style={{ width: 86 }} />
             <col style={{ width: mode === "crawler" ? 72 : 148 }} />
           </colgroup>
           <thead>
@@ -350,18 +353,7 @@ export default function TaskResultsViewer({
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
-              <tr>
-                <td colSpan={8}>
-                  <EmptyState icon="search" title={entries.length === 0 ? "No requests sent yet" : "No matching requests"}>
-                    {entries.length === 0
-                      ? `Start ${mode === "crawler" ? "crawling" : "Content Discovery"} to inspect requests and responses live. Right-click any row for Repeater, Intruder, or Copy actions.`
-                      : "Adjust your filters or search query."}
-                  </EmptyState>
-                </td>
-              </tr>
-            ) : (
-              filtered.map((row) => (
+            {filtered.map((row) => (
                 <tr
                   key={row.id}
                   className={selectedId === row.id ? "sel" : undefined}
@@ -386,10 +378,18 @@ export default function TaskResultsViewer({
                     {mode === "crawler" ? (row.linksFound ? `+${row.linksFound}` : "0") : (row.contentType || "—")}
                   </td>
                 </tr>
-              ))
-            )}
+              ))}
           </tbody>
         </table>
+        {filtered.length === 0 && (
+          <div className="table-empty-fill">
+            <EmptyState icon="search" title={entries.length === 0 ? "No requests sent yet" : "No matching requests"}>
+              {entries.length === 0
+                ? `Start ${mode === "crawler" ? "crawling" : "Content Discovery"} to inspect requests and responses live. Right-click any row for Repeater, Intruder, or Copy actions.`
+                : "Adjust your filters or search query."}
+            </EmptyState>
+          </div>
+        )}
       </div>
     </div>
   );

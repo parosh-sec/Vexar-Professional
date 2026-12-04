@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, on, HeldView, ArmedIntercept, InterceptRule, ProxyStatus, FlowView, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
+import RequestInspector from "./RequestInspector";
+import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
@@ -27,6 +29,7 @@ export default function InterceptView({
   const [interceptResponses, setInterceptResponses] = useState(false);
   const [draft, setDraft] = useState("");
   const [holdThisResponse, setHoldThisResponse] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [armed, setArmed] = useState<ArmedIntercept[]>([]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rules, setRules] = useState<InterceptRule[]>([]);
@@ -483,38 +486,67 @@ export default function InterceptView({
               {current.url}
             </span>
             <span className="dim">{draft.length} bytes</span>
+            {current.direction === "request" && (
+              <button
+                type="button"
+                className={inspectorOpen ? "primary" : ""}
+                aria-pressed={inspectorOpen}
+                onClick={() => setInspectorOpen((v) => !v)}
+              >
+                Inspector
+              </button>
+            )}
           </div>
 
           <div className="grow" style={{ minHeight: 0, display: "flex", flexDirection: "column" }}>
-            <RawMessage
-              title="Raw Message (Editable)"
-              messageKind={current.direction === "request" ? "request" : "response"}
-              allowHeadersMode
-              allowPreviewMode={current.direction === "response"}
-              urlHint={current.url}
-              hostHint={current.host}
-              value={draft}
-              editable
-              onChange={setDraft}
-              extraContextItems={
-                current.direction === "request"
-                  ? [
-                      { label: "Forward Request", icon: "play", hint: "Ctrl+Space", onClick: forward },
-                      { label: "Drop Request", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
-                      { label: "Send Held Request to Repeater", icon: "repeat", hint: "Ctrl+R", onClick: sendHeldToRepeater },
-                      { label: "Send Held Request to Intruder", icon: "crosshair", hint: "Ctrl+I", onClick: sendHeldToIntruder },
-                      {
-                        label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request",
-                        icon: "pause",
-                        onClick: () => setHoldThisResponse(true),
-                      },
-                    ]
-                  : [
-                      { label: "Forward Response", icon: "play", hint: "Ctrl+Space", onClick: forward },
-                      { label: "Drop Response", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
-                    ]
+            {(() => {
+              const editorPane = (
+                <RawMessage
+                  title="Raw Message (Editable)"
+                  messageKind={current.direction === "request" ? "request" : "response"}
+                  allowHeadersMode
+                  allowPreviewMode={current.direction === "response"}
+                  urlHint={current.url}
+                  hostHint={current.host}
+                  value={draft}
+                  editable
+                  onChange={setDraft}
+                  extraContextItems={
+                    current.direction === "request"
+                      ? [
+                          { label: "Forward Request", icon: "play", hint: "Ctrl+Space", onClick: forward },
+                          { label: "Drop Request", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
+                          { label: "Send Held Request to Repeater", icon: "repeat", hint: "Ctrl+R", onClick: sendHeldToRepeater },
+                          { label: "Send Held Request to Intruder", icon: "crosshair", hint: "Ctrl+I", onClick: sendHeldToIntruder },
+                          {
+                            label: holdThisResponse ? "Do intercept: response selected" : "Do intercept: response to this request",
+                            icon: "pause",
+                            onClick: () => setHoldThisResponse(true),
+                          },
+                        ]
+                      : [
+                          { label: "Forward Response", icon: "play", hint: "Ctrl+Space", onClick: forward },
+                          { label: "Drop Response", icon: "trash", hint: "Ctrl+Shift+D", danger: true, onClick: drop },
+                        ]
+                  }
+                />
+              );
+              if (inspectorOpen && current.direction === "request") {
+                return (
+                  <ResizableSplit
+                    direction="horizontal"
+                    storageKey="intercept.inspector"
+                    initialSize={68}
+                    minSize={42}
+                    maxSize={82}
+                    separatorLabel="Resize held message editor and inspector"
+                    first={editorPane}
+                    second={<RequestInspector raw={draft} onChange={setDraft} urlHint={current.url} />}
+                  />
+                );
               }
-            />
+              return editorPane;
+            })()}
           </div>
         </div>
       ) : (

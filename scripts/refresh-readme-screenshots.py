@@ -202,15 +202,39 @@ function tick() {
     const row = document.querySelector('.oast-view tbody tr');
     if (row && !row.dataset.sampleSelected) { row.dataset.sampleSelected = '1'; row.click(); }
   }
+  if (shot === 'scanner') {
+    const probesTab = [...document.querySelectorAll('.scanner-view [role="tab"]')].find(x => x.textContent.trim().startsWith('Active Probes'));
+    if (probesTab && probesTab.getAttribute('aria-selected') !== 'true' && !probesTab.dataset.sampleClicked) {
+      probesTab.dataset.sampleClicked = '1';
+      probesTab.click();
+    }
+  }
+  if (shot === 'settings') {
+    const certBtn = [...document.querySelectorAll('.settings-nav-btn')].find(x => x.textContent.includes('Certificate') || x.textContent.includes('CA'));
+    if (certBtn && !certBtn.classList.contains('active') && !certBtn.dataset.sampleClicked) {
+      certBtn.dataset.sampleClicked = '1';
+      certBtn.click();
+    }
+  }
   if (shot === 'decoder') {
     const input = [...document.querySelectorAll('.content textarea')].find(x => x.getClientRects().length > 0);
     if (input && !input.dataset.sampleFilled) {
       input.dataset.sampleFilled = '1';
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'VEXAR sample text');
       input.dispatchEvent(new Event('input',{bubbles:true}));
+    } else {
+      const host = [...document.querySelectorAll('.content .cm-host-inner')].find(x => x.getClientRects().length > 0);
+      const view = host && host.__vexarEditorView;
+      if (view && !host.dataset.sampleFilled) {
+        host.dataset.sampleFilled = '1';
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'VEXAR sample text' } });
+      }
     }
     const encode = [...document.querySelectorAll('.decoder-controls-bar button')].find(x => x.textContent.trim() === 'Base64');
-    if (encode && input?.value === 'VEXAR sample text' && !encode.dataset.sampleClicked) { encode.dataset.sampleClicked = '1'; encode.click(); }
+    if (encode && !encode.dataset.sampleClicked && (document.querySelector('.content')?.textContent.includes('17 characters') || input?.value === 'VEXAR sample text')) {
+      encode.dataset.sampleClicked = '1';
+      encode.click();
+    }
   }
   const ready = {
     history: () => document.querySelector('.hist-table tbody tr.sel'),
@@ -219,9 +243,9 @@ function tick() {
     oast: () => document.querySelector('.oast-view tbody tr.sel') && document.querySelector('.oast-view')?.textContent.includes('Interaction Details'),
     sitemap: () => document.querySelector('.sitemap-message-meta')?.textContent.includes('384 B'),
     scope: () => document.querySelector('.scope-rules-table')?.textContent.includes('api.example.test'),
-    tamper: () => document.querySelector('.tamper-view textarea')?.value.includes('X-Demo-Trace'),
+    tamper: () => document.querySelector('.tamper-view')?.textContent.includes('X-Demo-Trace'),
     intruder: () => document.querySelector('.intruder-result-payload') && document.querySelector('.intruder-results-table .sel'),
-    scanner: () => document.querySelector('.scan-job-list') && document.querySelectorAll('.scan-traffic-list button').length === 2,
+    scanner: () => document.querySelector('.scan-job-list') && document.querySelectorAll('.scanner-view table tbody tr').length >= 2,
     settings: () => document.querySelector('.ca-grid')?.textContent.includes('DEMO-001'),
     decoder: () => document.querySelector('.decoder-pipeline-bar')?.textContent.includes('Base64'),
   }[shot];

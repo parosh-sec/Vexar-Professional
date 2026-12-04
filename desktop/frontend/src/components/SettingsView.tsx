@@ -925,10 +925,10 @@ export default function SettingsView() {
                 </p>
                 {histStats && (
                   <div className="settings-form-grid">
-                    <div className="stat-box"><span className="dim">Captured Flows</span><b className="mono">{histStats.total.toLocaleString()} / {histStats.maxFlows.toLocaleString()}</b></div>
-                    <div className="stat-box"><span className="dim">Hot RAM Flows</span><b className="mono">{histStats.hotFlows.toLocaleString()}</b></div>
-                    <div className="stat-box"><span className="dim">Compressed in RAM</span><b className="mono">{histStats.compressed.toLocaleString()}</b></div>
-                    <div className="stat-box"><span className="dim">Disk Spooled</span><b className="mono">{histStats.spooled.toLocaleString()} ({(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)</b></div>
+                    <div className="stat-box"><span className="dim">Captured Flows</span><b className="mono">{histStats.total.toLocaleString("en-US")} / {histStats.maxFlows.toLocaleString("en-US")}</b></div>
+                    <div className="stat-box"><span className="dim">Hot RAM Flows</span><b className="mono">{histStats.hotFlows.toLocaleString("en-US")}</b></div>
+                    <div className="stat-box"><span className="dim">Compressed in RAM</span><b className="mono">{histStats.compressed.toLocaleString("en-US")}</b></div>
+                    <div className="stat-box"><span className="dim">Disk Spooled</span><b className="mono">{histStats.spooled.toLocaleString("en-US")} ({(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)</b></div>
                   </div>
                 )}
               </section>

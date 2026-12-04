@@ -4,6 +4,7 @@ import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
+import SelectMenu from "./SelectMenu";
 import { notify } from "../lib/toast";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
@@ -284,26 +285,34 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
                 Clear
               </button>
             </div>
-            <textarea
-              className="pane msg mono"
-              style={{ flex: 1, resize: "none", padding: 12 }}
-              spellCheck={false}
-              aria-label="JWT token"
-              placeholder="Paste a JWT (header.payload.signature) here…"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
+            <div style={{ flex: 1, minHeight: 120, display: "flex" }}>
+              <LazyCodeEditor
+                value={token}
+                editable
+                language="plain"
+                wordWrap
+                editLineEndings="lf"
+                ariaLabel="JWT token"
+                placeholder="Paste a JWT (header.payload.signature) here…"
+                onChange={setToken}
+              />
+            </div>
 
             <div className="toolbar" style={{ flexDirection: "column", alignItems: "stretch", gap: 8, padding: 10, background: "var(--bg-elev-2)", borderTop: "1px solid var(--border)" }}>
               <div className="row" style={{ gap: 8 }}>
-                <label className="row" style={{ fontSize: 12 }}>
+                <label className="row" style={{ fontSize: 12, gap: 6 }}>
                   <span className="dim">Algorithm:</span>
-                  <select value={alg} onChange={(e) => setAlg(e.target.value)}>
-                    <option value="HS256">HS256 (HMAC SHA-256)</option>
-                    <option value="HS384">HS384 (HMAC SHA-384)</option>
-                    <option value="HS512">HS512 (HMAC SHA-512)</option>
-                    <option value="none">none (unsigned attack)</option>
-                  </select>
+                  <SelectMenu
+                    ariaLabel="JWT signing algorithm"
+                    value={alg}
+                    onChange={setAlg}
+                    options={[
+                      { value: "HS256", label: "HS256 (HMAC SHA-256)" },
+                      { value: "HS384", label: "HS384 (HMAC SHA-384)" },
+                      { value: "HS512", label: "HS512 (HMAC SHA-512)" },
+                      { value: "none", label: "none (unsigned attack)" },
+                    ]}
+                  />
                 </label>
               </div>
 

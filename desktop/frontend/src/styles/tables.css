@@ -1,0 +1,85 @@
+/* Unified VEXAR Data Table Primitives (Results, Race, Intruder & Empty Canvas) */
+
+.results-table,
+.race-table,
+.intruder-results-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+
+.results-table th,
+.results-table td,
+.race-table th,
+.race-table td,
+.intruder-results-table th,
+.intruder-results-table td {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.results-table td,
+.hist-table td,
+.intruder-results-table td {
+  padding-top: var(--ui-cell-y, 5px);
+  padding-bottom: var(--ui-cell-y, 5px);
+  font-variant-numeric: tabular-nums;
+}
+
+.oast-view td {
+  font-variant-numeric: tabular-nums;
+}
+
+.results-table th,
+.race-table th,
+.intruder-results-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  text-transform: uppercase;
+  letter-spacing: 0.45px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.results-table tr,
+.race-table tr,
+.intruder-results-table tr {
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.results-table tr:hover td,
+.race-table tr:hover td,
+.intruder-results-table tr:hover td {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="light"] .results-table tr:hover td,
+[data-theme="light"] .race-table tr:hover td,
+[data-theme="light"] .intruder-results-table tr:hover td {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.results-table tr.sel td,
+.race-table tr.selected td,
+.intruder-results-table tr.sel td {
+  background: var(--accent-subtle);
+}
+
+.intruder-results-table {
+  table-layout: fixed;
+  min-width: 560px;
+}
+
+.intruder-results-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
