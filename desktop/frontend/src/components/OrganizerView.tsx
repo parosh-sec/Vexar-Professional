@@ -318,6 +318,7 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                     reqRawBase64={linkedFlow.reqRawBase64}
                     respRawBase64={linkedFlow.error ? undefined : linkedFlow.respRawBase64}
                     isBinaryReq={linkedFlow.isBinaryReq}
+                    previewNote={linkedFlow.previewNote}
                     isBinaryResp={linkedFlow.error ? false : linkedFlow.isBinaryResp}
                     respHeaders={linkedFlow.respHeaders}
                     mime={linkedFlow.mime}

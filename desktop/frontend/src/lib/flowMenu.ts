@@ -119,7 +119,7 @@ export function buildHttpFlowMenu({
   const copyItems: ContextMenuItem[] = [
     ...(target.url
       ? [{
-          label: "Copy URL",
+          label: "Copy Request URL",
           icon: "copy" as const,
           onClick: () => void copyText(target.url!).then((ok) => ok && notify("Copied URL.", "ok")),
         }]

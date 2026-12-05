@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -19,39 +20,51 @@ import (
 // bytes untouched. Encodings it cannot handle (e.g. br, zstd) are left as-is;
 // LimitAcceptEncoding keeps servers from choosing them.
 func DecodeBody(headers http.Header, body []byte) (decoded []byte, encoding string) {
-	enc := strings.ToLower(strings.TrimSpace(headers.Get("Content-Encoding")))
-	if enc == "" || len(body) == 0 {
+	out, enc, err := DecodeBodyChecked(headers, body)
+	if err != nil {
 		return body, ""
 	}
-	switch enc {
-	case "gzip", "x-gzip":
-		if out, err := readAllFrom(func() (io.ReadCloser, error) {
-			return gzip.NewReader(bytes.NewReader(body))
-		}); err == nil {
-			return out, enc
-		}
-	case "deflate":
-		// Prefer zlib-wrapped (the spec), fall back to a raw DEFLATE stream
-		// which some servers send instead.
-		if out, err := readAllFrom(func() (io.ReadCloser, error) {
-			return zlib.NewReader(bytes.NewReader(body))
-		}); err == nil {
-			return out, enc
-		}
-		if out, err := io.ReadAll(flate.NewReader(bytes.NewReader(body))); err == nil {
-			return out, enc
-		}
-	}
-	return body, ""
+	return out, enc
 }
 
-func readAllFrom(open func() (io.ReadCloser, error)) ([]byte, error) {
-	r, err := open()
-	if err != nil {
-		return nil, err
+// MaxDecodedBody bounds expanded content independently of its compressed size.
+const MaxDecodedBody = 8 << 20
+
+var ErrDecodedBodyLimit = errors.New("decoded response exceeds the 8 MiB display limit")
+
+func ReadDecodedBody(r io.Reader) ([]byte, error) {
+	out, err := io.ReadAll(io.LimitReader(r, MaxDecodedBody+1))
+	if len(out) > MaxDecodedBody {
+		return nil, ErrDecodedBodyLimit
 	}
-	defer r.Close()
-	return io.ReadAll(r)
+	return out, err
+}
+
+func DecodeBodyChecked(headers http.Header, body []byte) ([]byte, string, error) {
+	enc := strings.ToLower(strings.TrimSpace(headers.Get("Content-Encoding")))
+	if len(body) == 0 {
+		return body, "", nil
+	}
+	var reader io.ReadCloser
+	var err error
+	switch enc {
+	case "gzip", "x-gzip":
+		reader, err = gzip.NewReader(bytes.NewReader(body))
+	case "deflate":
+		reader, err = zlib.NewReader(bytes.NewReader(body))
+		if err != nil {
+			reader = flate.NewReader(bytes.NewReader(body))
+			err = nil
+		}
+	default:
+		return body, "", nil
+	}
+	if err != nil {
+		return body, "", err
+	}
+	defer reader.Close()
+	out, err := ReadDecodedBody(reader)
+	return out, enc, err
 }
 
 // decodable are the content codings DecodeBody can undo.

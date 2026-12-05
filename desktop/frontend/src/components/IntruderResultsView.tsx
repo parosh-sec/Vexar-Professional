@@ -825,6 +825,7 @@ export default function IntruderResultsView({
                       reqRawBase64={selectedFlow.reqRawBase64}
                       respRawBase64={selectedFlow.respRawBase64}
                       isBinaryReq={selectedFlow.isBinaryReq}
+                      previewNote={selectedFlow.previewNote}
                       isBinaryResp={selectedFlow.isBinaryResp}
                       respHeaders={selectedFlow.respHeaders}
                       mime={selectedFlow.mime}

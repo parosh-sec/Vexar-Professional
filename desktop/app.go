@@ -48,6 +48,7 @@ const appVersion = "2.5.0"
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
 type App struct {
+	snapshots snapshotServer
 	ctx context.Context
 
 	ca      *cert.Authority
@@ -238,6 +239,7 @@ func NewApp() (*App, error) {
 
 // shutdown cleans up temporary disk spool resources when the app exits.
 func (a *App) shutdown(ctx context.Context) {
+	a.snapshots.close()
 	a.stopMCP()
 	if a.store != nil {
 		a.store.Close()

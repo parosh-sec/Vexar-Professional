@@ -3,6 +3,14 @@
  * and keeps duplicate object keys instead of coercing/overwriting via JSON.parse.
  */
 export function canonicalizeJsonText(src) {
+  return formatJson(src, true);
+}
+
+export function prettyJsonText(src) {
+  return formatJson(src, false);
+}
+
+function formatJson(src, canonical) {
   let pos = 0;
   const len = src.length;
 
@@ -127,6 +135,7 @@ export function canonicalizeJsonText(src) {
   if (pos !== len) throw new Error("Trailing characters after JSON");
 
   function format(node, depth) {
+    if (!canonical && depth > 64) throw new Error("JSON nesting exceeds preview limit");
     const pad = "  ".repeat(depth);
     const childPad = "  ".repeat(depth + 1);
     if (node.type === "string" || node.type === "literal") return node.raw;
@@ -135,7 +144,7 @@ export function canonicalizeJsonText(src) {
       return "[\n" + node.items.map((it) => childPad + format(it, depth + 1)).join(",\n") + "\n" + pad + "]";
     }
     if (node.entries.length === 0) return "{}";
-    const sorted = [...node.entries].sort((a, b) => a.key.localeCompare(b.key) || a.index - b.index);
+    const sorted = canonical ? [...node.entries].sort((a, b) => a.key.localeCompare(b.key) || a.index - b.index) : node.entries;
     const seenCounts = new Map();
     return (
       "{\n" +
@@ -143,7 +152,7 @@ export function canonicalizeJsonText(src) {
         .map((e) => {
           const cnt = (seenCounts.get(e.key) || 0) + 1;
           seenCounts.set(e.key, cnt);
-          const dupNote = cnt > 1 ? " /* duplicate key */" : "";
+          const dupNote = canonical && cnt > 1 ? " /* duplicate key */" : "";
           return `${childPad}${e.rawKey}${dupNote}: ${format(e.val, depth + 1)}`;
         })
         .join(",\n") +

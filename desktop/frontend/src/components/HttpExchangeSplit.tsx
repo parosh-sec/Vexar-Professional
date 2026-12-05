@@ -15,6 +15,7 @@ export interface HttpExchangeSplitProps {
   isBinaryResp?: boolean;
   respHeaders?: Record<string, string>;
   mime?: string;
+  previewNote?: string;
   requestTitle?: string;
   responseTitle?: string;
   responsePlaceholder?: string;
@@ -40,6 +41,7 @@ export default function HttpExchangeSplit({
   isBinaryResp,
   respHeaders,
   mime,
+  previewNote,
   requestTitle = "Request",
   responseTitle = "Response",
   responsePlaceholder = "No response captured.",
@@ -71,6 +73,7 @@ export default function HttpExchangeSplit({
       allowPreviewMode
       headersMap={respHeaders}
       mime={mime}
+      previewNote={previewNote}
       urlHint={urlHint}
       hostHint={hostHint}
       schemeHint={schemeHint}

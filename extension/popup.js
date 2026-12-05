@@ -82,35 +82,45 @@ async function refreshConflict() {
   el.conflict.hidden = !msg;
 }
 
-// commit validates, persists and applies the current settings.
-async function commit() {
-  const err = validate(settings);
-  showError(err);
-  if (err) return false;
-  await saveSettings(settings);
-  await applySettings(settings);
-  await refreshConflict();
-  await refreshStatus();
-  return true;
+// Keep unvalidated form edits separate from the last applied configuration.
+let pending = Promise.resolve();
+function commit(toggle) {
+  const disabling = toggle && !el.enabled.checked;
+  const draft = {
+    enabled: el.enabled.checked,
+    host: el.host.value.trim(),
+    port: Number(el.port.value),
+    includeLocalhost: el.includeLocalhost.checked,
+    bypass: parseBypass(el.bypass.value),
+  };
+  pending = pending.then(async () => {
+    const next = disabling ? { ...settings, enabled: false } : draft;
+    const validation = validate(next);
+    if (validation && !disabling) {
+      showError(validation);
+      el.enabled.checked = settings.enabled;
+      return;
+    }
+    await applySettings(next);
+    settings = next;
+    await saveSettings(next);
+    showError("");
+    if (disabling) render();
+    await refreshConflict();
+    await refreshStatus();
+  }).catch(async error => {
+    // An API or storage failure can happen after routing already changed.
+    try {
+      settings.enabled = (await controlLevel()) === "controlled_by_this_extension";
+      el.enabled.checked = settings.enabled;
+    } catch { el.enabled.checked = settings.enabled; }
+    showError(String(error));
+  });
 }
 
-el.enabled.addEventListener("change", async () => {
-  settings.enabled = el.enabled.checked;
-  if (!(await commit())) {
-    settings.enabled = false;
-    el.enabled.checked = false;
-  }
-});
-
+el.enabled.addEventListener("change", () => commit(true));
 for (const input of [el.host, el.port, el.includeLocalhost, el.bypass]) {
-  input.addEventListener("change", async () => {
-    settings.host = el.host.value.trim();
-    settings.port = Number.parseInt(el.port.value, 10);
-    settings.includeLocalhost = el.includeLocalhost.checked;
-    settings.bypass = parseBypass(el.bypass.value);
-    el.bypass.value = settings.bypass.join("\n");
-    await commit();
-  });
+  input.addEventListener("change", () => commit(false));
 }
 
 el.openCert.addEventListener("click", () => {

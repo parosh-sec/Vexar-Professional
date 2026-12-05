@@ -20,6 +20,8 @@ import {
   ScopeConfig,
 } from "../lib/api";
 import { exportFlowsToCurl } from "../lib/httpMessage";
+import { responsePreview, shareResponseSnapshot } from "../lib/responsePreview";
+import { splitRawHeadersBody } from "../lib/httpEditorUtils";
 import HttpExchangeSplit from "./HttpExchangeSplit";
 import LazyCodeEditor from "./LazyCodeEditor";
 import RequestInspector from "./RequestInspector";
@@ -832,6 +834,12 @@ export default function HistoryView({
     return parts.join(" \\\n");
   };
 
+  const shareFlow = (id: number, open: boolean) => shareResponseSnapshot(async () => {
+    const flow = await api.getFlow(id);
+    const { body } = splitRawHeadersBody(flow.responseRaw);
+    return responsePreview(body, flow.mime, Boolean(flow.isBinaryResp), flow.respRawBase64, flow.url, flow.previewNote);
+  }, open);
+
   const copyFromFlow = async (id: number, kind: "url" | "curl") => {
     try {
       const f = await api.getFlow(id);
@@ -993,13 +1001,15 @@ export default function HistoryView({
           },
         ],
         extraCopyItems: [
-          { label: "Copy URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
+          { label: "Copy Preview Link", icon: "copy", onClick: () => void shareFlow(ctx.id, false) },
+          { label: "Copy Request URL", icon: "copy", onClick: () => void copyFromFlow(ctx.id, "url") },
           { label: "Copy as cURL", icon: "terminal", onClick: () => void copyFromFlow(ctx.id, "curl") },
           { label: "Copy HTTP Request", icon: "copy", onClick: () => void copyRaw(ctx.id, "request") },
           { label: "Copy HTTP Response", icon: "copy", onClick: () => void copyRaw(ctx.id, "response") },
           { label: "Copy Response Body", icon: "code", onClick: () => void copyRaw(ctx.id, "body") },
         ],
         exportItems: [
+          { label: "Open Response Snapshot in Browser", icon: "globe", onClick: () => void shareFlow(ctx.id, true) },
           { label: "Save Request (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "request") },
           { label: "Save Response (*.http)", icon: "download", onClick: () => void saveToFile(ctx.id, "response") },
           { separator: true },
@@ -1694,6 +1704,7 @@ export default function HistoryView({
                     reqRawBase64={view.reqRawBase64}
                     respRawBase64={view.respRawBase64}
                     isBinaryReq={view.isBinaryReq}
+                    previewNote={view.previewNote}
                     isBinaryResp={view.isBinaryResp}
                     respHeaders={view.respHeaders}
                     mime={view.mime}

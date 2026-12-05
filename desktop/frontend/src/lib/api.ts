@@ -129,6 +129,7 @@ export interface FlowView {
   respLength: number;
   mime: string;
   respEncoding?: string;
+  previewNote?: string;
   proto?: string;
   altSvcH3?: boolean;
 }
@@ -918,6 +919,8 @@ interface WailsBackend {
   GetTrustStatus(): Promise<TrustStatus>;
   InstallCA(): Promise<TrustStatus>;
   RemoveCA(): Promise<TrustStatus>;
+  ResponseSnapshot(document: string, open: boolean): Promise<string>;
+  CapturedPreviewAssets(base: string, refs: string[]): Promise<Record<string,string>>;
   OpenBrowser(): Promise<string>;
   ExportExtension(): Promise<string>;
   GetScope(): Promise<ScopeConfig>;
@@ -1239,6 +1242,8 @@ export const api = {
   getTrustStatus: () => backend().GetTrustStatus(),
   installCA: () => backend().InstallCA(),
   removeCA: () => backend().RemoveCA(),
+  responseSnapshot: (document: string, open: boolean) => backend().ResponseSnapshot(document, open),
+  capturedPreviewAssets: (base: string, refs: string[]) => backend().CapturedPreviewAssets(base, refs),
   openBrowser: () => backend().OpenBrowser(),
   exportExtension: () => backend().ExportExtension(),
   getScope: () => backend().GetScope(),
@@ -1542,6 +1547,11 @@ export function isNotTarget(e: unknown): boolean {
  *  the async clipboard API is unavailable (e.g. insecure context). It
  *  returns false instead of throwing when everything fails. */
 export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (await window.runtime?.ClipboardSetText?.(text)) return true;
+  } catch {
+    // Continue with the browser clipboard when the desktop bridge is unavailable.
+  }
   try {
     await navigator.clipboard.writeText(text);
     return true;

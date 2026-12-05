@@ -1545,7 +1545,7 @@ matchRegex: propertySources`);
                         { label: "Mark Resolved", onClick: () => void setStatus(f, "resolved") },
                         { label: "Mark False Positive", onClick: () => void setStatus(f, "false-positive") },
                         { separator: true },
-                        { label: "Copy URL", icon: "copy", onClick: () => void copyText(f.url || f.host).then(() => notify("URL copied.", "ok")) },
+                        { label: "Copy Request URL", icon: "copy", onClick: () => void copyText(f.url || f.host).then(ok => notify(ok ? "Request URL copied." : "Clipboard unavailable.", ok ? "ok" : "error")) },
                         ...(f.flowId > 0 ? [{ label: `Open Flow #${f.flowId}`, onClick: () => onOpenFlow(f.flowId) }] : []),
                       ],
                     });

@@ -38,6 +38,7 @@ type FlowView struct {
 	IsBinaryResp  bool               `json:"isBinaryResp,omitempty"`
 	RespLength    int                `json:"respLength"`
 	MIME          string             `json:"mime"`
+	PreviewNote string `json:"previewNote,omitempty"`
 	// RespEncoding names the Content-Encoding that was transparently decoded
 	// for display (e.g. "gzip"); empty when the body was shown verbatim.
 	RespEncoding string `json:"respEncoding,omitempty"`
@@ -50,7 +51,10 @@ func isBinaryBytes(b []byte) bool {
 }
 
 func toFlowView(f *proxy.Flow) *FlowView {
-	respRaw, enc := displayResponse(f)
+	respRaw, enc, note := displayResponse(f)
+	if f.Response.Truncated {
+		note = strings.TrimSpace(note + " Partial capture: the full response body was not retained.")
+	}
 	proto := f.Proto
 	if proto == "" && f.Response.Proto != "" {
 		proto = f.Response.Proto
@@ -96,6 +100,7 @@ func toFlowView(f *proxy.Flow) *FlowView {
 		RespLength:    len(f.Response.Body),
 		MIME:          mimeOf(f.Response.Headers),
 		RespEncoding:  enc,
+		PreviewNote:   note,
 		Proto:         proto,
 		AltSvcH3:      hasH3,
 	}
@@ -106,15 +111,18 @@ func toFlowView(f *proxy.Flow) *FlowView {
 // Content-Encoding header and rewrites Content-Length to match the decoded
 // body, preserving the original header order otherwise. The proxy still
 // forwards the untouched on-the-wire bytes; this affects display only.
-func displayResponse(f *proxy.Flow) (raw string, encoding string) {
-	decoded, enc := decodeForDisplay(f.Response.Headers, f.Response.Body)
+func displayResponse(f *proxy.Flow) (raw string, encoding string, note string) {
+	decoded, enc, err := decodeForDisplay(f.Response.Headers, f.Response.Body)
+	if err != nil {
+		return string(f.Response.Raw), "", "Response decoding unavailable: " + err.Error()
+	}
 	if enc == "" {
-		return string(f.Response.Raw), ""
+		return string(f.Response.Raw), "", ""
 	}
 	sep := []byte("\r\n\r\n")
 	i := bytes.Index(f.Response.Raw, sep)
 	if i < 0 {
-		return string(f.Response.Raw), ""
+		return string(f.Response.Raw), "", ""
 	}
 	var out strings.Builder
 	for line := range strings.SplitSeq(string(f.Response.Raw[:i]), "\r\n") {
@@ -133,7 +141,7 @@ func displayResponse(f *proxy.Flow) (raw string, encoding string) {
 	}
 	out.WriteString("\r\n")
 	out.Write(decoded)
-	return out.String(), enc
+	return out.String(), enc, ""
 }
 
 // EntryView mirrors history.Entry but is defined here so Wails can bind it as

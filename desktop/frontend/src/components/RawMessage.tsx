@@ -17,6 +17,8 @@ import {
   requestToPython,
   updateRawContentLength,
 } from "../lib/httpMessage";
+import { responsePreview, shareResponseSnapshot } from "../lib/responsePreview";
+import { prettyJsonText } from "../lib/comparisonJson";
 import { notify } from "../lib/toast";
 import { applyEditorSettings, getEditorSettings, useEditorSettings } from "../lib/editorSettings";
 import { useWorkbenchActions } from "../lib/workbenchActions";
@@ -44,6 +46,7 @@ interface RawMessageProps {
   allowPreviewMode?: boolean;
   headersMap?: Record<string, string>;
   mime?: string;
+  previewNote?: string;
   urlHint?: string;
   flowId?: number;
   hostHint?: string;
@@ -113,6 +116,7 @@ export default function RawMessage({
   allowPreviewMode = false,
   headersMap,
   mime,
+  previewNote,
   urlHint,
   flowId,
   hostHint,
@@ -172,9 +176,9 @@ export default function RawMessage({
     [value]
   );
 
-  const { isJson, prettyDisplayValue } = useMemo(() => {
+  const { isJson, prettyDisplayValue, prettyBody } = useMemo(() => {
     if (!value || editable || body.length > LARGE_BODY_BYTES) {
-      return { isJson: false, prettyDisplayValue: value };
+      return { isJson: false, prettyDisplayValue: value, prettyBody: "" };
     }
     const trimmed = body.trim();
     if (
@@ -182,16 +186,17 @@ export default function RawMessage({
       (trimmed.startsWith("[") && trimmed.endsWith("]"))
     ) {
       try {
-        const prettyBody = JSON.stringify(JSON.parse(trimmed), null, 2);
+        const prettyBody = prettyJsonText(trimmed);
         return {
           isJson: true,
+          prettyBody,
           prettyDisplayValue: headersRaw ? `${headersRaw}${sep || "\r\n\r\n"}${prettyBody}` : prettyBody,
         };
       } catch {
-        return { isJson: false, prettyDisplayValue: value };
+        return { isJson: false, prettyDisplayValue: value, prettyBody: "" };
       }
     }
-    return { isJson: false, prettyDisplayValue: value };
+    return { isJson: false, prettyDisplayValue: value, prettyBody: "" };
   }, [value, editable, headersRaw, body, sep]);
 
   const headerRows = useMemo(
@@ -219,11 +224,25 @@ export default function RawMessage({
     return ct ? ct[1].trim().toLowerCase() : "";
   }, [mime, headersRaw]);
 
-  const isHtmlPreviewable = useMemo(() => {
-    if (inferredMime.includes("html") || inferredMime.includes("xhtml")) return true;
-    const trimmed = body.trimStart();
-    return /^<!doctype\s+html|^<html[\s>]/i.test(trimmed);
-  }, [inferredMime, body]);
+  const getSnapshot = useMemo(() => {
+    let pending: Promise<string> | undefined;
+    return () => {
+      if (!pending) pending = responsePreview(body, inferredMime, detectedBinary, rawBase64, urlHint || "", previewNote).catch(error => {
+        pending = undefined;
+        throw error;
+      });
+      return pending;
+    };
+  }, [body, inferredMime, detectedBinary, rawBase64, urlHint, previewNote]);
+  const [preview, setPreview] = useState<{ html?: string; error?: string }>({});
+  useEffect(() => {
+    let current = true;
+    if (viewMode === "preview") {
+      setPreview({});
+      getSnapshot().then(html => current && setPreview({html}), error => current && setPreview({error: String(error)}));
+    }
+    return () => { current = false; };
+  }, [getSnapshot, viewMode]);
 
   useEffect(() => {
     if (viewMode === "pretty" && !isJson) setViewMode("raw");
@@ -270,13 +289,15 @@ export default function RawMessage({
           ? "headers.txt"
           : viewMode === "pretty"
             ? "json"
-            : viewMode === "preview" && isHtmlPreviewable
+            : viewMode === "preview"
               ? "html"
               : "http";
-    const payload = viewMode === "preview" && isHtmlPreviewable ? body : activeTextForExport;
+    const payload = viewMode === "preview" ? preview.html :
+      viewMode === "pretty" ? prettyBody : activeTextForExport;
+    if (!payload) return;
     const filename = `vexar-${safeTitle}-${Date.now()}.${ext}`;
     downloadFile(filename, payload, ext === "html" ? "text/html" : ext === "json" ? "application/json" : "text/plain");
-    notify(`Saved to ${filename}`, "ok");
+    notify(`Download requested: ${filename}`, "ok");
   };
 
   const openFindControl = () => {
@@ -290,13 +311,7 @@ export default function RawMessage({
     }
   };
 
-  const openHtmlInBrowserTab = () => {
-    if (!body) return;
-    const blob = new Blob([body], { type: "text/html;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    window.open(url, "_blank", "noopener,noreferrer");
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  };
+  const shareSnapshot = (open: boolean) => shareResponseSnapshot(getSnapshot, open);
 
   const buildContextItems = (): ContextMenuItem[] => {
     const items: ContextMenuItem[] = [];
@@ -386,7 +401,7 @@ export default function RawMessage({
       items.push({ separator: true });
       if (reqUrl) {
         items.push({
-          label: "Copy URL",
+          label: "Copy Request URL",
           icon: "copy",
           onClick: () => void copyText(reqUrl).then((ok) => ok && notify("Copied request URL.", "ok")),
         });
@@ -486,7 +501,7 @@ export default function RawMessage({
       items.push({ separator: true }, ...toolTransfers);
     }
 
-    if (isResponse && showPreviewTab && isHtmlPreviewable) {
+    if (showPreviewTab) {
       items.push({ separator: true });
       items.push({
         label: "Show Response in Preview",
@@ -494,9 +509,12 @@ export default function RawMessage({
         onClick: () => setViewMode("preview"),
       });
       items.push({
-        label: "Open HTML Response in Browser",
+        label: "Open Response Snapshot in Browser",
         icon: "globe",
-        onClick: openHtmlInBrowserTab,
+        onClick: () => void shareSnapshot(true),
+      });
+      items.push({
+        label: "Copy Preview Link", icon: "copy", onClick: () => void shareSnapshot(false),
       });
     }
 
@@ -604,7 +622,7 @@ export default function RawMessage({
               type="button"
               aria-pressed={viewMode === "preview"}
               onClick={() => setViewMode("preview")}
-              title="Preview rendered response body in sandboxed frame"
+              title="Preview captured response offline"
             >
               Preview
             </button>
@@ -753,27 +771,13 @@ export default function RawMessage({
         </div>
       ) : viewMode === "preview" ? (
         <div className="msg-preview-pane">
-          {isHtmlPreviewable && body ? (
-            <iframe
-              sandbox=""
-              referrerPolicy="no-referrer"
-              title={`${title} preview`}
-              srcDoc={body}
-              className="msg-preview-frame"
-            />
-          ) : (
-            <div className="pad col" style={{ gap: 8 }}>
-              <div className="dim">
-                Preview renders HTML responses safely inside a sandboxed iframe.
-                {inferredMime ? ` Detected MIME type: ${inferredMime}.` : ""}
-              </div>
-              {body && (
-                <pre className="mono pad" style={{ background: "var(--bg-elev)", border: "1px solid var(--border)", borderRadius: 6, overflow: "auto", maxHeight: "100%" }}>
-                  {body.slice(0, 65536)}
-                </pre>
-              )}
-            </div>
-          )}
+          <div className="toolbar">
+            <button disabled={!preview.html} onClick={() => void shareSnapshot(true)}>Open in Browser</button>
+            <button disabled={!preview.html} onClick={() => void shareSnapshot(false)}>Copy Preview Link</button>
+          </div>
+          {preview.html ? (
+            <iframe sandbox="" referrerPolicy="no-referrer" title={`${title} preview`} srcDoc={preview.html} className="msg-preview-frame" />
+          ) : <div className="pad" role="status">{preview.error || "Preparing response preview…"}</div>}
         </div>
       ) : (
         <CodeEditor

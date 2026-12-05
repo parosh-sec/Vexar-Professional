@@ -1598,7 +1598,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   ...(reqUrl
                     ? [
                         {
-                          label: "Copy URL",
+                          label: "Copy Request URL",
                           icon: "copy" as const,
                           onClick: () => void copyText(reqUrl).then((ok) => ok && notify("Copied request URL.", "ok")),
                         },
@@ -1809,6 +1809,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     allowPreviewMode
                     headersMap={effectiveRespHeaders}
                     mime={displayedResponse?.mime}
+                    previewNote={inspectedHop ? undefined : displayedResponse?.previewNote}
                     urlHint={inspectedHop?.url || displayedResponse?.url || `${cur.scheme}://${cur.host}`}
                     flowId={displayedResponse?.id && displayedResponse.id > 0 ? displayedResponse.id : undefined}
                     toolbarPrefix={previousToggle}

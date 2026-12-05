@@ -568,7 +568,7 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                       </button>
                     );
                   })()}
-                  <button onClick={() => void copyTextWithNotice(selected.url || selectedKey, "URL")}>Copy URL</button>
+                  <button onClick={() => void copyTextWithNotice(selected.url || selectedKey, "URL")}>Copy Request URL</button>
                   <button onClick={() => setScanHost(selected.host)} disabled={!!progress}>Scan Host</button>
                 </header>
                 <ResizableSplit
@@ -699,6 +699,7 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                           reqRawBase64={flow.reqRawBase64}
                           respRawBase64={flow.error ? undefined : flow.respRawBase64}
                           isBinaryReq={flow.isBinaryReq}
+                          previewNote={flow.previewNote}
                           isBinaryResp={flow.error ? false : flow.isBinaryResp}
                           respHeaders={flow.respHeaders}
                           mime={flow.mime}

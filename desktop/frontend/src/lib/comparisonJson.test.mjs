@@ -15,3 +15,11 @@ test("canonicalizeJsonText retains and flags duplicate object keys", () => {
   assert.match(out, /"role": "user"/);
   assert.match(out, /"role" \/\* duplicate key \*\/: "admin"/);
 });
+
+test("Pretty JSON preserves literal spelling, duplicate keys and capture order", async () => {
+  const { prettyJsonText } = await import("./comparisonJson.js");
+  const src = '{"z":9007199254740993,"a":1.00,"z":1e+2}';
+  const result = prettyJsonText(src);
+  assert.equal(result.replace(/\s/g, ""), src);
+  assert.doesNotThrow(() => JSON.parse(result));
+});

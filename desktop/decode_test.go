@@ -16,8 +16,8 @@ func TestDecodeForDisplayBrotli(t *testing.T) {
 
 	h := http.Header{}
 	h.Set("Content-Encoding", "br")
-	out, enc := decodeForDisplay(h, buf.Bytes())
-	if enc != "br" || string(out) != "hello from brotli" {
+	out, enc, err := decodeForDisplay(h, buf.Bytes())
+	if err != nil || enc != "br" || string(out) != "hello from brotli" {
 		t.Fatalf("brotli decode: enc=%q out=%q", enc, out)
 	}
 }
@@ -27,8 +27,8 @@ func TestDecodeForDisplayDelegatesGzip(t *testing.T) {
 	// desktop wrapper doesn't regress the stdlib path.
 	h := http.Header{}
 	// No Content-Encoding -> passthrough.
-	out, enc := decodeForDisplay(h, []byte("plain"))
-	if enc != "" || string(out) != "plain" {
+	out, enc, err := decodeForDisplay(h, []byte("plain"))
+	if err != nil || enc != "" || string(out) != "plain" {
 		t.Fatalf("passthrough: enc=%q out=%q", enc, out)
 	}
 }
