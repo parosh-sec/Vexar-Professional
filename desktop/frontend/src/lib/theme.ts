@@ -61,13 +61,22 @@ export function applyFontSize(size: FontSize): FontSize {
 export type AccentKey = "yellow" | "orange" | "blue" | "emerald" | "amber" | "crimson" | "slate";
 export type UIFontKey = "modern" | "classic" | "humanist" | "mono";
 export type DensityKey = "compact" | "standard" | "comfortable";
-export type InterfaceStyle = "brutalist" | "solid" | "glass";
+export type InterfaceStyle = "brutalist" | "solid" | "glass" | "catppuccin";
+export const DARK_FLAVORS = { frappe: "Frappé", macchiato: "Macchiato", mocha: "Mocha" } as const;
+export type DarkFlavor = keyof typeof DARK_FLAVORS;
+export const CATPPUCCIN_ACCENTS = [
+  "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow",
+  "green", "teal", "sky", "sapphire", "blue", "lavender",
+] as const;
+export type CatppuccinAccent = typeof CATPPUCCIN_ACCENTS[number];
 export type GlassFinish = "frosted" | "deep";
 export type RadiusKey = "sharp" | "balanced" | "rounded";
 
 export interface AppearanceSettings {
   accent: AccentKey;
   brutalistAccent: AccentKey;
+  darkFlavor: DarkFlavor;
+  catppuccinAccent: CatppuccinAccent;
   uiFont: UIFontKey;
   density: DensityKey;
   interfaceStyle: InterfaceStyle;
@@ -79,6 +88,8 @@ export interface AppearanceSettings {
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   accent: "orange",
   brutalistAccent: "yellow",
+  darkFlavor: "mocha",
+  catppuccinAccent: "mauve",
   uiFont: "modern",
   density: "standard",
   interfaceStyle: "solid",
@@ -164,6 +175,7 @@ export const INTERFACE_STYLES: Record<InterfaceStyle, string> = {
   solid: "Solid Crisp",
   brutalist: "Brutalist",
   glass: "Glass",
+  catppuccin: "Catppuccin",
 };
 
 export const GLASS_FINISHES: Record<GlassFinish, string> = {
@@ -187,12 +199,14 @@ export function getAppearanceSettings(): AppearanceSettings {
     const savedStyle = raw.interfaceStyle ?? raw.surface;
     let interfaceStyle = DEFAULT_APPEARANCE.interfaceStyle;
     if (savedStyle === "glass" || savedStyle === "frosted" || savedStyle === "deep") interfaceStyle = "glass";
-    if (savedStyle === "solid" || savedStyle === "brutalist") interfaceStyle = savedStyle;
+    if (savedStyle === "solid" || savedStyle === "brutalist" || savedStyle === "catppuccin") interfaceStyle = savedStyle;
     const savedFinish = raw.glassFinish ?? raw.surface;
     const glassFinish = savedFinish === "deep" ? "deep" : "frosted";
     return {
       interfaceStyle,
       glassFinish,
+      darkFlavor: Object.prototype.hasOwnProperty.call(DARK_FLAVORS, raw.darkFlavor) ? raw.darkFlavor : DEFAULT_APPEARANCE.darkFlavor,
+      catppuccinAccent: CATPPUCCIN_ACCENTS.includes(raw.catppuccinAccent) ? raw.catppuccinAccent : DEFAULT_APPEARANCE.catppuccinAccent,
       brutalistAccent: ACCENT_PRESETS[raw.brutalistAccent as AccentKey] ? raw.brutalistAccent : "yellow",
       accent: ACCENT_PRESETS[raw.accent as AccentKey] ? raw.accent : DEFAULT_APPEARANCE.accent,
       uiFont: UI_FONTS[raw.uiFont as UIFontKey] ? raw.uiFont : DEFAULT_APPEARANCE.uiFont,
@@ -210,17 +224,29 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     const root = document.documentElement;
     const isLight = root.getAttribute("data-theme") === "light";
     const brutalist = settings.interfaceStyle === "brutalist";
-    const accent = brutalist ? settings.brutalistAccent : settings.accent;
-    const acc = ACCENT_PRESETS[accent];
-    const [aMain, aDim, aSub, a2] = isLight ? acc.light : acc.dark;
     root.dataset.appearance = settings.interfaceStyle;
-    root.style.setProperty("--accent-swatch", acc.swatch);
-    root.style.setProperty("--action-fill", accent === "yellow" ? acc.swatch : aMain);
-    root.style.setProperty("--action-ink", accent === "yellow" || !isLight ? "#111" : "#fff");
-    root.style.setProperty("--accent", aMain);
-    root.style.setProperty("--accent-dim", aDim);
-    root.style.setProperty("--accent-subtle", aSub);
-    root.style.setProperty("--accent-2", a2);
+    if (settings.interfaceStyle === "catppuccin") {
+      root.dataset.flavor = isLight ? "latte" : settings.darkFlavor;
+      const name = settings.catppuccinAccent;
+      root.style.setProperty("--ctp-selected-ink", `var(--ink-${name}, var(--ctp-${name}))`);
+      root.style.setProperty("--accent-swatch", `var(--ctp-${name})`);
+      for (const prop of ["accent", "accent-dim", "accent-subtle", "accent-2", "action-fill", "action-ink"]) {
+        root.style.removeProperty(`--${prop}`);
+      }
+    } else {
+      delete root.dataset.flavor;
+      root.style.removeProperty("--ctp-selected-ink");
+      const accent = brutalist ? settings.brutalistAccent : settings.accent;
+      const acc = ACCENT_PRESETS[accent];
+      const [aMain, aDim, aSub, a2] = isLight ? acc.light : acc.dark;
+      root.style.setProperty("--accent-swatch", acc.swatch);
+      root.style.setProperty("--action-fill", accent === "yellow" ? acc.swatch : aMain);
+      root.style.setProperty("--action-ink", accent === "yellow" || !isLight ? "#111" : "#fff");
+      root.style.setProperty("--accent", aMain);
+      root.style.setProperty("--accent-dim", aDim);
+      root.style.setProperty("--accent-subtle", aSub);
+      root.style.setProperty("--accent-2", a2);
+    }
 
     const f = UI_FONTS[settings.uiFont] || UI_FONTS.modern;
     root.style.setProperty("--sans", f.stack);
@@ -247,6 +273,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     try {
       localStorage.setItem(APPEARANCE_KEY, JSON.stringify(settings));
     } catch {}
+    window.dispatchEvent(new Event("vexar:appearance"));
   }
   return settings;
 }
@@ -284,3 +311,12 @@ export const THEME_LABELS: Record<ThemeMode, string> = {
   light: "Light",
   dark: "Dark",
 };
+
+export function subscribeAppearance(listener: () => void): () => void {
+  window.addEventListener("vexar:appearance", listener);
+  return () => window.removeEventListener("vexar:appearance", listener);
+}
+
+export function currentColorMode(): ResolvedTheme {
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}

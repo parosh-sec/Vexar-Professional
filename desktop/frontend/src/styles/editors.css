@@ -387,3 +387,16 @@
   color: var(--text);
   font-size: 11.5px;
 }
+
+.syntax-color-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.syntax-color-control input[type="color"] {
+  width: 100%;
+  min-width: 50px;
+  padding: 2px 4px;
+  cursor: pointer;
+}

@@ -1,4 +1,28 @@
-import { useEffect, useState } from "react";
+import { CSSProperties, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+
+import { currentColorMode, ResolvedTheme, subscribeAppearance } from "./theme";
+
+export const SYNTAX_ROLES = {
+  "header-key": "Header names", "header-val": "Header values", "header-host": "Hosts and origins",
+  "token-val": "Cookies and credentials", path: "Request paths", version: "HTTP versions and reason phrases",
+  "query-key": "Query names", "query-val": "Query values",
+  "method-get": "GET", "method-post": "POST", "method-put": "PUT", "method-patch": "PATCH",
+  "method-delete": "DELETE", "method-head": "HEAD", "method-options": "OPTIONS", "method-other": "Other methods",
+  "status-1xx": "1xx informational", "status-2xx": "2xx success", "status-3xx": "3xx redirect",
+  "status-4xx": "4xx client error", "status-5xx": "5xx server error",
+  "json-key": "Property names", string: "Strings", number: "Numbers", bool: "Booleans", null: "Null",
+  keyword: "Keywords", function: "Functions", var: "Variables", tag: "Markup tags", attr: "Attributes",
+  bracket: "Angle brackets", punct: "Punctuation", comment: "Comments",
+} as const;
+export type SyntaxRole = keyof typeof SYNTAX_ROLES;
+export type SyntaxOverrides = Partial<Record<SyntaxRole, string>>;
+
+function readColors(saved: unknown): SyntaxOverrides {
+  if (!saved || typeof saved !== "object") return {};
+  return Object.fromEntries(Object.entries(saved).filter(([role, color]) =>
+    Object.prototype.hasOwnProperty.call(SYNTAX_ROLES, role) && typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)
+  ));
+}
 
 export interface EditorSettings {
   fontFamily: string;
@@ -7,6 +31,7 @@ export interface EditorSettings {
   tabSize: number;
   wrap: boolean;
   syntaxColors: boolean;
+  colors: Record<ResolvedTheme, SyntaxOverrides>;
 }
 
 export const EDITOR_FONTS = [
@@ -33,6 +58,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabSize: 2,
   wrap: true,
   syntaxColors: true,
+  colors: { light: {}, dark: {} },
 };
 
 export function getEditorSettings(): EditorSettings {
@@ -45,6 +71,7 @@ export function getEditorSettings(): EditorSettings {
       lineHeight: Number.isFinite(saved.lineHeight) && saved.lineHeight >= 1.2 && saved.lineHeight <= 2 ? saved.lineHeight : 1.5,
       tabSize: [2, 4, 8].includes(saved.tabSize) ? saved.tabSize : 2,
       wrap: typeof saved.wrap === "boolean" ? saved.wrap : true,
+      colors: { light: readColors(saved.colors?.light), dark: readColors(saved.colors?.dark) },
       syntaxColors: typeof saved.syntaxColors === "boolean" ? saved.syntaxColors : true,
     };
   } catch {
@@ -73,4 +100,37 @@ export function useEditorSettings(): EditorSettings {
     return () => window.removeEventListener("vexar:editor-settings", receive);
   }, []);
   return settings;
+}
+
+const TOKEN_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "x-auth-token",
+  "x-csrf-token",
+  "x-xsrf-token",
+]);
+
+const HOST_HEADERS = new Set([
+  "host",
+  "origin",
+  "referer",
+  "location",
+  "x-forwarded-host",
+]);
+
+export function headerValueRole(name: string): SyntaxRole {
+  const key = name.toLowerCase();
+  if (HOST_HEADERS.has(key)) return "header-host";
+  if (TOKEN_HEADERS.has(key)) return "token-val";
+  return "header-val";
+}
+
+export function useEditorTokenStyles(settings: EditorSettings): CSSProperties {
+  const mode = useSyncExternalStore(subscribeAppearance, currentColorMode);
+  return useMemo(() => Object.fromEntries(
+    Object.entries(settings.colors[mode]).map(([role, color]) => [`--tok-${role}`, color])
+  ) as CSSProperties, [settings.colors, mode]);
 }

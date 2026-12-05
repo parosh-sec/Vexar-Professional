@@ -3,8 +3,8 @@ module github.com/vexar/vexar/desktop
 go 1.26.0
 
 require (
-	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/andybalholm/brotli v1.2.5
+	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/vexar/vexar v0.0.0-00010101000000-000000000000
 	github.com/wailsapp/wails/v2 v2.17.1
 )

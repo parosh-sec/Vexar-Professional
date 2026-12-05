@@ -11,6 +11,7 @@ function statusClass(code: number): string {
   if (code >= 400) return "status-4";
   if (code >= 300) return "status-3";
   if (code >= 200) return "status-2";
+  if (code >= 100) return "status-1";
   return "";
 }
 

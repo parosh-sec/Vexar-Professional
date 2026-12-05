@@ -88,16 +88,16 @@ interface Props {
 }
 
 const GROUP_COLORS: Record<string, string> = {
-  Default: "#8b92a0",
-  "Race Test": "#e05d26",
-  "Auth Flow": "#0071e3",
-  Exploit: "#dc2626",
-  Bypass: "#d97706",
-  General: "#16a34a",
+  Default: "var(--ctp-overlay2, #8b92a0)",
+  "Race Test": "var(--ctp-peach, #e05d26)",
+  "Auth Flow": "var(--ctp-blue, #0071e3)",
+  Exploit: "var(--ctp-red, #dc2626)",
+  Bypass: "var(--ctp-yellow, #d97706)",
+  General: "var(--ctp-green, #16a34a)",
 };
 
 function getGroupColor(group: string): string {
-  return GROUP_COLORS[group] || "#e05d26";
+  return GROUP_COLORS[group] || "var(--ctp-peach, #e05d26)";
 }
 
 function requestHost(raw: string): string | null {

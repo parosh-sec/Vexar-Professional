@@ -843,7 +843,7 @@ matchRegex: propertySources`);
       )}
 
       {wafAlert && (
-        <div className="row wrap" style={{ padding: "6px 14px", background: "rgba(245, 158, 11, 0.14)", borderBottom: "1px solid var(--warn)", color: "var(--text)", gap: 10 }}>
+        <div className="row wrap" style={{ padding: "6px 14px", background: "var(--warn-subtle)", borderBottom: "1px solid var(--warn)", color: "var(--text)", gap: 10 }}>
           <span className="mono" style={{ fontSize: 12 }}>⚠ {wafAlert}</span>
           <span className="grow" />
           <button onClick={() => { setWafAlert(""); void api.pauseSiteScan(false); }}>Resume Audit</button>

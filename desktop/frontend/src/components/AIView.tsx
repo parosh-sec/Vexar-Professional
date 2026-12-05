@@ -4,6 +4,8 @@ import { confirmDialog } from "../lib/dialogs";
 import { hideToken, resolveOpencodeExport, resolveOpencodeRemote } from "../lib/opencode";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
+import ToggleSwitch from "./ToggleSwitch";
+import EmptyState from "./EmptyState";
 import SelectMenu from "./SelectMenu";
 
 const PROMPTS = [
@@ -170,36 +172,20 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
       storageKey="ai.workbench"
       initialSize={55}
       first={
-        <div className="pane pad col" style={{ width: "100%", height: "100%", overflowY: "auto" }}>
-          <div className="row" style={{ gap: 8, alignItems: "center" }}>
-            <Icon name="bot" size={18} />
-            <h3 style={{ margin: 0 }}>MCP access</h3>
-          </div>
-          <div className="callout">
-            Connect an MCP client to inspect captured traffic, test targets, and record findings. The endpoint listens on <span className="mono">127.0.0.1</span> and requires a token.
-          </div>
-
-          <div className="ai-switch">
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={st.enabled}
-                disabled={busy}
-                onChange={(e) => change(e.target.checked, safeLevel, st.mask, st.allowDelete)}
-              />
-              <b>Enable MCP server</b>
-            </label>
-            <span className="grow" />
-            <span className={"status-dot" + (st.running ? " on" : "")} />
-            <span className={st.error ? "err-text" : "dim"}>
-              {st.error
-                ? `Couldn't start: ${st.error}`
-                : st.running
-                  ? `Listening on ${st.url}`
-                  : "Off"}
+        <div className="pane pad col mcp-settings">
+          <header className="mcp-heading">
+            <h3>MCP Access</h3>
+            <span className="control-status" data-state={st.error ? "error" : st.running ? "running" : "off"}>
+              {st.error ? "Server error" : st.running ? "Listening" : "Off"}
             </span>
-          </div>
-
+          </header>
+          <label className="mcp-setting mcp-server">
+            <span><b>Enable MCP server</b><small className="mono">{st.url}</small></span>
+            <ToggleSwitch checked={st.enabled} disabled={busy}
+              onChange={(e) => change(e.target.checked, safeLevel, st.mask, st.allowDelete)} />
+          </label>
+          <p className="dim">Local clients connect on 127.0.0.1 using a token.</p>
+          {st.error && <p className="err-text" role="alert">Couldn't start: {st.error}</p>}
           {st.running && canTest && (
             <p className="dim" style={{ margin: 0, fontSize: 12 }}>
               Requests sent by assistant this session: <b>{st.sent}</b>{" "}
@@ -209,8 +195,9 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
           )}
           {msg && <p className={msg.ok ? "ok-text" : "err-text"}>{msg.text}</p>}
 
-          <h4 style={{ margin: "8px 0 4px" }}>Assistant Permissions</h4>
-          <label className="ai-option">
+          <fieldset className="mcp-permissions"><legend>Assistant permissions</legend>
+            <div className="permission-options">
+          <label className="permission-card">
             <input
               type="radio"
               name="ai-level"
@@ -218,6 +205,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               disabled={busy}
               onChange={() => change(st.enabled, "read", st.mask, st.allowDelete)}
             />
+            <Icon name="history" size={16} />
             <span>
               <b>Read only</b>
               <span className="dim">
@@ -226,7 +214,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </span>
             </span>
           </label>
-          <label className="ai-option">
+          <label className="permission-card">
             <input
               type="radio"
               name="ai-level"
@@ -234,14 +222,17 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               disabled={busy}
               onChange={() => change(st.enabled, "readwrite", st.mask, st.allowDelete)}
             />
+            <Icon name="shield" size={16} />
             <span>
               <b>Read and test</b>
               <span className="dim">
                 {" "}
-                Send targeted requests, Repeater/Intruder runs, auth matrix checks, and race probes against authorized targets (budget: {st.budget}/session). Flows tagged <span className="ai-tag">MCP</span>.
+                Send targeted requests, Repeater/Intruder runs, auth matrix checks, and race probes against authorized targets ({st.unlimitedBudget ? "unlimited session budget" : `${st.budget} requests/session`}). Flows tagged <span className="ai-tag">MCP</span>.
               </span>
             </span>
           </label>
+            </div>
+          </fieldset>
 
           {canTest && (() => {
             const activeIncludeRules = (scope?.include ?? []).filter((r) => r.enabled);
@@ -282,7 +273,8 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                 }}
               >
                 <div className="row wrap" style={{ gap: 6, alignItems: "center" }}>
-                  <b>Target Scope</b>
+                  <b>Target scope</b>
+                  {st.allowAllScope && <strong className="mcp-warning">Unrestricted scope</strong>}
                   {!canSendToTargets ? (
                     <span className="grow" style={{ fontSize: 12 }}>
                       No target scope defined. Add target hosts below or open Target &gt; Scope before testing.
@@ -306,16 +298,17 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                     </span>
                   ) : (
                     <span className="dim grow" style={{ fontSize: 12 }}>
-                      Unrestricted (Allow testing any host is enabled)
+                      Allow testing any host is enabled
                     </span>
                   )}
-                  <button type="button" style={{ marginLeft: "auto", fontSize: 11.5 }} onClick={onOpenTargets}>
+                  <button type="button" className="btn-tertiary" style={{ marginLeft: "auto" }} onClick={onOpenTargets}>
                     Open Target &gt; Scope
                   </button>
                 </div>
                 <div className="row" style={{ gap: 8 }}>
                   <input
                     className="grow"
+                    aria-label="Target host or URL"
                     placeholder="Add target: example.com, *.example.com or a URL"
                     spellCheck={false}
                     value={newTarget}
@@ -330,9 +323,9 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
             );
           })()}
 
-          <label className="ai-option" style={{ marginTop: 4 }}>
-            <input
-              type="checkbox"
+          <h4>Privacy and data access</h4>
+          <label className="mcp-setting">
+            <ToggleSwitch
               checked={st.mask}
               disabled={busy}
               onChange={(e) => change(st.enabled, safeLevel, e.target.checked, st.allowDelete)}
@@ -345,51 +338,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </span>
             </span>
           </label>
-
-          <label className="ai-option">
-            <input
-              type="checkbox"
-              checked={st.allowDelete}
-              disabled={busy}
-              onChange={(e) =>
-                change(st.enabled, safeLevel, st.mask, e.target.checked)
-              }
-            />
-            <span>
-              <b>Allow HTTP DELETE methods</b>
-              <span className="dim">
-                {" "}
-                Off by default to prevent unintentional remote resource destruction during automated testing.
-              </span>
-            </span>
-          </label>
-
-          <h4 style={{ margin: "10px 0 4px" }}>Automation &amp; Full-Raw Mode</h4>
-          <label className="ai-option">
-            <input
-              type="checkbox"
-              checked={Boolean(st.fullRaw)}
-              disabled={busy}
-              onChange={(e) => {
-                const enabled = e.target.checked;
-                void changeAutomation(
-                  enabled,
-                  st.budget || 500,
-                  Boolean(st.unlimitedBudget),
-                  enabled ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0),
-                  Boolean(st.allowAllScope)
-                );
-              }}
-            />
-            <span>
-              <b>Full Raw Unfiltered Mode (Automated Bug Hunting)</b>
-              <span className="dim">
-                {" "}
-                Returns complete unmasked requests, cookies, tokens, OAST captures, and WebSocket payloads with expanded body limits and no 500-char clipping.
-              </span>
-            </span>
-          </label>
-
+          <h4>Automation limits</h4>
           <div className="row wrap" style={{ gap: 10, marginTop: 4 }}>
             <label className="field" style={{ minWidth: 185 }}>
               Session Request Budget
@@ -427,10 +376,49 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               />
             </label>
           </div>
-
-          <label className="ai-option" style={{ marginTop: 4 }}>
-            <input
-              type="checkbox"
+          <section className="mcp-advanced">
+            <h4><Icon name="alert" size={15} /> Advanced permissions</h4>
+          <label className="mcp-setting">
+            <ToggleSwitch
+              checked={st.allowDelete}
+              disabled={busy}
+              onChange={(e) =>
+                change(st.enabled, safeLevel, st.mask, e.target.checked)
+              }
+            />
+            <span>
+              <b>Allow HTTP DELETE methods</b>
+              <span className="dim">
+                {" "}
+                Off by default to prevent unintentional remote resource destruction during automated testing.
+              </span>
+            </span>
+          </label>
+          <label className="mcp-setting">
+            <ToggleSwitch
+              checked={Boolean(st.fullRaw)}
+              disabled={busy}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                void changeAutomation(
+                  enabled,
+                  st.budget || 500,
+                  Boolean(st.unlimitedBudget),
+                  enabled ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0),
+                  Boolean(st.allowAllScope)
+                );
+              }}
+            />
+            <span>
+              <b>Full Raw Unfiltered Mode (Automated Bug Hunting)</b>
+              <span className="dim">
+                {" "}
+                Returns complete unmasked requests, cookies, tokens, OAST captures, and WebSocket payloads with expanded body limits and no 500-char clipping.
+              </span>
+            </span>
+          </label>
+          <label className="mcp-setting">
+            <ToggleSwitch
               checked={Boolean(st.allowAllScope)}
               disabled={busy}
               onChange={(e) =>
@@ -445,10 +433,8 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </span>
             </span>
           </label>
-
-          <label className="ai-option" style={{ marginTop: 4 }}>
-            <input
-              type="checkbox"
+          <label className="mcp-setting">
+            <ToggleSwitch
               checked={Boolean(st.allowScopeMutation)}
               disabled={busy}
               onChange={async (e) => {
@@ -471,7 +457,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </span>
             </span>
           </label>
-
+          </section>
           <h4 style={{ margin: "12px 0 4px" }}>Client Setup</h4>
           <div className="setup-grid">
             <div className="setup-card">
@@ -589,28 +575,13 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
       }
       second={
         <div className="split-v pad" style={{ width: "100%", height: "100%", gap: 10, overflowY: "auto" }}>
-          <div>
-            <h4 style={{ margin: "0 0 6px" }}>Example tasks</h4>
-            <div className="col" style={{ gap: 6 }}>
-              {PROMPTS.map((p, i) => (
-                <div key={i} className="ai-prompt row" style={{ padding: "6px 10px", fontSize: 12 }}>
-                  <span className="grow">{p}</span>
-                  <button onClick={() => copy(`p${i}`, p)}>
-                    <Icon name="copy" size={12} />
-                    {copied === `p${i}` ? "Copied" : "Copy"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-
           <div className="split-v" style={{ flex: 1, minHeight: 250, marginTop: 8 }}>
             <div className="row" style={{ marginBottom: 6 }}>
               <h4 style={{ margin: 0 }}>Recent MCP calls</h4>
               <span className="pill">{activity.length}</span>
               <span className="dim" style={{ fontSize: 11.5 }}>Calls from connected clients</span>
             </div>
-            <div className="table-scroll-container" style={{ border: "1px solid var(--border)", borderRadius: 8 }}>
+            <div className="table-scroll-container mcp-log">
               <table className="results-table">
                 <thead>
                   <tr>
@@ -630,9 +601,11 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                   {activity.length === 0 && (
                     <tr>
                       <td colSpan={3} className="empty">
+                        <EmptyState icon="history" title="No recent calls">
                         {st.running
                           ? "Listening on 127.0.0.1. Assistant requests will stream here live."
                           : "Enable the MCP server to accept client connections."}
+                        </EmptyState>
                       </td>
                     </tr>
                   )}
@@ -640,6 +613,21 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </table>
             </div>
           </div>
+          <div>
+            <h4 style={{ margin: "0 0 6px" }}>Example tasks</h4>
+            <div className="col" style={{ gap: 6 }}>
+              {PROMPTS.map((p, i) => (
+                <div key={i} className="mcp-task row">
+                  <span className="grow">{p}</span>
+                  <button className="btn-tertiary" aria-label={`Copy example task ${i + 1}`} onClick={() => copy(`p${i}`, p)}>
+                    <Icon name="copy" size={12} />
+                    {copied === `p${i}` ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
         </div>
       }
     />

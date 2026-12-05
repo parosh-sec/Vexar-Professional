@@ -99,33 +99,33 @@
 }
 
 .hist-table tr.history-highlight-red {
-  --history-highlight: #ef4444;
-  --history-highlight-bg: rgba(239, 68, 68, .18);
+  --history-highlight: var(--ctp-red, #ef4444);
+  --history-highlight-bg: color-mix(in srgb, var(--history-highlight) 18%, transparent);
 }
 
 .hist-table tr.history-highlight-orange {
-  --history-highlight: #f97316;
-  --history-highlight-bg: rgba(249, 115, 22, .18);
+  --history-highlight: var(--ctp-peach, #f97316);
+  --history-highlight-bg: color-mix(in srgb, var(--history-highlight) 18%, transparent);
 }
 
 .hist-table tr.history-highlight-yellow {
-  --history-highlight: #eab308;
-  --history-highlight-bg: rgba(234, 179, 8, .18);
+  --history-highlight: var(--ctp-yellow, #eab308);
+  --history-highlight-bg: color-mix(in srgb, var(--history-highlight) 18%, transparent);
 }
 
 .hist-table tr.history-highlight-green {
-  --history-highlight: #22c55e;
-  --history-highlight-bg: rgba(34, 197, 94, .18);
+  --history-highlight: var(--ctp-green, #22c55e);
+  --history-highlight-bg: color-mix(in srgb, var(--history-highlight) 18%, transparent);
 }
 
 .hist-table tr.history-highlight-blue {
-  --history-highlight: #3b82f6;
-  --history-highlight-bg: rgba(59, 130, 246, .18);
+  --history-highlight: var(--ctp-blue, #3b82f6);
+  --history-highlight-bg: color-mix(in srgb, var(--history-highlight) 18%, transparent);
 }
 
 .hist-table tr.history-highlight-purple {
-  --history-highlight: #a855f7;
-  --history-highlight-bg: rgba(168, 85, 247, .18);
+  --history-highlight: var(--ctp-mauve, #a855f7);
+  --history-highlight-bg: color-mix(in srgb, var(--history-highlight) 18%, transparent);
 }
 
 .hist-table tr[class*="history-highlight-"] td {

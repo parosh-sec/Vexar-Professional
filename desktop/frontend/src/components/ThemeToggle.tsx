@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import Icon, { IconName } from "./Icon";
 import {
-  applyTheme,
+  subscribeAppearance,
   getThemeMode,
   setThemeMode,
   ThemeMode,
   THEME_LABELS,
-  watchSystemTheme,
 } from "../lib/theme";
 
 const MODE_ICON: Record<ThemeMode, IconName> = {
@@ -19,27 +18,7 @@ const CYCLE: ThemeMode[] = ["system", "light", "dark"];
 
 /** A compact top-bar control that cycles System → Light → Dark. */
 export function ThemeToggle() {
-  const [mode, setMode] = useState<ThemeMode>(getThemeMode);
-
-  useEffect(() => {
-    applyTheme(mode);
-    // Re-resolve when the OS preference changes while in System mode.
-    return watchSystemTheme(() => applyTheme(mode));
-  }, [mode]);
-
-  // Global shortcut: Ctrl/Cmd+Shift+L asks the toggle to advance.
-  useEffect(() => {
-    const cycle = () => {
-      setMode((m) => {
-        const n = CYCLE[(CYCLE.indexOf(m) + 1) % CYCLE.length];
-        setThemeMode(n);
-        return n;
-      });
-    };
-    window.addEventListener("vexar:cycle-theme", cycle);
-    return () => window.removeEventListener("vexar:cycle-theme", cycle);
-  }, []);
-
+  const mode = useSyncExternalStore(subscribeAppearance, getThemeMode);
   const next = CYCLE[(CYCLE.indexOf(mode) + 1) % CYCLE.length];
   const title =
     mode === "system"
@@ -51,10 +30,7 @@ export function ThemeToggle() {
       className="theme-toggle"
       title={title}
       aria-label={title}
-      onClick={() => {
-        setThemeMode(next);
-        setMode(next);
-      }}
+      onClick={() => setThemeMode(next)}
     >
       <Icon name={MODE_ICON[mode]} size={14} />
       <span className="theme-toggle-label">{THEME_LABELS[mode]}</span>
@@ -64,12 +40,7 @@ export function ThemeToggle() {
 
 /** The three-way picker used on the Settings page. */
 export function ThemePicker() {
-  const [mode, setMode] = useState<ThemeMode>(getThemeMode);
-
-  useEffect(() => {
-    applyTheme(mode);
-    return watchSystemTheme(() => applyTheme(mode));
-  }, [mode]);
+  const mode = useSyncExternalStore(subscribeAppearance, getThemeMode);
 
   return (
     <div className="theme-picker" role="radiogroup" aria-label="Theme">
@@ -79,10 +50,7 @@ export function ThemePicker() {
           role="radio"
           aria-checked={mode === m}
           className={"theme-choice" + (mode === m ? " active" : "")}
-          onClick={() => {
-            setThemeMode(m);
-            setMode(m);
-          }}
+          onClick={() => setThemeMode(m)}
         >
           <Icon name={MODE_ICON[m]} size={18} />
           <span>{THEME_LABELS[m]}</span>

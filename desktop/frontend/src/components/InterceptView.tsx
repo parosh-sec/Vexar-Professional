@@ -221,7 +221,7 @@ export default function InterceptView({
             fontWeight: 700,
             padding: "6px 14px",
             backgroundColor: intercepting ? "var(--ok)" : undefined,
-            color: intercepting ? "#ffffff" : undefined,
+            color: intercepting ? "var(--on-success, #ffffff)" : undefined,
             borderColor: intercepting ? "var(--ok)" : undefined,
           }}
           onClick={() => toggle(!intercepting)}

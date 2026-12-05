@@ -19,7 +19,7 @@ import { HighlightStyle, StreamLanguage, StringStream, syntaxHighlighting } from
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Tag, tags as t } from "@lezer/highlight";
-import { useEditorSettings } from "../lib/editorSettings";
+import { headerValueRole, useEditorSettings, useEditorTokenStyles } from "../lib/editorSettings";
 import {
   computeMinimalDiffAndMapSelection,
   detectBodyLanguage,
@@ -49,8 +49,11 @@ const tHttpPost = Tag.define();
 const tHttpPut = Tag.define();
 const tHttpDelete = Tag.define();
 const tHttpPatch = Tag.define();
+const tHttpHead = Tag.define();
+const tHttpOptions = Tag.define();
 const tHttpOther = Tag.define();
 const tHttpVersion = Tag.define();
+const tHttpStatus1 = Tag.define();
 const tHttpStatus2 = Tag.define();
 const tHttpStatus3 = Tag.define();
 const tHttpStatus4 = Tag.define();
@@ -71,8 +74,11 @@ const HTTP_TOKEN_TABLE: Record<string, Tag> = {
   httpPut: tHttpPut,
   httpDelete: tHttpDelete,
   httpPatch: tHttpPatch,
+  httpHead: tHttpHead,
+  httpOptions: tHttpOptions,
   httpOther: tHttpOther,
   httpVersion: tHttpVersion,
+  httpStatus1: tHttpStatus1,
   httpStatus2: tHttpStatus2,
   httpStatus3: tHttpStatus3,
   httpStatus4: tHttpStatus4,
@@ -95,6 +101,7 @@ const HTTP_TOKEN_TABLE: Record<string, Tag> = {
   tagName: t.tagName,
   attributeName: t.attributeName,
   angleBracket: t.angleBracket,
+  functionName: t.function(t.variableName),
   variableName: t.variableName,
   operator: t.operator,
   punctuation: t.punctuation,
@@ -115,25 +122,6 @@ interface HttpLexState {
   bodyBytes: number;
 }
 
-const TOKEN_HEADERS = new Set([
-  "authorization",
-  "proxy-authorization",
-  "cookie",
-  "set-cookie",
-  "x-api-key",
-  "x-auth-token",
-  "x-csrf-token",
-  "x-xsrf-token",
-]);
-
-const HOST_HEADERS = new Set([
-  "host",
-  "origin",
-  "referer",
-  "location",
-  "x-forwarded-host",
-]);
-
 function methodTokenFor(method: string): string {
   switch (method.toUpperCase()) {
     case "GET": return "httpGet";
@@ -141,6 +129,8 @@ function methodTokenFor(method: string): string {
     case "PUT": return "httpPut";
     case "DELETE": return "httpDelete";
     case "PATCH": return "httpPatch";
+    case "HEAD": return "httpHead";
+    case "OPTIONS": return "httpOptions";
     default: return "httpOther";
   }
 }
@@ -216,10 +206,7 @@ function createHttpLanguage(
             const code = stream.match(/^[1-5]\d{2}(?=\s|$)/);
             if (code && typeof code !== "boolean") {
               state.statusSeen = true;
-              const d = code[0][0];
-              return finishFirst(
-                d === "2" ? "httpStatus2" : d === "3" ? "httpStatus3" : d === "4" ? "httpStatus4" : d === "5" ? "httpStatus5" : "number"
-              );
+              return finishFirst("httpStatus" + code[0][0]);
             }
           }
           stream.skipToEnd();
@@ -289,8 +276,9 @@ function createHttpLanguage(
         const hdr = state.headerName;
         state.phase = "headers";
         state.headerName = "";
-        if (HOST_HEADERS.has(hdr)) return "httpHeaderHostVal";
-        if (TOKEN_HEADERS.has(hdr)) return "httpHeaderTokenVal";
+        const role = headerValueRole(hdr);
+        if (role === "header-host") return "httpHeaderHostVal";
+        if (role === "token-val") return "httpHeaderTokenVal";
         return "httpHeaderVal";
       }
 
@@ -379,6 +367,7 @@ function createHttpLanguage(
           stream.next();
           return "punctuation";
         }
+        if (bodyLang === "javascript" && stream.match(/^[A-Za-z_$][\w$]*(?=\s*\()/)) return "functionName";
         if (stream.match(/^[A-Za-z_$][\w$]*/)) return "variableName";
         stream.next();
         return null;
@@ -463,8 +452,11 @@ const vexarHighlightStyle = HighlightStyle.define([
   { tag: tHttpPut, color: "var(--tok-method-put)", fontWeight: "700" },
   { tag: tHttpDelete, color: "var(--tok-method-delete)", fontWeight: "700" },
   { tag: tHttpPatch, color: "var(--tok-method-patch)", fontWeight: "700" },
+  { tag: tHttpHead, color: "var(--tok-method-head)", fontWeight: "700" },
+  { tag: tHttpOptions, color: "var(--tok-method-options)", fontWeight: "700" },
   { tag: tHttpOther, color: "var(--tok-method-other)", fontWeight: "700" },
   { tag: tHttpVersion, color: "var(--tok-version)", fontWeight: "500" },
+  { tag: tHttpStatus1, color: "var(--tok-status-1xx)", fontWeight: "700" },
   { tag: tHttpStatus2, color: "var(--tok-status-2xx)", fontWeight: "700" },
   { tag: tHttpStatus3, color: "var(--tok-status-3xx)", fontWeight: "700" },
   { tag: tHttpStatus4, color: "var(--tok-status-4xx)", fontWeight: "700" },
@@ -487,6 +479,7 @@ const vexarHighlightStyle = HighlightStyle.define([
   { tag: t.tagName, color: "var(--tok-tag)", fontWeight: "600" },
   { tag: t.attributeName, color: "var(--tok-attr)" },
   { tag: t.angleBracket, color: "var(--tok-bracket)" },
+  { tag: t.function(t.variableName), color: "var(--tok-function)" },
   { tag: t.variableName, color: "var(--tok-var)" },
   { tag: t.operator, color: "var(--tok-punct)" },
   { tag: t.punctuation, color: "var(--tok-punct)" },
@@ -693,6 +686,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   const lastEmittedRef = useRef<string | null>(null);
 
   const settings = useEditorSettings();
+  const tokenStyles = useEditorTokenStyles(settings);
   const effectiveColors = syntaxColors ?? settings.syntaxColors;
   const effectiveWrap = wordWrap ?? settings.wrap;
 
@@ -916,7 +910,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   return (
     <div
       className="cm-host"
-      style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }}
+      style={{ ...tokenStyles, flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }}
       data-placeholder={placeholder && !value ? placeholder : undefined}
       onContextMenu={editorAttributes?.onContextMenu as any}
       onKeyDown={editorAttributes?.onKeyDown as any}

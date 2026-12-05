@@ -1,0 +1,95 @@
+/* Native inputs keep their label targets, keyboard operation and form state. */
+input[type="checkbox"].toggle-switch {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 2.6rem;
+  min-width: 2.6rem;
+  height: 1.5rem;
+  min-height: 1.5rem;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 1rem;
+  background: var(--bg-elev-3);
+  color: var(--text-dim);
+}
+input[type="checkbox"].toggle-switch::before {
+  content: "";
+  width: 1rem;
+  height: 1rem;
+  border: 0;
+  margin: 0;
+  border-radius: 50%;
+  background: currentColor;
+  transform: none;
+}
+input[type="checkbox"].toggle-switch:checked {
+  justify-content: flex-end;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+[data-appearance="brutalist"] input.toggle-switch:checked { color: var(--action-ink); background: var(--action-fill); }
+input[type="checkbox"]:indeterminate::before {
+  width: 8px;
+  height: 2px;
+  margin: 0;
+  border: 0;
+  background: currentColor;
+  transform: none;
+}
+:where(button, input, select, textarea, summary, [role="tab"], [role="separator"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+input[type="radio"] { accent-color: var(--accent); }
+:where(button,input,select,textarea):disabled { cursor: not-allowed; }
+:where(.seg-control button.active,.msg-seg button[aria-pressed="true"],.theme-choice.active) { font-weight: 650; }
+.split-divider:not(:hover):not(:focus-visible):not(.dragging) { background: var(--border); }
+.mcp-settings { width: 100%; height: 100%; overflow-y: auto; }
+.mcp-settings > * { flex-shrink: 0; }
+.mcp-settings p, .mcp-settings h3, .mcp-settings h4 { margin: 0; }
+.mcp-heading, .mcp-setting, .mcp-advanced h4, .control-status { display: flex; align-items: center; gap: .65rem; }
+.mcp-heading, .mcp-setting { justify-content: space-between; }
+.control-status { color: var(--text-dim); }
+.control-status::before { content: ""; width: .6rem; height: .6rem; border-radius: 50%; background: currentColor; }
+.control-status[data-state="running"] { color: var(--ok); }
+.control-status[data-state="error"] { color: var(--err); }
+.mcp-setting { padding: .7rem 0; border-bottom: 1px solid var(--border-subtle); }
+.mcp-setting input { order: 1; }
+.mcp-setting small, .mcp-setting .dim, .permission-card .dim { display: block; color: var(--text-dim); margin-top: .2rem; overflow-wrap: anywhere; }
+.mcp-server, .permission-card, .mcp-log { border: 1px solid var(--border-strong); background: var(--glass-bg); border-radius: var(--radius); }
+.mcp-server { padding: .75rem 1rem; }
+.mcp-permissions { margin: .6rem 0 0; padding: 0; border: 0; min-width: 0; }
+.mcp-permissions legend { padding: 0 0 .5rem; font-weight: 650; }
+.permission-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(15rem,100%),1fr)); gap: .6rem; }
+.permission-card { display: grid; grid-template-columns: 1fr auto; align-content: start; gap: .45rem; padding: .75rem; cursor: pointer; }
+.permission-card input { grid-column: 2; grid-row: 1; margin: 0; }
+.permission-card svg { grid-column: 1; grid-row: 1; color: var(--text-dim); }
+.permission-card > span { grid-column: 1 / -1; }
+.permission-card:has(:checked) { background: var(--accent-subtle); border-color: var(--accent); }
+.permission-card:focus-within { outline: 2px solid var(--accent); }
+.mcp-advanced { margin-top: .5rem; padding: .8rem; border-inline-start: 3px solid var(--warn); background: var(--bg-elev); }
+.mcp-advanced h4 svg, .mcp-warning { color: var(--warn); }
+.mcp-advanced .mcp-setting:last-child { border-bottom: 0; }
+.mcp-task { padding: .55rem 0; border-bottom: 1px solid var(--border-subtle); }
+.mcp-task button { flex: none; }
+.mcp-log { overflow: auto; }
+.mcp-log td:first-child { white-space: nowrap; }
+.mcp-log td.empty { white-space: normal; }
+button.btn-tertiary { background: transparent; border-color: transparent; color: var(--text-dim); box-shadow: none; }
+button.btn-tertiary:hover:not(:disabled) { color: var(--text); background: var(--hover-bg); border-color: var(--border); }
+:where(.toolbar, .msg-head) button:has(> svg:only-child) {
+  min-width: var(--ui-control-h);
+  padding-inline: .4rem;
+}
+input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--on-accent); }
+[data-appearance="brutalist"] input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--action-ink); }
+:is(.seg-control button.active,.msg-seg button[aria-pressed="true"]) { font-weight: 650; }
+.select-menu-trigger:disabled, .num-stepper input:disabled, select:disabled { color: var(--text-muted); }
+@media (forced-colors: active) {
+  input[type="checkbox"].toggle-switch::before { background: ButtonText; }
+  input[type="checkbox"].toggle-switch:checked::before { background: Highlight; }
+  .permission-card:has(:checked) { border-color: Highlight; }
+}

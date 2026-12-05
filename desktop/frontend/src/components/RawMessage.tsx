@@ -20,7 +20,7 @@ import {
 import { responsePreview, shareResponseSnapshot } from "../lib/responsePreview";
 import { prettyJsonText } from "../lib/comparisonJson";
 import { notify } from "../lib/toast";
-import { applyEditorSettings, getEditorSettings, useEditorSettings } from "../lib/editorSettings";
+import { applyEditorSettings, getEditorSettings, headerValueRole, useEditorSettings, useEditorTokenStyles } from "../lib/editorSettings";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
 export type MsgRepresentation = "raw" | "pretty" | "headers" | "hex" | "preview";
@@ -134,7 +134,9 @@ export default function RawMessage({
   onInspectNotes,
 }: RawMessageProps) {
   const actions = useWorkbenchActions();
-  const { syntaxColors: effectiveColored, wrap: wordWrap } = useEditorSettings();
+  const editorSettings = useEditorSettings();
+  const { syntaxColors: effectiveColored, wrap: wordWrap } = editorSettings;
+  const tokenStyles = useEditorTokenStyles(editorSettings);
   const [viewMode, setViewMode] = useState<MsgRepresentation>("raw");
   const [headerFilter, setHeaderFilter] = useState("");
   const [forceTextEdit, setForceTextEdit] = useState(false);
@@ -745,7 +747,7 @@ export default function RawMessage({
             {filteredHeaders.length === 0 ? (
               <div className="pad dim">{headerRows.length === 0 ? "No HTTP headers in this message." : "No matching headers."}</div>
             ) : (
-              <table className="msg-headers-table">
+              <table className="msg-headers-table" style={tokenStyles}>
                 <thead>
                   <tr>
                     <th>Name</th>
@@ -760,8 +762,8 @@ export default function RawMessage({
                       onClick={() => void copyText(`${h.name}: ${h.value}`).then((ok) => ok && notify(`Copied ${h.name} header.`, "ok"))}
                       style={{ cursor: "pointer" }}
                     >
-                      <td className="mono msg-header-key-cell">{h.name}</td>
-                      <td className="mono msg-header-val-cell">{h.value}</td>
+                      <td className="mono msg-header-key-cell" style={{ color: effectiveColored ? undefined : "var(--text)" }}>{h.name}</td>
+                      <td className="mono msg-header-val-cell" style={{ color: effectiveColored ? `var(--tok-${headerValueRole(h.name)})` : undefined }}>{h.value}</td>
                     </tr>
                   ))}
                 </tbody>

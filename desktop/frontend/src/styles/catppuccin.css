@@ -1,0 +1,251 @@
+/* Official flavor palettes: https://catppuccin.com/palette/ */
+[data-flavor="latte"] {
+  --ctp-rosewater: #dc8a78;
+  --ctp-flamingo: #dd7878;
+  --ctp-pink: #ea76cb;
+  --ctp-mauve: #8839ef;
+  --ctp-red: #d20f39;
+  --ctp-maroon: #e64553;
+  --ctp-peach: #fe640b;
+  --ctp-yellow: #df8e1d;
+  --ctp-green: #40a02b;
+  --ctp-teal: #179299;
+  --ctp-sky: #04a5e5;
+  --ctp-sapphire: #209fb5;
+  --ctp-blue: #1e66f5;
+  --ctp-lavender: #7287fd;
+  --ctp-text: #4c4f69;
+  --ctp-subtext1: #5c5f77;
+  --ctp-subtext0: #6c6f85;
+  --ctp-overlay2: #7c7f93;
+  --ctp-overlay1: #8c8fa1;
+  --ctp-overlay0: #9ca0b0;
+  --ctp-surface2: #acb0be;
+  --ctp-surface1: #bcc0cc;
+  --ctp-surface0: #ccd0da;
+  --ctp-base: #eff1f5;
+  --ctp-mantle: #e6e9ef;
+  --ctp-crust: #dce0e8;
+}
+
+[data-flavor="frappe"] {
+  --ctp-rosewater: #f2d5cf;
+  --ctp-flamingo: #eebebe;
+  --ctp-pink: #f4b8e4;
+  --ctp-mauve: #ca9ee6;
+  --ctp-red: #e78284;
+  --ctp-maroon: #ea999c;
+  --ctp-peach: #ef9f76;
+  --ctp-yellow: #e5c890;
+  --ctp-green: #a6d189;
+  --ctp-teal: #81c8be;
+  --ctp-sky: #99d1db;
+  --ctp-sapphire: #85c1dc;
+  --ctp-blue: #8caaee;
+  --ctp-lavender: #babbf1;
+  --ctp-text: #c6d0f5;
+  --ctp-subtext1: #b5bfe2;
+  --ctp-subtext0: #a5adce;
+  --ctp-overlay2: #949cbb;
+  --ctp-overlay1: #838ba7;
+  --ctp-overlay0: #737994;
+  --ctp-surface2: #626880;
+  --ctp-surface1: #51576d;
+  --ctp-surface0: #414559;
+  --ctp-base: #303446;
+  --ctp-mantle: #292c3c;
+  --ctp-crust: #232634;
+}
+
+[data-flavor="macchiato"] {
+  --ctp-rosewater: #f4dbd6;
+  --ctp-flamingo: #f0c6c6;
+  --ctp-pink: #f5bde6;
+  --ctp-mauve: #c6a0f6;
+  --ctp-red: #ed8796;
+  --ctp-maroon: #ee99a0;
+  --ctp-peach: #f5a97f;
+  --ctp-yellow: #eed49f;
+  --ctp-green: #a6da95;
+  --ctp-teal: #8bd5ca;
+  --ctp-sky: #91d7e3;
+  --ctp-sapphire: #7dc4e4;
+  --ctp-blue: #8aadf4;
+  --ctp-lavender: #b7bdf8;
+  --ctp-text: #cad3f5;
+  --ctp-subtext1: #b8c0e0;
+  --ctp-subtext0: #a5adcb;
+  --ctp-overlay2: #939ab7;
+  --ctp-overlay1: #8087a2;
+  --ctp-overlay0: #6e738d;
+  --ctp-surface2: #5b6078;
+  --ctp-surface1: #494d64;
+  --ctp-surface0: #363a4f;
+  --ctp-base: #24273a;
+  --ctp-mantle: #1e2030;
+  --ctp-crust: #181926;
+}
+
+[data-flavor="mocha"] {
+  --ctp-rosewater: #f5e0dc;
+  --ctp-flamingo: #f2cdcd;
+  --ctp-pink: #f5c2e7;
+  --ctp-mauve: #cba6f7;
+  --ctp-red: #f38ba8;
+  --ctp-maroon: #eba0ac;
+  --ctp-peach: #fab387;
+  --ctp-yellow: #f9e2af;
+  --ctp-green: #a6e3a1;
+  --ctp-teal: #94e2d5;
+  --ctp-sky: #89dceb;
+  --ctp-sapphire: #74c7ec;
+  --ctp-blue: #89b4fa;
+  --ctp-lavender: #b4befe;
+  --ctp-text: #cdd6f4;
+  --ctp-subtext1: #bac2de;
+  --ctp-subtext0: #a6adc8;
+  --ctp-overlay2: #9399b2;
+  --ctp-overlay1: #7f849c;
+  --ctp-overlay0: #6c7086;
+  --ctp-surface2: #585b70;
+  --ctp-surface1: #45475a;
+  --ctp-surface0: #313244;
+  --ctp-base: #1e1e2e;
+  --ctp-mantle: #181825;
+  --ctp-crust: #11111b;
+}
+
+/* Latte foreground shades maintain at least 4.5:1 against Surface 0.
+   Accent swatches retain their original palette values. */
+[data-flavor="latte"] {
+  --ctp-muted-ink: #53566c;
+  --ink-rosewater: #7b4d43;
+  --ink-flamingo: #854848;
+  --ink-pink: #834272;
+  --ink-mauve: #7230c9;
+  --ink-red: #b20d30;
+  --ink-maroon: #a1303a;
+  --ink-peach: #983c07;
+  --ink-yellow: #7b4e10;
+  --ink-green: #29661c;
+  --ink-teal: #106368;
+  --ink-sky: #026085;
+  --ink-sapphire: #14616e;
+  --ink-blue: #1851c2;
+  --ink-lavender: #46529a;
+  --on-accent: var(--ctp-base);
+}
+
+[data-appearance="catppuccin"] {
+  --bg: var(--ctp-base);
+  --bg-elev: var(--ctp-mantle);
+  --bg-elev-2: var(--ctp-surface0);
+  --bg-elev-3: color-mix(in srgb, var(--ctp-surface1) 50%, var(--ctp-surface0));
+  --editor-bg: var(--ctp-base);
+  --table-bg: var(--ctp-base);
+  --ambient: var(--ctp-crust);
+  --border: var(--ctp-surface1);
+  --border-subtle: var(--ctp-surface0);
+  --border-strong: var(--ctp-surface2);
+  --text: var(--ctp-text);
+  --text-dim: var(--ctp-subtext1);
+  --text-muted: var(--ctp-muted-ink, var(--ctp-subtext0));
+  --glass-highlight: none;
+  --surface-shadow: none;
+  --hover-bg: color-mix(in srgb, var(--ctp-surface1) 25%, transparent);
+  --accent: var(--ctp-selected-ink);
+  --accent-2: var(--accent);
+  --accent-dim: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --accent-subtle: color-mix(in srgb, var(--accent) 13%, transparent);
+  --action-fill: var(--accent);
+  --action-ink: var(--on-accent);
+  --on-success: var(--on-accent);
+  --ok: var(--tok-status-2xx);
+  --warn: var(--tok-status-3xx);
+  --err: var(--tok-status-5xx);
+  --ok-subtle: color-mix(in srgb, var(--ctp-green) 13%, transparent);
+  --warn-subtle: color-mix(in srgb, var(--ctp-yellow) 13%, transparent);
+  --err-subtle: color-mix(in srgb, var(--ctp-red) 13%, transparent);
+  --tok-method-get: var(--ink-blue, var(--ctp-blue));
+  --tok-method-post: var(--ink-peach, var(--ctp-peach));
+  --tok-method-put: var(--ink-yellow, var(--ctp-yellow));
+  --tok-method-patch: var(--ink-mauve, var(--ctp-mauve));
+  --tok-method-delete: var(--ink-red, var(--ctp-red));
+  --tok-method-head: var(--ink-teal, var(--ctp-teal));
+  --tok-method-options: var(--ink-lavender, var(--ctp-lavender));
+  --tok-method-other: var(--text-dim);
+  --tok-status-1xx: var(--ink-blue, var(--ctp-blue));
+  --tok-status-2xx: var(--ink-green, var(--ctp-green));
+  --tok-status-3xx: var(--ink-yellow, var(--ctp-yellow));
+  --tok-status-4xx: var(--ink-peach, var(--ctp-peach));
+  --tok-status-5xx: var(--ink-red, var(--ctp-red));
+  --tok-version: var(--text-dim);
+  --tok-path: var(--text);
+  --tok-query-key: var(--ink-blue, var(--ctp-blue));
+  --tok-query-val: var(--ink-teal, var(--ctp-teal));
+  --tok-header-key: var(--ink-mauve, var(--ctp-mauve));
+  --tok-header-val: var(--text);
+  --tok-header-host: var(--ink-teal, var(--ctp-teal));
+  --tok-token-val: var(--ink-peach, var(--ctp-peach));
+  --tok-json-key: var(--ink-blue, var(--ctp-blue));
+  --tok-string: var(--ink-green, var(--ctp-green));
+  --tok-number: var(--ink-peach, var(--ctp-peach));
+  --tok-bool: var(--ink-peach, var(--ctp-peach));
+  --tok-null: var(--ink-maroon, var(--ctp-maroon));
+  --tok-keyword: var(--ink-mauve, var(--ctp-mauve));
+  --tok-function: var(--ink-blue, var(--ctp-blue));
+  --tok-tag: var(--ink-blue, var(--ctp-blue));
+  --tok-attr: var(--ink-yellow, var(--ctp-yellow));
+  --tok-var: var(--text);
+  --tok-bracket: var(--text-dim);
+  --tok-punct: var(--text-dim);
+  --tok-comment: var(--text-muted);
+}
+[data-flavor="latte"][data-theme="light"] {
+  --text: #34364a;
+  --text-dim: #484b60;
+  --bg-elev: var(--ctp-crust);
+  --border: var(--ctp-surface2);
+  --border-strong: var(--ctp-overlay1);
+  --accent-subtle: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+[data-appearance="catppuccin"][data-theme="dark"] {
+  --bg: var(--ctp-mantle);
+  --editor-bg: var(--ctp-mantle);
+  --table-bg: var(--ctp-mantle);
+  --bg-elev: var(--ctp-crust);
+  --bg-elev-2: color-mix(in srgb, var(--ctp-surface0) 75%, var(--ctp-base));
+  --border-subtle: color-mix(in srgb, var(--ctp-surface0) 80%, var(--ctp-surface1));
+  --on-accent: var(--ctp-crust);
+}
+
+[data-appearance="catppuccin"] input[type="checkbox"]::before { border-color: var(--on-accent); }
+[data-appearance="catppuccin"] :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-appearance="catppuccin"] .cm-host .cm-scroller { scrollbar-color: var(--border-strong) transparent; }
+[data-appearance="catppuccin"] .cm-host .cm-activeLine { background-color: var(--hover-bg) !important; }
+[data-appearance="catppuccin"] .cm-host .cm-selectionBackground { background-color: color-mix(in srgb, var(--ctp-overlay2) 28%, transparent) !important; }
+[data-appearance="catppuccin"] .cm-host .cm-searchMatch {
+  background-color: var(--warn-subtle) !important;
+  outline: 1px solid var(--warn) !important;
+}
+[data-appearance="catppuccin"] .cm-host .cm-searchMatch.cm-searchMatch-selected { background-color: var(--accent-border) !important; }
+[data-appearance="catppuccin"] .status-pill.status-4xx { color: var(--tok-status-4xx); background: color-mix(in srgb, currentColor 12%, transparent); }
+[data-appearance="catppuccin"] .btn-danger,
+[data-appearance="catppuccin"] .ctx-item.danger:hover:not(:disabled) { color: var(--on-accent); }
+[data-appearance="catppuccin"] .diff-add { background: var(--ok-subtle); }
+[data-appearance="catppuccin"] .diff-del { background: var(--err-subtle); }
+
+
+[data-flavor] .status-1, [data-flavor] .status-pill.status-1xx { color: var(--tok-status-1xx); }
+[data-flavor] .http-badge[data-method="HEAD" i] { color: var(--tok-method-head); }
+[data-flavor] .http-badge[data-method="OPTIONS" i] { color: var(--tok-method-options); }
+
+[data-flavor] .workspace-mcp-btn.running { border-color: var(--ok); background: var(--ok-subtle); }
+[data-flavor] .ai-warn, [data-flavor] .trust-banner { border-color: var(--warn); }
+[data-flavor] .topbar .ai-on { border-color: var(--ok); }
+[data-flavor] button.danger { border-color: var(--err); }
+[data-flavor] button.danger:hover:not(:disabled) { background: var(--err-subtle); }
+[data-flavor] ::-webkit-scrollbar-thumb { background: var(--border-strong); }
+[data-flavor] ::-webkit-scrollbar-thumb:hover { background: var(--ctp-overlay0); }
+[data-flavor] * { scrollbar-color: var(--border-strong) transparent; }

@@ -1,10 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, SingleScanOptions, StoredCookie, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
 import { confirmDialog } from "../lib/dialogs";
 import { ThemePicker } from "./ThemeToggle";
 import {
   ACCENT_PRESETS,
+  CATPPUCCIN_ACCENTS,
+  currentColorMode,
+  subscribeAppearance,
+  DARK_FLAVORS,
+  DarkFlavor,
   AccentKey,
   AppearanceSettings,
   applyAppearanceSettings,
@@ -29,6 +34,8 @@ import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { applyEditorSettings, EDITOR_FONTS, useEditorSettings } from "../lib/editorSettings";
 import ScopeEditor from "./ScopeEditor";
+import ToggleSwitch from "./ToggleSwitch";
+import SyntaxColorPicker from "./SyntaxColorPicker";
 import LazyCodeEditor from "./LazyCodeEditor";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
@@ -47,7 +54,19 @@ const EDITOR_PREVIEW = [
   "Accept: application/json, application/problem+json;q=0.9, text/plain;q=0.8, */*;q=0.5",
   "",
   "{",
-  '\t"item": 7',
+  '\t"item": "sample",',
+  '\t"count": 7',
+  "}",
+].join("\n");
+
+const RESPONSE_PREVIEW = [
+  "HTTP/1.1 200 OK",
+  "Content-Type: application/json",
+  "",
+  "{",
+  '\t"status": "ready",',
+  '\t"items": 7,',
+  '\t"active": true',
   "}",
 ].join("\n");
 
@@ -84,6 +103,13 @@ export default function SettingsView() {
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
   const [appearance, setAppearance] = useState<AppearanceSettings>(getAppearanceSettings());
   const editor = useEditorSettings();
+  const [previewSide, setPreviewSide] = useState<"Request" | "Response">("Request");
+  const lightMode = useSyncExternalStore(subscribeAppearance, currentColorMode) === "light";
+  const catppuccin = appearance.interfaceStyle === "catppuccin";
+  const accentField = catppuccin ? "catppuccinAccent" : appearance.interfaceStyle === "brutalist" ? "brutalistAccent" : "accent";
+  const accentOptions = catppuccin
+    ? CATPPUCCIN_ACCENTS.map(key => ({ key, label: key[0].toUpperCase() + key.slice(1), swatch: `var(--ctp-${key})` }))
+    : (Object.keys(ACCENT_PRESETS) as AccentKey[]).map(key => ({ key, ...ACCENT_PRESETS[key] }));
   const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
   const [scanRetention, setScanRetention] = useState(2500);
   const [perf, setPerf] = useState<PerformanceSettings | null>(null);
@@ -990,6 +1016,18 @@ export default function SettingsView() {
                         onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, interfaceStyle: val as InterfaceStyle }))}
                       />
                     </label>
+                    {catppuccin && lightMode && (
+                      <label className="field">Light flavor
+                        <input aria-label="Catppuccin light flavor" readOnly value="Latte" />
+                      </label>
+                    )}
+                    {catppuccin && !lightMode && (
+                      <label className="field">Dark flavor
+                        <SelectMenu ariaLabel="Catppuccin dark flavor" value={appearance.darkFlavor}
+                          options={Object.entries(DARK_FLAVORS).map(([value, label]) => ({ value, label }))}
+                          onChange={(value) => setAppearance(applyAppearanceSettings({ ...appearance, darkFlavor: value as DarkFlavor }))} />
+                      </label>
+                    )}
                     {appearance.interfaceStyle === "glass" && (
                       <label className="field">Glass Finish
                         <SelectMenu
@@ -1006,19 +1044,18 @@ export default function SettingsView() {
                   <div className="field" style={{ gap: 6 }}>
                     <span className="dim" style={{ fontSize: 12 }}>Accent Color</span>
                     <div className="appearance-accent-grid">
-                      {(Object.keys(ACCENT_PRESETS) as AccentKey[]).map((key) => {
-                        const p = ACCENT_PRESETS[key];
-                        const accentField = appearance.interfaceStyle === "brutalist" ? "brutalistAccent" : "accent";
+                      {accentOptions.map(({ key, label, swatch }) => {
                         const active = appearance[accentField] === key;
                         return (
                           <button
                             key={key}
                             type="button"
                             className={`appearance-accent-btn ${active ? "primary" : ""}`}
+                            aria-pressed={active}
                             onClick={() => setAppearance(applyAppearanceSettings({ ...appearance, [accentField]: key }))}
                           >
-                            <span style={{ width: 10, height: 10, borderRadius: "50%", background: p.swatch, display: "inline-block", flexShrink: 0, border: "1px solid rgba(255,255,255,0.4)" }} />
-                            <span>{p.label}</span>
+                            <span style={{ width: 10, height: 10, borderRadius: "50%", background: swatch, display: "inline-block", flexShrink: 0, border: "1px solid rgba(255,255,255,0.4)" }} />
+                            <span>{label}</span>
                           </button>
                         );
                       })}
@@ -1051,8 +1088,7 @@ export default function SettingsView() {
                     </label>
                   </div>
                   <label className={`check-pill ${appearance.reducedEffects ? "checked" : ""}`} style={{ alignSelf: "flex-start" }}>
-                    <input
-                      type="checkbox"
+                    <ToggleSwitch
                       checked={Boolean(appearance.reducedEffects)}
                       onChange={(e) => setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: e.target.checked }))}
                     />
@@ -1107,15 +1143,24 @@ export default function SettingsView() {
                   </label>
                 </div>
                 <div className="row wrap" style={{ gap: 10 }}>
-                  <label className={`check-pill ${editor.wrap ? "checked" : ""}`}><input type="checkbox" checked={editor.wrap}
+                  <label className={`check-pill ${editor.wrap ? "checked" : ""}`}><ToggleSwitch checked={editor.wrap}
                     onChange={(e) => applyEditorSettings({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
-                  <label className={`check-pill ${editor.syntaxColors ? "checked" : ""}`}><input type="checkbox" checked={editor.syntaxColors}
+                  <label className={`check-pill ${editor.syntaxColors ? "checked" : ""}`}><ToggleSwitch checked={editor.syntaxColors}
                     onChange={(e) => applyEditorSettings({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
+                </div>
+                {editor.syntaxColors && <SyntaxColorPicker editor={editor} />}
+                <div className="row" role="group" aria-label="Preview message">
+                  {(["Request", "Response"] as const).map((side) => (
+                    <button type="button" key={side} aria-pressed={side === previewSide}
+                      className={side === previewSide ? "primary" : ""} onClick={() => setPreviewSide(side)}>
+                      {side}
+                    </button>
+                  ))}
                 </div>
                 <div className="editor-settings-preview">
                   <LazyCodeEditor
                     ariaLabel="HTTP message editor preview"
-                    value={EDITOR_PREVIEW}
+                    value={previewSide === "Request" ? EDITOR_PREVIEW : RESPONSE_PREVIEW}
                   />
                 </div>
               </section>
