@@ -59,13 +59,13 @@ export default function SelectMenu({
       const spaceBelow = window.innerHeight - rect.bottom - 12;
       const spaceAbove = rect.top - 12;
       const openUp = spaceBelow < estimatedH && spaceAbove > spaceBelow;
-      const maxHeight = Math.max(120, Math.min(280, openUp ? spaceAbove : spaceBelow));
-      const width = Math.max(rect.width, 150);
+      const maxHeight = Math.max(0, Math.min(280, openUp ? spaceAbove : spaceBelow));
+      const width = Math.min(Math.max(0, window.innerWidth - 16), Math.max(rect.width, 150));
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
       const top = openUp
         ? Math.max(8, rect.top - Math.min(estimatedH, maxHeight) - 5)
         : rect.bottom + 5;
-      setPos({ top, left, minWidth: rect.width, maxHeight });
+      setPos({ top, left, minWidth: width, maxHeight });
     };
     place();
     window.addEventListener("resize", place);

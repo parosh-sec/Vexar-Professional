@@ -256,6 +256,7 @@ export default function HistoryView({
   // Export menus & busy state
   const [exportMenuPos, setExportMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [batchExportPos, setBatchExportPos] = useState<{ x: number; y: number } | null>(null);
+  const [toolbarMore, setToolbarMore] = useState(false);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
   const batchExportBtnRef = useRef<HTMLButtonElement>(null);
   const [exportBusy, setExportBusy] = useState(false);
@@ -1333,73 +1334,84 @@ export default function HistoryView({
             </>
           )}
         </div>
-        <span className="history-toolbar-divider" aria-hidden="true" />
-        <button
-          className="history-action"
-          title={layout === "vertical" ? "Switch to Side-by-Side view" : "Switch to Top/Bottom view"}
-          onClick={() => {
-            const next = layout === "vertical" ? "horizontal" : "vertical";
-            setLayout(next);
-            try { localStorage.setItem("vexar.history.layout", next); } catch {}
-          }}
-        >
-          <Icon name={layout === "vertical" ? "layout" : "columns"} size={14} />
-          {layout === "vertical" ? "Top/Bottom" : "Side-by-Side"}
-        </button>
-        <button
-          className="history-action"
-          title="Remove all Proxy History entries"
-          onClick={async () => {
-            if (await confirmDialog("Clear all Proxy History? This cannot be undone.", { title: "Clear History", confirmLabel: "Clear All", danger: true })) {
-              void api.clearHistory().then(() => {
-                setSelectedIds(new Set());
-                setSelected(null);
-                setSelId(null);
-                refresh();
-              });
-            }
-          }}
-        >
-          <Icon name="trash" size={14} /> Clear History
-        </button>
-        <div className="export-dropdown">
-          <button
-            ref={exportBtnRef}
-            type="button"
-            className="icon-btn"
-            aria-expanded={exportMenuPos !== null}
-            title="Export filtered traffic in multiple formats"
-            onClick={() => {
-              setBatchExportPos(null);
-              if (exportMenuPos) {
-                setExportMenuPos(null);
-                return;
-              }
-              const rect = exportBtnRef.current?.getBoundingClientRect();
-              if (rect) {
-                setExportMenuPos({ x: rect.left, y: rect.bottom + 4 });
-              }
-            }}
-            disabled={exportBusy || total === 0}
-          >
-            <Icon name="download" size={13} />
-            <span>{exportProgress ? `Exporting ${exportProgress.done}/${exportProgress.total}` : "Export ▾"}</span>
+        <div className="responsive-toolbar-actions" data-expanded={toolbarMore}>
+          <button type="button" className="toolbar-more" aria-expanded={toolbarMore}
+            aria-controls="history-secondary-actions" onClick={() => {
+              if (toolbarMore) setExportMenuPos(null);
+              setToolbarMore(!toolbarMore);
+            }}>
+            <Icon name="more" size={14} /> More
           </button>
-          {exportMenuPos && (
-            <ContextMenu
-              x={exportMenuPos.x}
-              y={exportMenuPos.y}
-              anchorRef={exportBtnRef}
-              onClose={() => setExportMenuPos(null)}
-              items={[
-                { label: "HAR 1.2 Archive", hint: ".har", onClick: () => void runExport(null, "har") },
-                { label: "cURL Commands Script", hint: ".sh", onClick: () => void runExport(null, "curl") },
-                { label: "CSV Spreadsheet", hint: ".csv", onClick: () => void runExport(null, "csv") },
-                { label: "Raw HTTP Traffic", hint: ".txt", onClick: () => void runExport(null, "raw") },
-                { label: "JSON Flows Dump", hint: ".json", onClick: () => void runExport(null, "json") },
-              ]}
-            />
-          )}
+          <div id="history-secondary-actions" className="row wrap toolbar-secondary">
+            <span className="history-toolbar-divider" aria-hidden="true" />
+            <button
+              className="history-action"
+              title={layout === "vertical" ? "Switch to Side-by-Side view" : "Switch to Top/Bottom view"}
+              onClick={() => {
+                const next = layout === "vertical" ? "horizontal" : "vertical";
+                setLayout(next);
+                try { localStorage.setItem("vexar.history.layout", next); } catch {}
+              }}
+            >
+              <Icon name={layout === "vertical" ? "layout" : "columns"} size={14} />
+              {layout === "vertical" ? "Top/Bottom" : "Side-by-Side"}
+            </button>
+            <button
+              className="history-action"
+              title="Remove all Proxy History entries"
+              onClick={async () => {
+                if (await confirmDialog("Clear all Proxy History? This cannot be undone.", { title: "Clear History", confirmLabel: "Clear All", danger: true })) {
+                  void api.clearHistory().then(() => {
+                    setSelectedIds(new Set());
+                    setSelected(null);
+                    setSelId(null);
+                    refresh();
+                  });
+                }
+              }}
+            >
+              <Icon name="trash" size={14} /> Clear History
+            </button>
+            <div className="export-dropdown">
+              <button
+                ref={exportBtnRef}
+                type="button"
+                className="icon-btn"
+                aria-expanded={exportMenuPos !== null}
+                title="Export filtered traffic in multiple formats"
+                onClick={() => {
+                  setBatchExportPos(null);
+                  if (exportMenuPos) {
+                    setExportMenuPos(null);
+                    return;
+                  }
+                  const rect = exportBtnRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setExportMenuPos({ x: rect.left, y: rect.bottom + 4 });
+                  }
+                }}
+                disabled={exportBusy || total === 0}
+              >
+                <Icon name="download" size={13} />
+                <span>{exportProgress ? `Exporting ${exportProgress.done}/${exportProgress.total}` : "Export ▾"}</span>
+              </button>
+              {exportMenuPos && (
+                <ContextMenu
+                  x={exportMenuPos.x}
+                  y={exportMenuPos.y}
+                  anchorRef={exportBtnRef}
+                  onClose={() => setExportMenuPos(null)}
+                  items={[
+                    { label: "HAR 1.2 Archive", hint: ".har", onClick: () => void runExport(null, "har") },
+                    { label: "cURL Commands Script", hint: ".sh", onClick: () => void runExport(null, "curl") },
+                    { label: "CSV Spreadsheet", hint: ".csv", onClick: () => void runExport(null, "csv") },
+                    { label: "Raw HTTP Traffic", hint: ".txt", onClick: () => void runExport(null, "raw") },
+                    { label: "JSON Flows Dump", hint: ".json", onClick: () => void runExport(null, "json") },
+                  ]}
+                />
+              )}
+            </div>
+          </div>
         </div>
         {(method || hostFilter || pathFilter || inScopeOnly || statusMin || statusMax || hideStatus || mime || extension || hasParameters || annotated || edited) && (
           <div className="row wrap history-active-chips">

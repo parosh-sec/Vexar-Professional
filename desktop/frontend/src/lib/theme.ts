@@ -60,16 +60,16 @@ export function applyFontSize(size: FontSize): FontSize {
 
 export type AccentKey = "yellow" | "orange" | "blue" | "emerald" | "amber" | "crimson" | "slate";
 export type UIFontKey = "modern" | "classic" | "humanist" | "mono";
+export type TextEmphasis = "standard" | "stronger";
 export type DensityKey = "compact" | "standard" | "comfortable";
-export type InterfaceStyle = "brutalist" | "solid" | "glass" | "catppuccin";
+export type InterfaceStyle = "brutalist" | "solid" | "catppuccin" | "japandi";
 export const DARK_FLAVORS = { frappe: "Frappé", macchiato: "Macchiato", mocha: "Mocha" } as const;
 export type DarkFlavor = keyof typeof DARK_FLAVORS;
-export const CATPPUCCIN_ACCENTS = [
-  "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow",
-  "green", "teal", "sky", "sapphire", "blue", "lavender",
-] as const;
+export const CATPPUCCIN_ACCENTS = ["mauve", "blue", "green", "peach", "pink", "teal"] as const;
 export type CatppuccinAccent = typeof CATPPUCCIN_ACCENTS[number];
-export type GlassFinish = "frosted" | "deep";
+export const JAPANDI_ACCENTS = ["terracotta", "olive", "walnut"] as const;
+export type JapandiAccent = typeof JAPANDI_ACCENTS[number];
+export type SurfaceFinish = "solid" | "frosted" | "deep";
 export type RadiusKey = "sharp" | "balanced" | "rounded";
 
 export interface AppearanceSettings {
@@ -77,10 +77,12 @@ export interface AppearanceSettings {
   brutalistAccent: AccentKey;
   darkFlavor: DarkFlavor;
   catppuccinAccent: CatppuccinAccent;
+  japandiAccent: JapandiAccent;
   uiFont: UIFontKey;
+  textEmphasis: TextEmphasis;
   density: DensityKey;
   interfaceStyle: InterfaceStyle;
-  glassFinish: GlassFinish;
+  surfaceFinish: SurfaceFinish;
   radius: RadiusKey;
   reducedEffects?: boolean;
 }
@@ -90,10 +92,12 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   brutalistAccent: "yellow",
   darkFlavor: "mocha",
   catppuccinAccent: "mauve",
+  japandiAccent: "terracotta",
   uiFont: "modern",
+  textEmphasis: "standard",
   density: "standard",
   interfaceStyle: "solid",
-  glassFinish: "frosted",
+  surfaceFinish: "solid",
   radius: "balanced",
   reducedEffects: false,
 };
@@ -174,19 +178,20 @@ export const DENSITY_MODES: Record<DensityKey, { label: string; controlH: string
 export const INTERFACE_STYLES: Record<InterfaceStyle, string> = {
   solid: "Solid Crisp",
   brutalist: "Brutalist",
-  glass: "Glass",
   catppuccin: "Catppuccin",
+  japandi: "Editorial Japandi",
 };
 
-export const GLASS_FINISHES: Record<GlassFinish, string> = {
+export const SURFACE_FINISHES: Record<SurfaceFinish, string> = {
+  solid: "Solid",
   frosted: "Frosted",
-  deep: "Deep Blur",
+  deep: "Deep blur",
 };
 
 export const RADIUS_MODES: Record<RadiusKey, { label: string; sm: string; base: string; lg: string }> = {
-  sharp: { label: "Sharp", sm: "3px", base: "4px", lg: "6px" },
+  sharp: { label: "Sharp", sm: "0px", base: "0px", lg: "2px" },
   balanced: { label: "Balanced", sm: "5px", base: "7px", lg: "10px" },
-  rounded: { label: "Rounded", sm: "7px", base: "10px", lg: "14px" },
+  rounded: { label: "Rounded", sm: "9px", base: "12px", lg: "16px" },
 };
 
 const APPEARANCE_KEY = "vexar.appearance";
@@ -195,20 +200,21 @@ export function getAppearanceSettings(): AppearanceSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "null");
     if (!raw || typeof raw !== "object") return { ...DEFAULT_APPEARANCE };
-    // Earlier profiles stored both the style and its glass finish in "surface".
+    // Legacy Glass profiles move to Solid Crisp with their existing finish.
     const savedStyle = raw.interfaceStyle ?? raw.surface;
-    let interfaceStyle = DEFAULT_APPEARANCE.interfaceStyle;
-    if (savedStyle === "glass" || savedStyle === "frosted" || savedStyle === "deep") interfaceStyle = "glass";
-    if (savedStyle === "solid" || savedStyle === "brutalist" || savedStyle === "catppuccin") interfaceStyle = savedStyle;
-    const savedFinish = raw.glassFinish ?? raw.surface;
-    const glassFinish = savedFinish === "deep" ? "deep" : "frosted";
+    const interfaceStyle = savedStyle === "brutalist" || savedStyle === "catppuccin" || savedStyle === "japandi" ? savedStyle : "solid";
+    const legacyGlass = savedStyle === "glass" || savedStyle === "frosted" || savedStyle === "deep";
+    const savedFinish = raw.surfaceFinish ?? (legacyGlass ? raw.glassFinish ?? raw.surface ?? savedStyle : "solid");
+    const surfaceFinish = savedFinish === "deep" ? "deep" : savedFinish === "frosted" || legacyGlass ? "frosted" : "solid";
     return {
       interfaceStyle,
-      glassFinish,
+      surfaceFinish,
       darkFlavor: Object.prototype.hasOwnProperty.call(DARK_FLAVORS, raw.darkFlavor) ? raw.darkFlavor : DEFAULT_APPEARANCE.darkFlavor,
+      japandiAccent: JAPANDI_ACCENTS.includes(raw.japandiAccent) ? raw.japandiAccent : DEFAULT_APPEARANCE.japandiAccent,
       catppuccinAccent: CATPPUCCIN_ACCENTS.includes(raw.catppuccinAccent) ? raw.catppuccinAccent : DEFAULT_APPEARANCE.catppuccinAccent,
       brutalistAccent: ACCENT_PRESETS[raw.brutalistAccent as AccentKey] ? raw.brutalistAccent : "yellow",
       accent: ACCENT_PRESETS[raw.accent as AccentKey] ? raw.accent : DEFAULT_APPEARANCE.accent,
+      textEmphasis: raw.textEmphasis === "stronger" || raw.textEmphasis === "high" ? "stronger" : "standard",
       uiFont: UI_FONTS[raw.uiFont as UIFontKey] ? raw.uiFont : DEFAULT_APPEARANCE.uiFont,
       density: DENSITY_MODES[raw.density as DensityKey] ? raw.density : DEFAULT_APPEARANCE.density,
       radius: RADIUS_MODES[raw.radius as RadiusKey] ? raw.radius : DEFAULT_APPEARANCE.radius,
@@ -225,11 +231,21 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     const isLight = root.getAttribute("data-theme") === "light";
     const brutalist = settings.interfaceStyle === "brutalist";
     root.dataset.appearance = settings.interfaceStyle;
-    if (settings.interfaceStyle === "catppuccin") {
-      root.dataset.flavor = isLight ? "latte" : settings.darkFlavor;
-      const name = settings.catppuccinAccent;
-      root.style.setProperty("--ctp-selected-ink", `var(--ink-${name}, var(--ctp-${name}))`);
-      root.style.setProperty("--accent-swatch", `var(--ctp-${name})`);
+    const catppuccin = settings.interfaceStyle === "catppuccin";
+    const japandi = settings.interfaceStyle === "japandi";
+    if (japandi) root.dataset.japandiAccent = settings.japandiAccent;
+    else delete root.dataset.japandiAccent;
+    if (catppuccin || japandi) {
+      if (japandi) {
+        delete root.dataset.flavor;
+        root.style.removeProperty("--ctp-selected-ink");
+        root.style.removeProperty("--accent-swatch");
+      } else {
+        root.dataset.flavor = isLight ? "latte" : settings.darkFlavor;
+        const name = settings.catppuccinAccent;
+        root.style.setProperty("--ctp-selected-ink", `var(--ink-${name}, var(--ctp-${name}))`);
+        root.style.setProperty("--accent-swatch", `var(--ctp-${name})`);
+      }
       for (const prop of ["accent", "accent-dim", "accent-subtle", "accent-2", "action-fill", "action-ink"]) {
         root.style.removeProperty(`--${prop}`);
       }
@@ -248,15 +264,17 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
       root.style.setProperty("--accent-2", a2);
     }
 
+    root.dataset.textEmphasis = settings.textEmphasis;
     const f = UI_FONTS[settings.uiFont] || UI_FONTS.modern;
     root.style.setProperty("--sans", f.stack);
 
     const d = DENSITY_MODES[settings.density] || DENSITY_MODES.standard;
+    root.dataset.density = settings.density;
     root.style.setProperty("--ui-control-h", d.controlH);
     root.style.setProperty("--ui-cell-y", d.cellY);
 
     const reduced = Boolean(settings.reducedEffects);
-    root.dataset.surface = settings.interfaceStyle === "glass" && !reduced ? settings.glassFinish : "solid";
+    root.dataset.surface = settings.interfaceStyle === "solid" && !reduced ? settings.surfaceFinish : "solid";
     if (reduced) {
       root.setAttribute("data-reduced-effects", "1");
     } else {

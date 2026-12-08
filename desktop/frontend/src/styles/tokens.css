@@ -14,8 +14,12 @@
   --overlay-shadow: 0 12px 36px rgba(0, 0, 0, .34);
   --hover-bg: rgba(255, 255, 255, .06);
   --text: #f1f2f5;
-  --text-dim: #bac0cb;
-  --text-muted: #a2a9b5;
+  --text-dim: var(--theme-text-dim);
+  --text-muted: var(--theme-text-muted);
+  --ui-body-weight: 400;
+  --ui-label-weight: 500;
+  --theme-text-dim: #bac0cb;
+  --theme-text-muted: #a2a9b5;
   --on-accent: #101216;
   --accent: #f4773d;
   --accent-dim: #f58856;
@@ -97,8 +101,8 @@
   --overlay-shadow: 0 12px 36px rgba(42, 38, 36, .16);
   --hover-bg: rgba(30, 41, 59, .055);
   --text: #17191f;
-  --text-dim: #454b56;
-  --text-muted: #626874;
+  --theme-text-dim: #454b56;
+  --theme-text-muted: #626874;
   --on-accent: white;
   --accent: #b74612;
   --accent-dim: #a43c0d;
@@ -145,20 +149,20 @@
 }
 
 /* One faint tint across the window. Finish controls diffusion and opacity. */
-[data-appearance="glass"] {
+[data-surface]:not([data-surface="solid"]) {
   --glass-base: #25282e;
   --glass-page: #191c21;
   --glass-paper: #191c20;
   --edge-light: rgba(255, 255, 255, .035);
 }
-[data-appearance="glass"][data-theme="light"] {
+[data-surface]:not([data-surface="solid"])[data-theme="light"] {
   --glass-base: #fafafb;
   --glass-page: #eceef1;
   --glass-paper: #f9f9fa;
   --edge-light: rgba(255, 255, 255, .32);
 }
 
-[data-appearance="glass"]:not([data-surface="solid"]) {
+[data-surface]:not([data-surface="solid"]) {
   --material: color-mix(in srgb, var(--accent-swatch) 2%, var(--glass-base));
   --page-tone: color-mix(in srgb, var(--accent-swatch) 3%, var(--glass-page));
   --ambient: linear-gradient(155deg, var(--page-tone), color-mix(in srgb, var(--page-tone) 72%, var(--glass-base)));
@@ -177,7 +181,7 @@
 
 /* Opaque defaults also cover webviews without backdrop filtering. */
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  [data-appearance="glass"]:not([data-surface="solid"]) {
+  [data-surface]:not([data-surface="solid"]) {
     --glass-bg: color-mix(in srgb, var(--material) var(--material-opacity, 78%), transparent);
     --glass-bg-strong: color-mix(in srgb, var(--material) var(--overlay-opacity, 95%), transparent);
     --glass-filter: blur(var(--glass-blur));
@@ -185,7 +189,7 @@
   }
 
   /* The same narrow reflection on the shell and the lower pane furniture. */
-  [data-appearance="glass"]:not([data-surface="solid"]) :where(
+  [data-surface]:not([data-surface="solid"]) :where(
     .app-header, .toolbar, .rep-group-bar, .msg-head, .msg-footer, .msg-headers-filter,
     .task-results-toolbar, .decoder-pipeline-bar, .scope-section-bar, .batch-bar,
     .repeater-redirect-bar, .floating-tool-head, .settings-section
@@ -224,6 +228,7 @@ body {
   background: var(--ambient);
   color: var(--text);
   font-family: var(--sans);
+  font-weight: var(--ui-body-weight);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -430,9 +435,9 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
+  width: var(--ui-control-h, 30px);
+  height: var(--ui-control-h, 30px);
+  min-height: var(--ui-control-h, 30px);
   padding: 0;
   background: var(--bg-elev-2);
   border: 1px solid var(--border-strong);
@@ -549,9 +554,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 0 8px;
-  height: 30px;
-  min-height: 30px;
+  padding: 0 var(--ui-action-pad-x, 9px);
+  height: var(--ui-control-h, 30px);
+  min-height: var(--ui-control-h, 30px);
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 500;
   color: var(--text-dim);
@@ -600,9 +605,9 @@ body {
 .workspace-proxy-btn,
 .workspace-browser-btn,
 .workspace-tools-select {
-  height: 32px;
-  min-height: 32px;
-  padding: 0 12px;
+  height: var(--ui-control-h, 30px);
+  min-height: var(--ui-control-h, 30px);
+  padding: 0 var(--ui-action-pad-x, 9px);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 500;
   gap: 7px;
@@ -635,9 +640,9 @@ body {
 }
 
 .app-header-actions .project-menu>summary {
-  height: 32px;
-  min-height: 32px;
-  width: 32px;
+  height: var(--ui-control-h, 30px);
+  min-height: var(--ui-control-h, 30px);
+  width: var(--ui-control-h, 30px);
   padding: 0;
   justify-content: center;
   border: 1px solid var(--border-strong);
@@ -967,6 +972,18 @@ body {
   overflow-y: auto;
 }
 
+.scanner-workbench {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.scanner-workbench[hidden] {
+  display: none;
+}
+
 .scanner-view>.pane {
   overflow: visible;
 }
@@ -1219,11 +1236,11 @@ button {
   border: 1px solid var(--border-strong);
   box-shadow: var(--glass-highlight), var(--surface-shadow);
   border-radius: var(--radius);
-  padding: 5px 11px;
+  padding: 3px var(--ui-action-pad-x, 9px);
   cursor: pointer;
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-family: inherit;
-  font-weight: 500;
+  font-weight: var(--ui-label-weight);
   line-height: 1.25;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   user-select: none;
@@ -1266,7 +1283,7 @@ button.primary {
   background: var(--accent);
   color: var(--on-accent);
   border: 1px solid var(--accent-dim);
-  font-weight: 500;
+  font-weight: var(--ui-label-weight);
 }
 
 button.primary:hover:not(:disabled) {
@@ -1397,9 +1414,10 @@ input[type="checkbox"]:disabled {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 12px;
+  padding: var(--ui-toolbar-pad-y, 6px) 12px;
   border-bottom: 1px solid var(--border);
   background: var(--glass-bg);
   flex-shrink: 0;
@@ -1611,8 +1629,9 @@ input[type="checkbox"]:disabled {
 
 .repeater-target {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  min-width: 220px;
+  min-width: min(220px, 100%);
   flex: 1 1 250px;
   gap: 6px;
 }
@@ -1667,8 +1686,8 @@ input[type="checkbox"]:disabled {
 .repeater-commandbar .select-menu-trigger,
 .repeater-commandbar .check-pill,
 .repeater-commandbar button:not(.repeater-scheme-switch button) {
-  height: 30px;
-  min-height: 30px;
+  height: var(--ui-control-h, 30px);
+  min-height: var(--ui-control-h, 30px);
   font-weight: 600;
 }
 
@@ -1762,7 +1781,7 @@ input[type="checkbox"]:disabled {
 .repeater-redirect-reason {
   font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--warn);
-  font-weight: 500;
+  font-weight: var(--ui-label-weight);
 }
 
 .msg-proto-badge {

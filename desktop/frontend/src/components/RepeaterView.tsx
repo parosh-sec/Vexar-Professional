@@ -1,3 +1,4 @@
+import { EDITOR_RESET_EVENT } from "../lib/editorSettings";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, copyText, DiffResult, FlowView, on, RedirectPolicy, RepeaterSendSummary, RepeaterTab } from "../lib/api";
@@ -137,6 +138,16 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   });
 
   const [showPreviousResponse, setShowPreviousResponse] = useState(false);
+  const [requestWrap, setRequestWrap] = useState<boolean>();
+  const [responseWrap, setResponseWrap] = useState<boolean>();
+  useEffect(() => {
+    const resetWrap = () => {
+      setRequestWrap(undefined);
+      setResponseWrap(undefined);
+    };
+    window.addEventListener(EDITOR_RESET_EVENT, resetWrap);
+    return () => window.removeEventListener(EDITOR_RESET_EVENT, resetWrap);
+  }, []);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [sendSummaries, setSendSummaries] = useState<RepeaterSendSummary[]>([]);
   const [sendPageOffset, setSendPageOffset] = useState(-1);
@@ -802,7 +813,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   const responseFooterBadge = displayedResponse ? (
     <span
-      className="msg-footer-group"
+      className="msg-footer-group repeater-response-summary"
+      aria-label="Response status and timing"
       title={
         displayedResponse.timings
           ? `Protocol: ${effectiveProto || "HTTP/1.1"} · DNS ${displayedResponse.timings.dnsMs}ms · TCP ${displayedResponse.timings.connectMs}ms · TLS ${displayedResponse.timings.tlsMs}ms · TTFB ${displayedResponse.timings.ttfbMs}ms · Total ${displayedResponse.timings.totalMs}ms`
@@ -1775,6 +1787,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 first={
                   <RawMessage
                     title="Request"
+                    wrapOverride={requestWrap}
+                    onWrapChange={setRequestWrap}
                     messageKind="request"
                     allowHeadersMode
                     urlHint={reqUrlHint}
@@ -1804,6 +1818,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 second={
                   <RawMessage
                     title="Response"
+                    wrapOverride={responseWrap}
+                    onWrapChange={setResponseWrap}
                     messageKind="response"
                     allowHeadersMode
                     allowPreviewMode

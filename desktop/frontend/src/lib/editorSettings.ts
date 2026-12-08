@@ -30,7 +30,6 @@ export interface EditorSettings {
   lineHeight: number;
   tabSize: number;
   wrap: boolean;
-  syntaxColors: boolean;
   colors: Record<ResolvedTheme, SyntaxOverrides>;
 }
 
@@ -57,7 +56,6 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   lineHeight: 1.5,
   tabSize: 2,
   wrap: true,
-  syntaxColors: true,
   colors: { light: {}, dark: {} },
 };
 
@@ -72,7 +70,6 @@ export function getEditorSettings(): EditorSettings {
       tabSize: [2, 4, 8].includes(saved.tabSize) ? saved.tabSize : 2,
       wrap: typeof saved.wrap === "boolean" ? saved.wrap : true,
       colors: { light: readColors(saved.colors?.light), dark: readColors(saved.colors?.dark) },
-      syntaxColors: typeof saved.syntaxColors === "boolean" ? saved.syntaxColors : true,
     };
   } catch {
     return { ...DEFAULT_EDITOR_SETTINGS };
@@ -89,6 +86,13 @@ export function applyEditorSettings(settings: EditorSettings): void {
   root.style.setProperty("--editor-word-break", settings.wrap ? "break-all" : "normal");
   try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {}
   window.dispatchEvent(new CustomEvent("vexar:editor-settings", { detail: settings }));
+}
+
+export const EDITOR_RESET_EVENT = "vexar:editor-reset";
+
+export function resetEditorSettings(): void {
+  applyEditorSettings(DEFAULT_EDITOR_SETTINGS);
+  window.dispatchEvent(new Event(EDITOR_RESET_EVENT));
 }
 
 export function useEditorSettings(): EditorSettings {

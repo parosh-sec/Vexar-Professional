@@ -75,7 +75,7 @@ type Deps struct {
 	OnFlowChanged     func(int64)
 	OnFindingChanged  func(int64)
 	OnRepeaterChanged func(int64)
-	RunSessionMacro func(ctx context.Context, m session.Macro, targetRaw string) (vars map[string]string, updatedRaw string, err error)
+	RunSessionMacro   func(ctx context.Context, m session.Macro, targetRaw string) (vars map[string]string, updatedRaw string, err error)
 
 	// OAST subsystems for out-of-band correlation
 	OASTGeneratePayload func(flowID int64, ruleID string) (string, error)
@@ -108,11 +108,11 @@ type Deps struct {
 	InterceptSetEnabled func(reqEnabled, respEnabled *bool) error
 
 	// Global scope, proxy settings & full Intruder control
-	GetScopeConfig     func() scope.Config
-	AddScopeRule       func(exclude bool, pattern string) error
-	ManageScope        func(action string, exclude bool, pattern string) error
-	GetProxyConfig     func() ProxyConfigState
-	ConfigureProxy     func(ProxyConfigUpdate) (ProxyConfigState, error)
+	GetScopeConfig       func() scope.Config
+	AddScopeRule         func(exclude bool, pattern string) error
+	ManageScope          func(action string, exclude bool, pattern string) error
+	GetProxyConfig       func() ProxyConfigState
+	ConfigureProxy       func(ProxyConfigUpdate) (ProxyConfigState, error)
 	StartIntruder        func(req IntruderAttackRequest) (int, error)
 	StartIntruderRun     func(req IntruderAttackRequest) (runID string, total int, err error)
 	StopIntruder         func()
@@ -414,6 +414,7 @@ type WebSocketFrame struct {
 
 // Activity records one tool call.
 type Activity struct {
+	FlowID int64     `json:"flowId,omitempty"`
 	At     time.Time `json:"at"`
 	Tool   string    `json:"tool"`
 	Action string    `json:"action"`

@@ -210,8 +210,9 @@ export default function WebSocketView() {
         <div className="split-v" style={{ width: "100%", height: "100%" }}>
           <div className="toolbar">
             <Icon name="radio" size={14} />
-            <b>WebSocket Sessions</b>
+            <b>WebSocket sessions</b>
             <span className="grow" />
+            <div className="toolbar-action-group" role="group" aria-label="Session controls">
             <button
               className={wsIntercept ? "primary" : ""}
               onClick={() => {
@@ -227,10 +228,11 @@ export default function WebSocketView() {
               <Icon name="trash" size={13} />
               Clear
             </button>
+            </div>
           </div>
           {currentHeld && (
             <div className="pane pad" style={{ borderBottom: "1px solid var(--border)", background: "var(--bg-elev-2)", gap: 6, display: "flex", flexDirection: "column" }}>
-              <div className="row" style={{ gap: 6, justifyContent: "space-between" }}>
+              <div className="row wrap" style={{ gap: 6, justifyContent: "space-between" }}>
                 <strong style={{ fontSize: 11.5 }}>
                   Held WS Frame ({currentHeld.direction}) [{heldFrames.length}]
                 </strong>

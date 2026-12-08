@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, copyText, on, MCPActivity, MCPLevel, MCPStatus, ScopeConfig } from "../lib/api";
 import { confirmDialog } from "../lib/dialogs";
 import { hideToken, resolveOpencodeExport, resolveOpencodeRemote } from "../lib/opencode";
-import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
 import ToggleSwitch from "./ToggleSwitch";
 import EmptyState from "./EmptyState";
@@ -16,6 +15,7 @@ const PROMPTS = [
 
 interface Props {
   onStatus: (s: MCPStatus) => void;
+  onOpenFlow: (id: number) => void;
   onOpenTargets: () => void;
 }
 
@@ -29,10 +29,22 @@ function errText(e: any): string {
   return String(e?.message ?? e);
 }
 
-export default function AIView({ onStatus, onOpenTargets }: Props) {
+export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
+  const [page, setPage] = useState<"access" | "calls">("access");
+  const [query, setQuery] = useState("");
+  const [errorsOnly, setErrorsOnly] = useState(false);
   const [st, setSt] = useState<MCPStatus | null>(null);
   const [scope, setScope] = useState<ScopeConfig | null>(null);
   const [newTarget, setNewTarget] = useState("");
+  const [pausedCalls, setPausedCalls] = useState<MCPActivity[] | null>(null);
+  const callList = useRef<HTMLDivElement>(null);
+  const jumpAfterResume = useRef(false);
+  useLayoutEffect(() => {
+    if (!pausedCalls && jumpAfterResume.current && callList.current) {
+      callList.current.scrollTop = 0;
+      jumpAfterResume.current = false;
+    }
+  }, [pausedCalls]);
   const [activity, setActivity] = useState<MCPActivity[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
@@ -58,7 +70,11 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
     });
     const offStatus = on("mcp:status", (s: MCPStatus) => apply(s));
     const offScope = on("scope:changed", (s: ScopeConfig) => setScope(s));
-    const offLoaded = on("project:loaded", syncMCP);
+    const offLoaded = on("project:loaded", () => {
+      setPausedCalls(null);
+      setActivity([]);
+      syncMCP();
+    });
     return () => {
       offActivity();
       offStatus();
@@ -158,6 +174,9 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
     );
   }
 
+  const filter = query.trim().toLowerCase();
+  const visibleCalls = (pausedCalls ?? activity).filter(call => (!errorsOnly || call.error) && `${call.tool} ${call.action} ${call.result}`.toLowerCase().includes(filter));
+
   const scopeHosts = scope?.hosts ?? [];
   const safeLevel: MCPLevel = st.level === "readwrite" ? "readwrite" : "read";
   const canTest = safeLevel === "readwrite";
@@ -167,12 +186,13 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
   const opExport = resolveOpencodeExport(st.opencodeExport);
 
   return (
-    <ResizableSplit
-      direction="horizontal"
-      storageKey="ai.workbench"
-      initialSize={55}
-      first={
-        <div className="pane pad col mcp-settings">
+    <div className="split-v mcp-workspace">
+      <nav className="toolbar" aria-label="MCP workspace">
+        <button type="button" aria-pressed={page === "access"} onClick={() => setPage("access")}>MCP Access</button>
+        <button type="button" aria-pressed={page === "calls"} onClick={() => setPage("calls")}>Live Calls ({activity.length})</button>
+      </nav>
+      {page === "access" ? (
+        <div className="pane mcp-access-scroll"><div className="pad col mcp-settings">
           <header className="mcp-heading">
             <h3>MCP Access</h3>
             <span className="control-status" data-state={st.error ? "error" : st.running ? "running" : "off"}>
@@ -190,7 +210,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
             <p className="dim" style={{ margin: 0, fontSize: 12 }}>
               Requests sent by assistant this session: <b>{st.sent}</b>{" "}
               {st.unlimitedBudget ? "(Unlimited budget)" : `of ${st.budget}`}
-              {st.fullRaw ? " • Full Raw Mode active" : ""}.
+              {st.fullRaw ? " • Unmasked captures enabled" : ""}.
             </p>
           )}
           {msg && <p className={msg.ok ? "ok-text" : "err-text"}>{msg.text}</p>}
@@ -210,7 +230,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <b>Read only</b>
               <span className="dim">
                 {" "}
-                Browse history, site map, Repeater tabs, and findings. Cannot send requests or change project data.
+                View HTTP history, the site map, Repeater tabs, and findings.
               </span>
             </span>
           </label>
@@ -302,10 +322,10 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
                     </span>
                   )}
                   <button type="button" className="btn-tertiary" style={{ marginLeft: "auto" }} onClick={onOpenTargets}>
-                    Open Target &gt; Scope
+                    Manage target scope
                   </button>
                 </div>
-                <div className="row" style={{ gap: 8 }}>
+                <div className="row wrap mcp-target-controls" style={{ gap: 8 }}>
                   <input
                     className="grow"
                     aria-label="Target host or URL"
@@ -334,14 +354,14 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               <b>Mask credentials in MCP responses</b>
               <span className="dim">
                 {" "}
-                Off by default. MCP clients receive real request and response data, including tokens and passwords. Turn on to replace recognized credentials with placeholders.
+                Replace recognized tokens, passwords, and other credentials with placeholders in MCP responses.
               </span>
             </span>
           </label>
           <h4>Automation limits</h4>
           <div className="row wrap" style={{ gap: 10, marginTop: 4 }}>
             <label className="field" style={{ minWidth: 185 }}>
-              Session Request Budget
+              Session request budget
               <SelectMenu
                 ariaLabel="MCP request budget"
                 value={st.unlimitedBudget ? "unlimited" : String(st.budget || 500)}
@@ -359,7 +379,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               />
             </label>
             <label className="field" style={{ minWidth: 195 }}>
-              Default Body Inspection Limit
+              Default body inspection limit
               <SelectMenu
                 ariaLabel="MCP default body limit"
                 value={String(st.maxBodyBytes || 0)}
@@ -387,7 +407,7 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               }
             />
             <span>
-              <b>Allow HTTP DELETE methods</b>
+              <b>Allow HTTP DELETE requests</b>
               <span className="dim">
                 {" "}
                 Off by default to prevent unintentional remote resource destruction during automated testing.
@@ -410,10 +430,10 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               }}
             />
             <span>
-              <b>Full Raw Unfiltered Mode (Automated Bug Hunting)</b>
+              <b>Return full, unmasked captures</b>
               <span className="dim">
                 {" "}
-                Returns complete unmasked requests, cookies, tokens, OAST captures, and WebSocket payloads with expanded body limits and no 500-char clipping.
+                Expose unmasked HTTP, OAST, and WebSocket data with higher body limits and without the 500-character preview limit.
               </span>
             </span>
           </label>
@@ -426,10 +446,10 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               }
             />
             <span>
-              <b>Allow testing any host without explicit scope (Authorized Labs Only)</b>
+              <b>Allow testing outside target scope</b>
               <span className="dim">
                 {" "}
-                Bypasses per-host Target Scope checks for full-scope automated hunting. Keep off when testing shared networks.
+                Removes the requirement for a host to match target scope before testing.
               </span>
             </span>
           </label>
@@ -450,15 +470,15 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               }}
             />
             <span>
-              <b>Allow modifying Target Scope &amp; global proxy settings</b>
+              <b>Allow changes to scope and proxy settings</b>
               <span className="dim">
                 {" "}
-                Lets connected assistants add/remove target scope rules and update upstream proxy or interception switches (requires Read and test).
+                Clients with Read and test access can edit scope rules and change proxy or interception settings.
               </span>
             </span>
           </label>
           </section>
-          <h4 style={{ margin: "12px 0 4px" }}>Client Setup</h4>
+          <h4 style={{ margin: "12px 0 4px" }}>Client setup</h4>
           <div className="setup-grid">
             <div className="setup-card">
               <b>Codex CLI and IDE</b>
@@ -571,48 +591,6 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               </div>
             </div>
           </div>
-        </div>
-      }
-      second={
-        <div className="split-v pad" style={{ width: "100%", height: "100%", gap: 10, overflowY: "auto" }}>
-          <div className="split-v" style={{ flex: 1, minHeight: 250, marginTop: 8 }}>
-            <div className="row" style={{ marginBottom: 6 }}>
-              <h4 style={{ margin: 0 }}>Recent MCP calls</h4>
-              <span className="pill">{activity.length}</span>
-              <span className="dim" style={{ fontSize: 11.5 }}>Calls from connected clients</span>
-            </div>
-            <div className="table-scroll-container mcp-log">
-              <table className="results-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 85 }}>Time</th>
-                    <th style={{ width: "40%" }}>Action</th>
-                    <th>Result</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...activity].reverse().map((a, i) => (
-                    <tr key={activity.length - i}>
-                      <td className="dim mono">{new Date(a.at).toLocaleTimeString()}</td>
-                      <td className="ai-cell" style={{ fontWeight: 600 }}>{a.action}</td>
-                      <td className={"ai-cell " + (a.error ? "err-text" : "dim")}>{a.result}</td>
-                    </tr>
-                  ))}
-                  {activity.length === 0 && (
-                    <tr>
-                      <td colSpan={3} className="empty">
-                        <EmptyState icon="history" title="No recent calls">
-                        {st.running
-                          ? "Listening on 127.0.0.1. Assistant requests will stream here live."
-                          : "Enable the MCP server to accept client connections."}
-                        </EmptyState>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
           <div>
             <h4 style={{ margin: "0 0 6px" }}>Example tasks</h4>
             <div className="col" style={{ gap: 6 }}>
@@ -627,9 +605,73 @@ export default function AIView({ onStatus, onOpenTargets }: Props) {
               ))}
             </div>
           </div>
-
+        </div></div>
+      ) : (
+        <div className="split-v pad" style={{ width: "100%", height: "100%", gap: 10, overflowY: "auto" }}>
+          <div className="split-v" style={{ flex: 1, minHeight: 0, marginTop: 8 }}>
+            <div className="row wrap" style={{ marginBottom: 6 }}>
+              <h4 style={{ margin: 0 }}>Recent calls</h4>
+              <span className="pill">{visibleCalls.length} shown</span>
+              <button type="button" aria-pressed={pausedCalls !== null} onClick={() => setPausedCalls(pausedCalls ? null : activity)}>
+                Pause live view
+              </button>
+              <button type="button" onClick={() => {
+                if (pausedCalls) {
+                  jumpAfterResume.current = true;
+                  setPausedCalls(null);
+                } else if (callList.current) {
+                  callList.current.scrollTop = 0;
+                }
+              }}>Jump to newest</button>
+              <input type="search" className="grow" aria-label="Filter MCP calls" placeholder="Filter by tool, action, or result"
+                value={query} onChange={event => setQuery(event.target.value)} />
+              <label className="check-pill"><input type="checkbox" checked={errorsOnly}
+                onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label>
+            </div>
+            <div className="mcp-stream-status dim" role="status">
+              {pausedCalls ? "Paused · new calls continue arriving" : st.running ? "Live · listening for calls" : "Server offline"}
+            </div>
+            <div className="table-scroll-container mcp-log" ref={callList}>
+              <table className="results-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 85 }}>Time</th>
+                    <th style={{ width: "40%" }}>Action</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...visibleCalls].reverse().map((a, i) => (
+                    <tr key={visibleCalls.length - i}>
+                      <td className="dim mono">{new Date(a.at).toLocaleTimeString()}</td>
+                      <td className="ai-cell" style={{ fontWeight: 600 }}>{a.action}</td>
+                      <td className="ai-cell">
+                        <details className="mcp-call-detail">
+                          <summary className={a.error ? "err-text" : "dim"}>{a.error ? "Error" : "Details"}</summary>
+                          <div><b>Tool</b> <span title={a.tool}>{a.tool ? a.tool.replace(/_/g, " ").replace(/^./, first => first.toUpperCase()) : "—"}</span> · <time dateTime={a.at}>{new Date(a.at).toLocaleString()}</time></div>
+                          <pre>{a.result}</pre>
+                          {!!a.flowId && <button type="button" onClick={() => onOpenFlow(a.flowId!)}>Open in History</button>}
+                        </details>
+                      </td>
+                    </tr>
+                  ))}
+                  {visibleCalls.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="empty">
+                        <EmptyState icon="history" title={(filter || errorsOnly) ? "No matching calls" : "No recent calls"}>
+                        {(filter || errorsOnly) ? "Change the call filters to see more results." : st.running
+                          ? "Listening on 127.0.0.1. Assistant requests will stream here live."
+                          : "Enable the MCP server to accept client connections."}
+                        </EmptyState>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-      }
-    />
+      )}
+    </div>
   );
 }

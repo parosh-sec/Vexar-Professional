@@ -93,3 +93,245 @@ input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(-
   input[type="checkbox"].toggle-switch:checked::before { background: Highlight; }
   .permission-card:has(:checked) { border-color: Highlight; }
 }
+
+/* Keep controls inside resized panes while leaving tables and editors scrollable. */
+.row.wrap > .grow, .toolbar > .grow, label.field {
+  min-inline-size: 0;
+}
+.row.wrap > :is(button, .check-pill), .toolbar > button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.select-menu-popover {
+  max-inline-size: calc(100vw - 16px);
+}
+.select-menu-option-text {
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.compact-options {
+  border-top: 1px solid var(--border);
+  padding-block-start: 8px;
+}
+.compact-options > summary {
+  cursor: pointer;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+}
+.compact-options[open] > summary { margin-block-end: 8px; }
+.mcp-workspace { flex: 1; }
+.mcp-workspace > .toolbar button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+
+.history-toolbar { container-type: inline-size; }
+.responsive-toolbar-actions { min-inline-size: 0; }
+.responsive-toolbar-actions > .toolbar-more { display: none; }
+@container (max-width: 68rem) {
+  .responsive-toolbar-actions > .toolbar-more { display: inline-flex; }
+  .responsive-toolbar-actions[data-expanded="false"] > .toolbar-secondary { display: none; }
+  .responsive-toolbar-actions[data-expanded="true"] > .toolbar-secondary { margin-block-start: 6px; }
+  .toolbar-secondary > .history-toolbar-divider { display: none; }
+}
+
+/* Use the same gutters and control edges across workspaces. */
+:where(.toolbar, .workbench-bar, .msg-head, .mcp-settings) :is(button, .check-pill, summary) {
+  max-inline-size: 100%;
+}
+summary:focus-visible {
+  outline: 2px solid var(--focus-ink, var(--accent));
+  outline-offset: -2px;
+}
+:where(.toolbar, .msg-head) button:not(:disabled):hover {
+  border-color: var(--text-dim);
+}
+.mcp-access-scroll { width: 100%; scrollbar-gutter: stable; }
+.mcp-workspace .mcp-settings { width: 100%; height: auto; overflow: visible; }
+.mcp-target-controls > input { flex: 1 1 min(18rem, 100%); }
+.mcp-settings label.field { max-inline-size: 100%; }
+.mcp-stream-status {
+  flex: none;
+  min-block-size: 1.6em;
+  margin-block-end: .35rem;
+}
+.mcp-log { scrollbar-gutter: stable; }
+.mcp-call-detail summary { cursor: pointer; }
+.mcp-call-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .4rem 0; }
+.intruder-workspace .intruder-configuration > .intruder-section {
+  max-inline-size: none;
+  margin-inline: 0;
+}
+.intruder-workspace[data-layout="rows"] .intruder-payload-list {
+  height: clamp(90px, 16vh, 200px);
+}
+
+/* Individual controls need a visible edge even inside a grouped toolbar. */
+:is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace) button {
+  border-color: var(--border-strong);
+}
+:is(.msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch) {
+  gap: 3px;
+}
+:is(.msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch) button {
+  border: 1px solid var(--border);
+}
+:is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace, .msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch)
+button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
+  border-color: var(--accent);
+}
+
+/* The button itself supplies the edge. Group containers supply spacing. */
+:is(.msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+button:not(:disabled):focus-visible {
+  outline: none;
+  border-color: var(--focus-ink, var(--text));
+}
+:is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace) button {
+  box-shadow: none;
+}
+.mcp-workspace .setup-grid, .mcp-settings .permission-options {
+  min-inline-size: 0;
+}
+.mcp-workspace .setup-card {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+:is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace) button:not(:disabled):focus-visible {
+  border-color: var(--focus-ink, var(--text));
+}
+
+/* Action groups wrap as a unit when space allows and internally in narrow panes. */
+.toolbar-action-group, .pane-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  gap: 6px;
+}
+.toolbar-action-group {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.repeater-response-summary {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+.organizer-filters > input {
+  flex: 1 1 min(16rem, 100%);
+}
+.settings-form-grid > label.field {
+  display: grid;
+  align-content: start;
+  gap: .35rem;
+}
+
+.performance-layout { align-items: start; }
+.scanner-setup-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 10px;
+  max-inline-size: 58rem;
+}
+.workspace-line-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-inline-size: 0;
+}
+.workspace-line-tabs button[role="tab"] {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 6px 9px;
+  color: var(--text-dim);
+}
+.workspace-line-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
+}
+.workspace-line-tabs button:focus-visible {
+  outline: 1px solid var(--text);
+  outline-offset: -2px;
+}
+
+:root[data-text-emphasis="stronger"] {
+  --text-dim: color-mix(in srgb, var(--theme-text-dim) 65%, var(--text));
+  --text-muted: color-mix(in srgb, var(--theme-text-muted) 65%, var(--text));
+  --ui-body-weight: 500;
+  --ui-label-weight: 600;
+}
+
+[data-text-emphasis="stronger"] :is(.field, .select-menu-trigger, .settings-nav-btn) {
+  font-weight: var(--ui-label-weight);
+}
+
+[data-text-emphasis="stronger"] .cm-content {
+  font-weight: 400;
+}
+
+.appearance-preview {
+  min-inline-size: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.appearance-preview-table {
+  height: auto;
+  border-bottom: 1px solid var(--border);
+}
+.appearance-preview-table .hist-table { min-width: 0; }
+.appearance-preview .editor-settings-preview {
+  border: 0;
+  border-radius: 0;
+}
+
+:root {
+  --ui-compact-control-h: calc(var(--ui-control-h, 30px) - 4px);
+  --ui-toolbar-pad-y: 6px;
+}
+:root[data-density="compact"] { --ui-toolbar-pad-y: 4px; }
+:root[data-density="comfortable"] { --ui-toolbar-pad-y: 8px; }
+[data-density] :is(.toolbar, .msg-head, .workbench-bar) .check-pill {
+  min-block-size: var(--ui-compact-control-h);
+  border-radius: var(--radius-sm);
+}
+.theme-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.theme-picker .theme-choice {
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: none;
+}
+.theme-picker .theme-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-subtle);
+}
+.theme-choice-hint { font-size: .85em; }
+
+/* Match top-level navigation and workspace actions at each density. */
+:root { --ui-action-pad-x: 9px; }
+.settings-content { scrollbar-gutter: stable; }

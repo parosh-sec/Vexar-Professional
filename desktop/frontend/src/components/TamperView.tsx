@@ -420,7 +420,7 @@ export default function TamperView() {
   const renderEditor = () => (
     <div className="split-v" style={{ minWidth: 0 }}>
       <div className="toolbar workbench-bar">
-        <b>Script Editor</b>
+        <b>Script editor</b>
         <span className="dim mono">{scriptLines.length} lines, {script.length} bytes</span>
         <span className="mono dim">Ln {cursorPos.line}, Col {cursorPos.col}</span>
         <span className="grow" />
@@ -475,10 +475,10 @@ export default function TamperView() {
           type="button"
           className="btn-subtle"
           onClick={() => setLayoutMode(layoutMode === "fullscreen" ? "split" : "fullscreen")}
-          title={layoutMode === "fullscreen" ? "Exit Full Screen (Split View)" : "Full Screen Editor"}
+          title={layoutMode === "fullscreen" ? "Exit Full screen (Split View)" : "Full screen Editor"}
         >
           <Icon name={layoutMode === "fullscreen" ? "minimize" : "maximize"} size={12} />
-          {layoutMode === "fullscreen" ? "Restore Split" : "Full Screen"}
+          {layoutMode === "fullscreen" ? "Restore split" : "Full screen"}
         </button>
       </div>
 
@@ -493,7 +493,7 @@ export default function TamperView() {
           editable
           onChange={handleScriptChange}
           ariaLabel="JavaScript Tamper script editor"
-          placeholder="Enter JavaScript tamper script..."
+          placeholder="Enter JavaScript"
           editorAttributes={{ onKeyDown: handleKeyDown }}
         />
       </div>
@@ -603,7 +603,7 @@ export default function TamperView() {
       {/* Top Application Toolbar */}
       <div className="toolbar workbench-bar">
         <Icon name="code" size={14} />
-        <b>Tamper Script</b>
+        <b>Tamper script</b>
         <span className={enabled ? "ok-text" : "dim"}>{enabled ? "Active" : "Disabled"}</span>
         {statusMsg && <span className="dim">{statusMsg}</span>}
         <span className="grow" />
@@ -617,7 +617,7 @@ export default function TamperView() {
             title="Browse and load pre-built tamper security templates"
           >
             <Icon name="code" size={13} />
-            <span>Load Security Template</span>
+            <span>Load template</span>
             <Icon name="chevron-down" size={11} />
           </button>
 
@@ -729,7 +729,7 @@ export default function TamperView() {
             type="button"
             aria-pressed={layoutMode === "fullscreen"}
             onClick={() => setLayoutMode("fullscreen")}
-            title="Full Screen Editor (Console Minimized)"
+            title="Full screen Editor (Console Minimized)"
           >
             <Icon name="maximize" size={13} />
           </button>
@@ -773,14 +773,15 @@ export default function TamperView() {
               title="Click to restore split view with execution console"
             >
               <Icon name="terminal" size={13} />
-              <b>Console: {logs.length} log(s)</b>
+              <b>Console</b>
+              <span className="dim">{logs.length} entries</span>
               {logs.length > 0 && (
                 <span className="dim mono sitemap-truncate">
                   {logs[0].message?.slice(0, 80)}
                 </span>
               )}
               <span className="grow" />
-              <span className="dim">Restore Split View</span>
+              <span className="dim">Restore split view</span>
             </div>
           </div>
         ) : layoutMode === "stacked" ? (

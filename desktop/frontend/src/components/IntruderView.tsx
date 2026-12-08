@@ -991,7 +991,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     <div className="pane intruder-configuration intruder-setup-panel" tabIndex={0}>
       <section className="intruder-section col" aria-label="Payload sets">
         <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
-          <h3>Payload Sets</h3>
+          <h3>Payload sets</h3>
           {multiSet && (
             <div className="seg-control" role="tablist" aria-label="Payload set index">
               {activeSession.payloadSets.map((_, idx) => (
@@ -1210,20 +1210,20 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           </div>
         )}
 
-        <div className="col" style={{ gap: 6, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-          <span className="dim" style={{ fontSize: 11.5 }}>Quick Encoders / Hashes</span>
+        <details className="compact-options">
+          <summary>Quick Encoders / Hashes <span className="dim">({activeSet.processors.length} selected)</span></summary>
           <div className="row wrap" style={{ gap: 6 }}>
             {ALL_PROCESSORS.map((proc) => (
-              <label key={proc} className={`check-pill ${activeSet.processors.includes(proc) ? "checked" : ""}`} style={{ height: 26, minHeight: 26, padding: "0 8px" }}>
+              <label key={proc} className={`check-pill ${activeSet.processors.includes(proc) ? "checked" : ""}`} style={{ minHeight: "var(--ui-compact-control-h)", padding: "0 8px" }}>
                 <input type="checkbox" checked={activeSet.processors.includes(proc)} onChange={() => toggleProc(activeSetIndex, proc)} />
                 <span>{proc}</span>
               </label>
             ))}
           </div>
-        </div>
+        </details>
 
         <div className="col" style={{ gap: 6, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row wrap" style={{ justifyContent: "space-between" }}>
             <span className="dim" style={{ fontSize: 11.5 }}>Ordered Processing Rules ({activeSet.processorSteps.length})</span>
             <button
               type="button"
@@ -1374,7 +1374,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
 
       <section className="intruder-section col" aria-label="Resource Management and Traffic Control">
         <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
-          <h3>Resource Management &amp; Traffic Control</h3>
+          <h3>Resource limits</h3>
           <div className="seg-control" role="group" aria-label="Resource management profile">
             {([
               ["low-noise", "Low-Noise", "2 threads · 500ms delay · retry 429"],
@@ -1530,7 +1530,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       </section>
 
       <section className="intruder-section col" aria-label="Response Analysis and Recursive Chaining">
-        <h3>Response Analysis &amp; Chaining</h3>
+        <h3>Response analysis and chaining</h3>
         <label className="field">
           Grep Match (regular expression)
           <input value={activeSession.grep} onChange={(e) => patchActive({ grep: e.target.value })} placeholder="e.g. Welcome back|root:x:0:0" />
@@ -1568,10 +1568,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       <div className="msg-head row" style={{ gap: 8 }}>
         <div className="workbench-views" role="tablist" aria-label="Attack configuration">
           <button type="button" role="tab" aria-selected={rightTab === "payloads"} onClick={() => setRightTab("payloads")}>
-            Payload Sets
+            Payload sets
           </button>
           <button type="button" role="tab" aria-selected={rightTab === "settings"} onClick={() => setRightTab("settings")}>
-            Settings &amp; Resources
+            Settings and resources
           </button>
         </div>
         <span className="grow" />
@@ -1591,7 +1591,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   );
 
   return (
-    <div className="split-v intruder-workspace">
+    <div className="split-v intruder-workspace" data-layout={sideBySide ? "columns" : "rows"}>
       <div className="toolbar workbench-bar" style={{ gap: 8 }}>
         <WorkspaceTabStrip
           tabs={tabItems}

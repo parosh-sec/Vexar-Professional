@@ -1,3 +1,4 @@
+import EditorPaneHeader from "./EditorPaneHeader";
 import { useEffect, useMemo, useState } from "react";
 import { copyText } from "../lib/api";
 import {
@@ -436,11 +437,7 @@ export default function DecoderView({ seed, clearSeed }: Props) {
         initialSize={50}
         first={
           <div className="split-v msg" style={{ width: "100%", height: "100%" }}>
-            <div className="msg-head row">
-              <span style={{ fontWeight: 600 }}>Input</span>
-              <span className="grow" />
-              <span className="dim">{input.length} characters</span>
-            </div>
+            <EditorPaneHeader title="Input" meta={`${input.length} characters`} />
             <LazyCodeEditor
               value={input}
               language="http"
@@ -460,16 +457,12 @@ export default function DecoderView({ seed, clearSeed }: Props) {
         }
         second={
           <div className="split-v msg" style={{ width: "100%", height: "100%" }}>
-            <div className="msg-head row">
-              <span style={{ fontWeight: 600 }}>
-                Output {lastOp && <span className="pill" style={{ marginLeft: 6, background: "var(--accent-subtle)", color: "var(--accent)" }}>{lastOp}</span>}
-              </span>
-              <span className="grow" />
-              <span className="dim" style={{ marginRight: 8 }}>{finalOutput.length} characters</span>
-              <button className="icon-btn" onClick={() => copyOut(finalOutput)} disabled={!finalOutput} title="Copy result to clipboard">
-                <Icon name="copy" size={13} />
+            <EditorPaneHeader title="Output" meta={`${finalOutput.length} characters`}
+              controls={lastOp && <span className="pill">{lastOp}</span>}>
+              <button onClick={() => copyOut(finalOutput)} disabled={!finalOutput} title="Copy result to clipboard">
+                <Icon name="copy" size={13} /> Copy
               </button>
-            </div>
+            </EditorPaneHeader>
             <LazyCodeEditor
               value={finalOutput}
               language="http"

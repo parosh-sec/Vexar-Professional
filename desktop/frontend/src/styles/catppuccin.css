@@ -148,8 +148,8 @@
   --border-subtle: var(--ctp-surface0);
   --border-strong: var(--ctp-surface2);
   --text: var(--ctp-text);
-  --text-dim: var(--ctp-subtext1);
-  --text-muted: var(--ctp-muted-ink, var(--ctp-subtext0));
+  --theme-text-dim: var(--ctp-subtext1);
+  --theme-text-muted: var(--ctp-muted-ink, var(--ctp-subtext0));
   --glass-highlight: none;
   --surface-shadow: none;
   --hover-bg: color-mix(in srgb, var(--ctp-surface1) 25%, transparent);
@@ -203,7 +203,7 @@
 }
 [data-flavor="latte"][data-theme="light"] {
   --text: #34364a;
-  --text-dim: #484b60;
+  --theme-text-dim: #484b60;
   --bg-elev: var(--ctp-crust);
   --border: var(--ctp-surface2);
   --border-strong: var(--ctp-overlay1);

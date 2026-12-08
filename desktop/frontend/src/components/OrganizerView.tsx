@@ -104,39 +104,8 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
     <div className="split-v">
       <div className="toolbar" style={{ gap: 8, padding: "8px 12px" }}>
         <Icon name="check" size={14} />
-        <b>Organizer &amp; Triage</b>
-        <span className="dim">Bookmark interesting requests, track leads, and organize findings</span>
+        <b>Organizer</b>
         <span className="grow" />
-        <input
-          placeholder="Filter items..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          style={{ width: 170 }}
-        />
-        <SelectMenu
-          ariaLabel="Filter status"
-          value={statusFilter}
-          options={[
-            { value: "all", label: "All Status" },
-            { value: "todo", label: "To Do" },
-            { value: "in-progress", label: "In Progress" },
-            { value: "done", label: "Done" },
-          ]}
-          onChange={setStatusFilter}
-        />
-        <SelectMenu
-          ariaLabel="Filter priority"
-          value={priorityFilter}
-          options={[
-            { value: "all", label: "All Priorities" },
-            { value: "critical", label: "Critical" },
-            { value: "high", label: "High" },
-            { value: "medium", label: "Medium" },
-            { value: "low", label: "Low" },
-            { value: "info", label: "Info" },
-          ]}
-          onChange={setPriorityFilter}
-        />
         {items.length > 0 && (
           <button
             className="danger"
@@ -169,13 +138,47 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
           onKeyDown={(e) => e.key === "Enter" && void addManual()}
         />
         <button className="primary" onClick={addManual} disabled={!newTitle.trim()}>
-          + Add Item
+          Add item
         </button>
       </div>
 
+      <div className="toolbar organizer-filters" aria-label="Item filters">
+        <input
+          type="search"
+          aria-label="Filter organizer items"
+          placeholder="Filter items"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 170 }}
+        />
+        <SelectMenu
+          ariaLabel="Filter status"
+          value={statusFilter}
+          options={[
+            { value: "all", label: "All statuses" },
+            { value: "todo", label: "To do" },
+            { value: "in-progress", label: "In progress" },
+            { value: "done", label: "Done" },
+          ]}
+          onChange={setStatusFilter}
+        />
+        <SelectMenu
+          ariaLabel="Filter priority"
+          value={priorityFilter}
+          options={[
+            { value: "all", label: "All priorities" },
+            { value: "critical", label: "Critical" },
+            { value: "high", label: "High" },
+            { value: "medium", label: "Medium" },
+            { value: "low", label: "Low" },
+            { value: "info", label: "Info" },
+          ]}
+          onChange={setPriorityFilter}
+        />
+      </div>
       {visible.length === 0 ? (
-        <EmptyState icon="check" title="No Organizer items yet">
-          Right-click any request in Proxy History and choose “Send to Organizer”, or create a manual triage note above.
+        <EmptyState icon="check" title={items.length ? "No matching items" : "No organizer items"}>
+          {items.length ? "Change the filters to see more items." : "Add an item here or send a request from History."}
         </EmptyState>
       ) : (
         <div className="row" style={{ flex: 1, minHeight: 0, alignItems: "stretch" }}>
@@ -297,7 +300,7 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
               {linkedFlow && (
                 <div className="split-v" style={{ flex: 1, minHeight: 220, border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
                   <div className="toolbar workbench-bar" style={{ padding: "4px 8px", borderBottom: "1px solid var(--border)" }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 600 }}>Captured Flow #{linkedFlow.id}</span>
+                    <span style={{ fontSize: 11.5, fontWeight: 600 }}>Captured flow #{linkedFlow.id}</span>
                     <nav className="workbench-views" aria-label="Linked flow preview">
                       <button type="button" aria-pressed={previewSide === "request"} onClick={() => setPreviewSide("request")}>Request</button>
                       <button type="button" aria-pressed={previewSide === "response"} onClick={() => setPreviewSide("response")}>Response</button>

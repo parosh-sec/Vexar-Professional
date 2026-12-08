@@ -94,6 +94,7 @@ export default function HttpExchangeSplit({
 
   if (storageKey) {
     return (
+      <div className="http-exchange-frame">
       <ResizableSplit
         direction="horizontal"
         storageKey={storageKey}
@@ -104,11 +105,12 @@ export default function HttpExchangeSplit({
         first={reqNode}
         second={respNode}
       />
+      </div>
     );
   }
 
   return (
-    <div className="split-h" style={{ flex: 1, minHeight: 0 }}>
+    <div className="split-h http-exchange-frame">
       {reqNode}
       <div className="divider" />
       {respNode}

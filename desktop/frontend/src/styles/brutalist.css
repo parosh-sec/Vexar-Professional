@@ -7,8 +7,8 @@
   --editor-bg: #171717;
   --table-bg: var(--bg-elev);
   --text: #f5f5f5;
-  --text-dim: #c9c9c9;
-  --text-muted: #aaa;
+  --theme-text-dim: #c9c9c9;
+  --theme-text-muted: #aaa;
   --border: #656565;
   --border-strong: #858585;
   --border-subtle: #393939;
@@ -21,6 +21,7 @@
   --overlay-shadow: 3px 3px 0 var(--border-strong);
   --selection: color-mix(in srgb, var(--action-fill) 16%, var(--table-bg));
   --focus-ink: var(--text);
+  --brutalist-post-ink: #ffb479;
 }
 
 :root[data-appearance="brutalist"][data-theme="light"] {
@@ -30,8 +31,9 @@
   --bg-elev-3: #e6e6e1;
   --editor-bg: #fff;
   --text: #111;
-  --text-dim: #393939;
-  --text-muted: #525252;
+  --brutalist-post-ink: #873000;
+  --theme-text-dim: #393939;
+  --theme-text-muted: #525252;
   --border: #595959;
   --border-strong: #171717;
   --border-subtle: #ccc;
@@ -114,4 +116,22 @@
 
 [data-appearance="brutalist"] input[type="checkbox"]:checked::before {
   border-color: var(--action-ink);
+}
+
+/* Keep badge contrast independent of hover and selection behind the badge. */
+[data-appearance="brutalist"] .http-badge[data-method] {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 6ch;
+  min-block-size: 1.5em;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--editor-bg);
+  font-weight: 750;
+}
+[data-appearance="brutalist"] .http-badge[data-method="POST" i] {
+  color: var(--brutalist-post-ink);
+  background: color-mix(in srgb, var(--editor-bg) 90%, var(--brutalist-post-ink));
 }

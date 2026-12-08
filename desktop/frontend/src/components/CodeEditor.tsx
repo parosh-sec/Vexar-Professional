@@ -687,7 +687,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
 
   const settings = useEditorSettings();
   const tokenStyles = useEditorTokenStyles(settings);
-  const effectiveColors = syntaxColors ?? settings.syntaxColors;
+  const effectiveColors = syntaxColors ?? true;
   const effectiveWrap = wordWrap ?? settings.wrap;
 
   const langComp = useRef(new Compartment());

@@ -382,7 +382,7 @@ matchRegex: propertySources`);
       if (launchMode === "crawl_audit" && !matchesTarget(hostOf(targetHost), targets)) {
         const ok = await confirmDialog(
           `Authorize "${hostOf(targetHost)}" as a scan target in Scope so active audit can run after crawling?`,
-          { title: "Authorize Scan Target", confirmLabel: "Add Target & Scan" }
+          { title: "Authorize Scan Target", confirmLabel: "Add target & Scan" }
         );
         if (!ok) return;
         const updatedScope = await api.addTarget(targetHost);
@@ -689,10 +689,11 @@ matchRegex: propertySources`);
           type="button"
           className={launcherOpen ? "" : "primary"}
           onClick={() => setLauncherOpen((v) => !v)}
-          title={launcherOpen ? "Collapse New Scan configuration drawer" : "Configure and start a new crawl or audit"}
+          aria-expanded={launcherOpen}
+          aria-controls="scan-setup"
         >
           <Icon name={launcherOpen ? "chevron-down" : "play"} size={13} />
-          {launcherOpen ? "Hide New Scan" : "New Scan"}
+          Scan setup
         </button>
 
         <span className="history-toolbar-divider" aria-hidden="true" />
@@ -735,14 +736,14 @@ matchRegex: propertySources`);
         <span className="grow" />
         {onOpenScope && (
           <button type="button" onClick={onOpenScope}>
-            Manage Scope
+            Manage scope
           </button>
         )}
       </div>
 
       {/* Collapsible New Scan Configuration Drawer */}
       {launcherOpen && (
-        <div className="scanner-config-section">
+        <div className="scanner-config-section" id="scan-setup">
           <div className="scanner-row">
             <span className="scanner-row-label">Scope</span>
             <input
@@ -757,52 +758,38 @@ matchRegex: propertySources`);
               onKeyDown={(e) => e.key === "Enter" && void addTarget()}
             />
             <button disabled={!newTarget.trim()} onClick={() => void addTarget()}>
-              Add Target
+              Add target
             </button>
             {targetErr && <span className="err-text" style={{ fontSize: 11.5 }}>{targetErr}</span>}
           </div>
 
-          <div className="scanner-row">
-            <span className="scanner-row-label">Workflow</span>
-            <div className="seg-control" role="group" aria-label="Scan workflow mode">
-              <button type="button" className={launchMode === "passive" ? "active" : ""} onClick={() => setLaunchMode("passive")} title="0 active probes sent — runs passive checks across captured traffic">
-                Passive Only
-              </button>
-              <button type="button" className={launchMode === "crawl" ? "active" : ""} onClick={() => setLaunchMode("crawl")} title="Rate-limited spider without active attack payloads">
-                Crawl Only
-              </button>
-              <button type="button" className={launchMode === "crawl_audit" ? "active" : ""} onClick={() => setLaunchMode("crawl_audit")} title="Crawl target first, then audit discovered live endpoints">
-                Crawl &amp; Audit
-              </button>
-              <button type="button" className={launchMode === "audit" ? "active" : ""} onClick={() => setLaunchMode("audit")} title="Configure & audit previously captured requests in History">
-                Audit Captured
-              </button>
-            </div>
-
-            <div className="seg-control" role="group" aria-label="Rate-limit safety profile">
-              <button type="button" className={safetyPreset === "safe" ? "active" : ""} onClick={() => setSafetyPreset("safe")} title="600ms delay · max 150 probes · auto-backoff on HTTP 429">
-                Bug Bounty Safe
-              </button>
-              <button type="button" className={safetyPreset === "balanced" ? "active" : ""} onClick={() => setSafetyPreset("balanced")} title="150ms delay · max 400 probes · extended checks · auto-backoff on 429">
-                Balanced
-              </button>
-              <button type="button" className={safetyPreset === "fast" ? "active" : ""} onClick={() => setSafetyPreset("fast")} title="0ms delay · aggressive checks · max 1000 probes">
-                Fast Lab
-              </button>
-            </div>
-
+          <div className="scanner-setup-fields">
+            <label className="field">Workflow
+              <SelectMenu ariaLabel="Scan workflow" value={launchMode}
+                options={[
+                  { value: "passive", label: "Passive only" },
+                  { value: "crawl", label: "Crawl only" },
+                  { value: "crawl_audit", label: "Crawl and audit" },
+                  { value: "audit", label: "Audit captured traffic" },
+                ]} onChange={value => setLaunchMode(value as typeof launchMode)} />
+            </label>
+            <label className="field">Rate profile
+              <SelectMenu ariaLabel="Rate profile" value={safetyPreset}
+                options={[
+                  { value: "safe", label: "Bug bounty safe" },
+                  { value: "balanced", label: "Balanced" },
+                  { value: "fast", label: "Fast lab" },
+                ]} onChange={value => setSafetyPreset(value as typeof safetyPreset)} />
+            </label>
             {(launchMode === "crawl" || launchMode === "crawl_audit") && (
-              <div className="seg-control" role="group" aria-label="Crawler engine">
-                <button type="button" className={crawlEngine === "auto" ? "active" : ""} onClick={() => setCrawlEngine("auto")} title="Starts with fast HTTP spider; escalates automatically to headless Chromium if Cloudflare/JS challenge or empty SPA shell is detected">
-                  Auto (HTTP+CDP)
-                </button>
-                <button type="button" className={crawlEngine === "http" ? "active" : ""} onClick={() => setCrawlEngine("http")} title="Fast HTTP spider only">
-                  HTTP
-                </button>
-                <button type="button" className={crawlEngine === "browser" ? "active" : ""} onClick={() => setCrawlEngine("browser")} title="Drive headless Chromium CDP + DOM taint hooks from start">
-                  Browser CDP
-                </button>
-              </div>
+              <label className="field">Crawler engine
+                <SelectMenu ariaLabel="Crawler engine" value={crawlEngine}
+                  options={[
+                    { value: "auto", label: "Automatic (HTTP and browser)" },
+                    { value: "http", label: "HTTP" },
+                    { value: "browser", label: "Browser (CDP)" },
+                  ]} onChange={value => setCrawlEngine(value as typeof crawlEngine)} />
+              </label>
             )}
           </div>
 
@@ -815,7 +802,8 @@ matchRegex: propertySources`);
             ) : (
               <input
                 className="mono grow"
-                style={{ minWidth: 220 }}
+                aria-label="Target URL"
+                style={{ flexBasis: 220 }}
                 value={launchSeedUrl}
                 onChange={(e) => setLaunchSeedUrl(e.target.value)}
                 placeholder={targets[0] ? `https://${targets[0].replace(/^\*\./, "")}/` : "https://target.example.com/"}
@@ -824,7 +812,8 @@ matchRegex: propertySources`);
             {(launchMode === "crawl" || launchMode === "crawl_audit") && (
               <input
                 className="mono"
-                style={{ flex: "0 1 270px", minWidth: 235 }}
+                aria-label="Excluded paths"
+                style={{ flex: "0 1 270px" }}
                 value={launchExcludes}
                 onChange={(e) => setLaunchExcludes(e.target.value)}
                 placeholder="Exclude paths (/logout, /delete)"
@@ -836,7 +825,7 @@ matchRegex: propertySources`);
               disabled={launchBusy || isWorkflowActive}
               onClick={() => void startUnifiedLauncher()}
             >
-              {launchMode === "audit" ? "Configure Audit…" : launchMode === "passive" ? "Run Passive Audit" : "Start Scan"}
+              {launchMode === "audit" ? "Configure audit…" : launchMode === "passive" ? "Run passive audit" : "Start scan"}
             </button>
           </div>
         </div>
@@ -854,9 +843,9 @@ matchRegex: propertySources`);
       <ScanStatusBar />
 
       <div className="toolbar" style={{ padding: "5px 14px", borderBottom: "1px solid var(--border)", flexShrink: 0 }}>
-        <div className="seg-control" role="tablist" aria-label="Scanner sections">
+        <div className="workspace-line-tabs" role="tablist" aria-label="Scanner sections">
           <button type="button" role="tab" aria-selected={subTab === "workbench"} className={subTab === "workbench" ? "active" : ""} onClick={() => setSubTab("workbench")}>
-            Workbench (Jobs &amp; Traffic)
+            Jobs and traffic
           </button>
           <button type="button" role="tab" aria-selected={subTab === "findings"} className={subTab === "findings" ? "active" : ""} onClick={() => setSubTab("findings")}>
             Findings ({visible.length})
@@ -865,7 +854,7 @@ matchRegex: propertySources`);
             Rules &amp; BChecks ({customRules.filter((r) => r.enabled).length + bchecks.filter((b) => b.enabled).length})
           </button>
           <button type="button" role="tab" aria-selected={subTab === "events"} className={subTab === "events" ? "active" : ""} onClick={() => setSubTab("events")}>
-            Scan Events ({activity.length})
+            Events ({activity.length})
           </button>
         </div>
       </div>
@@ -875,7 +864,7 @@ matchRegex: propertySources`);
       {scanSeed !== null && (
         <section className="scan-work-panel">
           <div className="row wrap">
-            <b>Configure Request Scan</b>
+            <b>Request scan settings</b>
             <span className="dim mono">{scanFlow?.url ?? `Request #${scanSeed}`}</span>
           </div>
           <div className="row wrap scan-options">
@@ -1007,7 +996,7 @@ matchRegex: propertySources`);
       )}
 
       {/* Keep-Alive Tab 1: Workbench */}
-      <div style={{ display: subTab === "workbench" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column", gap: 8, padding: "8px 14px", overflow: "hidden" }}>
+      <div className="scanner-workbench" hidden={subTab !== "workbench"}>
         {(crawlProg || siteJob || crawlAuditState) && (
           <section className="scan-work-panel" style={{ padding: "8px 12px", gap: 6, flexShrink: 0 }}>
             <div className="row wrap" style={{ gap: 8 }}>
@@ -1139,7 +1128,7 @@ matchRegex: propertySources`);
 
         <section className="scan-work-panel" ref={trafficPanel} style={{ flex: 1, minHeight: 280, display: "flex", flexDirection: "column" }}>
           <div className="row wrap" style={{ gap: 8 }}>
-            <div className="seg-control" role="tablist" aria-label="Workbench live stream">
+            <div className="workspace-line-tabs" role="tablist" aria-label="Scan activity">
               <button
                 type="button"
                 role="tab"
@@ -1147,7 +1136,7 @@ matchRegex: propertySources`);
                 className={workbenchFeed === "queue" ? "active" : ""}
                 onClick={() => setWorkbenchFeed("queue")}
               >
-                Audit Queue ({auditItems.length})
+                Audit queue ({auditItems.length})
               </button>
               <button
                 type="button"
@@ -1156,7 +1145,7 @@ matchRegex: propertySources`);
                 className={workbenchFeed === "workflow" ? "active" : ""}
                 onClick={() => setWorkbenchFeed("workflow")}
               >
-                Crawl / Passive ({workflowEntries.length})
+                Crawl and passive ({workflowEntries.length})
               </button>
               <button
                 type="button"
@@ -1165,7 +1154,7 @@ matchRegex: propertySources`);
                 className={workbenchFeed === "probes" ? "active" : ""}
                 onClick={() => setWorkbenchFeed("probes")}
               >
-                Active Probes ({visibleTraffic.length})
+                Active probes ({visibleTraffic.length})
               </button>
               <button
                 type="button"
@@ -1174,7 +1163,7 @@ matchRegex: propertySources`);
                 className={workbenchFeed === "log" ? "active" : ""}
                 onClick={() => setWorkbenchFeed("log")}
               >
-                Live Log ({activity.length})
+                Live log ({activity.length})
               </button>
             </div>
             <span className="grow" />
@@ -1284,7 +1273,7 @@ matchRegex: propertySources`);
           ) : workbenchFeed === "workflow" ? (
             <div style={{ flex: 1, minHeight: 240, display: "flex", flexDirection: "column" }}>
               <TaskResultsViewer
-                title={workflowTaskId === "scanner-passive" ? "Passive Audit — Inspected Flows" : "Crawler — Live Requests & Extracted URLs"}
+                title={workflowTaskId === "scanner-passive" ? "Inspected traffic" : "Crawl traffic and discovered URLs"}
                 mode="crawler"
                 entries={workflowEntries}
                 loadDetail={(id) => api.getCrawlTaskEntry(workflowTaskId, id)}

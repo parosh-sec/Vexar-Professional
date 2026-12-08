@@ -214,23 +214,25 @@ export default function InterceptView({
 
   return (
     <div className="split-v">
-      <div className="toolbar" style={{ gap: 8, padding: "8px 12px" }}>
+      <div className="toolbar">
         <button
           className={intercepting ? "primary" : ""}
           style={{
             fontWeight: 700,
-            padding: "6px 14px",
             backgroundColor: intercepting ? "var(--ok)" : undefined,
             color: intercepting ? "var(--on-success, #ffffff)" : undefined,
             borderColor: intercepting ? "var(--ok)" : undefined,
           }}
           onClick={() => toggle(!intercepting)}
-          title="Toggle intercepting on/off (Ctrl+T)"
+          title="Toggle request interception (Ctrl+T)"
+          aria-pressed={intercepting}
         >
           <Icon name={intercepting ? "play" : "pause"} size={13} />
-          {intercepting ? "Requests: intercepting (Ctrl+T)" : "Requests: passing through (Ctrl+T)"}
+          {intercepting ? "Stop intercepting" : "Intercept requests"}
         </button>
 
+        <span className="dim" role="status">{intercepting ? "Interception on" : "Interception off"}</span>
+        <div className="toolbar-action-group" role="group" aria-label="Held request actions">
         <button
           className="primary"
           onClick={forward}
@@ -238,7 +240,7 @@ export default function InterceptView({
           title="Forward this request to the server (Ctrl+Space)"
         >
           <Icon name="check" size={13} />
-          Forward (Ctrl+Space)
+          Forward
         </button>
 
         <button
@@ -248,12 +250,14 @@ export default function InterceptView({
           title="Drop this request without sending (Ctrl+Shift+D)"
         >
           <Icon name="trash" size={13} />
-          Drop (Ctrl+Shift+D)
+          Drop
         </button>
 
         <button onClick={forwardAll} disabled={queue.length === 0} title="Forward all held requests">
           Forward all ({queue.length})
         </button>
+
+        </div>
 
         <button
           className={rulesOpen ? "primary" : ""}

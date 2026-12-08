@@ -6,6 +6,8 @@ import { ThemePicker } from "./ThemeToggle";
 import {
   ACCENT_PRESETS,
   CATPPUCCIN_ACCENTS,
+  TextEmphasis,
+  JAPANDI_ACCENTS,
   currentColorMode,
   subscribeAppearance,
   DARK_FLAVORS,
@@ -25,14 +27,14 @@ import {
   RadiusKey,
   INTERFACE_STYLES,
   InterfaceStyle,
-  GLASS_FINISHES,
-  GlassFinish,
+  SURFACE_FINISHES,
+  SurfaceFinish,
   UI_FONTS,
   UIFontKey,
 } from "../lib/theme";
 import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
-import { applyEditorSettings, EDITOR_FONTS, useEditorSettings } from "../lib/editorSettings";
+import { applyEditorSettings, EDITOR_FONTS, resetEditorSettings, useEditorSettings } from "../lib/editorSettings";
 import ScopeEditor from "./ScopeEditor";
 import ToggleSwitch from "./ToggleSwitch";
 import SyntaxColorPicker from "./SyntaxColorPicker";
@@ -106,10 +108,13 @@ export default function SettingsView() {
   const [previewSide, setPreviewSide] = useState<"Request" | "Response">("Request");
   const lightMode = useSyncExternalStore(subscribeAppearance, currentColorMode) === "light";
   const catppuccin = appearance.interfaceStyle === "catppuccin";
-  const accentField = catppuccin ? "catppuccinAccent" : appearance.interfaceStyle === "brutalist" ? "brutalistAccent" : "accent";
+  const japandi = appearance.interfaceStyle === "japandi";
+  const accentField = japandi ? "japandiAccent" : catppuccin ? "catppuccinAccent" : appearance.interfaceStyle === "brutalist" ? "brutalistAccent" : "accent";
   const accentOptions = catppuccin
     ? CATPPUCCIN_ACCENTS.map(key => ({ key, label: key[0].toUpperCase() + key.slice(1), swatch: `var(--ctp-${key})` }))
-    : (Object.keys(ACCENT_PRESETS) as AccentKey[]).map(key => ({ key, ...ACCENT_PRESETS[key] }));
+    : japandi
+      ? JAPANDI_ACCENTS.map(key => ({ key, label: key[0].toUpperCase() + key.slice(1), swatch: `var(--japandi-${key})` }))
+      : (Object.keys(ACCENT_PRESETS) as AccentKey[]).map(key => ({ key, ...ACCENT_PRESETS[key] }));
   const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
   const [scanRetention, setScanRetention] = useState(2500);
   const [perf, setPerf] = useState<PerformanceSettings | null>(null);
@@ -222,7 +227,7 @@ export default function SettingsView() {
   const handleRegenerate = async () => {
     if (
       !(await confirmDialog(
-        "Regenerate the VEXAR Root Certificate Authority?\n\nWarning: This generates a new private key and root certificate. All previously signed certificates will become untrusted, and you will need to re-install/trust the new root CA in your browser and operating system.\n\nAre you sure you want to proceed?",
+        "Regenerate the VEXAR Root certificate authority?\n\nWarning: This generates a new private key and root certificate. All previously signed certificates will become untrusted, and you will need to re-install/trust the new root CA in your browser and operating system.\n\nAre you sure you want to proceed?",
         { title: "Regenerate Root CA", confirmLabel: "Regenerate CA", danger: true }
       ))
     ) {
@@ -321,7 +326,7 @@ export default function SettingsView() {
           {category === "cert" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Root Certificate Authority</h3>
+                <h3>Root certificate authority</h3>
                 <p className="dim">
                   Local ECDSA root certificate generated and kept inside <span className="mono">~/.vexar</span> for TLS interception.
                 </p>
@@ -445,7 +450,7 @@ export default function SettingsView() {
           {category === "proxy" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Proxy Listener & Upstream TLS</h3>
+                <h3>Proxy listener and upstream TLS</h3>
                 <p className="dim">
                   Configure the local listening socket and certificate validation policy for outbound traffic.
                 </p>
@@ -521,7 +526,7 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section">
-                <h3>Client Proxy Routing &amp; Additional Listeners</h3>
+                <h3>Client routing and additional listeners</h3>
                 <p className="dim">
                   Point external HTTP clients, mobile devices, or secondary interfaces at bound listeners.
                 </p>
@@ -588,7 +593,7 @@ export default function SettingsView() {
           {category === "session" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Cross-Tool Cookie Jar</h3>
+                <h3>Shared cookie jar</h3>
                 <p className="dim">
                   Captures Set-Cookie headers across Proxy, Repeater, Intruder, and Scanner and injects matching cookies into outbound requests.
                 </p>
@@ -603,7 +608,7 @@ export default function SettingsView() {
                         notify(`Cookie Jar ${e.target.checked ? "enabled" : "disabled"}.`, "ok");
                       }}
                     />
-                    <span>Enable Cross-Tool Cookie Jar</span>
+                    <span>Enable Shared cookie jar</span>
                   </label>
                   <button onClick={() => api.getCookieJar().then(setCookies).catch(() => { })}>Refresh</button>
                   <button className="danger" disabled={cookies.length === 0} onClick={async () => { await api.clearCookieJar(); setCookies([]); }}>Clear All</button>
@@ -628,7 +633,7 @@ export default function SettingsView() {
 
               <section className="settings-section">
                 <div className="row" style={{ justifyContent: "space-between" }}>
-                  <h3>Session Handling Rules &amp; Macros</h3>
+                  <h3>Session rules and macros</h3>
                   <div className="row" style={{ gap: 6 }}>
                     <button
                       onClick={() =>
@@ -757,7 +762,7 @@ export default function SettingsView() {
           {category === "scan" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Project Scan Defaults</h3>
+                <h3>Project scan defaults</h3>
                 <p className="dim">These defaults pre-fill new Active Scan jobs and persist inside saved projects.</p>
                 {scanDefaults ? (
                   <div className="settings-form-grid">
@@ -818,7 +823,7 @@ export default function SettingsView() {
               </section>
               <section className="settings-section">
                 <div className="row" style={{ justifyContent: "space-between" }}>
-                  <h3>Resource Pools (Throttling &amp; Concurrency)</h3>
+                  <h3>Resource pools</h3>
                   <button
                     className="primary"
                     onClick={async () => {
@@ -854,17 +859,17 @@ export default function SettingsView() {
           )}
 
           {category === "performance" && (
-            <div className="settings-grid-two">
+            <div className="settings-grid-two performance-layout">
               <section className="settings-section">
-                <h3>Hardware &amp; Traffic Scaling Profiles</h3>
+                <h3>Traffic retention</h3>
                 <p className="dim">
-                  Tune how VEXAR retains HTTP traffic, compresses older bodies to disk, and caches Scanner, Intruder, and WebSocket payloads.
+                  Choose a profile or set your own retention limits.
                 </p>
                 <div className="row wrap" style={{ gap: 8 }}>
                   {[
-                    { id: "low-end", label: "Low-End / Low RAM (4–8 GB)" },
-                    { id: "balanced", label: "Balanced / Standard (16 GB RAM)" },
-                    { id: "heavy", label: "Heavy Automation / MCP (250k+)" },
+                    { id: "low-end", label: "Low memory (4–8 GB)" },
+                    { id: "balanced", label: "Balanced (16 GB)" },
+                    { id: "heavy", label: "High volume" },
                   ].map((p) => (
                     <button
                       key={p.id}
@@ -899,7 +904,7 @@ export default function SettingsView() {
                         <NumberStepper ariaLabel="Max Proxy History flows" min={10000} max={500000} step={10000} value={perf.maxHistoryFlows} onChange={(v) => setPerf({ ...perf, preset: "custom", maxHistoryFlows: v })} />
                       </label>
                       <label className="field">
-                        Hot uncompressed RAM flows
+                        Uncompressed flows in memory
                         <NumberStepper ariaLabel="Hot RAM flows" min={200} max={20000} step={500} value={perf.hotHistoryFlows} onChange={(v) => setPerf({ ...perf, preset: "custom", hotHistoryFlows: v })} />
                       </label>
                       <label className="field">
@@ -944,7 +949,7 @@ export default function SettingsView() {
                           }
                         }}
                       >
-                        Apply &amp; Save Limits
+                        Save limits
                       </button>
                     </div>
                   </>
@@ -953,7 +958,7 @@ export default function SettingsView() {
 
               <section className="settings-section">
                 <div className="row" style={{ justifyContent: "space-between" }}>
-                  <h3>Live Engine Footprint</h3>
+                  <h3>Engine resource usage</h3>
                   <button type="button" onClick={() => api.getHistoryStats().then(setHistStats).catch(() => { })}>Refresh</button>
                 </div>
                 <p className="dim">
@@ -961,10 +966,10 @@ export default function SettingsView() {
                 </p>
                 {histStats && (
                   <div className="settings-form-grid">
-                    <div className="stat-box"><span className="dim">Captured Flows</span><b className="mono">{histStats.total.toLocaleString("en-US")} / {histStats.maxFlows.toLocaleString("en-US")}</b></div>
-                    <div className="stat-box"><span className="dim">Hot RAM Flows</span><b className="mono">{histStats.hotFlows.toLocaleString("en-US")}</b></div>
+                    <div className="stat-box"><span className="dim">Captured flows</span><b className="mono">{histStats.total.toLocaleString("en-US")} / {histStats.maxFlows.toLocaleString("en-US")}</b></div>
+                    <div className="stat-box"><span className="dim">In memory</span><b className="mono">{histStats.hotFlows.toLocaleString("en-US")}</b></div>
                     <div className="stat-box"><span className="dim">Compressed in RAM</span><b className="mono">{histStats.compressed.toLocaleString("en-US")}</b></div>
-                    <div className="stat-box"><span className="dim">Disk Spooled</span><b className="mono">{histStats.spooled.toLocaleString("en-US")} ({(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)</b></div>
+                    <div className="stat-box"><span className="dim">Stored on disk</span><b className="mono">{histStats.spooled.toLocaleString("en-US")} ({(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)</b></div>
                   </div>
                 )}
               </section>
@@ -974,7 +979,7 @@ export default function SettingsView() {
           {category === "appearance" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Theme & Interface Scale</h3>
+                <h3>Theme and interface scale</h3>
                 <ThemePicker />
                 <div className="row wrap" style={{ gap: 8 }}>
                   {(["small", "medium", "large", "xlarge"] as FontSize[]).map((sz) => (
@@ -996,7 +1001,7 @@ export default function SettingsView() {
                 </span>
                 <div className="split-v" style={{ gap: 10, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
                   <div className="row" style={{ justifyContent: "space-between" }}>
-                    <h4>Interface Customization</h4>
+                    <h4>Interface customization</h4>
                     <button
                       onClick={() => {
                         const next = applyAppearanceSettings(DEFAULT_APPEARANCE);
@@ -1012,7 +1017,10 @@ export default function SettingsView() {
                       <SelectMenu
                         ariaLabel="Interface style"
                         value={appearance.interfaceStyle}
-                        options={Object.entries(INTERFACE_STYLES).map(([value, label]) => ({ value, label }))}
+                        options={Object.entries(INTERFACE_STYLES).map(([value, label]) => ({
+                          value,
+                          label: value === "japandi" ? `${label} · ${lightMode ? "Ivory Paper" : "Smoked Walnut"}` : label,
+                        }))}
                         onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, interfaceStyle: val as InterfaceStyle }))}
                       />
                     </label>
@@ -1028,21 +1036,21 @@ export default function SettingsView() {
                           onChange={(value) => setAppearance(applyAppearanceSettings({ ...appearance, darkFlavor: value as DarkFlavor }))} />
                       </label>
                     )}
-                    {appearance.interfaceStyle === "glass" && (
-                      <label className="field">Glass Finish
+                    {appearance.interfaceStyle === "solid" && (
+                      <label className="field">Surface finish
                         <SelectMenu
-                          ariaLabel="Glass finish"
-                          value={appearance.glassFinish}
-                          options={Object.entries(GLASS_FINISHES).map(([value, label]) => ({ value, label }))}
+                          ariaLabel="Surface finish"
+                          value={appearance.surfaceFinish}
+                          options={Object.entries(SURFACE_FINISHES).map(([value, label]) => ({ value, label }))}
                           disabled={appearance.reducedEffects}
-                          title={appearance.reducedEffects ? "Turn off Reduced Effects to enable glass finishes" : undefined}
-                          onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, glassFinish: val as GlassFinish }))}
+                          title={appearance.reducedEffects ? "Turn off Reduced Effects to apply Frosted or Deep blur" : undefined}
+                          onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, surfaceFinish: val as SurfaceFinish }))}
                         />
                       </label>
                     )}
                   </div>
                   <div className="field" style={{ gap: 6 }}>
-                    <span className="dim" style={{ fontSize: 12 }}>Accent Color</span>
+                    <span className="dim" style={{ fontSize: 12 }}>Accent color</span>
                     <div className="appearance-accent-grid">
                       {accentOptions.map(({ key, label, swatch }) => {
                         const active = appearance[accentField] === key;
@@ -1062,7 +1070,7 @@ export default function SettingsView() {
                     </div>
                   </div>
                   <div className="appearance-options-grid">
-                    <label className="field">Interface Font
+                    <label className="field">Interface font
                       <SelectMenu
                         ariaLabel="Interface font"
                         value={appearance.uiFont}
@@ -1070,7 +1078,21 @@ export default function SettingsView() {
                         onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, uiFont: val as UIFontKey }))}
                       />
                     </label>
-                    <label className="field">UI Density
+                    <label className="field">Text emphasis
+                      <SelectMenu
+                        ariaLabel="Text emphasis"
+                        value={appearance.textEmphasis}
+                        options={[
+                          { value: "standard", label: "Standard" },
+                          { value: "stronger", label: "Stronger weight and contrast" },
+                        ]}
+                        onChange={(value) => setAppearance(applyAppearanceSettings({
+                          ...appearance,
+                          textEmphasis: value as TextEmphasis,
+                        }))}
+                      />
+                    </label>
+                    <label className="field">Interface density
                       <SelectMenu
                         ariaLabel="UI density"
                         value={appearance.density}
@@ -1098,7 +1120,10 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section">
-                <h3>HTTP Message Editor</h3>
+                <div className="row wrap">
+                  <h3 className="grow">HTTP message editor</h3>
+                  <button type="button" aria-label="Reset HTTP editor defaults" onClick={resetEditorSettings}>Reset defaults</button>
+                </div>
                 <div className="row wrap" style={{ gap: 12 }}>
                   <label className="field">Font
                     <SelectMenu
@@ -1145,11 +1170,25 @@ export default function SettingsView() {
                 <div className="row wrap" style={{ gap: 10 }}>
                   <label className={`check-pill ${editor.wrap ? "checked" : ""}`}><ToggleSwitch checked={editor.wrap}
                     onChange={(e) => applyEditorSettings({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
-                  <label className={`check-pill ${editor.syntaxColors ? "checked" : ""}`}><ToggleSwitch checked={editor.syntaxColors}
-                    onChange={(e) => applyEditorSettings({ ...editor, syntaxColors: e.target.checked })} /> Syntax colors</label>
                 </div>
-                {editor.syntaxColors && <SyntaxColorPicker editor={editor} />}
-                <div className="row" role="group" aria-label="Preview message">
+                <SyntaxColorPicker editor={editor} />
+                <section className="appearance-preview" aria-label="Appearance preview">
+                  <header className="toolbar">
+                    <strong>Appearance preview</strong>
+                    <span className="grow" />
+                    <span className="dim">Sample exchange</span>
+                  </header>
+                  <div className="table-scroll-container appearance-preview-table">
+                    <table className="hist-table">
+                      <thead><tr><th>Method</th><th>Path</th><th>Status</th></tr></thead>
+                      <tbody><tr className="sel">
+                        <td><span className="http-badge" data-method="POST">POST</span></td>
+                        <td className="mono">/api/items</td>
+                        <td className="status-2">200</td>
+                      </tr></tbody>
+                    </table>
+                  </div>
+                <div className="toolbar" role="group" aria-label="Preview message">
                   {(["Request", "Response"] as const).map((side) => (
                     <button type="button" key={side} aria-pressed={side === previewSide}
                       className={side === previewSide ? "primary" : ""} onClick={() => setPreviewSide(side)}>
@@ -1163,6 +1202,7 @@ export default function SettingsView() {
                     value={previewSide === "Request" ? EDITOR_PREVIEW : RESPONSE_PREVIEW}
                   />
                 </div>
+                </section>
               </section>
             </div>
           )}
@@ -1170,7 +1210,7 @@ export default function SettingsView() {
           {category === "shortcuts" && (
             <section className="settings-section">
               <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                <h3 style={{ margin: 0 }}>Keyboard Shortcuts</h3>
+                <h3 style={{ margin: 0 }}>Keyboard shortcuts</h3>
                 <input
                   placeholder="Filter shortcuts…"
                   value={shortcutFilter}
@@ -1202,7 +1242,7 @@ export default function SettingsView() {
           {category === "browser" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Managed Browser</h3>
+                <h3>Managed browser</h3>
                 <p className="dim">
                   Launches an isolated Chromium profile configured for the VEXAR proxy with local root CA trust pre-loaded.
                 </p>
@@ -1218,7 +1258,7 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section">
-                <h3>Browser Helper Extension</h3>
+                <h3>Browser extension</h3>
                 <p className="dim">
                   Export the unpacked Manifest v3 extension to switch proxy routing directly inside your primary browser.
                 </p>

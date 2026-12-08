@@ -58,6 +58,8 @@ interface RawMessageProps {
   banner?: ReactNode;
   editorRef?: RefObject<HTMLTextAreaElement> | MutableRefObject<CodeEditorHandle | any>;
   editorAttributes?: Pick<TextareaHTMLAttributes<HTMLTextAreaElement>, "aria-describedby" | "onContextMenu" | "onKeyDown">;
+  wrapOverride?: boolean;
+  onWrapChange?: (wrap: boolean) => void;
   editLineEndings?: "lf" | "crlf";
   payloadMarkers?: { text: string; paired: boolean };
   extraContextItems?: ContextMenuItem[] | ((ctx: RawMessageContextInfo) => ContextMenuItem[]);
@@ -128,6 +130,8 @@ export default function RawMessage({
   banner,
   editorRef,
   editorAttributes,
+  wrapOverride,
+  onWrapChange,
   editLineEndings = "crlf",
   payloadMarkers,
   extraContextItems,
@@ -135,7 +139,7 @@ export default function RawMessage({
 }: RawMessageProps) {
   const actions = useWorkbenchActions();
   const editorSettings = useEditorSettings();
-  const { syntaxColors: effectiveColored, wrap: wordWrap } = editorSettings;
+  const wordWrap = wrapOverride ?? editorSettings.wrap;
   const tokenStyles = useEditorTokenStyles(editorSettings);
   const [viewMode, setViewMode] = useState<MsgRepresentation>("raw");
   const [headerFilter, setHeaderFilter] = useState("");
@@ -250,12 +254,9 @@ export default function RawMessage({
     if (viewMode === "pretty" && !isJson) setViewMode("raw");
   }, [viewMode, isJson]);
 
-  const setSyntaxColorPreference = (colored: boolean) => {
-    applyEditorSettings({ ...getEditorSettings(), syntaxColors: colored });
-  };
-
   const toggleWrapPreference = () => {
-    applyEditorSettings({ ...getEditorSettings(), wrap: !wordWrap });
+    if (onWrapChange) onWrapChange(!wordWrap);
+    else applyEditorSettings({ ...getEditorSettings(), wrap: !wordWrap });
   };
 
   const canEditText = editable && (!detectedBinary || forceTextEdit) && viewMode === "raw";
@@ -562,7 +563,7 @@ export default function RawMessage({
   const editorValue = viewMode === "hex" ? hexDumpText : viewMode === "pretty" ? prettyDisplayValue : value;
   const editorEditable = viewMode === "raw" && canEditText;
   const editorLanguage = viewMode === "hex" ? "plain" : "http";
-  const editorColors = viewMode === "hex" ? false : effectiveColored;
+  const editorColors = viewMode !== "hex";
   const editorWrap = viewMode === "hex" ? false : wordWrap;
 
   return (
@@ -636,29 +637,10 @@ export default function RawMessage({
         {toolbarSuffix}
 
         <div className="msg-toolbar-group" aria-label="Display settings">
-          <div className="msg-seg" role="group" aria-label="Syntax highlighting mode">
-            <button
-              type="button"
-              aria-pressed={effectiveColored}
-              disabled={viewMode === "hex" || viewMode === "headers" || viewMode === "preview"}
-              onClick={() => setSyntaxColorPreference(true)}
-              title="Enable HTTP and body syntax highlighting"
-            >
-              Colored
-            </button>
-            <button
-              type="button"
-              aria-pressed={!effectiveColored}
-              disabled={viewMode === "hex" || viewMode === "headers" || viewMode === "preview"}
-              onClick={() => setSyntaxColorPreference(false)}
-              title="Disable syntax highlighting (plain monochrome)"
-            >
-              Plain
-            </button>
-          </div>
           <button
             type="button"
             className="msg-btn"
+            aria-label={`Wrap ${title} lines`}
             aria-pressed={wordWrap}
             disabled={viewMode === "hex" || viewMode === "headers" || viewMode === "preview"}
             onClick={toggleWrapPreference}
@@ -762,8 +744,8 @@ export default function RawMessage({
                       onClick={() => void copyText(`${h.name}: ${h.value}`).then((ok) => ok && notify(`Copied ${h.name} header.`, "ok"))}
                       style={{ cursor: "pointer" }}
                     >
-                      <td className="mono msg-header-key-cell" style={{ color: effectiveColored ? undefined : "var(--text)" }}>{h.name}</td>
-                      <td className="mono msg-header-val-cell" style={{ color: effectiveColored ? `var(--tok-${headerValueRole(h.name)})` : undefined }}>{h.value}</td>
+                      <td className="mono msg-header-key-cell">{h.name}</td>
+                      <td className="mono msg-header-val-cell" style={{ color: `var(--tok-${headerValueRole(h.name)})` }}>{h.value}</td>
                     </tr>
                   ))}
                 </tbody>

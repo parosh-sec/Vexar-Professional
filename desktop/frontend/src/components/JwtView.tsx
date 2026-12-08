@@ -1,3 +1,4 @@
+import EditorPaneHeader from "./EditorPaneHeader";
 import { useEffect, useState } from "react";
 import { api, copyText, JwtAttackVariant, JwtToken } from "../lib/api";
 import LazyCodeEditor from "./LazyCodeEditor";
@@ -458,14 +459,12 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
 
               {output && (
                 <div className="split-v msg" style={{ maxHeight: 120, borderTop: "1px solid var(--border)" }}>
-                  <div className="msg-head row">
-                    <span>Generated Token</span>
-                    <span className="grow" />
+                  <EditorPaneHeader title="Generated token">
                     <button className="icon-btn" onClick={copyOut} title="Copy generated token">
                       <Icon name="copy" size={13} />
                       <span style={{ fontSize: 11 }}>{copied ? "Copied!" : "Copy"}</span>
                     </button>
-                  </div>
+                  </EditorPaneHeader>
                   <pre style={{ margin: 0, padding: 8, fontSize: 11, wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
                     {output}
                   </pre>

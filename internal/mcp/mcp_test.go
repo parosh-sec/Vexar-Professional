@@ -431,13 +431,13 @@ func TestActivityRecordsEachToolCall(t *testing.T) {
 	if len(log) != 3 || len(seen) != 3 {
 		t.Fatalf("want 3 activities (log %d, callbacks %d)", len(log), len(seen))
 	}
-	if log[0].Action != fmt.Sprintf("Read flow #%d", f.ID) || log[0].Error {
+	if log[0].Action != fmt.Sprintf("Read flow #%d", f.ID) || log[0].Error || log[0].FlowID != f.ID {
 		t.Errorf("get_flow activity: %+v", log[0])
 	}
-	if log[1].Action != "Sent GET /?q=two to "+fx.host || !strings.HasPrefix(log[1].Result, "Recorded as flow #") {
+	if log[1].Action != "Sent GET /?q=two to "+fx.host || !strings.HasPrefix(log[1].Result, "Recorded as flow #") || log[1].FlowID <= 0 {
 		t.Errorf("send_request activity: %+v", log[1])
 	}
-	if !log[2].Error || !strings.Contains(log[2].Result, "read-only") {
+	if !log[2].Error || !strings.Contains(log[2].Result, "read-only") || log[2].FlowID != 0 {
 		t.Errorf("refused call should be logged as an error: %+v", log[2])
 	}
 	if got := clip("ağaç", 2); got != "a…" {

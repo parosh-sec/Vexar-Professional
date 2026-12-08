@@ -12,8 +12,8 @@
 }
 
 .msg-head {
-  padding: 5px 10px;
-  min-height: 36px;
+  padding: var(--ui-toolbar-pad-y, 6px) 10px;
+  min-height: calc(var(--ui-control-h, 30px) + 4px);
   background: var(--glass-bg);
   border-bottom: 1px solid var(--border);
   color: var(--text);
@@ -38,6 +38,8 @@
 
 .msg-toolbar-group {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
@@ -53,6 +55,8 @@
 
 .msg-seg {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
   align-items: center;
   gap: 1px;
   padding: 2px;
@@ -62,12 +66,11 @@
 }
 
 .msg-seg button {
-  min-height: 22px;
-  height: 22px;
+  min-height: var(--ui-compact-control-h);
   padding: 0 8px;
   font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 600;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-dim);
@@ -89,8 +92,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 26px;
-  height: 26px;
+  min-height: var(--ui-compact-control-h);
   padding: 0 8px;
   font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 600;
@@ -399,4 +401,19 @@
   min-width: 50px;
   padding: 2px 4px;
   cursor: pointer;
+}
+
+/* A paired exchange has one perimeter and one shared divider. */
+.http-exchange-frame {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.http-exchange-frame .msg {
+  border: 0;
+  border-radius: 0;
 }

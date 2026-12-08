@@ -769,6 +769,7 @@ export interface Finding {
 export type MCPLevel = "read" | "readwrite";
 
 export interface MCPActivity {
+  flowId?: number;
   at: string;
   tool: string;
   action: string;

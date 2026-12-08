@@ -385,7 +385,7 @@ export default function TaskResultsViewer({
           <div className="table-empty-fill">
             <EmptyState icon="search" title={entries.length === 0 ? "No requests sent yet" : "No matching requests"}>
               {entries.length === 0
-                ? `Start ${mode === "crawler" ? "crawling" : "Content Discovery"} to inspect requests and responses live. Right-click any row for Repeater, Intruder, or Copy actions.`
+                ? `Run ${mode === "crawler" ? "a crawl" : "content discovery"} to populate this table.`
                 : "Adjust your filters or search query."}
             </EmptyState>
           </div>
@@ -399,8 +399,8 @@ export default function TaskResultsViewer({
       {detailErr ? (
         <div className="pad err-text">{detailErr}</div>
       ) : !detail ? (
-        <EmptyState icon="globe" title="Select any request above to inspect its Request & Response">
-          Click a row to inspect raw headers, response body, or redirects; right-click any row or inside the request editor to send to Repeater or Intruder.
+        <EmptyState icon="globe" title="Select a request">
+          Select a row to view its request and response.
         </EmptyState>
       ) : (
         <HttpExchangeSplit
@@ -421,7 +421,7 @@ export default function TaskResultsViewer({
 
   return (
     <div className="task-results-panel" style={{ height: "100%", flex: 1, minHeight: 0 }}>
-      <ResizableSplit
+      {entries.length === 0 ? tablePane : <ResizableSplit
         direction="vertical"
         storageKey={`vexar.${mode}.resultsSplit`}
         initialSize={50}
@@ -430,7 +430,7 @@ export default function TaskResultsViewer({
         separatorLabel={`Resize ${mode} results table and HTTP inspector`}
         first={tablePane}
         second={inspectorPane}
-      />
+      />}
       {ctxMenu && (
         <ContextMenu
           x={ctxMenu.x}

@@ -81,13 +81,13 @@ export default function RulesView() {
       <div className="toolbar">
         <b>Match &amp; replace</b>
         <span className="dim">
-          regex substitutions applied on the wire (request out, response in)
+          Rewrite outgoing requests and incoming responses
         </span>
         <span className="grow" />
         <SelectMenu
           ariaLabel="Add built-in rule preset"
           value=""
-          placeholder="Load Built-in Preset..."
+          placeholder="Add preset"
           options={RULE_PRESETS.map((p) => ({ value: p.label, label: p.label }))}
           onChange={(val) => {
             const p = RULE_PRESETS.find((x) => x.label === val);
@@ -101,7 +101,7 @@ export default function RulesView() {
       </div>
       {error && (
         <div className="pad">
-          <div className="callout" style={{ borderColor: "var(--err)", color: "var(--err)" }}>
+          <div className="callout" role="alert" style={{ borderColor: "var(--err)", color: "var(--err)" }}>
             {error}
           </div>
         </div>
@@ -187,9 +187,11 @@ export default function RulesView() {
                   />
                 </td>
                 <td>
+                  <div className="row wrap" role="group" aria-label={`Actions for rule ${i + 1}`}>
                   <button disabled={i === 0} title="Move rule earlier" onClick={() => move(i, -1)}>↑</button>
                   <button disabled={i === rules.length - 1} title="Move rule later" onClick={() => move(i, 1)}>↓</button>
                   <button className="danger" title="Delete rule" onClick={() => remove(i)}>✕</button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -197,11 +199,11 @@ export default function RulesView() {
         </table>
         {rules.length === 0 && (
           <div className="table-empty-fill">
-            <EmptyState icon="replace" title="No Rules Defined">
+            <EmptyState icon="replace" title="No rules">
               Add match and replace rules to automatically rewrite requests or responses as they pass through the proxy.
               <div style={{ marginTop: 12 }}>
                 <button className="primary" onClick={() => setRules((p) => [...p, emptyRule()])}>
-                  + Add First Rule
+                  Add rule
                 </button>
               </div>
             </EmptyState>

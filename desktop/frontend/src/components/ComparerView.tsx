@@ -1,3 +1,4 @@
+import EditorPaneHeader from "./EditorPaneHeader";
 import { useEffect, useState } from "react";
 import { api, DiffResult } from "../lib/api";
 import DiffLines from "./DiffLines";
@@ -125,13 +126,13 @@ export default function ComparerView({ seed, clearSeed }: Props) {
             initialSize={50}
             first={
               <div className="split-v" style={{ height: "100%" }}>
-                <div className="toolbar">
-                  <b>A</b>
+                <EditorPaneHeader title="Input A" meta={`${a.length} characters`} controls={
+                  <div className="row wrap pane-header-controls">
                   <label className="dim" title="History flow id whose response fills A">
-                    flow #
+                    History ID
                     <input
                       style={{ width: 80, marginLeft: 4 }}
-                      placeholder="flow #"
+                      placeholder="ID"
                       value={flowA}
                       onChange={(e) => setFlowA(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && loadA()}
@@ -140,12 +141,12 @@ export default function ComparerView({ seed, clearSeed }: Props) {
                   <button onClick={loadA} title="Load this history flow's response into A">
                     Load
                   </button>
-                  <span className="grow" />
-                  <span className="dim">{a.length} chars</span>
+                  </div>
+                }>
                   <button onClick={() => setA("")} title="Clear A" disabled={!a}>
                     Clear
                   </button>
-                </div>
+                </EditorPaneHeader>
                 <LazyCodeEditor
                   value={a}
                   language="http"
@@ -160,13 +161,13 @@ export default function ComparerView({ seed, clearSeed }: Props) {
             }
             second={
               <div className="split-v" style={{ height: "100%" }}>
-                <div className="toolbar">
-                  <b>B</b>
+                <EditorPaneHeader title="Input B" meta={`${b.length} characters`} controls={
+                  <div className="row wrap pane-header-controls">
                   <label className="dim" title="History flow id whose response fills B">
-                    flow #
+                    History ID
                     <input
                       style={{ width: 80, marginLeft: 4 }}
-                      placeholder="flow #"
+                      placeholder="ID"
                       value={flowB}
                       onChange={(e) => setFlowB(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && loadB()}
@@ -175,12 +176,12 @@ export default function ComparerView({ seed, clearSeed }: Props) {
                   <button onClick={loadB} title="Load this history flow's response into B">
                     Load
                   </button>
-                  <span className="grow" />
-                  <span className="dim">{b.length} chars</span>
+                  </div>
+                }>
                   <button onClick={() => setB("")} title="Clear B" disabled={!b}>
                     Clear
                   </button>
-                </div>
+                </EditorPaneHeader>
                 <LazyCodeEditor
                   value={b}
                   language="http"

@@ -463,12 +463,13 @@ export default function OASTView() {
               <span className="grow" />
               <input
                 type="search"
-                placeholder="Filter by IP, domain, query, rule..."
+                aria-label="Filter interactions"
+                placeholder="Filter by address, domain, query, or rule"
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 style={{ width: 240 }}
               />
-              <span className="dim mono">{filteredInteractions.length} / {interactions.length} captured</span>
+              <span className="dim mono">{filteredInteractions.length.toLocaleString()} of {interactions.length.toLocaleString()} interactions</span>
             </div>
 
             <div className="table-scroll-container">

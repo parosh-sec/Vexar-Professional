@@ -1,0 +1,96 @@
+:root[data-appearance="japandi"] {
+  --bg: #201d19;
+  --bg-elev: #28241f;
+  --bg-elev-2: #2e2924;
+  --bg-elev-3: #37312b;
+  --editor-bg: #24211d;
+  --table-bg: var(--editor-bg);
+  --border: #51483d;
+  --border-subtle: #3c352e;
+  --border-strong: #796b5d;
+  --text: #ebe3d7;
+  --theme-text-dim: #b4a99a;
+  --theme-text-muted: #a99d8f;
+  --japandi-terracotta: #c98b69;
+  --japandi-olive: #a4ae85;
+  --japandi-walnut: #c6a37f;
+  --accent: var(--japandi-terracotta);
+  --on-accent: #201d19;
+  --hover-bg: #38312a;
+  --glass-highlight: none;
+  --surface-shadow: none;
+  --ok: #a4ae85;
+  --warn: #e6bc78;
+  --err: #efa29b;
+  --tok-method-get: #9bbadd;
+  --tok-method-post: #e4a987;
+  --tok-method-put: var(--warn);
+  --tok-method-delete: var(--err);
+  --tok-method-patch: #c5aad1;
+  --tok-header-key: #dfae91;
+  --tok-header-host: #9ac9be;
+  --tok-json-key: var(--tok-method-get);
+  --tok-number: #c5aad1;
+}
+
+:root[data-appearance="japandi"][data-theme="light"] {
+  --bg: #f5f1e8;
+  --bg-elev: #eee9df;
+  --bg-elev-2: #faf7f0;
+  --bg-elev-3: #e8e0d3;
+  --editor-bg: #fcfaf5;
+  --border: #d9cfc0;
+  --border-subtle: #e5ded3;
+  --border-strong: #9e8d78;
+  --text: #302a24;
+  --theme-text-dim: #665d53;
+  --theme-text-muted: #72675b;
+  --japandi-terracotta: #914e34;
+  --japandi-olive: #4f603e;
+  --japandi-walnut: #765139;
+  --on-accent: #fff9f2;
+  --hover-bg: #ebe5db;
+  --ok: #4f603e;
+  --warn: #805514;
+  --err: #a43535;
+  --tok-method-get: #305b80;
+  --tok-method-post: #894d31;
+  --tok-method-patch: #6e4979;
+  --tok-header-key: #85492f;
+  --tok-header-host: #366459;
+  --tok-number: #6e4979;
+}
+
+[data-appearance="japandi"][data-japandi-accent="olive"] { --accent: var(--japandi-olive); }
+[data-appearance="japandi"][data-japandi-accent="walnut"] { --accent: var(--japandi-walnut); }
+
+[data-appearance="japandi"] {
+  --accent-dim: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --accent-subtle: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-2: var(--accent);
+  --action-fill: var(--accent);
+  --action-ink: var(--on-accent);
+  --ok-subtle: color-mix(in srgb, var(--ok) 12%, transparent);
+  --warn-subtle: color-mix(in srgb, var(--warn) 12%, transparent);
+  --err-subtle: color-mix(in srgb, var(--err) 12%, transparent);
+  --tok-status-2xx: var(--ok);
+  --tok-status-3xx: var(--warn);
+  --tok-status-4xx: var(--tok-method-post);
+  --tok-status-5xx: var(--err);
+  --tok-string: var(--ok);
+  --tok-keyword: var(--tok-method-patch);
+  --tok-tag: var(--tok-header-key);
+  --tok-attr: var(--warn);
+  --tok-path: var(--text);
+  --tok-header-val: var(--text);
+  --tok-var: var(--text);
+  --tok-comment: var(--text-muted);
+  --tok-punct: var(--text-muted);
+}
+
+[data-appearance="japandi"] :is(.app-header-brand-name, .settings-sidebar-header, .settings-section h3, .mcp-heading h3) {
+  font-family: "Source Serif 4", "Liberation Serif", Georgia, serif;
+}
+[data-appearance="japandi"] * {
+  scrollbar-color: var(--border-strong) transparent;
+}

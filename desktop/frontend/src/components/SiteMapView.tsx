@@ -560,15 +560,18 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                     const bareHost = hostOf(selected.host);
                     const inHostScope = matchesTarget(bareHost, scope.hosts || []);
                     return (
+                      <div className="row wrap">
+                      <span className="pill">{inHostScope ? "In scope" : "Outside scope"}</span>
                       <button
                         onClick={() => void (inHostScope ? removeHostFromScope(selected.host) : addHostToScope(selected.host))}
                       >
                         <Icon name="shield" size={13} />
-                        {inHostScope ? "In Scope" : "Add to Scope"}
+                        {inHostScope ? "Remove from scope" : "Add to scope"}
                       </button>
+                      </div>
                     );
                   })()}
-                  <button onClick={() => void copyTextWithNotice(selected.url || selectedKey, "URL")}>Copy Request URL</button>
+                  <button onClick={() => void copyTextWithNotice(selected.url || selectedKey, "URL")}>Copy URL</button>
                   <button onClick={() => setScanHost(selected.host)} disabled={!!progress}>Scan Host</button>
                 </header>
                 <ResizableSplit

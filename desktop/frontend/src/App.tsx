@@ -843,7 +843,7 @@ export default function App() {
                 <RulesView />
               </div>
               <div style={{ display: tab === "ai" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <AIView onStatus={setAi} onOpenTargets={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} />
+                <AIView onStatus={setAi} onOpenFlow={openFlow} onOpenTargets={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} />
               </div>
               <div style={{ display: tab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
                 <SettingsView />

@@ -41,10 +41,22 @@ func (s *Server) callToolCtx(ctx context.Context, name string, args json.RawMess
 	}
 	r, ok := s.runTool(ctx, name, args)
 	if ok {
-		s.record(Activity{
+		activity := Activity{
 			At: time.Now(), Tool: name, Action: describeCall(name, args),
 			Result: firstLine(r), Error: r.IsError,
-		})
+		}
+		if !r.IsError && (name == "get_flow" || name == "get_flow_bytes") {
+			var source struct {
+				ID int64 `json:"id"`
+			}
+			if json.Unmarshal(args, &source) == nil && source.ID > 0 {
+				activity.FlowID = source.ID
+			}
+		}
+		if !r.IsError && name == "send_request" {
+			activity.FlowID, _ = r.StructuredContent["flow_id"].(int64)
+		}
+		s.record(activity)
 	}
 	return r, ok
 }

@@ -5,6 +5,14 @@
   gap: 8px;
 }
 
+.row.wrap {
+  flex-wrap: wrap;
+}
+
+.row.wrap > * {
+  max-inline-size: 100%;
+}
+
 .col {
   display: flex;
   flex-direction: column;
@@ -98,7 +106,7 @@ textarea.payloads {
 /* MCP client setup */
 .setup-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -521,7 +529,7 @@ textarea.payloads {
 
 .intruder-result-filter-panel {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
   align-items: end;
   gap: 10px;
   padding: 10px 12px;
@@ -1634,8 +1642,9 @@ td.empty {
 }
 
 .settings-sidebar {
-  width: 215px;
-  min-width: 215px;
+  width: clamp(9rem, 19vw, 215px);
+  min-width: 0;
+  overflow: auto;
   flex-shrink: 0;
   background: var(--glass-bg);
   border-right: 1px solid var(--border);
@@ -1695,6 +1704,7 @@ td.empty {
 }
 
 .settings-content {
+  min-width: 0;
   flex: 1;
   padding: 20px 24px;
   display: flex;
@@ -1711,7 +1721,7 @@ td.empty {
 
 .appearance-accent-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -1724,7 +1734,7 @@ td.empty {
 
 .appearance-options-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
   gap: 12px;
   width: 100%;
 }
@@ -1778,14 +1788,9 @@ td.empty {
   max-width: 176px;
 }
 
-.settings-form-grid .num-stepper input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
 .shortcuts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -2105,7 +2110,7 @@ td.empty {
 
 .hash-inspector-card {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: 6px;
   padding: 8px 12px;
   background: var(--bg-elev);
@@ -2278,9 +2283,8 @@ td.empty {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 9px;
+  min-height: var(--ui-control-h, 30px);
+  padding: 0 var(--ui-action-pad-x, 9px);
   border-radius: var(--radius-sm);
   background: transparent;
   border: 1px solid transparent;
@@ -2898,8 +2902,7 @@ td.empty {
 }
 
 .seg-control button {
-  height: 24px;
-  min-height: 24px;
+  min-height: var(--ui-compact-control-h);
   padding: 0 9px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -3118,10 +3121,9 @@ input[type="number"] {
 }
 
 .num-stepper input[type="number"] {
-  width: 76px;
-  min-width: 52px;
-  max-width: 112px;
-  flex: 0 0 auto;
+  width: 7ch;
+  min-width: 0;
+  flex: 1 1 7ch;
   min-height: 0;
   height: 100%;
   border: 0;

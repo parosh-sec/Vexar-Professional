@@ -43,18 +43,18 @@ export function ThemePicker() {
   const mode = useSyncExternalStore(subscribeAppearance, getThemeMode);
 
   return (
-    <div className="theme-picker" role="radiogroup" aria-label="Theme">
+    <div className="theme-picker" role="group" aria-label="Theme mode">
       {CYCLE.map((m) => (
         <button
           key={m}
-          role="radio"
-          aria-checked={mode === m}
+          type="button"
+          aria-pressed={mode === m}
           className={"theme-choice" + (mode === m ? " active" : "")}
           onClick={() => setThemeMode(m)}
         >
           <Icon name={MODE_ICON[m]} size={18} />
           <span>{THEME_LABELS[m]}</span>
-          {m === "system" && <span className="dim theme-choice-hint">follows the OS</span>}
+          {m === "system" && <span className="theme-choice-hint">Follows OS</span>}
         </button>
       ))}
     </div>
