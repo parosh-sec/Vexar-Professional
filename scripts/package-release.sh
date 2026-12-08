@@ -30,6 +30,13 @@ cp "${ROOT_DIR}/desktop/build/bin/vexar" "${STAGE_DIR}/vexar-linux-amd64"
 cp "${ROOT_DIR}/vexar-cli" "${STAGE_DIR}/vexar-cli-linux-amd64"
 chmod +x "${STAGE_DIR}/vexar-linux-amd64" "${STAGE_DIR}/vexar-cli-linux-amd64"
 
+WINDOWS_EXE="vexar-windows-amd64.exe"
+windows_artifacts=()
+if [[ -f "${ROOT_DIR}/desktop/build/bin/${WINDOWS_EXE}" ]]; then
+  cp "${ROOT_DIR}/desktop/build/bin/${WINDOWS_EXE}" "${STAGE_DIR}/"
+  windows_artifacts+=("${WINDOWS_EXE}")
+fi
+
 # 2. Debian / Ubuntu / Kali Package (.deb)
 echo "--> Building Debian package (.deb)..."
 DEB_DIR="${STAGE_DIR}/deb-build"
@@ -117,7 +124,7 @@ echo "--> Generating and verifying checksums.txt..."
   "vexar_${VER_NUM}_amd64.deb" \
   "vexar-cli-${VERSION}-linux-amd64.tar.gz" \
   "vexar-${VERSION}-linux-amd64.tar.gz" \
-  "vexar-extension-${VERSION}.zip" > checksums.txt && sha256sum -c checksums.txt)
+  "vexar-extension-${VERSION}.zip" "${windows_artifacts[@]}" > checksums.txt && sha256sum -c checksums.txt)
 
 chmod 755 "${STAGE_DIR}"
 

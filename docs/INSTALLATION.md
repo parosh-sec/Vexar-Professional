@@ -7,7 +7,7 @@ This guide covers the prerequisites, compilation, installation, desktop integrat
 ## 1. Prerequisites
 
 ### Core Toolchains
-- **Go**: 1.25 or newer for the desktop app, or 1.24 or newer for the standalone CLI ([golang.org](https://go.dev/dl/))
+- **Go**: 1.26 or newer for desktop and CLI builds ([golang.org](https://go.dev/dl/))
 - **Node.js**: 20.19+ in the 20.x series, or 22.12+, with npm ([nodejs.org](https://nodejs.org/))
 - **Wails v2 CLI**:
   ```bash
@@ -70,6 +70,24 @@ sudo dnf install -y \
 - Install the Go and Node.js versions listed under Core Toolchains.
 
 ---
+
+### Windows desktop
+
+1. Open **vexar-windows-amd64.exe** on Windows 10 or 11 x64. For the local cross-build, the file is in **dist-release**.
+2. Install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) if prompted.
+3. Start a project and try the managed browser first. For HTTPS inspection in an external browser that uses Windows trust, export the VEXAR root certificate from **Settings → Certificates** and import it into **Current User → Trusted Root Certification Authorities**. Remove the certificate when you no longer need it. The app’s automatic trust installation is available on Linux and macOS.
+
+To build the Windows executable from source, build the frontend first and run Wails from the desktop directory. These commands also work for the Linux-to-Windows cross-build with Wails v2.17.1.
+
+```text
+cd desktop/frontend
+npm ci
+npm run build
+cd ..
+wails build -platform windows/amd64 -s -skipbindings -m -nosyncgomod -trimpath -o vexar-windows-amd64.exe
+```
+
+The EXE is written to **desktop/build/bin**. The build is unsigned. Native Windows launch, HTTPS capture, and managed browser integration still need a Windows smoke test.
 
 ## 2. Building from Source
 

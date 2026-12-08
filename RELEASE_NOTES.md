@@ -4,7 +4,7 @@ Current version: **2.5.2**. Update this file for each release rather than creati
 
 ## Version 2.5.2
 
-VEXAR Professional v2.5.0 delivers a complete 6-phase UI/UX consistency overhaul, unified shared primitives (`Tooltip`, `SelectMenu`, `tables.css`, `RequestInspector` in Intercept & History), Brutalist & Light/Dark theme refinements, and hardened proxy history recording for intercepted out-of-scope requests.
+VEXAR Professional v2.5.2 delivers a complete 6-phase UI/UX consistency overhaul, unified shared primitives (`Tooltip`, `SelectMenu`, `tables.css`, `RequestInspector` in Intercept & History), Brutalist & Light/Dark theme refinements, and hardened proxy history recording for intercepted out-of-scope requests.
 
 ---
 
@@ -12,12 +12,17 @@ VEXAR Professional v2.5.0 delivers a complete 6-phase UI/UX consistency overhaul
 
 | Artifact | Type | Target Platform | Description |
 |---|---|---|---|
+| **vexar-windows-amd64.exe** | Portable executable | Windows 10 and 11 x64 | Desktop app with embedded frontend and WebView2 support |
 | **`vexar_2.5.2_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
 | **`vexar-v2.5.2-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
 | **`vexar-cli-v2.5.2-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
 | **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
 | **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
 | **`vexar-extension-v2.5.2.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
+
+### Windows build
+
+The portable x64 EXE was cross-built on Linux. The workspace disk-space check now uses the Windows volume API on Windows. WebView2 is required, and certificate installation for HTTPS inspection uses the manual Windows trust workflow. Native startup and browser integration still need a Windows smoke test. See the [Windows setup guide](docs/INSTALLATION.md#windows-desktop).
 
 ### What's New in v2.5.2
 

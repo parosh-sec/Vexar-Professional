@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/vexar/vexar/internal/project"
@@ -577,11 +576,10 @@ func checkDiskSpace(path string, minBytes uint64) error {
 		}
 		dir = parent
 	}
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(dir, &fs); err != nil || fs.Bsize <= 0 {
+	avail, err := availableDiskBytes(dir)
+	if err != nil {
 		return nil
 	}
-	avail := fs.Bavail * uint64(fs.Bsize)
 	if avail < minBytes {
 		return fmt.Errorf("storage: insufficient free disk space at %s (%d MiB free, need %d MiB)", dir, avail/(1<<20), minBytes/(1<<20))
 	}

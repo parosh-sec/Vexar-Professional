@@ -192,7 +192,11 @@ Press <kbd>?</kbd> anywhere to view the interactive shortcut reference:
 
 ## Installation & Downloads
 
-See the [GitHub Releases page](https://github.com/cypher-21/Vexar-Professional/releases) for published Linux `x86_64` packages.
+See the [GitHub Releases page](https://github.com/cypher-21/Vexar-Professional/releases) for release downloads.
+
+### Windows 10 and 11 (x64)
+
+Open **vexar-windows-amd64.exe** from the release assets or from your local build. It is a portable desktop executable. Install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) if VEXAR prompts for it. See the [Windows setup guide](docs/INSTALLATION.md#windows-desktop) for HTTPS certificate trust and build instructions.
 
 ### Option 1: Debian / Ubuntu / Kali (`.deb` package)
 ```bash
@@ -223,7 +227,7 @@ chmod +x vexar
 ## Quickstart (Building from Source)
 
 ### Prerequisites
-- **Go**: 1.25+ for the desktop app (1.24+ for standalone CLI)
+- **Go**: 1.26+
 - **Node.js**: 20.19+ or 22.12+, with `npm`
 - **Wails v2 CLI**: `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
 - **Linux System Libraries** (Debian / Ubuntu / Kali):
