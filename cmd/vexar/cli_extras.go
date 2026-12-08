@@ -139,7 +139,7 @@ func saveCLIProject(
 	scopeMu.RUnlock()
 
 	return project.Save(path, project.File{
-		Version:          "2.5.1",
+		Version:          "2.5.2",
 		Flows:            dtos,
 		Rules:            ruleSet.List(),
 		Findings:         findings.Findings(),

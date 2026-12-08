@@ -1,25 +1,25 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.5.1**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.5.2**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
 
-## Version 2.5.1
+## Version 2.5.2
 
 VEXAR Professional v2.5.0 delivers a complete 6-phase UI/UX consistency overhaul, unified shared primitives (`Tooltip`, `SelectMenu`, `tables.css`, `RequestInspector` in Intercept & History), Brutalist & Light/Dark theme refinements, and hardened proxy history recording for intercepted out-of-scope requests.
 
 ---
 
-### Release Artifacts (`v2.5.1`)
+### Release Artifacts (`v2.5.2`)
 
 | Artifact | Type | Target Platform | Description |
 |---|---|---|---|
-| **`vexar_2.5.1_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
-| **`vexar-v2.5.1-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
-| **`vexar-cli-v2.5.1-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
+| **`vexar_2.5.2_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
+| **`vexar-v2.5.2-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
+| **`vexar-cli-v2.5.2-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
 | **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
 | **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
-| **`vexar-extension-v2.5.1.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
+| **`vexar-extension-v2.5.2.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
 
-### What's New in v2.5.1
+### What's New in v2.5.2
 
 #### 1. Complete UI/UX Consistency Overhaul & Brutalist Theme
 - **Unified Design System & Shared Primitives**: Replaced remaining native `<select>` elements with frosted `SelectMenu`, added portal `Tooltip` overlays, standardized `color-scheme` and thin scrollbars across all engines, centered flex empty-table states, consolidated table styling into `tables.css`, and refined Light/Dark and Brutalist theme styling (`brutalist.css`, `theme.ts`, `editorSettings.ts`).
