@@ -4,6 +4,47 @@ This guide covers the prerequisites, compilation, installation, desktop integrat
 
 ---
 
+## Install a release build
+
+- **Windows x64:** Use the [portable EXE instructions](#windows-desktop). The current build was cross-compiled.
+- **Linux x64:** Use the [desktop package or the standalone CLI](#linux-desktop-and-cli).
+- **macOS:** Use the [source build instructions](#macos-build-from-source). This release has no macOS binary.
+
+### Windows desktop
+
+1. Download `vexar-windows-amd64.exe` from the official release if listed, or use the local file in `dist-release`. Save it in a folder where you want to keep it.
+2. Verify the download if you have the accompanying SHA-256 file. Run this in PowerShell in the download directory and compare the hash to the published checksum.
+
+   ```powershell
+   Get-FileHash ./vexar-windows-amd64.exe -Algorithm SHA256
+   ```
+
+3. Double-click the EXE. It runs as a portable app. If VEXAR prompts for the runtime, install [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) and reopen the EXE.
+4. Start a project, open the managed browser, and check for traffic in **History**.
+
+The current EXE is unsigned. Windows may warn about an unrecognized publisher. Verify the source and checksum before opening it. Native Windows startup, HTTPS capture, and managed-browser integration still need a smoke test.
+
+For HTTPS inspection in an external browser that uses Windows trust, export the VEXAR root certificate from **Settings → Certificates** and import it into **Current User → Trusted Root Certification Authorities**. Remove the certificate from the store when you finish using it.
+
+### Linux desktop and CLI
+
+On Debian, Ubuntu, or Kali x64, open a terminal in the download directory and run:
+
+```bash
+sudo apt install ./vexar_2.5.2_amd64.deb
+vexar
+```
+
+The desktop package includes both the app and `vexar-cli`. For a headless setup, download `vexar-cli-linux-amd64` separately:
+
+```bash
+chmod +x vexar-cli-linux-amd64
+./vexar-cli-linux-amd64 -help
+./vexar-cli-linux-amd64 -addr 127.0.0.1:8080
+```
+
+The CLI runs in the foreground. Press **Ctrl+C** to stop it.
+
 ## 1. Prerequisites
 
 ### Core Toolchains
@@ -71,24 +112,6 @@ sudo dnf install -y \
 
 ---
 
-### Windows desktop
-
-1. Open **vexar-windows-amd64.exe** on Windows 10 or 11 x64. For the local cross-build, the file is in **dist-release**.
-2. Install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) if prompted.
-3. Start a project and try the managed browser first. For HTTPS inspection in an external browser that uses Windows trust, export the VEXAR root certificate from **Settings → Certificates** and import it into **Current User → Trusted Root Certification Authorities**. Remove the certificate when you no longer need it. The app’s automatic trust installation is available on Linux and macOS.
-
-To build the Windows executable from source, build the frontend first and run Wails from the desktop directory. These commands also work for the Linux-to-Windows cross-build with Wails v2.17.1.
-
-```text
-cd desktop/frontend
-npm ci
-npm run build
-cd ..
-wails build -platform windows/amd64 -s -skipbindings -m -nosyncgomod -trimpath -o vexar-windows-amd64.exe
-```
-
-The EXE is written to **desktop/build/bin**. The build is unsigned. Native Windows launch, HTTPS capture, and managed browser integration still need a Windows smoke test.
-
 ## 2. Building from Source
 
 ### Step 1: Clone the Repository
@@ -103,10 +126,33 @@ The Wails CLI builds the desktop frontend. On Linux with WebKitGTK 4.1, use:
 cd desktop
 wails build -tags webkit2_41 -clean
 ```
-On macOS or Windows, run `wails build -clean` from `desktop/`. On Linux, the resulting executable is at:
-```bash
-desktop/build/bin/vexar
+The Linux executable is written to `desktop/build/bin/vexar`.
+
+#### Windows build from source
+
+With Wails v2.17.1 installed, run from the repository root:
+
+```text
+cd desktop/frontend
+npm ci
+npm run build
+cd ..
+wails build -platform windows/amd64 -s -skipbindings -m -nosyncgomod -trimpath -o vexar-windows-amd64.exe
 ```
+
+The output is `desktop/build/bin/vexar-windows-amd64.exe`. This is the same command used for the Linux-to-Windows cross-build.
+
+#### macOS build from source
+
+On a Mac with Xcode Command Line Tools installed, run from the repository root:
+
+```bash
+cd desktop
+wails build -clean
+open build/bin/*.app
+```
+
+Use the local Mac architecture for this build. A prebuilt macOS app and native validation are pending.
 
 ### Step 3: Build the Headless CLI Binary (Optional)
 If you want to run VEXAR in a headless environment, inside Docker, or as a background service:

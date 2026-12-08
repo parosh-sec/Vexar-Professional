@@ -192,35 +192,28 @@ Press <kbd>?</kbd> anywhere to view the interactive shortcut reference:
 
 ## Installation & Downloads
 
-See the [GitHub Releases page](https://github.com/cypher-21/Vexar-Professional/releases) for release downloads.
+Choose the file for your operating system and how you want to use VEXAR. Published downloads are listed on [GitHub Releases](https://github.com/cypher-21/Vexar-Professional/releases).
 
-### Windows 10 and 11 (x64)
+| I want to… | File | What to do |
+|---|---|---|
+| Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. The current build was cross-compiled and still needs a native Windows smoke test. |
+| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.5.2_amd64.deb` | Run `sudo apt install ./vexar_2.5.2_amd64.deb` in the download directory, then open VEXAR from the app menu. |
+| Run the desktop app on Linux x64 without a system package | `vexar-v2.5.2-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
+| Run VEXAR without a desktop window on Linux x64 | `vexar-cli-linux-amd64` | Run `chmod +x vexar-cli-linux-amd64`, then use `./vexar-cli-linux-amd64 -help`. |
 
-Open **vexar-windows-amd64.exe** from the release assets or from your local build. It is a portable desktop executable. Install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) if VEXAR prompts for it. See the [Windows setup guide](docs/INSTALLATION.md#windows-desktop) for HTTPS certificate trust and build instructions.
+### Windows first run
 
-### Option 1: Debian / Ubuntu / Kali (`.deb` package)
-```bash
-sudo apt install ./vexar_2.5.2_amd64.deb
-vexar
-```
+1. Save the EXE in a folder where you want to keep it, then double-click it. The local build is in `dist-release`.
+2. If prompted, install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/), then reopen VEXAR.
+3. Start a project and open the managed browser. Check **History** for the first captured request.
 
-### Option 2: Standalone Binary
-```bash
-# Desktop GUI Application (requires GTK3 and WebKitGTK 4.1)
-chmod +x vexar-linux-amd64
-./vexar-linux-amd64
+The EXE is unsigned, so Windows may show a trust warning. Verify the download source and checksum. See the [Windows setup guide](docs/INSTALLATION.md#windows-desktop) for checksum verification and optional certificate setup for external browsers.
 
-# Headless CLI Tool
-chmod +x vexar-cli-linux-amd64
-./vexar-cli-linux-amd64 -addr 127.0.0.1:8080
-```
+### macOS
 
-### Option 3: Tarball Archive (`.tar.gz`)
-```bash
-tar -xzvf vexar-v2.5.2-linux-amd64.tar.gz
-chmod +x vexar
-./vexar
-```
+There is no prebuilt macOS artifact in this release. The repository has [macOS build instructions](docs/INSTALLATION.md#macos-build-from-source), but a macOS build and native smoke test remain unverified.
+
+I don’t have a Mac handy. The first macOS smoke test is waiting for someone with an Apple on their desk.
 
 ---
 

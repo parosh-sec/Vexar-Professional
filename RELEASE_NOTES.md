@@ -4,25 +4,23 @@ Current version: **2.5.2**. Update this file for each release rather than creati
 
 ## Version 2.5.2
 
-VEXAR Professional v2.5.2 delivers a complete 6-phase UI/UX consistency overhaul, unified shared primitives (`Tooltip`, `SelectMenu`, `tables.css`, `RequestInspector` in Intercept & History), Brutalist & Light/Dark theme refinements, and hardened proxy history recording for intercepted out-of-scope requests.
+This release provides Linux x64 desktop and CLI packages and a portable Windows x64 desktop build. macOS remains a source-build option with no prebuilt macOS artifact.
 
----
+### Choose a download
 
-### Release Artifacts (`v2.5.2`)
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar-windows-amd64.exe` | Windows 10 or 11 x64 desktop | Double-click the EXE. Install WebView2 if prompted. |
+| `vexar_2.5.2_amd64.deb` | Debian-family Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.5.2_amd64.deb`, then open VEXAR from the app menu. |
+| `vexar-v2.5.2-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar`. |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | Make the file executable and run it. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 command-line tool | Make the file executable, then run `./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.5.2-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract into a separate directory. The CLI inside is named `vexar`. |
+| `vexar-extension-v2.5.2.zip` | Companion extension for Chromium browsers | See the [browser extension setup](docs/INSTALLATION.md). |
 
-| Artifact | Type | Target Platform | Description |
-|---|---|---|---|
-| **vexar-windows-amd64.exe** | Portable executable | Windows 10 and 11 x64 | Desktop app with embedded frontend and WebView2 support |
-| **`vexar_2.5.2_amd64.deb`** | Debian Package | Linux `x86_64` (Ubuntu / Debian / Kali) | System package installer registering `/usr/bin/vexar` and `/usr/bin/vexar-cli` with desktop launcher and vector icon |
-| **`vexar-v2.5.2-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Portable GUI application bundle with desktop entry and assets |
-| **`vexar-cli-v2.5.2-linux-amd64.tar.gz`** | Tarball Archive | Linux `x86_64` | Standalone CLI proxy and security scanner tool bundle |
-| **`vexar-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone desktop GUI executable |
-| **`vexar-cli-linux-amd64`** | Single Binary | Linux `x86_64` | Direct standalone CLI executable |
-| **`vexar-extension-v2.5.2.zip`** | Zip Archive | All Chromium Browsers | Companion browser extension (Manifest v3) for 1-click proxy routing |
+### Windows build status
 
-### Windows build
-
-The portable x64 EXE was cross-built on Linux. The workspace disk-space check now uses the Windows volume API on Windows. WebView2 is required, and certificate installation for HTTPS inspection uses the manual Windows trust workflow. Native startup and browser integration still need a Windows smoke test. See the [Windows setup guide](docs/INSTALLATION.md#windows-desktop).
+The Windows EXE was cross-built on Linux and checked as a Windows x64 GUI executable. It is portable and unsigned. Native launch, WebView2 first run, and browser capture remain pending. The workspace disk-space check uses the Windows volume API. See the [Windows setup guide](docs/INSTALLATION.md#windows-desktop) for installation, checksum verification, and external-browser certificate setup.
 
 ### What's New in v2.5.2
 
