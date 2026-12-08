@@ -649,6 +649,7 @@ export default function App() {
                 <Icon name="menu" size={16} />
               </button>
               <div className="app-header-brand" title="VEXAR Professional">
+                <img src="/favicon.svg" width={20} height={20} alt="" />
                 <span className="app-header-brand-name">VEXAR</span>
                 <span className="app-header-brand-badge">PRO</span>
               </div>

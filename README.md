@@ -2,33 +2,19 @@
   <img src="assets/banner.svg" alt="VEXAR Professional — Web Application Security Testing Desktop Application" width="100%">
 </p>
 
-<p align="center">
-  <a href="https://github.com/cypher-21/Vexar-Professional.git"><img src="https://img.shields.io/badge/VEXAR-Professional-orange?style=flat-square" alt="VEXAR Professional"></a>
-  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Version"></a>
-  <a href="desktop/frontend/package.json"><img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 18"></a>
-  <a href="desktop/wails.json"><img src="https://img.shields.io/badge/Wails-v2-DF1A29?style=flat-square" alt="Wails v2"></a>
-</p>
-
-<p align="center">
-  <a href="#workflow--screenshots"><b>Screenshots</b></a> •
-  <a href="#module-reference--workflows"><b>Module Guide</b></a> •
-  <a href="#target--scope-vs-scanner"><b>Target vs Scanner</b></a> •
-  <a href="#quickstart-building-from-source"><b>Quickstart</b></a> •
-  <a href="docs/INSTALLATION.md"><b>Installation</b></a> •
-  <a href="docs/USER_GUIDE.md"><b>User Guide</b></a> •
-  <a href="docs/MCP_INTEGRATION.md"><b>MCP Setup</b></a> •
-  <a href="RELEASE_NOTES.md"><b>Release Notes</b></a>
-</p>
-
----
-
 # VEXAR Professional
 
-**VEXAR Professional** (`v2.5.2`) is an open-source desktop HTTP/HTTPS intercepting proxy and web security testing workbench built with Go and Wails v2. It combines an intercepting HTTP/1.1 & HTTP/2 proxy (including mTLS, `InvisibleProxy` SNI routing, SSE streaming, and WebSocket fragment reassembly) with a **SQLite WAL + FTS5 workspace** (`.vexar.db`), programmable filtering (`HTTPQL` and JavaScript `Bambda`), CodeMirror 6 HTTP/body editing, TanStack-virtualized 100k+ flow tables, manual replay and HTTP/2 Single-Packet Attack race testing (**Repeater**), automated payload fuzzing (**Intruder**), active/passive auditing with **persistent Chromium CDP runtime DOM-taint & SPA crawling**, **Target** discovery with **Auth Compare / IDOR detection**, JavaScript traffic scripting (**Tamper**), encoding/JWT analysis, out-of-band callbacks (**OAST** with automatic Finding promotion), hardware-tuned **Performance Profiles**, and a hardened **72-tool MCP server** with Full Raw Automation Mode.
+VEXAR is an open-source desktop HTTP/HTTPS proxy and workbench for authorized web security testing. Capture traffic, find the exchange you need, inspect or replay it, and keep the evidence in a local project.
 
-> **Authorised Testing Only**: VEXAR Professional decrypts, inspects, and modifies network traffic. Use it strictly against systems you own or have explicit, documented authorisation to assess.
+[Downloads](https://github.com/cypher-21/Vexar-Professional/releases) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER_GUIDE.md) · [MCP setup](docs/MCP_INTEGRATION.md) · [Release notes](RELEASE_NOTES.md)
 
----
+**Start here**
+
+1. [Install and launch VEXAR](#installation--downloads).
+2. Start a project and open the managed browser to capture a request.
+3. Select the exchange in **History** to inspect the request and response. Use **Repeater** to keep an edited copy alongside the original.
+
+Projects can retain traffic in a local SQLite workspace. History supports filters and full-text search, and the desktop app includes tools for replay, comparison, decoding, notes, and reporting.
 
 ## Workflow & Screenshots
 
@@ -39,77 +25,78 @@ Inspect every proxied HTTP request and response in real time, search wire messag
 
 ![VEXAR Proxy History](docs/screenshots/09-history.png)
 
----
+<details>
+<summary>More workspace screenshots</summary>
 
 ### 2. Intercept & Conditional Interception Rules
 Pause HTTP requests and responses in flight before they reach the server or browser, or configure rule-based **Bypass / Intercept** filters for specific hosts, paths, methods, headers, bodies, status codes, or static assets.
 
 ![VEXAR Intercept with Conditional Rules](docs/screenshots/10-intercept.png)
 
----
-
 ### 3. Target & Site Map
 Organise captured sites hierarchically by scheme, host, and path, inspect captured exchanges inline, run the **Autonomous Crawler**, execute soft-404 calibrated **Content Discovery**, import **OpenAPI / GraphQL** schemas, and run multi-role **Auth Compare** access-control checks.
 
 ![VEXAR Target Site Map](docs/screenshots/02-sitemap.png)
-
----
 
 ### 4. Scope Configuration
 Define **Include** and **Exclude** scope rules by protocol, host/wildcard/IP, port, or path prefix (with optional Regex matching and static-asset exclusion presets), validate URLs live with the **Test URL** evaluator, and drop out-of-scope recording from history.
 
 ![VEXAR Target Scope](docs/screenshots/08-scope.png)
 
----
-
 ### 5. Repeater (Tab Groups, Group Send & Race Condition Testing)
 Edit raw or structured HTTP requests iteratively, manage multi-tab testing groups (`Default`, `Race Test`), run **All-Tab / Group Send** attacks (**H2 Single-Packet Attack**, **Parallel**, **Sequence**), and inspect phase timing (`DNS`/`TCP`/`TLS`/`TTFB`/`Total`).
 
 ![VEXAR Repeater](docs/screenshots/11-repeater.png)
-
----
 
 ### 6. Intruder
 Mark insertion points (`§`), combine 9 payload generators (`Text List`, `Number Range`, `Null Payloads`, `Character Blocks`, `Brute Forcer`, `Dates`, `Custom Iterator`, `Character Frobber`, `Username Generator`) with ordered payload processors, throttle via **Resource Pools**, and compare baseline byte deltas.
 
 ![VEXAR Intruder](docs/screenshots/04-intruder.png)
 
----
-
 ### 7. Scanner (Passive Audits, ActiveScan++, BChecks & Triage)
 Monitor bounded per-request scans and site audits, inspect every probe's sent request and response in **Scan traffic**, manage custom passive regex rules and declarative YAML/JSON **BChecks**, and export `CSV`, `HTML`, `Markdown`, or `SARIF v2.1.0` reports.
 
 ![VEXAR Scanner](docs/screenshots/05-scanner.png)
-
----
 
 ### 8. Tamper Script Engine
 Write synchronous Goja JavaScript `onRequest(req)` / `onResponse(res)` hooks executed directly in the traffic pipeline across Proxy, Repeater, Intruder, and Scanner, test scripts immediately with **Dry Run**, or load built-in security templates.
 
 ![VEXAR Tamper Script](docs/screenshots/03-tamper.png)
 
----
-
 ### 9. Decoder & Codec Workbench
 Chain reversible multi-step transformations (`URL`, `Double URL`, `Base64`, `Base64URL`, `Hex`, `HTML Entities`, `Unicode`, `Binary`, `ROT13`, `Gzip`, `SQL/JS CharCode`, `Timestamp`, `SSE Stream`, `Protobuf / gRPC Wire`, `JWT`), unwrap nested encodings with **Smart Decode**, and compute live hashes (`MD5`, `SHA-1`, `SHA-256`, `SHA-512`).
 
 ![VEXAR Decoder Workbench](docs/screenshots/07-decoder.png)
 
----
-
 ### 10. Settings, Certificates & UI Customization
-Manage the local ECDSA Root CA and system trust, configure HTTP/2 MITM, Invisible Proxy, SSL Pass-Through, and extra listeners, manage **Session Handling & Cookie Jar**, tune **Resource Pools**, and customise **Accent Color**, **Interface Font**, **UI Density**, **Overlay Surface**, and **Corner Style** under **Settings → Appearance**.
+Manage the local ECDSA Root CA and system trust, configure HTTP/2 MITM, Invisible Proxy, SSL Pass-Through, and extra listeners, manage **Session Handling & Cookie Jar**, tune **Resource Pools**, and customise accent, interface font, density, surface finish, and corner style under **Settings → Appearance**.
 
 ![VEXAR Settings and Root CA](docs/screenshots/06-ca-settings.png)
-
----
 
 ### 11. Out-of-Band Testing (OAST)
 Detect blind SSRF, XXE, blind XSS, and DNS exfiltration using correlated Interactsh callback domains or VEXAR's built-in air-gap local HTTP/DNS listener with a custom HTTP responder and automatic subdomain hex/base64url decoding.
 
 ![VEXAR OAST Workbench](docs/screenshots/01-oast.png)
 
----
+### 12. Appearance
+
+Preview typography, density, and editor colors with a sample exchange before returning to your workspace.
+
+![VEXAR Appearance and HTTP editor preview](docs/screenshots/12-appearance.png)
+
+### 13. MCP access
+
+Configure client access and review permissions. **Live Calls** shows recorded client activity.
+
+![VEXAR MCP access](docs/screenshots/13-mcp.png)
+
+### 14. WebSocket
+
+Inspect captured sessions and their frames.
+
+![VEXAR WebSocket workspace](docs/screenshots/14-websocket.png)
+
+</details>
 
 ## Module Reference & Workflows
 
@@ -125,7 +112,7 @@ Detect blind SSRF, XXE, blind XSS, and DNS exfiltration using correlated Interac
 - **Endpoint Deduplication (`Dedup`)**: A single-click toggle that collapses repeated requests sharing the same `method + host + path` so noisy polling or analytics calls never bury unique API endpoints.
 
 ### Live Intercept & Conditional Rules
-- Toggle global interception with **Ctrl+T** or the toolbar button (`Requests: intercepting` / `Requests: passing through`).
+- Toggle global interception with **Ctrl+T** or the toolbar button (**Intercept requests** / **Stop intercepting**).
 - Edit raw requests or responses inline, update `Content-Length` automatically (**Auto CL**), toggle `GET <-> POST`, forward (**Ctrl+Space**), drop (**Ctrl+Shift+D**), or check **Hold this response** to pause only the response for that forwarded request.
 - Use **Rules** to maintain ordered **Conditional Interception Rules**: choose **Intercept** or **Do Not Intercept** (Bypass takes priority), direction (**Request**, **Response**, **Both**), target field (`Host`, `Path`, `Method`, `Full URL`, `Extension`, `Headers`, `Body`, `Response Status`, `Content-Type`), operator (`Contains`, `Does not contain`, `Equals`, `Regex`, `Static assets list`), and pattern.
 - Right-click any endpoint in Proxy History or Site Map to set **Armed Intercepts** that pause only the next live browser hit matching that path.
@@ -209,7 +196,7 @@ See the [GitHub Releases page](https://github.com/cypher-21/Vexar-Professional/r
 
 ### Option 1: Debian / Ubuntu / Kali (`.deb` package)
 ```bash
-sudo apt install ./vexar_2.0.0_amd64.deb
+sudo apt install ./vexar_2.5.2_amd64.deb
 vexar
 ```
 
@@ -226,7 +213,7 @@ chmod +x vexar-cli-linux-amd64
 
 ### Option 3: Tarball Archive (`.tar.gz`)
 ```bash
-tar -xzvf vexar-v2.0.0-linux-amd64.tar.gz
+tar -xzvf vexar-v2.5.2-linux-amd64.tar.gz
 chmod +x vexar
 ./vexar
 ```
@@ -257,8 +244,8 @@ cd ..
 go build -o vexar-cli ./cmd/vexar
 ./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 
-# 3. Package and verify v2.0.0 artifacts
-./scripts/package-release.sh v2.0.0
+# 3. Package and verify v2.5.2 artifacts
+./scripts/package-release.sh v2.5.2
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```

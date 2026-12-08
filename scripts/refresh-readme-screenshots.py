@@ -29,6 +29,9 @@ SHOTS = {
     "decoder": "07-decoder.png",
     "settings": "06-ca-settings.png",
     "oast": "01-oast.png",
+    "appearance": "12-appearance.png",
+    "mcp": "13-mcp.png",
+    "websocket": "14-websocket.png",
 }
 
 # This mock is injected before Vite's module script. The application itself
@@ -166,7 +169,7 @@ function tick() {
   if (document.querySelector('.start-session-option') && !opened) {
     opened = true; document.querySelector('.start-session-option').click();
   }
-  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',scanner:'Scanner',settings:'Settings',decoder:'Decoder'}[shot];
+  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',scanner:'Scanner',settings:'Settings',appearance:'Settings',websocket:'WebSocket',decoder:'Decoder'}[shot];
   if (!selected && label) {
     if (shot === 'decoder' || shot === 'tamper') {
       const toggle = document.querySelector('.sidebar-toggle-btn');
@@ -203,11 +206,19 @@ function tick() {
     if (row && !row.dataset.sampleSelected) { row.dataset.sampleSelected = '1'; row.click(); }
   }
   if (shot === 'scanner') {
-    const probesTab = [...document.querySelectorAll('.scanner-view [role="tab"]')].find(x => x.textContent.trim().startsWith('Active Probes'));
+    const probesTab = [...document.querySelectorAll('.scanner-view [role="tab"]')].find(x => x.textContent.trim().startsWith('Active probes'));
     if (probesTab && probesTab.getAttribute('aria-selected') !== 'true' && !probesTab.dataset.sampleClicked) {
       probesTab.dataset.sampleClicked = '1';
       probesTab.click();
     }
+  }
+  if (shot === 'mcp' && !selected) {
+    const button = document.querySelector('.workspace-mcp-btn');
+    if (button) { selected = true; button.click(); }
+  }
+  if (shot === 'appearance') {
+    const appearance = [...document.querySelectorAll('.settings-nav-btn')].find(x => x.textContent.trim() === 'Appearance');
+    if (appearance && !document.querySelector('.appearance-preview')) appearance.click();
   }
   if (shot === 'settings') {
     const certBtn = [...document.querySelectorAll('.settings-nav-btn')].find(x => x.textContent.includes('Certificate') || x.textContent.includes('CA'));
@@ -237,6 +248,9 @@ function tick() {
     }
   }
   const ready = {
+    appearance: () => document.querySelector('.appearance-preview .cm-content'),
+    mcp: () => document.querySelector('.mcp-heading'),
+    websocket: () => [...document.querySelectorAll('.toolbar b')].some(x => x.textContent === 'WebSocket sessions' && x.getClientRects().length),
     history: () => document.querySelector('.hist-table tbody tr.sel'),
     intercept: () => document.querySelector('.rule-drawer .rule-card'),
     repeater: () => document.querySelector('.repeater-commandbar'),
