@@ -117,23 +117,23 @@ var WordlistPresets = map[string][]string{
 
 // Config configures a directory/content discovery run.
 type Config struct {
-	BaseURL          string                 `json:"baseUrl"`
-	Preset           string                 `json:"preset"`
-	WordlistPath     string                 `json:"wordlistPath,omitempty"`
-	CustomPaths      []string               `json:"customPaths,omitempty"`
-	Extensions       []string               `json:"extensions,omitempty"`
-	HideStatuses     []int                     `json:"hideStatuses,omitempty"`
-	FollowRedirects  bool                      `json:"followRedirects,omitempty"`
-	Concurrency      int                       `json:"concurrency"`
-	RateLimitMs      int                    `json:"rateLimitMs,omitempty"`
-	AutoThrottle     bool                   `json:"autoThrottle,omitempty"`
-	MaxRequests      int                    `json:"maxRequests,omitempty"`
-	InsecureUpstream bool                   `json:"insecureUpstream"`
-	UpstreamProxy    string                 `json:"upstreamProxy,omitempty"`
+	BaseURL          string                     `json:"baseUrl"`
+	Preset           string                     `json:"preset"`
+	WordlistPath     string                     `json:"wordlistPath,omitempty"`
+	CustomPaths      []string                   `json:"customPaths,omitempty"`
+	Extensions       []string                   `json:"extensions,omitempty"`
+	HideStatuses     []int                      `json:"hideStatuses,omitempty"`
+	FollowRedirects  bool                       `json:"followRedirects,omitempty"`
+	Concurrency      int                        `json:"concurrency"`
+	RateLimitMs      int                        `json:"rateLimitMs,omitempty"`
+	AutoThrottle     bool                       `json:"autoThrottle,omitempty"`
+	MaxRequests      int                        `json:"maxRequests,omitempty"`
+	InsecureUpstream bool                       `json:"insecureUpstream"`
+	UpstreamProxy    string                     `json:"upstreamProxy,omitempty"`
 	BeforeSend       func() bool                `json:"-"`
 	WaitIfPaused     func(context.Context) bool `json:"-"`
 	OnProgress       func(done, total, rl int)  `json:"-"`
-	OnProbe          func(ProbeEvent)          `json:"-"`
+	OnProbe          func(ProbeEvent)           `json:"-"`
 }
 
 // ProbeEvent reports each individual Content Discovery HTTP probe (calibration, hit, 404/filtered, or error).
@@ -183,6 +183,7 @@ func loadWordlistPaths(path string, maxLines int) []string {
 			break
 		}
 	}
+	_ = sc.Err()
 	return out
 }
 
@@ -281,11 +282,21 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 	var backoffUntil time.Time
 	var rateLimitedTotal atomic.Int64
 	var consecutive429 atomic.Int64
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	triggerStop := func() {
+		stopOnce.Do(func() { close(stopCh) })
+	}
 	effectiveDelay := time.Duration(cfg.RateLimitMs) * time.Millisecond
 	waitTurn := func() bool {
 		for {
 			if ctx.Err() != nil {
 				return false
+			}
+			select {
+			case <-stopCh:
+				return false
+			default:
 			}
 			if cfg.WaitIfPaused != nil && !cfg.WaitIfPaused(ctx) {
 				return false
@@ -308,6 +319,9 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				t.Stop()
+				return false
+			case <-stopCh:
 				t.Stop()
 				return false
 			case <-t.C:
@@ -477,9 +491,13 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 					return
 				}
 				if cfg.AutoThrottle && consecutive429.Load() >= 8 {
+					triggerStop()
 					return
 				}
 				f := probePath(rel)
+				if cfg.AutoThrottle && consecutive429.Load() >= 8 {
+					triggerStop()
+				}
 				done := int(doneCount.Add(1))
 				if cfg.OnProgress != nil {
 					cfg.OnProgress(done, totalCount, int(rateLimitedTotal.Load()))
@@ -544,6 +562,10 @@ func Run(ctx context.Context, cfg Config, onHit func(Hit), onFlow func(*proxy.Fl
 			close(jobs)
 			wg.Wait()
 			return hits, ctx.Err()
+		case <-stopCh:
+			close(jobs)
+			wg.Wait()
+			return hits, nil
 		case jobs <- rel:
 		}
 	}

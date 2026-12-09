@@ -107,6 +107,9 @@ func (a *App) saveSQLiteWorkspace(path string) error {
 				return err
 			}
 			if filepath.Clean(live.Path()) == filepath.Clean(path) {
+				if err := live.Checkpoint(); err != nil {
+					return fmt.Errorf("checkpoint workspace db: %w", err)
+				}
 				return nil
 			}
 			return live.ExportSnapshot(path)
@@ -133,6 +136,10 @@ func (a *App) saveSQLiteWorkspace(path string) error {
 	if err := db.Close(); err != nil {
 		return err
 	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(path + suffix)
+	}
+	_ = os.Chmod(tmp, 0o600)
 	return os.Rename(tmp, path)
 }
 

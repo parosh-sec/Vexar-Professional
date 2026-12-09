@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/proxy"
@@ -45,8 +46,10 @@ type AuthCompareRow struct {
 func (a *App) RunAuthCompare(roles []AuthRoleSpec, flowIDs []int64) ([]AuthCompareRow, error) {
 	net := a.GetNetworkSettings()
 	sender := proxy.NewSender(proxy.SenderConfig{
+		Tool:             "authcompare",
 		InsecureUpstream: net.InsecureUpstream,
 		UpstreamProxy:    net.UpstreamProxy,
+		Middleware:       a.outboundMiddleware(),
 	})
 	ctx := a.ctx
 	if ctx == nil {
@@ -126,6 +129,9 @@ func (a *App) RunAuthCompare(roles []AuthRoleSpec, flowIDs []int64) ([]AuthCompa
 // RunIDORProbe checks selected flows for IDOR/BOLA by perturbing numeric identifiers
 // and automatically records verified leads in the scanner findings table.
 func (a *App) RunIDORProbe(flowIDs []int64) (int, error) {
+	if len(flowIDs) == 0 {
+		return 0, fmt.Errorf("select at least one flow ID to probe for IDOR")
+	}
 	net := a.GetNetworkSettings()
 	sender := proxy.NewSender(proxy.SenderConfig{
 		InsecureUpstream: net.InsecureUpstream,
@@ -162,6 +168,9 @@ func (a *App) RunIDORProbe(flowIDs []int64) (int, error) {
 				added++
 			}
 		}
+	}
+	if added > 0 {
+		a.emit("scanner:changed", int64(0))
 	}
 	return added, nil
 }

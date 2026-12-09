@@ -9,6 +9,7 @@ import HistoryView from "./components/HistoryView";
 const ComparerView = lazy(() => import("./components/ComparerView"));
 const JwtView = lazy(() => import("./components/JwtView"));
 const DecoderView = lazy(() => import("./components/DecoderView"));
+const SequencerView = lazy(() => import("./components/SequencerView"));
 const InterceptView = lazy(() => import("./components/InterceptView"));
 const RepeaterView = lazy(() => import("./components/RepeaterView"));
 const IntruderView = lazy(() => import("./components/IntruderView"));
@@ -43,6 +44,7 @@ type TabKey =
   | "decoder"
   | "jwt"
   | "comparer"
+  | "sequencer"
   | "rules"
   | "tamper"
   | "oast"
@@ -78,6 +80,7 @@ const TABS: NavItem<TabKey>[] = [
 
   { key: "decoder", label: "Decoder", icon: "decoder", group: "tools" },
   { key: "comparer", label: "Comparer", icon: "compare", group: "tools" },
+  { key: "sequencer", label: "Sequencer", icon: "code", group: "tools" },
   { key: "jwt", label: "JWT Editor", icon: "key", group: "tools" },
 
   { key: "settings", label: "Settings", icon: "settings", group: "system" },
@@ -85,7 +88,12 @@ const TABS: NavItem<TabKey>[] = [
 ];
 
 export default function App() {
-  const [tab, setTab] = useState<TabKey>("history");
+  const [tab, setTabState] = useState<TabKey>("history");
+  const [mountedTabs, setMountedTabs] = useState<Set<TabKey>>(() => new Set(["history"]));
+  const setTab = useCallback((next: TabKey) => {
+    setTabState(next);
+    setMountedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+  }, []);
   const [scanSeed, setScanSeed] = useState<number | null>(null);
   const [targetScopeTrigger, setTargetScopeTrigger] = useState(0);
   const [status, setStatus] = useState<ProxyStatus>({ running: false, addr: "127.0.0.1:8080" });
@@ -300,9 +308,13 @@ export default function App() {
     // Installing/removing CA or updating MCP settings updates header indicators live.
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
     const offMCP = on("mcp:status", (s: MCPStatus) => setAi(s));
+    const offTamperDisabled = on("project:tamper-disabled", () => {
+      notify("Loaded project's Tamper script was disabled for security — review and enable it in Tamper Script.", "info");
+    });
     return () => {
       offTrust();
       offMCP();
+      offTamperDisabled();
     };
   }, []);
 
@@ -525,6 +537,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const state = shortcutStateRef.current;
       const mod = e.metaKey || e.ctrlKey;
       if (e.key === "?" && !mod && !isTypingTarget(e.target)) {
@@ -780,75 +793,29 @@ export default function App() {
             />
             <main className="content">
               <Suspense fallback={<div className="pad dim">Loading workspace module…</div>}>
-                <div style={{ display: tab === "history" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <HistoryView
-                  onSendToRepeater={sendToRepeater}
-                  onSendToIntruder={sendToIntruder}
-                  onOpenScanner={() => setTab("findings")}
-                  onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }}
-                  focusFlow={focusFlow}
-                  clearFocus={() => setFocusFlow(null)}
-                  isVisible={tab === "history"}
-                />
-              </div>
-              <div style={{ display: tab === "intercept" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <InterceptView
-                  intercepting={intercepting}
-                  setIntercepting={setIntercepting}
-                  onQueueChange={setQueueCount}
-                  onSendToRepeater={sendToRepeater}
-                  onOpenRepeaterTab={openRepeaterTab}
-                  onSendToIntruder={sendToIntruder}
-                />
-              </div>
-              <div style={{ display: tab === "repeater" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <RepeaterView
-                  pending={repeaterQueue}
-                  clearPending={() => setRepeaterQueue([])}
-                  isVisible={tab === "repeater"}
-                  onWorkspaceChange={setRepeaterWorkspace}
-                  onSendToIntruder={sendToIntruder}
-                />
-              </div>
-              <div style={{ display: tab === "intruder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />
-              </div>
-              <div style={{ display: tab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <ScannerView onOpenFlow={openFlow} onOpenScope={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />
-              </div>
-              <div style={{ display: tab === "oast" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <OASTView />
-              </div>
-              <div style={{ display: tab === "tamper" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <TamperView />
-              </div>
-              <div style={{ display: tab === "websocket" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <WebSocketView />
-              </div>
-              <div style={{ display: tab === "sitemap" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />
-              </div>
-              <div style={{ display: tab === "organizer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />
-              </div>
-              <div style={{ display: tab === "comparer" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <ComparerView seed={comparerSeed} clearSeed={() => setComparerSeed(null)} />
-              </div>
-              <div style={{ display: tab === "jwt" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <JwtView seed={jwtSeed} clearSeed={() => setJwtSeed(null)} />
-              </div>
-              <div style={{ display: tab === "decoder" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <DecoderView seed={decoderSeed} clearSeed={() => setDecoderSeed(null)} />
-              </div>
-              <div style={{ display: tab === "rules" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <RulesView />
-              </div>
-              <div style={{ display: tab === "ai" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <AIView onStatus={setAi} onOpenFlow={openFlow} onOpenTargets={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} />
-              </div>
-              <div style={{ display: tab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, height: "100%", width: "100%", flexDirection: "column" }}>
-                <SettingsView />
-              </div>
+                {([
+                  ["history", <HistoryView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenScanner={() => setTab("findings")} onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }} focusFlow={focusFlow} clearFocus={() => setFocusFlow(null)} isVisible={tab === "history"} />],
+                  ["intercept", <InterceptView intercepting={intercepting} setIntercepting={setIntercepting} onQueueChange={setQueueCount} onSendToRepeater={sendToRepeater} onOpenRepeaterTab={openRepeaterTab} onSendToIntruder={sendToIntruder} isVisible={tab === "intercept"} />],
+                  ["repeater", <RepeaterView pending={repeaterQueue} clearPending={() => setRepeaterQueue([])} isVisible={tab === "repeater"} onWorkspaceChange={setRepeaterWorkspace} onSendToIntruder={sendToIntruder} />],
+                  ["intruder", <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />],
+                  ["findings", <ScannerView onOpenFlow={openFlow} onOpenScope={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />],
+                  ["oast", <OASTView />],
+                  ["tamper", <TamperView />],
+                  ["websocket", <WebSocketView />],
+                  ["sitemap", <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />],
+                  ["organizer", <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />],
+                  ["comparer", <ComparerView seed={comparerSeed} clearSeed={() => setComparerSeed(null)} />],
+                  ["jwt", <JwtView seed={jwtSeed} clearSeed={() => setJwtSeed(null)} />],
+                  ["decoder", <DecoderView seed={decoderSeed} clearSeed={() => setDecoderSeed(null)} />],
+                  ["sequencer", <SequencerView />],
+                  ["rules", <RulesView />],
+                  ["ai", <AIView onStatus={setAi} onOpenFlow={openFlow} onOpenTargets={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} />],
+                  ["settings", <SettingsView />],
+                ] as const).map(([key, view]) =>
+                  key === "history" || mountedTabs.has(key) ? (
+                    <div key={key} className={`tab-panel${tab === key ? " active" : ""}`}>{view}</div>
+                  ) : null
+                )}
               </Suspense>
             </main>
           </div>

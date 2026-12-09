@@ -102,8 +102,13 @@ type Config struct {
 	// Protocol selects wire mode: "", "auto", "http1", "http2", "raw", "single_packet".
 	Protocol string
 
+	// PreserveCL skips automatic Content-Length syncing when fuzzing smuggling payloads.
+	PreserveCL bool
+
 	// Pool applies named shared concurrency + RPS throttling when set.
 	Pool *pool.Spec
+	// PoolLimiter optionally supplies a pre-created shared Limiter (takes precedence over Pool).
+	PoolLimiter *pool.Limiter
 
 	// IncludeBaseline dispatches an unmodified baseline request at index 0 and computes LengthDelta/StatusChanged.
 	IncludeBaseline bool
@@ -504,6 +509,8 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 
 		if strings.EqualFold(a.cfg.Protocol, "single_packet") {
 			raceEng := race.NewEngine(a.cfg.InsecureUpstream)
+			raceEng.UpstreamProxy = a.cfg.UpstreamProxy
+			policy := proxy.NormalizeRedirectPolicy(a.cfg.RedirectPolicy, a.cfg.FollowRedirects)
 			batchCap := a.cfg.Concurrency
 			if batchCap <= 0 || batchCap > 25 {
 				batchCap = 15
@@ -513,19 +520,80 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 				if len(batch) == 0 {
 					return
 				}
-				targets := make([]race.Target, len(batch))
-				for i, bj := range batch {
-					targets[i] = race.Target{
-						Scheme: a.cfg.Scheme,
-						Host:   a.cfg.Host,
-						Raw:    a.tmpl.Render(bj.values),
-					}
+				if !a.sleepDelay(ctx) {
+					return
 				}
-				flows, raceErr := raceEng.SendRace(ctx, targets, "single_packet")
+				if a.cfg.PoolLimiter != nil && !a.cfg.PoolLimiter.Pace(ctx) {
+					return
+				}
+				mw := a.cfg.Middleware
+				var targets []race.Target
+				batchToTarget := make([]int, len(batch))
+				droppedIdx := make([]bool, len(batch))
+				reqRaws := make([][]byte, len(batch))
+
 				for i, bj := range batch {
+					raw := a.tmpl.Render(bj.values)
+					if !a.cfg.PreserveCL {
+						raw = proxy.SyncRawContentLength(raw)
+					}
+					if mw != nil {
+						if mw.PrepareRequestCtx != nil {
+							nextRaw, drop, err := mw.PrepareRequestCtx(ctx, "intruder", a.cfg.Scheme, a.cfg.Host, raw, false)
+							if drop || err != nil {
+								droppedIdx[i] = true
+								batchToTarget[i] = -1
+								continue
+							}
+							if len(nextRaw) > 0 {
+								raw = nextRaw
+							}
+						} else if mw.PrepareRequest != nil {
+							nextRaw, drop, err := mw.PrepareRequest("intruder", a.cfg.Scheme, a.cfg.Host, raw)
+							if drop || err != nil {
+								droppedIdx[i] = true
+								batchToTarget[i] = -1
+								continue
+							}
+							if len(nextRaw) > 0 {
+								raw = nextRaw
+							}
+						}
+					}
+					reqRaws[i] = raw
+					batchToTarget[i] = len(targets)
+					targets = append(targets, race.Target{
+						Scheme:          a.cfg.Scheme,
+						Host:            a.cfg.Host,
+						Raw:             raw,
+						PreserveCL:      a.cfg.PreserveCL,
+						FollowRedirects: policy != proxy.RedirectPolicyNever,
+						RedirectPolicy:  policy,
+						MaxRedirects:    proxy.EffectiveMaxRedirects(a.cfg.MaxRedirects),
+						ScopeCheck:      a.cfg.ScopeCheck,
+					})
+				}
+
+				var flows []*proxy.Flow
+				var raceErr error
+				if len(targets) > 0 {
+					flows, raceErr = raceEng.SendRace(ctx, targets, "single_packet")
+				}
+				for i, bj := range batch {
+					if droppedIdx[i] {
+						fl := &proxy.Flow{Scheme: a.cfg.Scheme, Host: a.cfg.Host, Error: "request dropped by middleware"}
+						res := a.resultFromFlow(bj, fl)
+						annotateBaseline(&res)
+						select {
+						case out <- res:
+						case <-ctx.Done():
+							return
+						}
+						continue
+					}
 					var fl *proxy.Flow
-					if i < len(flows) {
-						fl = flows[i]
+					if ti := batchToTarget[i]; ti >= 0 && ti < len(flows) {
+						fl = flows[ti]
 					}
 					if fl == nil {
 						errMsg := "no response in burst"
@@ -533,6 +601,21 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 							errMsg = "single_packet burst failed: " + raceErr.Error()
 						}
 						fl = &proxy.Flow{Scheme: a.cfg.Scheme, Host: a.cfg.Host, Error: errMsg}
+					} else if mw != nil {
+						retryFn := func(nextRaw []byte) *proxy.Flow {
+							return a.sender.SendWithOptions(ctx, nextRaw, a.cfg.Scheme, a.cfg.Host, proxy.SendOptions{
+								FollowRedirects: policy != proxy.RedirectPolicyNever,
+								RedirectPolicy:  policy,
+								MaxRedirects:    proxy.EffectiveMaxRedirects(a.cfg.MaxRedirects),
+								PreserveCL:      a.cfg.PreserveCL,
+								ScopeCheck:      a.cfg.ScopeCheck,
+							})
+						}
+						if mw.OnResponseCtx != nil {
+							fl = mw.OnResponseCtx(ctx, "intruder", a.cfg.Scheme, a.cfg.Host, reqRaws[i], fl, retryFn, false)
+						} else if mw.OnResponse != nil {
+							fl = mw.OnResponse("intruder", a.cfg.Scheme, a.cfg.Host, reqRaws[i], fl, retryFn)
+						}
 					}
 					res := a.resultFromFlow(bj, fl)
 					annotateBaseline(&res)
@@ -548,20 +631,28 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 				if ctx.Err() != nil {
 					break
 				}
+				if !a.waitIfPaused(ctx) {
+					break
+				}
 				batch = append(batch, j)
 				if len(batch) >= batchCap {
 					flushBurst()
 				}
 			}
-			flushBurst()
+			if ctx.Err() == nil && len(batch) > 0 {
+				flushBurst()
+			}
 			return
 		}
 
-		poolSpec := pool.Spec{Concurrency: a.cfg.Concurrency}
-		if a.cfg.Pool != nil {
-			poolSpec = *a.cfg.Pool
+		lim := a.cfg.PoolLimiter
+		if lim == nil {
+			poolSpec := pool.Spec{Concurrency: a.cfg.Concurrency}
+			if a.cfg.Pool != nil {
+				poolSpec = *a.cfg.Pool
+			}
+			lim = pool.NewLimiter(poolSpec)
 		}
-		lim := pool.NewLimiter(poolSpec)
 		var wg sync.WaitGroup
 	loop:
 		for j := range jobsCh {
@@ -706,6 +797,7 @@ func (a *Attack) dispatch(ctx context.Context, j job, lim *pool.Limiter) Result 
 		FollowRedirects: policy != proxy.RedirectPolicyNever,
 		RedirectPolicy:  policy,
 		MaxRedirects:    proxy.EffectiveMaxRedirects(a.cfg.MaxRedirects),
+		PreserveCL:      a.cfg.PreserveCL,
 		ScopeCheck:      a.cfg.ScopeCheck,
 	}
 	var f *proxy.Flow

@@ -380,6 +380,7 @@ func (r *runner) runBChecks() {
 		if detail == "" {
 			detail = fmt.Sprintf("BCheck rule %q matched status %d (%dms).", bc.Name, f.StatusCode, f.Duration)
 		}
+		*r.evidenceID = evID
 		r.add(bc.Severity, "BCheck: "+bc.Name, detail)
 		r.confirm(detail, r.baselineID, evID)
 	}

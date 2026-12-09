@@ -306,6 +306,7 @@ func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*
 	}
 	if wsURL == "" {
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		_ = os.RemoveAll(profileDir)
 		return nil, errors.New("crawler: CDP debugger port did not become ready")
 	}

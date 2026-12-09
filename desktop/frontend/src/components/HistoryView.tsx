@@ -19,7 +19,7 @@ import {
   HistoryQuery,
   ScopeConfig,
 } from "../lib/api";
-import { exportFlowsToCurl } from "../lib/httpMessage";
+import { exportFlowsToCurl, requestToCurl } from "../lib/httpMessage";
 import { responsePreview, shareResponseSnapshot } from "../lib/responsePreview";
 import { splitRawHeadersBody } from "../lib/httpEditorUtils";
 import HttpExchangeSplit from "./HttpExchangeSplit";
@@ -52,6 +52,18 @@ function loadPageSize(): number {
 }
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
+const EXPORT_FORMATS: [string, string, string][] = [
+  ["har", "HAR 1.2 Archive", ".har"],
+  ["curl", "cURL Commands Script", ".sh"],
+  ["csv", "CSV Spreadsheet", ".csv"],
+  ["raw", "Raw HTTP Traffic", ".txt"],
+  ["json", "JSON Flows Dump", ".json"],
+];
+async function runAggressiveScan(fn: () => void | Promise<unknown>) {
+  if (await confirmDialog("Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?", { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true })) {
+    void fn();
+  }
+}
 
 interface FilterPreset {
   name: string;
@@ -576,9 +588,10 @@ export default function HistoryView({
     };
   }, [filtersOpen]);
 
-  // Ctrl/Cmd+K from anywhere focuses the quick search field.
+  // Ctrl/Cmd+K or / on the visible History tab focuses the quick search field.
   useEffect(() => {
     const focus = () => {
+      if (!visibleRef.current) return;
       const el = filterInput.current;
       if (!el) return;
       el.focus();
@@ -588,57 +601,49 @@ export default function HistoryView({
     return () => window.removeEventListener("vexar:focus-filter", focus);
   }, []);
 
-  // Keyboard shortcuts: Ctrl+R -> Send to Repeater, Ctrl+I -> Send to Intruder
+  // Keyboard shortcuts (active History tab only): Ctrl+R -> Repeater, Ctrl+I -> Intruder
   useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      const key = e.key.toLowerCase();
-      if (key === "r") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (selectedIds.size > 1) {
-          batchSendToRepeater();
-        } else if (selId != null) {
-          onSendToRepeater(selId);
-          notify(`Flow #${selId} queued into Repeater.`, "ok");
-        } else if (visibleRows.length > 0) {
-          onSendToRepeater(visibleRows[0].id);
-          notify(`Flow #${visibleRows[0].id} queued into Repeater.`, "ok");
-        }
-      } else if (key === "i") {
-        e.preventDefault();
-        e.stopPropagation();
-        handleCustomSendToIntruder();
-      }
-    };
-
     const handleCustomSend = () => {
+      if (!visibleRef.current) return;
       if (selectedIds.size > 1) {
         batchSendToRepeater();
-      } else if (selId != null) {
-        onSendToRepeater(selId);
-        notify(`Flow #${selId} queued into Repeater.`, "ok");
-      } else if (visibleRows.length > 0) {
-        onSendToRepeater(visibleRows[0].id);
-        notify(`Flow #${visibleRows[0].id} queued into Repeater.`, "ok");
+      } else {
+        const id = selId ?? visibleRows[0]?.id;
+        if (id != null) {
+          onSendToRepeater(id);
+          notify(`Flow #${id} queued into Repeater.`, "ok");
+        }
       }
     };
 
     const handleCustomSendToIntruder = () => {
+      if (!visibleRef.current) return;
       if (view) {
         onSendToIntruder(view);
         notify(`Flow #${view.id} sent to Intruder.`, "ok");
-      } else if (selId != null) {
-        api.getFlow(selId).then((f) => {
-          onSendToIntruder(f);
-          notify(`Flow #${f.id} sent to Intruder.`, "ok");
-        }).catch(() => {});
-      } else if (visibleRows.length > 0) {
-        api.getFlow(visibleRows[0].id).then((f) => {
-          onSendToIntruder(f);
-          notify(`Flow #${f.id} sent to Intruder.`, "ok");
-        }).catch(() => {});
+      } else {
+        const id = selId ?? visibleRows[0]?.id;
+        if (id != null) {
+          api.getFlow(id).then((f) => {
+            onSendToIntruder(f);
+            notify(`Flow #${f.id} sent to Intruder.`, "ok");
+          }).catch(() => {});
+        }
+      }
+    };
+
+    const handleKey = (e: KeyboardEvent) => {
+      if (!visibleRef.current || e.defaultPrevented) return;
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "r") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCustomSend();
+      } else if (key === "i") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCustomSendToIntruder();
       }
     };
 
@@ -814,27 +819,6 @@ export default function HistoryView({
     return `${head}\n<html>\n  <body>\n    <form action="${esc(action)}" method="${esc(f.method.toUpperCase())}">\n${inputs}\n      <input type="submit" value="Submit request">\n    </form>\n    <script>document.forms[0].submit();</script>\n  </body>\n</html>\n`;
   };
 
-  const buildCurl = (f: FlowView): string => {
-    const sh = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
-    const sep = f.requestRaw.indexOf("\r\n\r\n");
-    const head = sep >= 0 ? f.requestRaw.slice(0, sep) : f.requestRaw;
-    const body = sep >= 0 ? f.requestRaw.slice(sep + 4) : "";
-    const lines = head.split("\r\n");
-    const method = (lines[0]?.split(" ")[0] || f.method).toUpperCase();
-    const parts = [`curl -i -sS -X ${method} ${sh(f.url)}`];
-    for (const line of lines.slice(1)) {
-      if (!line) continue;
-      const i = line.indexOf(":");
-      if (i < 0) continue;
-      const name = line.slice(0, i).trim();
-      // These are set by the client/transport, not the caller.
-      if (/^(content-length|connection|accept-encoding|proxy-connection)$/i.test(name)) continue;
-      parts.push(`  -H ${sh(line.trim())}`);
-    }
-    if (body) parts.push(`  --data-raw ${sh(body)}`);
-    return parts.join(" \\\n");
-  };
-
   const shareFlow = (id: number, open: boolean) => shareResponseSnapshot(async () => {
     const flow = await api.getFlow(id);
     const { body } = splitRawHeadersBody(flow.responseRaw);
@@ -844,7 +828,7 @@ export default function HistoryView({
   const copyFromFlow = async (id: number, kind: "url" | "curl") => {
     try {
       const f = await api.getFlow(id);
-      const text = kind === "url" ? f.url : buildCurl(f);
+      const text = kind === "url" ? f.url : requestToCurl(f.requestRaw, f.url);
       if (await copyText(text)) {
         notify(kind === "url" ? "URL copied." : "cURL command copied.", "ok");
       } else {
@@ -962,16 +946,7 @@ export default function HistoryView({
             label: "Active Scan+ (Aggressive)",
             icon: "alert",
             danger: true,
-            onClick: async () => {
-              if (
-                !(await confirmDialog(
-                  "Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?",
-                  { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true }
-                ))
-              )
-                return;
-              void scanFromMenu(ctx.id, true);
-            },
+            onClick: () => void runAggressiveScan(() => scanFromMenu(ctx.id, true)),
           },
           { separator: true },
           {
@@ -1103,8 +1078,87 @@ export default function HistoryView({
 
   const activeFilterCount = [filter, hostFilter, pathFilter, httpql, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
 
+  const sharedFilterProps = {
+    filtersOpen,
+    setFiltersOpen,
+    filterPopoverPanel,
+    filterPos,
+    filter,
+    setFilter,
+    hostFilter,
+    setHostFilter,
+    pathFilter,
+    setPathFilter,
+    searchBodies,
+    setSearchBodies,
+    method,
+    setMethod,
+    methods: METHODS,
+    statusMin,
+    setStatusMin,
+    statusMax,
+    setStatusMax,
+    hideStatus,
+    setHideStatus,
+    lengthMin,
+    setLengthMin,
+    lengthMax,
+    setLengthMax,
+    durationMin,
+    setDurationMin,
+    durationMax,
+    setDurationMax,
+    mime,
+    setMime,
+    extension,
+    setExtension,
+    hasParameters,
+    setHasParameters,
+    annotated,
+    setAnnotated,
+    edited,
+    setEdited,
+    listener,
+    setListener,
+    inScopeOnly,
+    setInScopeOnly,
+    targetHosts,
+    presets,
+    applyPreset,
+    savePreset,
+    deletePreset,
+    httpqlOpen,
+    httpql,
+    setHttpql,
+    httpqlErr,
+    bambdaOpen,
+    bambda,
+    setBambda,
+    customColScript,
+    setCustomColScript,
+    bambdaErr,
+    bambdaAutoOpen,
+    onToggleBambdaAuto: () => {
+      const next = !bambdaAutoOpen;
+      setBambdaAutoOpen(next);
+      if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
+    },
+    bambdaRules,
+    setBambdaRules,
+    bambdaRuleErr,
+    onSaveBambdaRules: async () => {
+      setBambdaRuleErr("");
+      try {
+        await api.setBambdaRules(bambdaRules);
+        notify("Saved Bambda auto-tag rules.", "ok");
+      } catch (e: any) {
+        setBambdaRuleErr(String(e?.message ?? e));
+      }
+    },
+  };
+
   return (
-    <div className="split-v">
+    <div className="split-v h100">
       <div className="toolbar history-toolbar">
         <div className="history-quick-search">
           <Icon name="search" size={14} />
@@ -1155,164 +1209,10 @@ export default function HistoryView({
             <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
             <span>▾</span>
           </button>
-          <HistoryFilterPopover
-            filtersOpen={filtersOpen}
-            setFiltersOpen={setFiltersOpen}
-            filterPopoverPanel={filterPopoverPanel}
-            filterPos={filterPos}
-            filter={filter}
-            setFilter={setFilter}
-            hostFilter={hostFilter}
-            setHostFilter={setHostFilter}
-            pathFilter={pathFilter}
-            setPathFilter={setPathFilter}
-            searchBodies={searchBodies}
-            setSearchBodies={setSearchBodies}
-            method={method}
-            setMethod={setMethod}
-            methods={METHODS}
-            statusMin={statusMin}
-            setStatusMin={setStatusMin}
-            statusMax={statusMax}
-            setStatusMax={setStatusMax}
-            hideStatus={hideStatus}
-            setHideStatus={setHideStatus}
-            lengthMin={lengthMin}
-            setLengthMin={setLengthMin}
-            lengthMax={lengthMax}
-            setLengthMax={setLengthMax}
-            durationMin={durationMin}
-            setDurationMin={setDurationMin}
-            durationMax={durationMax}
-            setDurationMax={setDurationMax}
-            mime={mime}
-            setMime={setMime}
-            extension={extension}
-            setExtension={setExtension}
-            hasParameters={hasParameters}
-            setHasParameters={setHasParameters}
-            annotated={annotated}
-            setAnnotated={setAnnotated}
-            edited={edited}
-            setEdited={setEdited}
-            listener={listener}
-            setListener={setListener}
-            inScopeOnly={inScopeOnly}
-            setInScopeOnly={setInScopeOnly}
-            targetHosts={targetHosts}
-            presets={presets}
-            applyPreset={applyPreset}
-            savePreset={savePreset}
-            deletePreset={deletePreset}
-            httpqlOpen={httpqlOpen}
-            httpql={httpql}
-            setHttpql={setHttpql}
-            httpqlErr={httpqlErr}
-            bambdaOpen={bambdaOpen}
-            bambda={bambda}
-            setBambda={setBambda}
-            customColScript={customColScript}
-            setCustomColScript={setCustomColScript}
-            bambdaErr={bambdaErr}
-            bambdaAutoOpen={bambdaAutoOpen}
-            onToggleBambdaAuto={() => {
-              const next = !bambdaAutoOpen;
-              setBambdaAutoOpen(next);
-              if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
-            }}
-            bambdaRules={bambdaRules}
-            setBambdaRules={setBambdaRules}
-            bambdaRuleErr={bambdaRuleErr}
-            onSaveBambdaRules={async () => {
-              setBambdaRuleErr("");
-              try {
-                await api.setBambdaRules(bambdaRules);
-                notify("Saved Bambda auto-tag rules.", "ok");
-              } catch (e: any) {
-                setBambdaRuleErr(String(e?.message ?? e));
-              }
-            }}
-          />
+          <HistoryFilterPopover {...sharedFilterProps} />
         </div>
         <span className="history-result-count">{total.toLocaleString()} Flows</span>
-        <HistoryQueryBars
-          filtersOpen={filtersOpen}
-          setFiltersOpen={setFiltersOpen}
-          filterPopoverPanel={filterPopoverPanel}
-          filterPos={filterPos}
-          filter={filter}
-          setFilter={setFilter}
-          hostFilter={hostFilter}
-          setHostFilter={setHostFilter}
-          pathFilter={pathFilter}
-          setPathFilter={setPathFilter}
-          searchBodies={searchBodies}
-          setSearchBodies={setSearchBodies}
-          method={method}
-          setMethod={setMethod}
-          methods={METHODS}
-          statusMin={statusMin}
-          setStatusMin={setStatusMin}
-          statusMax={statusMax}
-          setStatusMax={setStatusMax}
-          hideStatus={hideStatus}
-          setHideStatus={setHideStatus}
-          lengthMin={lengthMin}
-          setLengthMin={setLengthMin}
-          lengthMax={lengthMax}
-          setLengthMax={setLengthMax}
-          durationMin={durationMin}
-          setDurationMin={setDurationMin}
-          durationMax={durationMax}
-          setDurationMax={setDurationMax}
-          mime={mime}
-          setMime={setMime}
-          extension={extension}
-          setExtension={setExtension}
-          hasParameters={hasParameters}
-          setHasParameters={setHasParameters}
-          annotated={annotated}
-          setAnnotated={setAnnotated}
-          edited={edited}
-          setEdited={setEdited}
-          listener={listener}
-          setListener={setListener}
-          inScopeOnly={inScopeOnly}
-          setInScopeOnly={setInScopeOnly}
-          targetHosts={targetHosts}
-          presets={presets}
-          applyPreset={applyPreset}
-          savePreset={savePreset}
-          deletePreset={deletePreset}
-          httpqlOpen={httpqlOpen}
-          httpql={httpql}
-          setHttpql={setHttpql}
-          httpqlErr={httpqlErr}
-          bambdaOpen={bambdaOpen}
-          bambda={bambda}
-          setBambda={setBambda}
-          customColScript={customColScript}
-          setCustomColScript={setCustomColScript}
-          bambdaErr={bambdaErr}
-          bambdaAutoOpen={bambdaAutoOpen}
-          onToggleBambdaAuto={() => {
-            const next = !bambdaAutoOpen;
-            setBambdaAutoOpen(next);
-            if (next) api.getBambdaRules().then(setBambdaRules).catch(() => {});
-          }}
-          bambdaRules={bambdaRules}
-          setBambdaRules={setBambdaRules}
-          bambdaRuleErr={bambdaRuleErr}
-          onSaveBambdaRules={async () => {
-            setBambdaRuleErr("");
-            try {
-              await api.setBambdaRules(bambdaRules);
-              notify("Saved Bambda auto-tag rules.", "ok");
-            } catch (e: any) {
-              setBambdaRuleErr(String(e?.message ?? e));
-            }
-          }}
-        />
+        <HistoryQueryBars {...sharedFilterProps} />
         <div className="row history-page-controls" style={{ gap: 6 }}>
           <SelectMenu
             ariaLabel="Rows per page"
@@ -1329,7 +1229,7 @@ export default function HistoryView({
           {pageSize > 0 && total > pageSize && (
             <>
               <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
-              <span className="dim mono" style={{ whiteSpace: "nowrap" }}>{currentPage + 1} / {pageCount}</span>
+              <span className="dim mono nw">{currentPage + 1} / {pageCount}</span>
               <button title="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>›</button>
             </>
           )}
@@ -1401,34 +1301,35 @@ export default function HistoryView({
                   y={exportMenuPos.y}
                   anchorRef={exportBtnRef}
                   onClose={() => setExportMenuPos(null)}
-                  items={[
-                    { label: "HAR 1.2 Archive", hint: ".har", onClick: () => void runExport(null, "har") },
-                    { label: "cURL Commands Script", hint: ".sh", onClick: () => void runExport(null, "curl") },
-                    { label: "CSV Spreadsheet", hint: ".csv", onClick: () => void runExport(null, "csv") },
-                    { label: "Raw HTTP Traffic", hint: ".txt", onClick: () => void runExport(null, "raw") },
-                    { label: "JSON Flows Dump", hint: ".json", onClick: () => void runExport(null, "json") },
-                  ]}
+                  items={EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(null, fmt as any) }))}
                 />
               )}
             </div>
           </div>
         </div>
-        {(method || hostFilter || pathFilter || inScopeOnly || statusMin || statusMax || hideStatus || mime || extension || hasParameters || annotated || edited) && (
-          <div className="row wrap history-active-chips">
-            <span className="dim" style={{ fontSize: 11 }}>Active filters:</span>
-            {method && <span className="target-chip">Method: {method} <button type="button" onClick={() => setMethod("")}>×</button></span>}
-            {hostFilter && <span className="target-chip mono">Host: {hostFilter} <button type="button" onClick={() => setHostFilter("")}>×</button></span>}
-            {pathFilter && <span className="target-chip mono">Path: {pathFilter} <button type="button" onClick={() => setPathFilter("")}>×</button></span>}
-            {inScopeOnly && <span className="target-chip">In-Scope <button type="button" onClick={() => { setInScopeOnly(false); try { localStorage.setItem("vexar.history.inScope", "0"); } catch {} }}>×</button></span>}
-            {(statusMin || statusMax) && <span className="target-chip">Status: {statusMin || "*"}–{statusMax || "*"} <button type="button" onClick={() => { setStatusMin(""); setStatusMax(""); }}>×</button></span>}
-            {hideStatus && <span className="target-chip">Hide: {hideStatus} <button type="button" onClick={() => setHideStatus("")}>×</button></span>}
-            {mime && <span className="target-chip">MIME: {mime} <button type="button" onClick={() => setMime("")}>×</button></span>}
-            {extension && <span className="target-chip">Ext: {extension} <button type="button" onClick={() => setExtension("")}>×</button></span>}
-            {hasParameters && <span className="target-chip">Has Params <button type="button" onClick={() => setHasParameters(false)}>×</button></span>}
-            {annotated && <span className="target-chip">Annotated <button type="button" onClick={() => setAnnotated(false)}>×</button></span>}
-            {edited && <span className="target-chip">Edited <button type="button" onClick={() => setEdited(false)}>×</button></span>}
-          </div>
-        )}
+        {(() => {
+          const chips: [string, () => void, boolean?][] = [
+            ...(method ? [[`Method: ${method}`, () => setMethod("")] as [string, () => void]] : []),
+            ...(hostFilter ? [[`Host: ${hostFilter}`, () => setHostFilter(""), true] as [string, () => void, boolean]] : []),
+            ...(pathFilter ? [[`Path: ${pathFilter}`, () => setPathFilter(""), true] as [string, () => void, boolean]] : []),
+            ...(inScopeOnly ? [["In-Scope", () => { setInScopeOnly(false); try { localStorage.setItem("vexar.history.inScope", "0"); } catch {} }] as [string, () => void]] : []),
+            ...((statusMin || statusMax) ? [[`Status: ${statusMin || "*"}–${statusMax || "*"}`, () => { setStatusMin(""); setStatusMax(""); }] as [string, () => void]] : []),
+            ...(hideStatus ? [[`Hide: ${hideStatus}`, () => setHideStatus("")] as [string, () => void]] : []),
+            ...(mime ? [[`MIME: ${mime}`, () => setMime("")] as [string, () => void]] : []),
+            ...(extension ? [[`Ext: ${extension}`, () => setExtension("")] as [string, () => void]] : []),
+            ...(hasParameters ? [["Has Params", () => setHasParameters(false)] as [string, () => void]] : []),
+            ...(annotated ? [["Annotated", () => setAnnotated(false)] as [string, () => void]] : []),
+            ...(edited ? [["Edited", () => setEdited(false)] as [string, () => void]] : []),
+          ];
+          return chips.length > 0 ? (
+            <div className="row wrap history-active-chips">
+              <span className="dim fs11">Active filters:</span>
+              {chips.map(([lbl, clr, mono]) => (
+                <span key={lbl} className={`target-chip${mono ? " mono" : ""}`}>{lbl} <button type="button" onClick={clr}>×</button></span>
+              ))}
+            </div>
+          ) : null;
+        })()}
       </div>
 
       {selectedIds.size > 0 && (
@@ -1473,13 +1374,7 @@ export default function HistoryView({
                 y={batchExportPos.y}
                 anchorRef={batchExportBtnRef}
                 onClose={() => setBatchExportPos(null)}
-                items={[
-                  { label: "HAR 1.2 Archive", hint: ".har", onClick: () => void runExport(Array.from(selectedIds), "har") },
-                  { label: "cURL Command Script", hint: ".sh", onClick: () => void runExport(Array.from(selectedIds), "curl") },
-                  { label: "CSV Spreadsheet", hint: ".csv", onClick: () => void runExport(Array.from(selectedIds), "csv") },
-                  { label: "Raw HTTP Exchanges", hint: ".txt", onClick: () => void runExport(Array.from(selectedIds), "raw") },
-                  { label: "JSON Flows", hint: ".json", onClick: () => void runExport(Array.from(selectedIds), "json") },
-                ]}
+                items={EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(Array.from(selectedIds), fmt as any) }))}
               />
             )}
           </div>
@@ -1512,9 +1407,9 @@ export default function HistoryView({
         }
         second={
           view ? (
-            <div className="split-v" style={{ height: "100%" }}>
-              <div className="toolbar" style={{ flexWrap: "wrap", gap: 6 }}>
-                <span className="mono grow" title={view.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <div className="split-v h100">
+              <div className="toolbar wrap g6">
+                <span className="mono grow trunc" title={view.url}>
                   <b style={{ marginRight: 6 }}>{view.method}</b> {view.url}
                 </span>
                 <button onClick={() => onSendToRepeater(view.id)} title="Send to Repeater (Ctrl+R)">
@@ -1533,7 +1428,7 @@ export default function HistoryView({
                   CSRF PoC
                 </button>
 
-                <div style={{ position: "relative" }}>
+                <div className="pr">
                   {scanning.has(view.id) ? (
                     <button
                       className="danger"
@@ -1582,18 +1477,10 @@ export default function HistoryView({
                         Active Scan (Safe)
                       </button>
                       <button
-                        className="danger"
-                        style={{ justifyContent: "flex-start" }}
-                        onClick={async () => {
+                        className="danger jfs"
+                        onClick={() => {
                           setScanMenuOpen(false);
-                          if (
-                            !(await confirmDialog(
-                              "Aggressive scan also sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?",
-                              { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true }
-                            ))
-                          )
-                            return;
-                          activeScan(view, true);
+                          void runAggressiveScan(() => activeScan(view, true));
                         }}
                       >
                         <Icon name="alert" size={13} />
@@ -1626,7 +1513,7 @@ export default function HistoryView({
                 )}
               </div>
 
-              <div className="toolbar" style={{ paddingTop: 0, gap: 8 }}>
+              <div className="toolbar g8" style={{ paddingTop: 0 }}>
                 <input
                   className="grow"
                   placeholder="Add note or tag to this request…"
@@ -1678,7 +1565,7 @@ export default function HistoryView({
                     </button>
                     <button onClick={() => setPoc(null)}>Close</button>
                   </div>
-                  <div style={{ flex: 1, minHeight: 120, display: "flex", borderTop: "1px solid var(--border)" }}>
+                  <div className="f1 mh120 df bt">
                     <LazyCodeEditor
                       value={poc}
                       language="html"

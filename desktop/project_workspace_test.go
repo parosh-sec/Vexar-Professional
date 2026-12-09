@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
+	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/rules"
@@ -137,5 +140,152 @@ func TestSQLiteWorkspaceSaveLoadAndLegacyMigration(t *testing.T) {
 	page := a.GetIntruderResultsPage(2, 2)
 	if page.Total != 5 || len(page.Results) != 2 || page.Results[0].Index != 2 {
 		t.Fatalf("unexpected paginated SQLite intruder page: %+v", page)
+	}
+}
+
+func TestLegacyLoadAndHARImportPreserveClosedSQLiteWorkspace(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("VEXAR_DATA_DIR", tmp)
+
+	liveDBPath := filepath.Join(tmp, "important.vexar.db")
+	db, err := storage.Open(liveDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.shutdown(context.Background())
+	a.setWorkspaceDB(db)
+
+	a.store.Add(&proxy.Flow{
+		ID: 1, Scheme: "https", Method: "GET", Host: "keep.test", Path: "/important",
+		URL: "https://keep.test/important", StatusCode: 200,
+		Request:  proxy.Message{Raw: []byte("GET /important HTTP/1.1\r\nHost: keep.test\r\n\r\n")},
+		Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nkeep-data"), Body: []byte("keep-data")},
+	})
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyPath := filepath.Join(tmp, "other.json")
+	if err := project.Save(legacyPath, project.File{
+		Version: "2.6.0",
+		Flows: []project.FlowDTO{{
+			ID: 10, Scheme: "http", Method: "GET", Host: "other.test", Path: "/other", URL: "http://other.test/other", StatusCode: 200,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.loadProjectFrom(legacyPath); err != nil {
+		t.Fatalf("loadProjectFrom: %v", err)
+	}
+	if a.getWorkspaceDB() != nil {
+		t.Fatal("expected previous SQLite workspace DB to be detached/closed when loading legacy project")
+	}
+
+	// Verify the live DB on disk still retains its original flow!
+	reopened, err := storage.Open(liveDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnt, err := reopened.CountFlows(); err != nil || cnt != 1 {
+		_ = reopened.Close()
+		t.Fatalf("open SQLite workspace rows wiped by legacy load: cnt=%d err=%v", cnt, err)
+	}
+
+	// Re-attach and verify importHARFrom also detaches without deleting flows.
+	a.setWorkspaceDB(reopened)
+	harPath := filepath.Join(tmp, "import.har")
+	if err := os.WriteFile(harPath, []byte(`{"log":{"version":"1.2","entries":[{"request":{"method":"GET","url":"https://har.test/a","headers":[]},"response":{"status":200,"headers":[],"content":{"text":"hi"}}}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.importHARFrom(harPath); err != nil {
+		t.Fatalf("importHARFrom: %v", err)
+	}
+	if a.store.Len() != 1 {
+		t.Fatalf("expected HAR flow loaded, got %d", a.store.Len())
+	}
+	reopened2, err := storage.Open(liveDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened2.Close()
+	if cnt, err := reopened2.CountFlows(); err != nil || cnt != 1 {
+		t.Fatalf("open SQLite workspace rows wiped by HAR import: cnt=%d err=%v", cnt, err)
+	}
+}
+
+func TestAppShutdownStopsProxyAndExtraListeners(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("VEXAR_DATA_DIR", home)
+
+	a, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr1 := reserveNonEphemeralAddr(t)
+	if _, err := a.StartProxy(addr1); err != nil {
+		t.Fatalf("StartProxy: %v", err)
+	}
+	addr2 := reserveNonEphemeralAddr(t)
+	if err := a.StartExtraListener(addr2, false, false); err != nil {
+		t.Fatalf("StartExtraListener: %v", err)
+	}
+
+	a.shutdown(context.Background())
+
+	if st := a.GetStatus(); st.Running {
+		t.Fatalf("expected primary proxy stopped on shutdown, got %+v", st)
+	}
+	if len(a.GetExtraListeners()) != 0 {
+		t.Fatalf("expected extra listeners stopped and cleared on shutdown")
+	}
+}
+
+func TestTamperGetScriptStructAndProjectLoadSafety(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("VEXAR_DATA_DIR", home)
+
+	a, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.shutdown(context.Background())
+
+	const sample = "function onRequest(req) { req.setHeader('X-Test', '1'); }"
+	if err := a.TamperSetScript(sample); err != nil {
+		t.Fatalf("TamperSetScript: %v", err)
+	}
+	a.TamperSetEnabled(true)
+
+	state := a.TamperGetScript()
+	if state.Script != sample || !state.Enabled {
+		t.Fatalf("TamperGetScript = %+v, want script preserved and enabled=true", state)
+	}
+
+	projPath := filepath.Join(home, "untrusted.json")
+	if err := a.saveProjectTo(projPath); err != nil {
+		t.Fatalf("saveProjectTo: %v", err)
+	}
+
+	b, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.shutdown(context.Background())
+	if err := b.loadProjectFrom(projPath); err != nil {
+		t.Fatalf("loadProjectFrom: %v", err)
+	}
+	loaded := b.TamperGetScript()
+	if loaded.Script != sample || loaded.Enabled {
+		t.Fatalf("expected loaded tamper script preserved yet disabled by default, got %+v", loaded)
 	}
 }

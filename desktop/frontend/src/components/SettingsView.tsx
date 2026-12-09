@@ -6,7 +6,6 @@ import { ThemePicker } from "./ThemeToggle";
 import {
   ACCENT_PRESETS,
   CATPPUCCIN_ACCENTS,
-  TextEmphasis,
   JAPANDI_ACCENTS,
   currentColorMode,
   subscribeAppearance,
@@ -36,7 +35,7 @@ import Icon, { IconName } from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { applyEditorSettings, EDITOR_FONTS, resetEditorSettings, useEditorSettings } from "../lib/editorSettings";
 import ScopeEditor from "./ScopeEditor";
-import ToggleSwitch from "./ToggleSwitch";
+import CheckPill from "./CheckPill";
 import SyntaxColorPicker from "./SyntaxColorPicker";
 import LazyCodeEditor from "./LazyCodeEditor";
 import SelectMenu from "./SelectMenu";
@@ -80,6 +79,26 @@ interface CategoryDef {
   icon: IconName;
 }
 
+const MACRO_EXTRACT_OPTIONS = [
+  { value: "json", label: "Extract JSON" },
+  { value: "regex", label: "Extract Regex" },
+  { value: "header", label: "Extract Header" },
+  { value: "cookie", label: "Extract Cookie" },
+];
+const MACRO_TARGET_OPTIONS = [
+  { value: "header", label: "Inject Header" },
+  { value: "cookie", label: "Inject Cookie" },
+  { value: "query", label: "Inject Query" },
+  { value: "body", label: "Inject Body" },
+];
+const TRIGGER_OPTIONS = [
+  { value: "before_send", label: "Before Send" },
+  { value: "on_status", label: "On Status (e.g. 401/403)" },
+];
+const SCHEME_OPTIONS = [
+  { value: "https", label: "https" },
+  { value: "http", label: "http" },
+];
 const CATEGORIES: CategoryDef[] = [
   { key: "cert", label: "Certificates", icon: "shield" },
   { key: "proxy", label: "Proxy", icon: "globe" },
@@ -350,33 +369,22 @@ export default function SettingsView() {
 
                 {info && (
                   <div className="ca-grid">
-                    <div className="ca-field">
-                      <span className="dim">Common Name</span>
-                      <b>{info.commonName || "VEXAR Root CA"}</b>
-                    </div>
-                    <div className="ca-field">
-                      <span className="dim">Organization</span>
-                      <b>{info.organization || "VEXAR Professional"}</b>
-                    </div>
-                    <div className="ca-field">
-                      <span className="dim">Serial Number</span>
-                      <span className="mono">{info.serial || "—"}</span>
-                    </div>
-                    <div className="ca-field">
-                      <span className="dim">Key / Algorithm</span>
-                      <span className="mono">{info.keyType} / {info.signatureAlgorithm}</span>
-                    </div>
-                    <div className="ca-field">
-                      <span className="dim">Valid From</span>
-                      <span className="mono">{info.notBefore ? new Date(info.notBefore).toLocaleDateString() : "—"}</span>
-                    </div>
-                    <div className="ca-field">
-                      <span className="dim">Valid Until</span>
-                      <span className="mono">{info.notAfter ? new Date(info.notAfter).toLocaleDateString() : "—"}</span>
-                    </div>
+                    {[
+                      ["Common Name", info.commonName || "VEXAR Root CA", true],
+                      ["Organization", info.organization || "VEXAR Professional", true],
+                      ["Serial Number", info.serial || "—"],
+                      ["Key / Algorithm", `${info.keyType} / ${info.signatureAlgorithm}`],
+                      ["Valid From", info.notBefore ? new Date(info.notBefore).toLocaleDateString() : "—"],
+                      ["Valid Until", info.notAfter ? new Date(info.notAfter).toLocaleDateString() : "—"],
+                    ].map(([label, val, bold]) => (
+                      <div key={String(label)} className="ca-field">
+                        <span className="dim">{label}</span>
+                        {bold ? <b>{val}</b> : <span className="mono">{val}</span>}
+                      </div>
+                    ))}
                     <div className="ca-field ca-field-wide">
                       <span className="dim">SHA-256 Fingerprint</span>
-                      <div className="row" style={{ gap: 8 }}>
+                      <div className="row">
                         <span className="mono ca-fingerprint">{info.fingerprint || "—"}</span>
                         <button
                           className="icon-btn"
@@ -391,7 +399,7 @@ export default function SettingsView() {
                   </div>
                 )}
 
-                <div className="row wrap" style={{ gap: 8 }}>
+                <div className="row wrap">
                   {trust?.supported &&
                     (trust.trusted ? (
                       <button disabled={trustBusy} onClick={() => changeTrust(false)}>
@@ -421,19 +429,14 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section col">
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <h3 style={{ margin: 0 }}>Certificate PEM</h3>
+                <div className="row row-bet">
+                  <h3 className="m0">Certificate PEM</h3>
                   <button onClick={() => copy(ca, "PEM certificate")} disabled={!ca}>
                     <Icon name="copy" size={13} /> Copy
                   </button>
                 </div>
-                <textarea
-                  className="payloads mono grow"
-                  style={{ minHeight: 220, width: "100%", resize: "none", padding: 12, background: "var(--editor-bg)" }}
-                  readOnly
-                  value={ca}
-                />
-                <div className="ca-grid" style={{ marginTop: 4 }}>
+                <textarea className="payloads mono grow w100 p12" style={{ minHeight: 220, resize: "none", background: "var(--editor-bg)" }} readOnly value={ca} />
+                <div className="ca-grid mt4">
                   <div className="ca-field ca-field-wide">
                     <span className="dim">CLI / cURL Trust Verification</span>
                     <span className="mono">curl -x http://{network.listenerAddr} --cacert ~/.vexar/root-ca.pem https://example.com</span>
@@ -444,6 +447,7 @@ export default function SettingsView() {
                   </div>
                 </div>
               </section>
+
             </div>
           )}
 
@@ -455,7 +459,7 @@ export default function SettingsView() {
                   Configure the local listening socket and certificate validation policy for outbound traffic.
                 </p>
 
-                <label className="field" style={{ maxWidth: 260 }}>
+                <label className="field maw260">
                   Listener Binding
                   <input
                     value={network.listenerAddr}
@@ -464,7 +468,7 @@ export default function SettingsView() {
                   />
                 </label>
 
-                <label className="field" style={{ maxWidth: 360 }}>
+                <label className="field maw360">
                   Upstream Proxy (Optional)
                   <input
                     value={network.upstreamProxy || ""}
@@ -474,31 +478,14 @@ export default function SettingsView() {
                   />
                 </label>
 
-                <label className={`check-pill ${network.insecureUpstream ? "checked" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={network.insecureUpstream}
-                    onChange={(e) => setNetwork((prev) => ({ ...prev, insecureUpstream: e.target.checked }))}
-                  />
-                  <span>Allow invalid or self-signed upstream TLS certificates</span>
-                </label>
-                <label className={`check-pill ${network.enableHttp2 ? "checked" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={network.enableHttp2 ?? false}
-                    onChange={(e) => setNetwork((prev) => ({ ...prev, enableHttp2: e.target.checked }))}
-                  />
-                  <span>Enable client/upstream HTTP/2 MITM (ALPN h2)</span>
-                </label>
-                <label className={`check-pill ${network.invisibleProxy ? "checked" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={network.invisibleProxy ?? false}
-                    onChange={(e) => setNetwork((prev) => ({ ...prev, invisibleProxy: e.target.checked }))}
-                  />
-                  <span>Invisible Proxy Mode (route non-proxy requests via Host / TLS SNI)</span>
-                </label>
-                <label className="field" style={{ maxWidth: 420 }}>
+                {([
+                  ["insecureUpstream", "Allow invalid or self-signed upstream TLS certificates"],
+                  ["enableHttp2", "Enable client/upstream HTTP/2 MITM (ALPN h2)"],
+                  ["invisibleProxy", "Invisible Proxy Mode (route non-proxy requests via Host / TLS SNI)"],
+                ] as const).map(([key, label]) => (
+                  <CheckPill key={key} label={label} checked={Boolean(network[key])} onChange={(v) => setNetwork((p) => ({ ...p, [key]: v }))} />
+                ))}
+                <label className="field maw420">
                   SSL Pass-Through Hosts (comma-separated)
                   <input
                     value={(network.sslPassThrough || []).join(", ")}
@@ -512,11 +499,11 @@ export default function SettingsView() {
                     className="mono"
                   />
                 </label>
-                <p className="dim" style={{ fontSize: 12 }}>
+                <p className="dim fs12">
                   Applies across Proxy, Repeater, Intruder, and Active Scanner. Keep insecure TLS disabled unless testing self-signed targets.
                 </p>
 
-                <div className="row" style={{ gap: 10 }}>
+                <div className="row g10">
                   <button className="primary" onClick={saveNetwork} disabled={proxyRunning || networkBusy}>
                     {networkBusy ? "Saving…" : "Apply Network Settings"}
                   </button>
@@ -544,22 +531,10 @@ export default function SettingsView() {
                     <span className="mono">curl -x http://{network.listenerAddr} https://example.com</span>
                   </div>
                 </div>
-                <div className="row wrap" style={{ gap: 8, marginTop: 12 }}>
-                  <input
-                    className="mono"
-                    style={{ width: 170 }}
-                    placeholder="127.0.0.1:8081"
-                    value={extraAddr}
-                    onChange={(e) => setExtraAddr(e.target.value)}
-                  />
-                  <label className={`check-pill ${extraInvisible ? "checked" : ""}`}>
-                    <input type="checkbox" checked={extraInvisible} onChange={(e) => setExtraInvisible(e.target.checked)} />
-                    <span>Invisible</span>
-                  </label>
-                  <label className={`check-pill ${extraH2 ? "checked" : ""}`}>
-                    <input type="checkbox" checked={extraH2} onChange={(e) => setExtraH2(e.target.checked)} />
-                    <span>HTTP/2</span>
-                  </label>
+                <div className="row wrap g8 mt12">
+                  <input className="mono w170" placeholder="127.0.0.1:8081" value={extraAddr} onChange={(e) => setExtraAddr(e.target.value)} />
+                  <CheckPill label="Invisible" checked={extraInvisible} onChange={setExtraInvisible} />
+                  <CheckPill label="HTTP/2" checked={extraH2} onChange={setExtraH2} />
                   <button
                     onClick={async () => {
                       try {
@@ -575,15 +550,69 @@ export default function SettingsView() {
                   </button>
                 </div>
                 {extraListeners.length > 0 && (
-                  <div className="split-v" style={{ gap: 6, marginTop: 8 }}>
+                  <div className="split-v g6 mt8">
                     {extraListeners.map((l) => (
-                      <div key={l.addr} className="row" style={{ justifyContent: "space-between", background: "var(--bg-elev-2)", padding: "6px 10px", borderRadius: "var(--radius)" }}>
+                      <div key={l.addr} className="row row-bet bg-e2 p6-10 br4">
                         <span className="mono">{l.addr} {l.invisibleProxy ? "[Invisible]" : ""} {l.enableHttp2 ? "[H2]" : ""}</span>
                         <button className="danger" onClick={async () => { await api.stopExtraListener(l.addr); setExtraListeners(await api.getExtraListeners()); }}>
                           Stop
                         </button>
                       </div>
                     ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="settings-section">
+                <div className="row row-bet">
+                  <h3 className="m0">Client certificates (mTLS)</h3>
+                  <button
+                    type="button"
+                    onClick={() => setNetwork((p) => ({ ...p, clientCerts: [...(p.clientCerts || []), { hostPattern: "*", certPem: "", keyPem: "" }] }))}
+                  >
+                    + Add Client Cert
+                  </button>
+                </div>
+                <p className="dim">
+                  Present upstream PEM client certificates for matching hosts (e.g. <span className="mono">*.api.example.com</span> or <span className="mono">*</span>). Stop proxy and click Apply Network Settings to save.
+                </p>
+                {(network.clientCerts || []).length === 0 ? (
+                  <p className="dim fs12 m0">No client certificates configured.</p>
+                ) : (
+                  <div className="rule-list">
+                    {(network.clientCerts || []).map((cc, idx) => {
+                      const patchCert = (patch: Partial<typeof cc>) =>
+                        setNetwork((p) => ({ ...p, clientCerts: (p.clientCerts || []).map((x, i) => (i === idx ? { ...x, ...patch } : x)) }));
+                      const loadPem = (field: "certPem" | "keyPem") => {
+                        const inp = document.createElement("input");
+                        inp.type = "file";
+                        inp.accept = ".pem,.crt,.cer,.key";
+                        inp.onchange = () => {
+                          const f = inp.files?.[0];
+                          if (!f) return;
+                          const r = new FileReader();
+                          r.onload = (ev) => patchCert({ [field]: String(ev.target?.result || "") });
+                          r.readAsText(f);
+                        };
+                        inp.click();
+                      };
+                      const ready = cc.certPem.trim().includes("BEGIN ") && cc.keyPem.trim().includes("BEGIN ");
+                      return (
+                        <div key={idx} className="rule-card col" style={{ alignItems: "stretch" }}>
+                          <div className="row wrap g6">
+                            <input className="mono grow" placeholder="Host pattern (* or *.example.com)" value={cc.hostPattern} onChange={(e) => patchCert({ hostPattern: e.target.value })} />
+                            <span className={`pill ${ready ? "status-2" : "dim"}`}>{ready ? "PEM Ready" : "Incomplete"}</span>
+                            <button type="button" onClick={() => loadPem("certPem")}>Load Cert…</button>
+                            <button type="button" onClick={() => loadPem("keyPem")}>Load Key…</button>
+                            <button type="button" className="danger" onClick={() => setNetwork((p) => ({ ...p, clientCerts: (p.clientCerts || []).filter((_, i) => i !== idx) }))}>Remove</button>
+                          </div>
+                          <div className="intruder-form-grid">
+                            <textarea rows={3} className="mono fs11 p6" placeholder="-----BEGIN CERTIFICATE-----" value={cc.certPem} onChange={(e) => patchCert({ certPem: e.target.value })} />
+                            <textarea rows={3} className="mono fs11 p6" placeholder="-----BEGIN PRIVATE KEY-----" value={cc.keyPem} onChange={(e) => patchCert({ keyPem: e.target.value })} />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -597,8 +626,8 @@ export default function SettingsView() {
                 <p className="dim">
                   Captures Set-Cookie headers across Proxy, Repeater, Intruder, and Scanner and injects matching cookies into outbound requests.
                 </p>
-                <div className="row wrap" style={{ gap: 10 }}>
-                  <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+                <div className="row wrap g10">
+                  <label className="row g8 cp">
                     <input
                       type="checkbox"
                       checked={cookieJarEnabled}
@@ -613,7 +642,7 @@ export default function SettingsView() {
                   <button onClick={() => api.getCookieJar().then(setCookies).catch(() => { })}>Refresh</button>
                   <button className="danger" disabled={cookies.length === 0} onClick={async () => { await api.clearCookieJar(); setCookies([]); }}>Clear All</button>
                 </div>
-                <div style={{ maxHeight: 240, overflow: "auto", marginTop: 8, border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
+                <div className="ova mt8 bdr" style={{ maxHeight: 240, borderRadius: "var(--radius)" }}>
                   <table className="results-table">
                     <thead><tr><th>Domain</th><th>Name</th><th>Value</th><th>Path</th></tr></thead>
                     <tbody>
@@ -621,7 +650,7 @@ export default function SettingsView() {
                         <tr key={`${c.domain}-${c.name}-${idx}`}>
                           <td className="mono">{c.domain}</td>
                           <td className="mono">{c.name}</td>
-                          <td className="mono dim" style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis" }}>{c.value}</td>
+                          <td className="mono dim trunc" style={{ maxWidth: 180 }}>{c.value}</td>
                           <td className="mono dim">{c.path || "/"}</td>
                         </tr>
                       ))}
@@ -632,9 +661,9 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section">
-                <div className="row" style={{ justifyContent: "space-between" }}>
+                <div className="row row-bet">
                   <h3>Session rules and macros</h3>
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row g6">
                     <button
                       onClick={() =>
                         setSessionRules((prev) => [
@@ -683,79 +712,50 @@ export default function SettingsView() {
                   </div>
                 </div>
                 <p className="dim">Automatically run multi-step macros before sending or upon HTTP 401/403 token expiration.</p>
-                {sessionRules.map((rule, idx) => (
-                  <div key={rule.id} className={`rule-card ${!rule.enabled ? "disabled-rule" : ""}`} style={{ flexDirection: "column", alignItems: "stretch" }}>
-                    <div className="row wrap" style={{ gap: 8 }}>
-                      <input type="checkbox" checked={rule.enabled} onChange={(e) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))} />
-                      <input value={rule.name} placeholder="Rule name" onChange={(e) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} />
-                      <SelectMenu
-                        ariaLabel="Session rule trigger"
-                        value={rule.trigger}
-                        options={[
-                          { value: "before_send", label: "Before Send" },
-                          { value: "on_status", label: "On Status (e.g. 401/403)" },
-                        ]}
-                        onChange={(val) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, trigger: val as "before_send" | "on_status" } : x)))}
-                      />
-                      <input className="mono" style={{ width: 140 }} placeholder="Host scope (blank=all)" value={rule.scopeHost || ""} onChange={(e) => setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, scopeHost: e.target.value } : x)))} />
-                      <button
-                        onClick={async () => {
-                          try {
-                            const updated = await api.runSessionMacro(rule.macro, "GET / HTTP/1.1\r\nHost: " + (rule.macro.steps[0]?.host || "example.com") + "\r\n\r\n");
-                            setMacroTestOut(updated.updatedRaw || JSON.stringify(updated, null, 2));
-                          } catch (e: any) {
-                            notify(String(e?.message ?? e), "error");
-                          }
-                        }}
-                      >
-                        Test Macro
-                      </button>
-                      <button className="danger" onClick={() => setSessionRules((p) => p.filter((_, i) => i !== idx))}>Remove</button>
-                    </div>
-                    {rule.macro.steps.map((st, sIdx) => (
-                      <div key={sIdx} className="row wrap" style={{ gap: 6 }}>
-                        <SelectMenu
-                          ariaLabel="Macro step scheme"
-                          value={st.scheme}
-                          options={[
-                            { value: "https", label: "https" },
-                            { value: "http", label: "http" },
-                          ]}
-                          onChange={(val) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, scheme: val } : m) } } : x))}
-                        />
-                        <input className="mono" style={{ width: 150 }} placeholder="Macro host" value={st.host} onChange={(e) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, host: e.target.value } : m) } } : x))} />
-                        <SelectMenu
-                          ariaLabel="Macro extract source"
-                          value={st.extractType || "json"}
-                          options={[
-                            { value: "json", label: "Extract JSON" },
-                            { value: "regex", label: "Extract Regex" },
-                            { value: "header", label: "Extract Header" },
-                            { value: "cookie", label: "Extract Cookie" },
-                          ]}
-                          onChange={(val) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, extractType: val as any } : m) } } : x))}
-                        />
-                        <input className="mono" style={{ width: 130 }} placeholder="Expr / key" value={st.extractExpr || ""} onChange={(e) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, extractExpr: e.target.value } : m) } } : x))} />
-                        <SelectMenu
-                          ariaLabel="Macro target injection"
-                          value={st.targetType || "header"}
-                          options={[
-                            { value: "header", label: "Inject Header" },
-                            { value: "cookie", label: "Inject Cookie" },
-                            { value: "query", label: "Inject Query" },
-                            { value: "body", label: "Inject Body" },
-                          ]}
-                          onChange={(val) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, targetType: val as any } : m) } } : x))}
-                        />
-                        <input className="mono grow" placeholder="Target header/param" value={st.targetKey || ""} onChange={(e) => setSessionRules((p) => p.map((x, i) => i === idx ? { ...x, macro: { steps: x.macro.steps.map((m, mi) => mi === sIdx ? { ...m, targetKey: e.target.value } : m) } } : x))} />
+                {sessionRules.map((rule, idx) => {
+                  const patchRule = (patch: Partial<SessionRule>) =>
+                    setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+                  const patchStep = (sIdx: number, patch: Partial<SessionRule["macro"]["steps"][number]>) =>
+                    patchRule({ macro: { steps: rule.macro.steps.map((m, mi) => (mi === sIdx ? { ...m, ...patch } : m)) } });
+                  return (
+                    <div key={rule.id} className={`rule-card col ${!rule.enabled ? "disabled-rule" : ""}`} style={{ alignItems: "stretch" }}>
+                      <div className="row wrap">
+                        <input type="checkbox" checked={rule.enabled} onChange={(e) => patchRule({ enabled: e.target.checked })} />
+                        <input value={rule.name} placeholder="Rule name" onChange={(e) => patchRule({ name: e.target.value })} />
+                        <SelectMenu ariaLabel="Session rule trigger" value={rule.trigger} options={TRIGGER_OPTIONS} onChange={(val) => patchRule({ trigger: val as "before_send" | "on_status" })} />
+                        <input className="mono" style={{ width: 140 }} placeholder="Host scope (blank=all)" value={rule.scopeHost || ""} onChange={(e) => patchRule({ scopeHost: e.target.value })} />
+                        <button
+                          onClick={async () => {
+                            try {
+                              const updated = await api.runSessionMacro(rule.macro, "GET / HTTP/1.1\r\nHost: " + (rule.macro.steps[0]?.host || "example.com") + "\r\n\r\n");
+                              setMacroTestOut(updated.updatedRaw || JSON.stringify(updated, null, 2));
+                            } catch (e: any) {
+                              notify(String(e?.message ?? e), "error");
+                            }
+                          }}
+                        >
+                          Test Macro
+                        </button>
+                        <button className="danger" onClick={() => setSessionRules((p) => p.filter((_, i) => i !== idx))}>Remove</button>
                       </div>
-                    ))}
-                  </div>
-                ))}
+                      {rule.macro.steps.map((st, sIdx) => (
+                        <div key={sIdx} className="row wrap g6">
+                          <SelectMenu ariaLabel="Macro step scheme" value={st.scheme} options={SCHEME_OPTIONS} onChange={(val) => patchStep(sIdx, { scheme: val })} />
+                          <input className="mono" style={{ width: 150 }} placeholder="Macro host" value={st.host} onChange={(e) => patchStep(sIdx, { host: e.target.value })} />
+                          <SelectMenu ariaLabel="Macro extract source" value={st.extractType || "json"} options={MACRO_EXTRACT_OPTIONS} onChange={(val) => patchStep(sIdx, { extractType: val as any })} />
+                          <input className="mono" style={{ width: 130 }} placeholder="Expr / key" value={st.extractExpr || ""} onChange={(e) => patchStep(sIdx, { extractExpr: e.target.value })} />
+                          <SelectMenu ariaLabel="Macro target injection" value={st.targetType || "header"} options={MACRO_TARGET_OPTIONS} onChange={(val) => patchStep(sIdx, { targetType: val as any })} />
+                          <input className="mono grow" placeholder="Target header/param" value={st.targetKey || ""} onChange={(e) => patchStep(sIdx, { targetKey: e.target.value })} />
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
                 {macroTestOut && (
-                  <pre className="mono" style={{ fontSize: 11.5, padding: 8, background: "var(--editor-bg)", borderRadius: "var(--radius)", border: "1px solid var(--border)", maxHeight: 140, overflow: "auto" }}>{macroTestOut}</pre>
+                  <pre className="mono fs115 p8 bdr br4 ova" style={{ background: "var(--editor-bg)", maxHeight: 140 }}>{macroTestOut}</pre>
                 )}
               </section>
+
             </div>
           )}
 
@@ -766,41 +766,27 @@ export default function SettingsView() {
                 <p className="dim">These defaults pre-fill new Active Scan jobs and persist inside saved projects.</p>
                 {scanDefaults ? (
                   <div className="settings-form-grid">
-                    <label className="field">
-                      Request budget
-                      <NumberStepper ariaLabel="Request budget" min={1} max={1000} value={scanDefaults.maxRequests} onChange={(v) => setScanDefaults({ ...scanDefaults, maxRequests: v })} />
-                    </label>
-                    <label className="field">
-                      Max parameters
-                      <NumberStepper ariaLabel="Max parameters" min={1} max={100} value={scanDefaults.maxParams} onChange={(v) => setScanDefaults({ ...scanDefaults, maxParams: v })} />
-                    </label>
-                    <label className="field">
-                      Request delay (ms)
-                      <NumberStepper ariaLabel="Request delay ms" min={0} max={5000} step={50} value={scanDefaults.rateLimitMs} onChange={(v) => setScanDefaults({ ...scanDefaults, rateLimitMs: v })} />
-                    </label>
-                    <label className="field">
-                      Timing probe delay (ms)
-                      <NumberStepper ariaLabel="Timing probe delay ms" min={500} max={10000} step={250} value={scanDefaults.timeDelayMs} onChange={(v) => setScanDefaults({ ...scanDefaults, timeDelayMs: v })} />
-                    </label>
-                    <label className="field">
-                      Retained scan exchanges
-                      <NumberStepper ariaLabel="Retained scan exchanges" min={50} max={25000} step={250} value={scanRetention} onChange={setScanRetention} />
-                    </label>
+                    {([
+                      ["Request budget", 1, 1000, 1, scanDefaults.maxRequests, (v: number) => setScanDefaults({ ...scanDefaults, maxRequests: v }), "Request budget"],
+                      ["Max parameters", 1, 100, 1, scanDefaults.maxParams, (v: number) => setScanDefaults({ ...scanDefaults, maxParams: v }), "Max parameters"],
+                      ["Request delay (ms)", 0, 5000, 50, scanDefaults.rateLimitMs, (v: number) => setScanDefaults({ ...scanDefaults, rateLimitMs: v }), "Request delay ms"],
+                      ["Timing probe delay (ms)", 500, 10000, 250, scanDefaults.timeDelayMs, (v: number) => setScanDefaults({ ...scanDefaults, timeDelayMs: v }), "Timing probe delay ms"],
+                      ["Retained scan exchanges", 50, 25000, 250, scanRetention, setScanRetention, "Retained scan exchanges"],
+                    ] as [string, number, number, number, number, (v: number) => void, string][]).map(([label, min, max, step, val, onChange, aria]) => (
+                      <label key={label} className="field">
+                        {label}
+                        <NumberStepper ariaLabel={aria} min={min} max={max} step={step} value={val} onChange={onChange} />
+                      </label>
+                    ))}
                   </div>
                 ) : (
                   <span className="dim">Loading scan settings…</span>
                 )}
                 {scanDefaults && (
                   <>
-                    <div className="row wrap" style={{ gap: 10 }}>
-                      <label className={`check-pill ${scanDefaults.aggressive ? "checked" : ""}`}>
-                        <input type="checkbox" checked={scanDefaults.aggressive} onChange={(e) => setScanDefaults({ ...scanDefaults, aggressive: e.target.checked })} />
-                        <span>Aggressive checks by default</span>
-                      </label>
-                      <label className={`check-pill ${scanDefaults.plus ? "checked" : ""}`}>
-                        <input type="checkbox" checked={scanDefaults.plus} onChange={(e) => setScanDefaults({ ...scanDefaults, plus: e.target.checked })} />
-                        <span>Extended checks (ActiveScan++)</span>
-                      </label>
+                    <div className="row wrap g10">
+                      <CheckPill label="Aggressive checks by default" checked={scanDefaults.aggressive} onChange={(v) => setScanDefaults({ ...scanDefaults, aggressive: v })} />
+                      <CheckPill label="Extended checks (ActiveScan++)" checked={scanDefaults.plus} onChange={(v) => setScanDefaults({ ...scanDefaults, plus: v })} />
                     </div>
                     <div className="row">
                       <button
@@ -822,7 +808,7 @@ export default function SettingsView() {
                 )}
               </section>
               <section className="settings-section">
-                <div className="row" style={{ justifyContent: "space-between" }}>
+                <div className="row row-bet">
                   <h3>Resource pools</h3>
                   <button
                     className="primary"
@@ -839,11 +825,11 @@ export default function SettingsView() {
                   </button>
                 </div>
                 <p className="dim">Configure reusable request concurrency and RPS rate limits for Intruder and Scanner.</p>
-                <div className="split-v" style={{ gap: 8 }}>
+                <div className="split-v g8">
                   {pools.map((pool, idx) => (
-                    <div key={pool.id} className="rule-card" style={{ gap: 12 }}>
-                      <span className="mono" style={{ width: 90, fontWeight: 600 }}>{pool.name}</span>
-                      <label className="row" style={{ gap: 6, fontSize: 12 }}>
+                    <div key={pool.id} className="rule-card g12">
+                      <span className="mono fw6" style={{ width: 90 }}>{pool.name}</span>
+                      <label className="row g6 fs12">
                         <span className="dim">Concurrency</span>
                         <NumberStepper ariaLabel={`${pool.name} concurrency`} min={1} max={100} value={pool.concurrency} onChange={(v) => setPools((p) => p.map((x, i) => (i === idx ? { ...x, concurrency: v } : x)))} />
                       </label>
@@ -855,6 +841,7 @@ export default function SettingsView() {
                   ))}
                 </div>
               </section>
+
             </div>
           )}
 
@@ -865,7 +852,7 @@ export default function SettingsView() {
                 <p className="dim">
                   Choose a profile or set your own retention limits.
                 </p>
-                <div className="row wrap" style={{ gap: 8 }}>
+                <div className="row wrap">
                   {[
                     { id: "low-end", label: "Low memory (4–8 GB)" },
                     { id: "balanced", label: "Balanced (16 GB)" },
@@ -898,43 +885,26 @@ export default function SettingsView() {
                 </div>
                 {perf && (
                   <>
-                    <div className="settings-form-grid" style={{ marginTop: 8 }}>
-                      <label className="field">
-                        Max Proxy History flows
-                        <NumberStepper ariaLabel="Max Proxy History flows" min={10000} max={500000} step={10000} value={perf.maxHistoryFlows} onChange={(v) => setPerf({ ...perf, preset: "custom", maxHistoryFlows: v })} />
-                      </label>
-                      <label className="field">
-                        Uncompressed flows in memory
-                        <NumberStepper ariaLabel="Hot RAM flows" min={200} max={20000} step={500} value={perf.hotHistoryFlows} onChange={(v) => setPerf({ ...perf, preset: "custom", hotHistoryFlows: v })} />
-                      </label>
-                      <label className="field">
-                        Per-message capture cap (MiB)
-                        <NumberStepper ariaLabel="Capture limit MiB" min={1} max={64} step={2} value={perf.maxCaptureMb} onChange={(v) => setPerf({ ...perf, preset: "custom", maxCaptureMb: v })} />
-                      </label>
-                      <label className="field">
-                        Scanner probe retention
-                        <NumberStepper ariaLabel="Scanner probe retention" min={50} max={25000} step={250} value={perf.scanRetention} onChange={(v) => setPerf({ ...perf, preset: "custom", scanRetention: v })} />
-                      </label>
-                      <label className="field">
-                        Scanner activity log cap
-                        <NumberStepper ariaLabel="Scanner activity log cap" min={200} max={5000} step={200} value={perf.scanActivityLimit} onChange={(v) => setPerf({ ...perf, preset: "custom", scanActivityLimit: v })} />
-                      </label>
-                      <label className="field">
-                        Intruder raw inspection cache
-                        <NumberStepper ariaLabel="Intruder raw cache" min={100} max={5000} step={100} value={perf.intruderFlowLimit} onChange={(v) => setPerf({ ...perf, preset: "custom", intruderFlowLimit: v })} />
-                      </label>
-                      <label className="field">
-                        WebSocket frames / session
-                        <NumberStepper ariaLabel="WebSocket frames limit" min={500} max={20000} step={500} value={perf.wsFrameLimit} onChange={(v) => setPerf({ ...perf, preset: "custom", wsFrameLimit: v })} />
-                      </label>
+                    <div className="settings-form-grid mt8">
+                      {([
+                        ["Max Proxy History flows", "Max Proxy History flows", 10000, 500000, 10000, "maxHistoryFlows"],
+                        ["Uncompressed flows in memory", "Hot RAM flows", 200, 20000, 500, "hotHistoryFlows"],
+                        ["Per-message capture cap (MiB)", "Capture limit MiB", 1, 64, 2, "maxCaptureMb"],
+                        ["Scanner probe retention", "Scanner probe retention", 50, 25000, 250, "scanRetention"],
+                        ["Scanner activity log cap", "Scanner activity log cap", 200, 5000, 200, "scanActivityLimit"],
+                        ["Intruder raw inspection cache", "Intruder raw cache", 100, 5000, 100, "intruderFlowLimit"],
+                        ["WebSocket frames / session", "WebSocket frames limit", 500, 20000, 500, "wsFrameLimit"],
+                      ] as [string, string, number, number, number, "maxHistoryFlows" | "hotHistoryFlows" | "maxCaptureMb" | "scanRetention" | "scanActivityLimit" | "intruderFlowLimit" | "wsFrameLimit"][]).map(([label, aria, min, max, step, key]) => (
+                        <label key={key} className="field">
+                          {label}
+                          <NumberStepper ariaLabel={aria} min={min} max={max} step={step} value={perf[key]} onChange={(v) => setPerf({ ...perf, preset: "custom", [key]: v })} />
+                        </label>
+                      ))}
                     </div>
-                    <div className="row wrap" style={{ gap: 10, marginTop: 8 }}>
-                      <label className={`check-pill ${perf.diskSpool ? "checked" : ""}`}>
-                        <input type="checkbox" checked={perf.diskSpool} onChange={(e) => setPerf({ ...perf, preset: "custom", diskSpool: e.target.checked })} />
-                        <span>Spool cold flow bodies to disk (recommended)</span>
-                      </label>
+                    <div className="row wrap g10 mt8">
+                      <CheckPill label="Spool cold flow bodies to disk (recommended)" checked={perf.diskSpool} onChange={(v) => setPerf({ ...perf, preset: "custom", diskSpool: v })} />
                     </div>
-                    <div className="row" style={{ marginTop: 10 }}>
+                    <div className="row mt10">
                       <button
                         className="primary"
                         onClick={async () => {
@@ -957,7 +927,7 @@ export default function SettingsView() {
               </section>
 
               <section className="settings-section">
-                <div className="row" style={{ justifyContent: "space-between" }}>
+                <div className="row row-bet">
                   <h3>Engine resource usage</h3>
                   <button type="button" onClick={() => api.getHistoryStats().then(setHistStats).catch(() => { })}>Refresh</button>
                 </div>
@@ -966,13 +936,18 @@ export default function SettingsView() {
                 </p>
                 {histStats && (
                   <div className="settings-form-grid">
-                    <div className="stat-box"><span className="dim">Captured flows</span><b className="mono">{histStats.total.toLocaleString("en-US")} / {histStats.maxFlows.toLocaleString("en-US")}</b></div>
-                    <div className="stat-box"><span className="dim">In memory</span><b className="mono">{histStats.hotFlows.toLocaleString("en-US")}</b></div>
-                    <div className="stat-box"><span className="dim">Compressed in RAM</span><b className="mono">{histStats.compressed.toLocaleString("en-US")}</b></div>
-                    <div className="stat-box"><span className="dim">Stored on disk</span><b className="mono">{histStats.spooled.toLocaleString("en-US")} ({(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)</b></div>
+                    {[
+                      ["Captured flows", `${histStats.total.toLocaleString("en-US")} / ${histStats.maxFlows.toLocaleString("en-US")}`],
+                      ["In memory", histStats.hotFlows.toLocaleString("en-US")],
+                      ["Compressed in RAM", histStats.compressed.toLocaleString("en-US")],
+                      ["Stored on disk", `${histStats.spooled.toLocaleString("en-US")} (${(histStats.spoolBytes / (1024 * 1024)).toFixed(2)} MiB)`],
+                    ].map(([k, v]) => (
+                      <div key={k} className="stat-box"><span className="dim">{k}</span><b className="mono">{v}</b></div>
+                    ))}
                   </div>
                 )}
               </section>
+
             </div>
           )}
 
@@ -981,7 +956,7 @@ export default function SettingsView() {
               <section className="settings-section">
                 <h3>Theme and interface scale</h3>
                 <ThemePicker />
-                <div className="row wrap" style={{ gap: 8 }}>
+                <div className="row wrap">
                   {(["small", "medium", "large", "xlarge"] as FontSize[]).map((sz) => (
                     <button
                       key={sz}
@@ -996,11 +971,11 @@ export default function SettingsView() {
                     </button>
                   ))}
                 </div>
-                <span className="dim" style={{ fontSize: 12 }}>
+                <span className="dim fs12">
                   Shortcuts: <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd>
                 </span>
-                <div className="split-v" style={{ gap: 10, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-                  <div className="row" style={{ justifyContent: "space-between" }}>
+                <div className="split-v g10 bt pt10" style={{ paddingTop: 12 }}>
+                  <div className="row row-bet">
                     <h4>Interface customization</h4>
                     <button
                       onClick={() => {
@@ -1049,8 +1024,8 @@ export default function SettingsView() {
                       </label>
                     )}
                   </div>
-                  <div className="field" style={{ gap: 6 }}>
-                    <span className="dim" style={{ fontSize: 12 }}>Accent color</span>
+                  <div className="field g6">
+                    <span className="dim fs12">Accent color</span>
                     <div className="appearance-accent-grid">
                       {accentOptions.map(({ key, label, swatch }) => {
                         const active = appearance[accentField] === key;
@@ -1062,7 +1037,7 @@ export default function SettingsView() {
                             aria-pressed={active}
                             onClick={() => setAppearance(applyAppearanceSettings({ ...appearance, [accentField]: key }))}
                           >
-                            <span style={{ width: 10, height: 10, borderRadius: "50%", background: swatch, display: "inline-block", flexShrink: 0, border: "1px solid rgba(255,255,255,0.4)" }} />
+                            <span className="sh0" style={{ width: 10, height: 10, borderRadius: "50%", background: swatch, border: "1px solid rgba(255,255,255,0.4)" }} />
                             <span>{label}</span>
                           </button>
                         );
@@ -1070,52 +1045,18 @@ export default function SettingsView() {
                     </div>
                   </div>
                   <div className="appearance-options-grid">
-                    <label className="field">Interface font
-                      <SelectMenu
-                        ariaLabel="Interface font"
-                        value={appearance.uiFont}
-                        options={(Object.keys(UI_FONTS) as UIFontKey[]).map((k) => ({ value: k, label: UI_FONTS[k].label }))}
-                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, uiFont: val as UIFontKey }))}
-                      />
-                    </label>
-                    <label className="field">Text emphasis
-                      <SelectMenu
-                        ariaLabel="Text emphasis"
-                        value={appearance.textEmphasis}
-                        options={[
-                          { value: "standard", label: "Standard" },
-                          { value: "stronger", label: "Stronger weight and contrast" },
-                        ]}
-                        onChange={(value) => setAppearance(applyAppearanceSettings({
-                          ...appearance,
-                          textEmphasis: value as TextEmphasis,
-                        }))}
-                      />
-                    </label>
-                    <label className="field">Interface density
-                      <SelectMenu
-                        ariaLabel="UI density"
-                        value={appearance.density}
-                        options={(Object.keys(DENSITY_MODES) as DensityKey[]).map((k) => ({ value: k, label: DENSITY_MODES[k].label }))}
-                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, density: val as DensityKey }))}
-                      />
-                    </label>
-                    <label className="field">Corner Style
-                      <SelectMenu
-                        ariaLabel="Corner style"
-                        value={appearance.radius}
-                        options={(Object.keys(RADIUS_MODES) as RadiusKey[]).map((k) => ({ value: k, label: RADIUS_MODES[k].label }))}
-                        onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, radius: val as RadiusKey }))}
-                      />
-                    </label>
+                    {([
+                      ["Interface font", "Interface font", appearance.uiFont, (Object.keys(UI_FONTS) as UIFontKey[]).map((k) => ({ value: k, label: UI_FONTS[k].label })), "uiFont"],
+                      ["Text emphasis", "Text emphasis", appearance.textEmphasis, [{ value: "standard", label: "Standard" }, { value: "stronger", label: "Stronger weight and contrast" }], "textEmphasis"],
+                      ["Interface density", "UI density", appearance.density, (Object.keys(DENSITY_MODES) as DensityKey[]).map((k) => ({ value: k, label: DENSITY_MODES[k].label })), "density"],
+                      ["Corner Style", "Corner style", appearance.radius, (Object.keys(RADIUS_MODES) as RadiusKey[]).map((k) => ({ value: k, label: RADIUS_MODES[k].label })), "radius"],
+                    ] as const).map(([label, aria, value, opts, field]) => (
+                      <label key={field} className="field">{label}
+                        <SelectMenu ariaLabel={aria} value={value} options={[...opts]} onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, [field]: val as any }))} />
+                      </label>
+                    ))}
                   </div>
-                  <label className={`check-pill ${appearance.reducedEffects ? "checked" : ""}`} style={{ alignSelf: "flex-start" }}>
-                    <ToggleSwitch
-                      checked={Boolean(appearance.reducedEffects)}
-                      onChange={(e) => setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: e.target.checked }))}
-                    />
-                    <span>Reduced Effects (Low-End Performance Mode — disables blur &amp; UI animations)</span>
-                  </label>
+                  <CheckPill toggle className="as-fs" label="Reduced Effects (Low-End Performance Mode — disables blur & UI animations)" checked={Boolean(appearance.reducedEffects)} onChange={(v) => setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: v }))} />
                 </div>
               </section>
 
@@ -1124,7 +1065,7 @@ export default function SettingsView() {
                   <h3 className="grow">HTTP message editor</h3>
                   <button type="button" aria-label="Reset HTTP editor defaults" onClick={resetEditorSettings}>Reset defaults</button>
                 </div>
-                <div className="row wrap" style={{ gap: 12 }}>
+                <div className="row wrap g12">
                   <label className="field">Font
                     <SelectMenu
                       ariaLabel="Editor font"
@@ -1167,9 +1108,8 @@ export default function SettingsView() {
                     />
                   </label>
                 </div>
-                <div className="row wrap" style={{ gap: 10 }}>
-                  <label className={`check-pill ${editor.wrap ? "checked" : ""}`}><ToggleSwitch checked={editor.wrap}
-                    onChange={(e) => applyEditorSettings({ ...editor, wrap: e.target.checked })} /> Wrap long lines</label>
+                <div className="row wrap g10">
+                  <CheckPill toggle label="Wrap long lines" checked={editor.wrap} onChange={(v) => applyEditorSettings({ ...editor, wrap: v })} />
                 </div>
                 <SyntaxColorPicker editor={editor} />
                 <section className="appearance-preview" aria-label="Appearance preview">
@@ -1204,18 +1144,19 @@ export default function SettingsView() {
                 </div>
                 </section>
               </section>
+
             </div>
           )}
 
           {category === "shortcuts" && (
             <section className="settings-section">
-              <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                <h3 style={{ margin: 0 }}>Keyboard shortcuts</h3>
+              <div className="row row-bet">
+                <h3 className="m0">Keyboard shortcuts</h3>
                 <input
                   placeholder="Filter shortcuts…"
                   value={shortcutFilter}
                   onChange={(e) => setShortcutFilter(e.target.value)}
-                  style={{ width: 220 }}
+                  className="w220"
                 />
               </div>
 
@@ -1270,13 +1211,14 @@ export default function SettingsView() {
                 </div>
                 {extErr && <p className="err-text">{extErr}</p>}
                 {extDir && (
-                  <ol className="steps" style={{ margin: "4px 0 0" }}>
+                  <ol className="steps mt4 mb0">
                     <li>Open <span className="mono">chrome://extensions</span> (or <span className="mono">edge://extensions</span>).</li>
                     <li>Enable <b>Developer mode</b>.</li>
                     <li>Click <b>Load unpacked</b> and select <span className="mono">{extDir}</span>.</li>
                   </ol>
                 )}
               </section>
+
             </div>
           )}
         </main>

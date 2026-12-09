@@ -77,3 +77,112 @@ func TestOutboundMiddlewareSharedAcrossToolsAndProjectRoundTrip(t *testing.T) {
 		t.Fatalf("project pro state not restored: ir=%d cr=%d tl=%d", len(a2.GetInterceptRules()), len(a2.GetCustomScanRules()), len(a2.TamperGetLibrary()))
 	}
 }
+
+func TestResponseTamperDropIsHonoredInRepeater(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("secret-body"))
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	a, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.TamperSetScript(`function onResponse(res) { res.drop(); }`); err != nil {
+		t.Fatal(err)
+	}
+	a.TamperSetEnabled(true)
+
+	tab := a.RepeaterNewTab("http", host, "GET / HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+	sent, err := a.RepeaterSend(tab.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.StatusCode != 0 || !strings.Contains(sent.Error, "dropped") || strings.Contains(sent.ResponseRaw, "secret-body") {
+		t.Fatalf("expected dropped response in Repeater, got status=%d err=%q raw=%q", sent.StatusCode, sent.Error, sent.ResponseRaw)
+	}
+}
+
+func TestRunIDORProbeValidationScopeAndDetection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/orders/10":
+			_, _ = w.Write([]byte(`{"id":10,"owner":"alice"}`))
+		case "/api/orders/11", "/api/orders/9":
+			_, _ = w.Write([]byte(`{"id":11,"owner":"bob"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	a, err := NewApp()
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	if _, err := a.RunIDORProbe(nil); err == nil {
+		t.Fatal("expected error for empty flowIDs")
+	}
+
+	flowID := int64(1)
+	a.store.Add(&proxy.Flow{
+		ID:         flowID,
+		Method:     "GET",
+		Scheme:     "http",
+		Host:       host,
+		Path:       "/api/orders/10",
+		URL:        srv.URL + "/api/orders/10",
+		StatusCode: 200,
+		Request:    proxy.Message{Raw: []byte("GET /api/orders/10 HTTP/1.1\r\nHost: " + host + "\r\n\r\n")},
+		Response:   proxy.Message{Body: []byte(`{"id":10,"owner":"alice"}`)},
+	})
+
+	// Out-of-scope target must be rejected when scope is enabled on a different host.
+	a.SetScope(ScopeConfig{Enabled: true, Hosts: []string{"other.example.com"}})
+	if _, err := a.RunIDORProbe([]int64{flowID}); err == nil {
+		t.Fatal("expected out-of-scope error from RunIDORProbe")
+	}
+
+	// In-scope target detects IDOR lead and records it in Scanner.
+	a.SetScope(ScopeConfig{Enabled: true, Hosts: []string{strings.Split(host, ":")[0]}})
+	added, err := a.RunIDORProbe([]int64{flowID})
+	if err != nil {
+		t.Fatalf("RunIDORProbe: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("added = %d, want 1", added)
+	}
+	if got := len(a.scanner.Findings()); got == 0 {
+		t.Fatal("expected IDOR finding recorded in scanner")
+	}
+}
+
+func TestSchemaPreviewSeedAndClientCertValidation(t *testing.T) {
+	a, err := NewApp()
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	spec := `{"openapi":"3.0.0","servers":[{"url":"https://api.example.com"}],"paths":{"/v1/users":{"get":{"summary":"List users"}}}}`
+	seeds, err := a.PreviewAPISchema(spec, false, "")
+	if err != nil || len(seeds) != 1 {
+		t.Fatalf("PreviewAPISchema = (%d, %v)", len(seeds), err)
+	}
+	a.SetScope(ScopeConfig{Enabled: true, Hosts: []string{"other.example.com"}})
+	if _, err := a.SeedSiteMapFromSchema(spec, false, ""); err == nil {
+		t.Fatal("expected out-of-scope rejection in SeedSiteMapFromSchema")
+	}
+	a.SetScope(ScopeConfig{Enabled: true, Hosts: []string{"api.example.com"}})
+	n, err := a.SeedSiteMapFromSchema(spec, false, "")
+	if err != nil || n != 1 {
+		t.Fatalf("SeedSiteMapFromSchema = (%d, %v)", n, err)
+	}
+	// Invalid client cert PEM must be rejected by SetNetworkSettings.
+	cur := a.GetNetworkSettings()
+	cur.ClientCerts = []proxy.ClientCertConfig{{HostPattern: "*.example.com", CertPEM: "bad", KeyPEM: "bad"}}
+	if _, err := a.SetNetworkSettings(cur); err == nil {
+		t.Fatal("expected SetNetworkSettings to reject invalid mTLS PEM")
+	}
+}

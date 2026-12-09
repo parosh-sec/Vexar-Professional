@@ -125,7 +125,7 @@ export default function ComparerView({ seed, clearSeed }: Props) {
             storageKey="comparer.inputs"
             initialSize={50}
             first={
-              <div className="split-v" style={{ height: "100%" }}>
+              <div className="split-v h100">
                 <EditorPaneHeader title="Input A" meta={`${a.length} characters`} controls={
                   <div className="row wrap pane-header-controls">
                   <label className="dim" title="History flow id whose response fills A">
@@ -160,7 +160,7 @@ export default function ComparerView({ seed, clearSeed }: Props) {
               </div>
             }
             second={
-              <div className="split-v" style={{ height: "100%" }}>
+              <div className="split-v h100">
                 <EditorPaneHeader title="Input B" meta={`${b.length} characters`} controls={
                   <div className="row wrap pane-header-controls">
                   <label className="dim" title="History flow id whose response fills B">
@@ -198,7 +198,7 @@ export default function ComparerView({ seed, clearSeed }: Props) {
         }
         second={
           diff ? (
-            <div className="split-v" style={{ height: "100%" }}>
+            <div className="split-v h100">
               <DiffLines diff={diff} caption={`${mode === "text" ? "Text" : mode === "headers" ? "HTTP Headers" : "JSON Structure"}: A vs B`} onClose={() => setDiff(null)} />
             </div>
           ) : (

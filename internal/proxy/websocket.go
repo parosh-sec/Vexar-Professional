@@ -132,8 +132,14 @@ func pipeAndCaptureIntercept(
 			}
 			continue
 		}
-		pendingRaws := fragRaw
-		fragRaw = nil
+		// Control frames (Close/Ping/Pong) may arrive mid-fragmented message per RFC 6455 §5.4.
+		// Never flush or clear in-progress data fragments when forwarding a control frame.
+		isControl := assembled.Opcode&0x08 != 0
+		var pendingRaws [][]byte
+		if !isControl {
+			pendingRaws = fragRaw
+			fragRaw = nil
+		}
 
 		forward, modified, editOp, editPayload := true, false, assembled.Opcode, assembled.Payload
 		if interceptFrame != nil {
@@ -180,7 +186,7 @@ func websocketHandshakeRequest(req *http.Request) []byte {
 	fmt.Fprintf(&b, "%s %s HTTP/1.1\r\n", req.Method, path)
 	fmt.Fprintf(&b, "Host: %s\r\n", req.Host)
 	for k, vals := range req.Header {
-		if k == "Host" {
+		if k == "Host" || http.CanonicalHeaderKey(k) == "Sec-WebSocket-Extensions" {
 			continue
 		}
 		for _, v := range vals {
@@ -197,6 +203,9 @@ func websocketHandshakeResponse(resp *http.Response) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "HTTP/1.1 %s\r\n", resp.Status)
 	for k, vals := range resp.Header {
+		if http.CanonicalHeaderKey(k) == "Sec-WebSocket-Extensions" {
+			continue
+		}
 		for _, v := range vals {
 			fmt.Fprintf(&b, "%s: %s\r\n", k, v)
 		}

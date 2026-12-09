@@ -103,9 +103,9 @@ var toolDefs = []tool{
 	},
 	{
 		Name: "list_findings", Title: "List findings",
-		Description: "List tested issues by default. Set kind to all, observation or lead to include passive hardening notes and unverified leads. Results are paginated and include severity, status, occurrence count and flow ID.",
+		Description: "List tested issues and active scan leads by default (excluding passive observations). Set kind to issue, lead, observation, or all to filter explicitly. Results are paginated and include severity, status, occurrence count and flow ID.",
 		InputSchema: obj(map[string]any{
-			"kind":     map[string]any{"type": "string", "enum": []string{"issue", "observation", "lead", "all"}, "description": "Default issue."},
+			"kind":     map[string]any{"type": "string", "enum": []string{"issue", "lead", "observation", "all"}, "description": "Default: issues and active leads."},
 			"severity": map[string]any{"type": "string", "enum": []string{"info", "low", "medium", "high", "critical"}},
 			"status":   map[string]any{"type": "string", "enum": []string{"new", "confirmed", "resolved", "false-positive"}},
 			"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50."},
@@ -281,8 +281,8 @@ var toolDefs = []tool{
 			},
 			"mode": map[string]any{
 				"type":        "string",
-				"enum":        []string{"single_packet", "single_packet_h2", "parallel"},
-				"description": "Race mode: 'single_packet' uses HTTP/2 single-packet attack if supported or falls back to barrier synchronization. 'parallel' uses concurrent barrier sync.",
+				"enum":        []string{"single_packet", "single_packet_h2", "last_byte_h1", "parallel"},
+				"description": "Race mode: 'single_packet' uses HTTP/2 single-packet attack if supported or falls back to barrier synchronization. 'last_byte_h1' uses HTTP/1.1 last-byte synchronization. 'parallel' uses concurrent barrier sync.",
 			},
 		}, "targets"),
 		Annotations: prober,
@@ -789,6 +789,17 @@ var toolDefs = []tool{
 		InputSchema: obj(map[string]any{
 			"kind":  map[string]any{"type": "string"},
 			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+		}), Annotations: readOnly,
+	},
+	{
+		Name: "sequencer_analyze", Title: "Analyze token entropy and statistical randomness",
+		Description: "Analyze token samples (provided directly or extracted from Proxy History flow_ids) for Shannon entropy, duplicates, charset, monobit/runs balance, and chi-squared uniformity with explicit sample-size confidence and limitations.",
+		InputSchema: obj(map[string]any{
+			"samples":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"flow_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+			"extract_mode":   map[string]any{"type": "string", "enum": []string{"cookie", "header", "json", "regex"}},
+			"extract_param":  map[string]any{"type": "string"},
+			"extract_target": map[string]any{"type": "string", "enum": []string{"response", "headers", "body"}},
 		}), Annotations: readOnly,
 	},
 }

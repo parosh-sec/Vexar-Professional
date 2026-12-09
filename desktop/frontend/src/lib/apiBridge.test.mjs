@@ -24,3 +24,12 @@ test("Wails null slices become empty frontend lists", async () => {
   assert.deepEqual(await api.getSiteMapEntries("https", "example.test", "/", true, 0, 100), { entries: [], total: 0 });
   delete globalThis.window;
 });
+
+test("tamperGetScript preserves full TamperState object from Wails", async () => {
+  const sample = "// tamper script\nfunction onRequest(req) { return req; }";
+  globalThis.window = { go: { main: { App: {
+    TamperGetScript: async () => ({ script: sample, enabled: true }),
+  } } } };
+  assert.deepEqual(await api.tamperGetScript(), { script: sample, enabled: true });
+  delete globalThis.window;
+});

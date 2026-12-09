@@ -156,3 +156,72 @@ func TestCookieJarHostOnlyAndRFC6265PathBoundary(t *testing.T) {
 		t.Fatalf("expected Domain=example.com cookie on sub.example.com/api/v1, got: %s", string(apiSubReq))
 	}
 }
+
+func TestCookieJarRejectsPSLAndRespectsSpecificPathPrecedence(t *testing.T) {
+	jar := NewJar()
+	jar.SetEnabled(true)
+
+	hdr := http.Header{}
+	hdr.Add("Set-Cookie", "evil=1; Domain=co.uk")
+	hdr.Add("Set-Cookie", "sid=root; Path=/")
+	hdr.Add("Set-Cookie", "sid=api; Path=/api")
+	jar.CaptureFromResponse("https", "app.example.co.uk", hdr)
+
+	for _, c := range jar.Cookies() {
+		if c.Domain == "co.uk" {
+			t.Fatalf("public suffix supercookie stored in jar: %+v", c)
+		}
+	}
+
+	req := string(jar.InjectIntoRaw("https", "app.example.co.uk", "/api/users", []byte("GET /api/users HTTP/1.1\r\nHost: app.example.co.uk\r\n\r\n")))
+	if !strings.Contains(req, "sid=api") || strings.Contains(req, "sid=root") {
+		t.Fatalf("expected specific Path=/api cookie to override Path=/, got: %s", req)
+	}
+}
+
+func TestRunMacroMultiStepVarChainingCRLFAndJSONBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/csrf":
+			_, _ = w.Write([]byte(`{"csrf":"c123"}`))
+		case "/exchange":
+			if r.Header.Get("X-CSRF") != "c123" {
+				w.WriteHeader(403)
+				return
+			}
+			_, _ = w.Write([]byte(`{"auth":"tok999"}`))
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	eng := NewEngine(true, "")
+	m := Macro{Steps: []MacroStep{
+		{
+			Name: "Get CSRF", Scheme: "http", Host: host,
+			Raw:         "GET /csrf HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+			ExtractType: "json", ExtractExpr: "csrf",
+			TargetType: "header", TargetKey: "X-CSRF",
+		},
+		{
+			Name: "Exchange Auth", Scheme: "http", Host: host,
+			Raw:         "GET /exchange HTTP/1.1\r\nHost: " + host + "\r\nX-CSRF: {{X-CSRF}}\r\n\r\n",
+			ExtractType: "json", ExtractExpr: "auth",
+			TargetType: "json", TargetKey: "auth.token",
+		},
+	}}
+	orig := []byte("POST /submit HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"a\":\"b\"}")
+	updated, vars, err := eng.RunMacro(t.Context(), m, orig)
+	if err != nil {
+		t.Fatalf("RunMacro: %v", err)
+	}
+	if vars["auth.token"] != "tok999" || !strings.Contains(string(updated), `"token":"tok999"`) {
+		t.Fatalf("multi-step JSON macro update failed: vars=%+v updated=%s", vars, string(updated))
+	}
+
+	// Verify CRLF stripping protects header target.
+	safeOut := string(applyExtractedTarget([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), "header", "X-Test", "abc\r\nX-Evil: 1"))
+	if strings.Contains(safeOut, "\r\nX-Evil:") {
+		t.Fatalf("expected CRLF stripped from header injection, got:\n%s", safeOut)
+	}
+}

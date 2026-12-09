@@ -46,6 +46,7 @@ export default function SelectMenu({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
 
   const selected = options.find((opt) => opt.value === value);
   const displayLabel = selected?.label ?? placeholder ?? value ?? "Select…";
@@ -76,14 +77,35 @@ export default function SelectMenu({
     };
   }, [open, options.length]);
 
+  // Initialize highlighted index when the menu opens or options list shrinks,
+  // without resetting activeIdx during keyboard/hover traversal.
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const selIndex = options.findIndex((opt) => opt.value === value && !opt.disabled);
+      const firstEnabled = options.findIndex((opt) => !opt.disabled);
+      setActiveIdx(selIndex >= 0 ? selIndex : Math.max(0, firstEnabled));
+    } else if (activeIdx >= options.length) {
+      setActiveIdx(Math.max(0, options.length - 1));
+    }
+  }, [open, options, value, activeIdx]);
+
   useEffect(() => {
     if (!open) return;
-    const selIndex = Math.max(
-      0,
-      options.findIndex((opt) => opt.value === value && !opt.disabled)
-    );
-    setActiveIdx(selIndex);
-
+    const moveActive = (delta: 1 | -1) => {
+      if (options.length === 0) return;
+      setActiveIdx((cur) => {
+        for (let step = 1; step <= options.length; step++) {
+          const next = (cur + delta * step + options.length) % options.length;
+          if (!options[next]?.disabled) return next;
+        }
+        return cur;
+      });
+    };
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) {
@@ -97,10 +119,22 @@ export default function SelectMenu({
         triggerRef.current?.focus();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        setActiveIdx((i) => Math.min(options.length - 1, i + 1));
+        moveActive(1);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setActiveIdx((i) => Math.max(0, i - 1));
+        moveActive(-1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        const first = options.findIndex((opt) => !opt.disabled);
+        if (first >= 0) setActiveIdx(first);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        for (let i = options.length - 1; i >= 0; i--) {
+          if (!options[i]?.disabled) {
+            setActiveIdx(i);
+            break;
+          }
+        }
       } else if (e.key === "Enter") {
         const item = options[activeIdx];
         if (item && !item.disabled) {
@@ -117,7 +151,7 @@ export default function SelectMenu({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, options, value, activeIdx, onChange]);
+  }, [open, options, activeIdx, onChange]);
 
   return (
     <>

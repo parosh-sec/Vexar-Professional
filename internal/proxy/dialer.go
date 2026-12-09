@@ -110,6 +110,20 @@ type clientCertEntry struct {
 	cert    tls.Certificate
 }
 
+// ValidateClientCert checks that a ClientCertConfig carries a valid X.509 certificate and private key pair.
+func ValidateClientCert(cfg ClientCertConfig) error {
+	if strings.TrimSpace(cfg.CertPEM) == "" {
+		return fmt.Errorf("mTLS certificate PEM is required for %q", cfg.HostPattern)
+	}
+	if strings.TrimSpace(cfg.KeyPEM) == "" {
+		return fmt.Errorf("mTLS private key PEM is required for %q", cfg.HostPattern)
+	}
+	if _, err := tls.X509KeyPair([]byte(cfg.CertPEM), []byte(cfg.KeyPEM)); err != nil {
+		return fmt.Errorf("invalid mTLS certificate/key pair for %q: %w", cfg.HostPattern, err)
+	}
+	return nil
+}
+
 func parseClientCertEntries(configs []ClientCertConfig) ([]clientCertEntry, error) {
 	if len(configs) == 0 {
 		return nil, nil

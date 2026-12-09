@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, copyText, DiscoveryItem, Entry, FlowView, HistoryPage, hostOf, matchesTarget, on, ScopeConfig, SiteMapNode } from "../lib/api";
+import { statusClass } from "../lib/httpEditorUtils";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
@@ -18,10 +19,6 @@ import DiscoveryWorkspace from "./sitemap/DiscoveryWorkspace";
 
 const PAGE_SIZE = 200;
 const emptyPage: HistoryPage = { entries: [], total: 0 };
-
-function statusClass(code: number): string {
-  return code >= 200 && code < 600 ? "status-" + Math.floor(code / 100) : "dim";
-}
 
 function origin(node: Pick<SiteMapNode, "scheme" | "host">): string {
   return node.scheme + "://" + node.host;
@@ -210,20 +207,9 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
     if (!sortBy) return entries.entries;
     const mul = sortDir === "asc" ? 1 : -1;
     return [...entries.entries].sort((a, b) => {
-      switch (sortBy) {
-        case "method":
-          return a.method.localeCompare(b.method) * mul;
-        case "path":
-          return a.path.localeCompare(b.path) * mul;
-        case "statusCode":
-          return (a.statusCode - b.statusCode) * mul;
-        case "length":
-          return (a.length - b.length) * mul;
-        case "durationMs":
-          return (a.durationMs - b.durationMs) * mul;
-        default:
-          return 0;
-      }
+      const av = a[sortBy];
+      const bv = b[sortBy];
+      return (typeof av === "string" ? av.localeCompare(String(bv)) : Number(av) - Number(bv)) * mul;
     });
   }, [entries.entries, sortBy, sortDir]);
 
@@ -318,8 +304,8 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (subTab !== "sitemap") return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      if (!visibleRef.current || subTab !== "sitemap" || e.defaultPrevented) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const id = flowId || selected?.flowId || entries.entries[0]?.id;
       if (!id) return;
       if (e.key.toLowerCase() === "r") {
@@ -421,53 +407,46 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
 
   return (
     <div className="split-v sitemap-workspace">
-      <div className="toolbar workbench-bar" style={{ gap: 10 }}>
+      <div className="toolbar workbench-bar g10">
         <nav className="workbench-views" aria-label="Target views">
-          <button aria-pressed={subTab === "sitemap"} onClick={() => setSubTab("sitemap")}>
-            <Icon name="sitemap" size={14} />
-            Site map
-          </button>
-          <button aria-pressed={subTab === "scope"} onClick={() => setSubTab("scope")}>
-            <Icon name="shield" size={14} />
-            Scope{scopeRuleCount > 0 ? ` (${scopeRuleCount})` : ""}
-          </button>
-          <button aria-pressed={subTab === "discovery"} onClick={() => setSubTab("discovery")}>
-            <Icon name="search" size={14} />
-            Discovery
-          </button>
-          <button
-            aria-pressed={subTab === "apis"}
-            onClick={() => {
-              setSubTab("apis");
-              api.extractTargetDiscovery().then(setDiscovery).catch(() => {});
-            }}
-          >
-            <Icon name="file" size={14} />
-            APIs &amp; Secrets{discovery.length > 0 ? ` (${discovery.length})` : ""}
-          </button>
-          <button aria-pressed={subTab === "auth"} onClick={() => setSubTab("auth")}>
-            <Icon name="key" size={14} />
-            Auth Compare
-          </button>
+          {([
+            ["sitemap", "sitemap", "Site map"],
+            ["scope", "shield", `Scope${scopeRuleCount > 0 ? ` (${scopeRuleCount})` : ""}`],
+            ["discovery", "search", "Discovery"],
+            ["apis", "file", `APIs & Secrets${discovery.length > 0 ? ` (${discovery.length})` : ""}`],
+            ["auth", "key", "Auth Compare"],
+          ] as const).map(([id, icon, label]) => (
+            <button
+              key={id}
+              aria-pressed={subTab === id}
+              onClick={() => {
+                setSubTab(id);
+                if (id === "apis") api.extractTargetDiscovery().then(setDiscovery).catch(() => {});
+              }}
+            >
+              <Icon name={icon} size={14} />
+              {label}
+            </button>
+          ))}
         </nav>
         <span className="grow" />
         {(scope.include?.length || scope.hosts?.length || 0) > 0 ? (
-          <span className="dim" style={{ fontSize: 12 }}>
+          <span className="dim fs12">
             {(scope.include?.length || scope.hosts?.length || 0)} included, {(scope.exclude?.length || 0)} excluded
             {scope.enabled ? " (Proxy recording restricted)" : ""}
           </span>
         ) : (
-          <span className="dim" style={{ fontSize: 12 }}>No scope targets set</span>
+          <span className="dim fs12">No scope targets set</span>
         )}
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, display: subTab === "scope" ? "flex" : "none", flexDirection: "column" }}>
+      <div className={`tab-panel${subTab === "scope" ? " active" : ""}`}>
         <ScopeEditor />
       </div>
-      <div style={{ flex: 1, minHeight: 0, display: subTab === "discovery" ? "flex" : "none", flexDirection: "column" }}>
+      <div className={`tab-panel${subTab === "discovery" ? " active" : ""}`}>
         <DiscoveryWorkspace selectedOrigin={selected ? origin(selected) : undefined} />
       </div>
-      <div style={{ flex: 1, minHeight: 0, display: subTab === "apis" ? "flex" : "none", flexDirection: "column" }}>
+      <div className={`tab-panel${subTab === "apis" ? " active" : ""}`}>
         <ApisAndSecretsPanel
           selectedOrigin={selected ? origin(selected) : undefined}
           onSendToRepeater={onSendToRepeater}
@@ -475,13 +454,13 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
           onRefreshPassive={() => void api.extractTargetDiscovery().then(setDiscovery).catch(() => {})}
         />
       </div>
-      <div style={{ flex: 1, minHeight: 0, display: subTab === "auth" ? "flex" : "none", flexDirection: "column" }}>
+      <div className={`tab-panel${subTab === "auth" ? " active" : ""}`}>
         <AuthComparePanel
           scopeHosts={scope.hosts || []}
           onSendToRepeater={onSendToRepeater}
         />
       </div>
-      <div style={{ flex: 1, minHeight: 0, display: subTab === "sitemap" ? "flex" : "none", flexDirection: "column" }}>
+      <div className={`tab-panel${subTab === "sitemap" ? " active" : ""}`}>
           <ScanStatusBar onOpenFindings={onOpenFindings} />
           {scanHost && <ScanPlanPanel host={scanHost} onClose={() => setScanHost(null)} />}
           <ResizableSplit
@@ -663,11 +642,8 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                           ))}
                         </nav>
                         {flow && (
-                          <div className="sitemap-message-meta row dim" style={{ gap: 10 }}>
-                            <span>#{flow.id}</span>
-                            <span>Status {flow.statusCode || "—"}</span>
-                            <span>{flow.respLength.toLocaleString()} B</span>
-                            <span>{flow.durationMs.toLocaleString()} ms</span>
+                          <div className="sitemap-message-meta row dim g10">
+                            {[`#${flow.id}`, `Status ${flow.statusCode || "—"}`, `${flow.respLength.toLocaleString()} B`, `${flow.durationMs.toLocaleString()} ms`].map((t, i) => <span key={i}>{t}</span>)}
                           </div>
                         )}
                         <span className="grow" />

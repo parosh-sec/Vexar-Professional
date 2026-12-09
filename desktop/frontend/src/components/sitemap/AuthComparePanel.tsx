@@ -16,11 +16,18 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
   const [authFlowIds, setAuthFlowIds] = useState("");
   const [authResults, setAuthResults] = useState<AuthCompareRow[]>([]);
   const [authBusy, setAuthBusy] = useState(false);
+  const [idorBusy, setIdorBusy] = useState(false);
+  const [idorMsg, setIdorMsg] = useState("");
   const [authInspect, setAuthInspect] = useState<{ rowIdx: number; outIdx: number } | null>(null);
+  const getIds = () => {
+    const ids = authFlowIds.split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0);
+    if (!ids.length) notify("Enter valid numeric Flow IDs.", "warn");
+    return ids;
+  };
 
   return (
     <div className="discovery-scroll-view">
-      <div className="row wrap" style={{ gap: 8, alignItems: "flex-end" }}>
+      <div className="row wrap g8 ae">
         <label className="field grow">
           Flow IDs to Test (comma-separated)
           <input
@@ -71,13 +78,10 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         </button>
         <button
           className="primary"
-          disabled={authBusy || !authFlowIds.trim()}
+          disabled={authBusy || idorBusy || !authFlowIds.trim()}
           onClick={async () => {
-            const ids = authFlowIds.split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0);
-            if (!ids.length) {
-              notify("Enter valid numeric Flow IDs.", "warn");
-              return;
-            }
+            const ids = getIds();
+            if (!ids.length) return;
             const preparedRoles: AuthRoleSpec[] = authRoles.map((r, i) => {
               const hdrMap: Record<string, string> = {};
               for (const line of (authRoleHeadersText[i] || "").split(/\r?\n/)) {
@@ -88,10 +92,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                   if (k) hdrMap[k] = v;
                 }
               }
-              return {
-                ...r,
-                headers: Object.keys(hdrMap).length > 0 ? hdrMap : undefined,
-              };
+              return { ...r, headers: Object.keys(hdrMap).length > 0 ? hdrMap : undefined };
             });
             setAuthBusy(true);
             setAuthInspect(null);
@@ -108,7 +109,32 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         >
           {authBusy ? "Comparing..." : "Run Auth Matrix"}
         </button>
+        <button
+          disabled={authBusy || idorBusy || !authFlowIds.trim()}
+          onClick={async () => {
+            const ids = getIds();
+            if (!ids.length) return;
+            setIdorBusy(true);
+            setIdorMsg("");
+            try {
+              const n = await api.runIDORProbe(ids);
+              const msg = n > 0 ? `${n} IDOR lead(s) added to Scanner Findings.` : "No IDOR leads detected.";
+              setIdorMsg(msg);
+              notify(msg, n > 0 ? "ok" : "info");
+            } catch (e: any) {
+              const msg = `IDOR probe error: ${e?.message ?? e}`;
+              setIdorMsg(msg);
+              notify(msg, "error");
+            } finally {
+              setIdorBusy(false);
+            }
+          }}
+          title="Perturb numeric IDs to detect IDOR/BOLA"
+        >
+          {idorBusy ? "Probing…" : "Probe IDOR"}
+        </button>
       </div>
+      {idorMsg && <div className="dim fs115">{idorMsg}</div>}
       <div className="rule-list">
         {authRoles.map((role, idx) => (
           <div key={idx} className="rule-card" style={{ alignItems: "flex-start" }}>
@@ -128,7 +154,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
               </label>
             </div>
             <div className="col grow" style={{ gap: 6 }}>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row g6">
                 <input
                   className="mono grow"
                   disabled={Boolean(role.unauthenticated)}
@@ -146,12 +172,11 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
               </div>
               {!role.unauthenticated && (
                 <textarea
-                  className="mono"
+                  className="mono fs115 p6"
                   rows={2}
                   value={authRoleHeadersText[idx] || ""}
                   placeholder="Optional custom headers (one per line, e.g. X-API-Key: user2-key)"
                   onChange={(e) => setAuthRoleHeadersText((prev) => prev.map((txt, i) => (i === idx ? e.target.value : txt)))}
-                  style={{ fontSize: 11.5, padding: 6 }}
                 />
               )}
             </div>
@@ -175,7 +200,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         const diffCount = allOutcomes.filter((o) => o.verdict === "DIFF").length;
         const deniedCount = allOutcomes.filter((o) => o.verdict === "DENIED").length;
         return (
-          <div className="row wrap" style={{ gap: 8 }}>
+          <div className="row wrap">
             <span className="pill" style={{ color: "var(--err)", borderColor: "var(--err)" }}>{bypassCount} SAME_ACCESS (Bypass Lead)</span>
             <span className="pill" style={{ color: "var(--warn)", borderColor: "var(--warn)" }}>{diffCount} DIFF</span>
             <span className="pill" style={{ color: "var(--ok)", borderColor: "var(--ok)" }}>{deniedCount} DENIED</span>
@@ -197,20 +222,19 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
               <tr key={row.flowId}>
                 <td className="mono">
                   <div>#{row.flowId} {row.method}</div>
-                  <div className="dim" style={{ fontSize: 11 }}>{row.url}</div>
+                  <div className="dim fs11">{row.url}</div>
                 </td>
                 <td className="mono">{row.baselineStatus} ({row.baselineLen} B)</td>
                 <td>
-                  <div className="row wrap" style={{ gap: 6 }}>
+                  <div className="row wrap g6">
                     {row.outcomes.map((o, i) => (
                       <button
                         key={i}
                         type="button"
-                        className="pill"
+                        className="pill cp"
                         title={o.reason || "Click to inspect response preview"}
                         onClick={() => setAuthInspect({ rowIdx: rIdx, outIdx: i })}
                         style={{
-                          cursor: "pointer",
                           color: o.verdict === "SAME_ACCESS" ? "var(--err)" : o.verdict === "DENIED" ? "var(--ok)" : "var(--warn)",
                           borderColor: authInspect?.rowIdx === rIdx && authInspect?.outIdx === i ? "var(--accent)" : undefined,
                         }}
@@ -232,20 +256,20 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         const row = authResults[authInspect.rowIdx];
         const out = row.outcomes[authInspect.outIdx];
         return (
-          <div className="callout" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="callout col g8">
+            <div className="row row-bet">
               <strong>Inspecting Flow #{row.flowId} — Role: {out.roleName} ({out.verdict})</strong>
-              <span className="dim" style={{ fontSize: 12 }}>{out.reason || out.error}</span>
+              <span className="dim fs12">{out.reason || out.error}</span>
               <button onClick={() => setAuthInspect(null)}>Close</button>
             </div>
-            <div className="row wrap" style={{ gap: 8 }}>
+            <div className="row wrap">
               <div className="col grow">
-                <span className="dim" style={{ fontSize: 11 }}>Baseline ({row.baselineStatus}, {row.baselineLen} B)</span>
-                <textarea className="mono" rows={6} readOnly value={row.baselinePreview || "(empty body)"} style={{ fontSize: 11 }} />
+                <span className="dim fs11">Baseline ({row.baselineStatus}, {row.baselineLen} B)</span>
+                <textarea className="mono fs11" rows={6} readOnly value={row.baselinePreview || "(empty body)"} />
               </div>
               <div className="col grow">
-                <span className="dim" style={{ fontSize: 11 }}>{out.roleName} ({out.statusCode}, {out.length} B)</span>
-                <textarea className="mono" rows={6} readOnly value={out.responsePreview || out.error || "(empty body)"} style={{ fontSize: 11 }} />
+                <span className="dim fs11">{out.roleName} ({out.statusCode}, {out.length} B)</span>
+                <textarea className="mono fs11" rows={6} readOnly value={out.responsePreview || out.error || "(empty body)"} />
               </div>
             </div>
           </div>

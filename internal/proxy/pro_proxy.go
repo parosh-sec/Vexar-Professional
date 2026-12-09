@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -74,21 +73,25 @@ func (p *Proxy) serveTunnelH2(conn net.Conn, authority string) {
 	srv := &http2.Server{}
 	srv.ServeConn(conn, &http2.ServeConnOpts{
 		Handler: http.HandlerFunc(func(hw http.ResponseWriter, hr *http.Request) {
+			effAuthority := authority
+			if effAuthority == "" {
+				effAuthority = hr.Host
+			}
 			if hr.URL.Scheme == "" {
 				hr.URL.Scheme = "https"
 			}
 			if hr.URL.Host == "" {
-				hr.URL.Host = authority
+				hr.URL.Host = effAuthority
 			}
 			if hr.Host == "" {
-				hr.Host = authority
+				hr.Host = effAuthority
 			}
-			if isBuiltinAuthority(authority) {
-				hw.Header().Set("Content-Type", "text/plain")
-				_, _ = fmt.Fprintf(hw, "VEXAR Proxy (HTTP/2): %s\n", authority)
+			if isBuiltinAuthority(effAuthority) {
+				p.serveBuiltin(hw, hr, true)
 				return
 			}
-			f := p.roundTrip("https", authority, hr)
+			hr.Proto = "HTTP/2.0"
+			f := p.roundTrip("https", effAuthority, hr)
 			if f == nil {
 				http.Error(hw, "dropped by interceptor", http.StatusForbidden)
 				return
@@ -97,7 +100,6 @@ func (p *Proxy) serveTunnelH2(conn net.Conn, authority string) {
 				http.Error(hw, f.Error, http.StatusBadGateway)
 				return
 			}
-			f.Proto = "HTTP/2.0"
 			writeCapturedResponse(hw, f)
 		}),
 	})

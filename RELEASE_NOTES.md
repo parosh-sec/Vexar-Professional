@@ -1,6 +1,49 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.5.2**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.6.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.6.0
+
+This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension). Windows and macOS binaries are not included in this release.
+
+### Release Artifacts (`v2.6.0`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.6.0_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.6.0_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.6.0-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.6.0-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.6.0.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
+
+### What's New in v2.6.0
+
+#### 1. Token Entropy & Randomness Analyzer (`Sequencer`)
+- Added `internal/sequencer`, Desktop Wails bindings, lazy-loaded `SequencerView`, and the `sequencer_analyze` MCP tool (bringing Desktop MCP to **73 tools**).
+- Supports live token capture, Proxy History extraction (`Set-Cookie`, HTTP header, JSON dot-path, regex), manual sample import, Shannon entropy, monobit/runs/chi-squared uniformity checks, duplicate detection, JSON/CSV export, and explicit sample-size confidence & statistical limitations.
+
+#### 2. Expanded OpenAPI / Swagger / GraphQL Schema & Scan Integration
+- Added OpenAPI 3 YAML support alongside JSON (`internal/apischema/yaml.go`), JSON-pointer `$ref` resolution, `allOf`/`oneOf`/`anyOf` composition, `header`/`cookie` parameters, and Swagger 2.0 `body`/`formData` synthesis.
+- Upgraded GraphQL introspection parsing for nested `INPUT_OBJECT` arguments, `ENUM`/`LIST` args, and nested object selections.
+- Connected `PreviewAPISchema`, `SeedSiteMapFromSchema`, and `SiteScanFromSchema` into the Target / APIs & Secrets panel.
+
+#### 3. Client Certificate (mTLS) Management & Race-Condition Improvements
+- Added Client Certificate (mTLS) management in Desktop **Settings → Network** with PEM keypair validation (`proxy.ValidateClientCert`).
+- Exposed explicit HTTP/1.1 Last-Byte Synchronization (`last_byte_h1`) in `internal/race`, Desktop Repeater, and MCP `send_race_group`, while enforcing `ScopeCheck` before pre-dialing and preserving HTTP/2 Single-Packet Attack.
+
+#### 4. Security Hardening & Pre-Phase-4 Fixes
+- Wired `RunIDORProbe` into Auth Compare UI, fixed OAST DNS interaction detail rendering, implemented asymmetric JWT signing/verification (`RS256`, `ES256`, `PS256`, `EdDSA`) with EC curve validation, and hardened MCP scope/wordlist/delete guards.
+
+#### 5. Repository Cleanup
+- Removed unused `@codemirror/{commands,language,search}` npm packages, stale `v2.5.2` / Windows build artifacts, and unused CSS selectors (`.brand`, `.brand-badge`), and tidied `go.mod`/`go.sum`.
+
+### Known Limitations
+- **Frontend Bundle Gate**: Raw JS+CSS assets total `1060.7 KiB` (`323.3 KiB` gzipped, `max_js_chunk = 257.0 KiB`), exceeding the pre-Phase-4 `1050.0 KiB` gate in `scripts/bench-regression.sh` by `10.7 KiB` due to the new Sequencer, mTLS, and Schema Preview UIs.
+- **JS Sandbox Memory**: Goja Tamper/Bambda scripts enforce execution interrupts/timeouts, but lack a hard per-runtime heap-allocation cap.
+- **Linux Only**: Prebuilt v2.6.0 artifacts target Linux x64 only.
+
+---
 
 ## Version 2.5.2
 

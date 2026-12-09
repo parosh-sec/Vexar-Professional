@@ -15,30 +15,30 @@ import (
 // FlowView is a JSON-friendly projection of a proxy.Flow that exposes the raw
 // request/response text (proxy.Flow keeps those as []byte with json:"-").
 type FlowView struct {
-	ID            int64              `json:"id"`
-	Scheme        string             `json:"scheme"`
-	Method        string             `json:"method"`
-	Host          string             `json:"host"`
-	Path          string             `json:"path"`
-	URL           string             `json:"url"`
+	ID            int64               `json:"id"`
+	Scheme        string              `json:"scheme"`
+	Method        string              `json:"method"`
+	Host          string              `json:"host"`
+	Path          string              `json:"path"`
+	URL           string              `json:"url"`
 	StatusCode    int                 `json:"statusCode"`
 	DurationMs    int64               `json:"durationMs"`
 	Timings       *proxy.FlowTimings  `json:"timings,omitempty"`
 	RedirectChain []proxy.RedirectHop `json:"redirectChain,omitempty"`
 	Listener      string              `json:"listener,omitempty"`
-	Edited        bool               `json:"edited,omitempty"`
-	Error         string             `json:"error,omitempty"`
-	ReqHeaders    map[string]string  `json:"reqHeaders"`
-	RespHeaders   map[string]string  `json:"respHeaders"`
-	RequestRaw    string             `json:"requestRaw"`
-	ResponseRaw   string             `json:"responseRaw"`
-	ReqRawBase64  string             `json:"reqRawBase64,omitempty"`
-	RespRawBase64 string             `json:"respRawBase64,omitempty"`
-	IsBinaryReq   bool               `json:"isBinaryReq,omitempty"`
-	IsBinaryResp  bool               `json:"isBinaryResp,omitempty"`
-	RespLength    int                `json:"respLength"`
-	MIME          string             `json:"mime"`
-	PreviewNote string `json:"previewNote,omitempty"`
+	Edited        bool                `json:"edited,omitempty"`
+	Error         string              `json:"error,omitempty"`
+	ReqHeaders    map[string]string   `json:"reqHeaders"`
+	RespHeaders   map[string]string   `json:"respHeaders"`
+	RequestRaw    string              `json:"requestRaw"`
+	ResponseRaw   string              `json:"responseRaw"`
+	ReqRawBase64  string              `json:"reqRawBase64,omitempty"`
+	RespRawBase64 string              `json:"respRawBase64,omitempty"`
+	IsBinaryReq   bool                `json:"isBinaryReq,omitempty"`
+	IsBinaryResp  bool                `json:"isBinaryResp,omitempty"`
+	RespLength    int                 `json:"respLength"`
+	MIME          string              `json:"mime"`
+	PreviewNote   string              `json:"previewNote,omitempty"`
 	// RespEncoding names the Content-Encoding that was transparently decoded
 	// for display (e.g. "gzip"); empty when the body was shown verbatim.
 	RespEncoding string `json:"respEncoding,omitempty"`

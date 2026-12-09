@@ -207,7 +207,7 @@ export default function WebSocketView() {
       storageKey="ws.main"
       initialSize={32}
       first={
-        <div className="split-v" style={{ width: "100%", height: "100%" }}>
+        <div className="split-v wh100">
           <div className="toolbar">
             <Icon name="radio" size={14} />
             <b>WebSocket sessions</b>
@@ -231,11 +231,9 @@ export default function WebSocketView() {
             </div>
           </div>
           {currentHeld && (
-            <div className="pane pad" style={{ borderBottom: "1px solid var(--border)", background: "var(--bg-elev-2)", gap: 6, display: "flex", flexDirection: "column" }}>
-              <div className="row wrap" style={{ gap: 6, justifyContent: "space-between" }}>
-                <strong style={{ fontSize: 11.5 }}>
-                  Held WS Frame ({currentHeld.direction}) [{heldFrames.length}]
-                </strong>
+            <div className="pane pad col g6 bb bg-e2">
+              <div className="row wrap row-bet g6">
+                <strong className="fs115">Held WS Frame ({currentHeld.direction}) [{heldFrames.length}]</strong>
                 <SelectMenu
                   ariaLabel="Held frame opcode"
                   value={heldOpcode}
@@ -246,7 +244,7 @@ export default function WebSocketView() {
                   ]}
                 />
               </div>
-              <div style={{ height: 96, display: "flex", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", overflow: "hidden" }}>
+              <div className="editor-box br4" style={{ height: 96 }}>
                 <LazyCodeEditor
                   value={heldDraft}
                   editable
@@ -257,19 +255,19 @@ export default function WebSocketView() {
                   onChange={setHeldDraft}
                 />
               </div>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row g6">
                 <button className="primary" onClick={forwardHeldWS}>Forward</button>
                 <button className="danger" onClick={dropHeldWS}>Drop</button>
               </div>
             </div>
           )}
           <div className="table-scroll-container">
-            <table className="hist-table" style={{ width: "100%", tableLayout: "fixed" }}>
+            <table className="hist-table ws-sessions-table w100 mw0" style={{ tableLayout: "fixed" }}>
               <thead>
                 <tr>
-                  <th style={{ overflow: "hidden", textOverflow: "ellipsis" }}>Host</th>
-                  <th style={{ width: 68, textAlign: "center" }}>State</th>
-                  <th style={{ width: 65, textAlign: "right" }}>Frames</th>
+                  <th className="oh" style={{ textOverflow: "ellipsis" }}>Host</th>
+                  <th className="tac" style={{ width: 68 }}>State</th>
+                  <th className="tar" style={{ width: 65 }}>Frames</th>
                 </tr>
               </thead>
               <tbody>
@@ -282,15 +280,9 @@ export default function WebSocketView() {
                       setSelFrame(s.frames?.[0] ?? null);
                     }}
                   >
-                    <td title={s.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {s.host}
-                    </td>
-                    <td className={s.open ? "status-2" : "dim"} style={{ textAlign: "center" }}>
-                      {s.open ? "open" : "closed"}
-                    </td>
-                    <td className="dim mono" style={{ textAlign: "right" }}>
-                      {s.frames?.length ?? 0}
-                    </td>
+                    <td className="trunc" title={s.url}>{s.host}</td>
+                    <td className={`${s.open ? "status-2" : "dim"} tac`}>{s.open ? "open" : "closed"}</td>
+                    <td className="dim mono tar">{s.frames?.length ?? 0}</td>
                   </tr>
                 ))}
               </tbody>
@@ -312,11 +304,9 @@ export default function WebSocketView() {
             storageKey="ws.framesplit"
             initialSize={55}
             first={
-              <div className="split-v" style={{ width: "100%", height: "100%" }}>
-                <div className="toolbar" style={{ gap: 8 }}>
-                  <span className="mono grow" title={sel.url} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {sel.url}
-                  </span>
+              <div className="split-v wh100">
+                <div className="toolbar g8">
+                  <span className="mono grow trunc" title={sel.url}>{sel.url}</span>
                   <span className={sel.open ? "pill status-2" : "pill dim"}>
                     {sel.open ? "OPEN" : "CLOSED"}
                   </span>
@@ -341,29 +331,28 @@ export default function WebSocketView() {
                   />
                 </div>
                 <div className="table-scroll-container">
-                  <table className="results-table" style={{ width: "100%", tableLayout: "fixed" }}>
+                  <table className="results-table w100" style={{ tableLayout: "fixed" }}>
                     <thead>
                       <tr>
                         <th style={{ width: 110 }}>Direction</th>
                         <th style={{ width: 75 }}>Opcode</th>
-                        <th style={{ width: 65, textAlign: "right" }}>Bytes</th>
-                        <th style={{ overflow: "hidden", textOverflow: "ellipsis" }}>Payload</th>
+                        <th className="tar" style={{ width: 65 }}>Bytes</th>
+                        <th className="oh" style={{ textOverflow: "ellipsis" }}>Payload</th>
                       </tr>
                     </thead>
                     <tbody>
                       {frames.map((f, i) => (
                         <tr
                           key={i}
-                          className={selFrame === f ? "sel" : ""}
+                          className={`cp${selFrame === f ? " sel" : ""}`}
                           onClick={() => setSelFrame(f)}
-                          style={{ cursor: "pointer" }}
                         >
-                          <td style={{ fontWeight: 600, color: f.direction === "client->server" ? "var(--accent)" : "var(--ok)", whiteSpace: "nowrap" }}>
+                          <td className="fw6 nw" style={{ color: f.direction === "client->server" ? "var(--accent)" : "var(--ok)" }}>
                             {f.direction === "client->server" ? "To Server" : "From Server"}
                           </td>
-                          <td className="mono" style={{ whiteSpace: "nowrap" }}>{f.opcode}</td>
-                          <td className="dim mono" style={{ textAlign: "right", whiteSpace: "nowrap" }}>{f.length}</td>
-                          <td className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <td className="mono nw">{f.opcode}</td>
+                          <td className="dim mono tar nw">{f.length}</td>
+                          <td className="mono trunc">
                             {f.isText ? f.text : <span className="dim">(binary)</span>}
                           </td>
                         </tr>
@@ -382,43 +371,25 @@ export default function WebSocketView() {
             }
             second={
               selFrame ? (
-                <div className="split-v msg" style={{ width: "100%", height: "100%" }}>
-                  <div className="msg-head row" style={{ gap: 8 }}>
+                <div className="split-v msg wh100">
+                  <div className="msg-head row g8">
                     <span>
                       Frame Inspector ({selFrame.direction === "client->server" ? "Client to Server" : "Server to Client"}) — {selFrame.opcode}
                     </span>
                     <span className="grow" />
-                    <div className="row" style={{ gap: 4 }}>
-                      <button
-                        className={formatView === "text" ? "primary" : ""}
-                        style={{ padding: "2px 8px", fontSize: 11 }}
-                        onClick={() => setFormatView("text")}
-                      >
-                        Text
-                      </button>
-                      <button
-                        className={formatView === "json" ? "primary" : ""}
-                        style={{ padding: "2px 8px", fontSize: 11 }}
-                        onClick={() => setFormatView("json")}
-                      >
-                        JSON
-                      </button>
-                      <button
-                        className={formatView === "hex" ? "primary" : ""}
-                        style={{ padding: "2px 8px", fontSize: 11 }}
-                        onClick={() => setFormatView("hex")}
-                      >
-                        Hex
-                      </button>
-                      <button
-                        className={formatView === "protobuf" ? "primary" : ""}
-                        style={{ padding: "2px 8px", fontSize: 11 }}
-                        onClick={() => setFormatView("protobuf")}
-                      >
-                        Protobuf
-                      </button>
+                    <div className="row g4">
+                      {([
+                        ["text", "Text"],
+                        ["json", "JSON"],
+                        ["hex", "Hex"],
+                        ["protobuf", "Protobuf"],
+                      ] as const).map(([m, label]) => (
+                        <button key={m} className={`btn-xs${formatView === m ? " primary" : ""}`} onClick={() => setFormatView(m)}>
+                          {label}
+                        </button>
+                      ))}
                     </div>
-                    <span className="dim" style={{ marginLeft: 6 }}>{selFrame.length} bytes</span>
+                    <span className="dim ml6">{selFrame.length} bytes</span>
                     {selFrame.truncated && <span className="dim">Captured first 64 KiB</span>}
                     <button disabled={selFrame.truncated} onClick={() => useFrameForReplay(selFrame)}>Use in Composer</button>
                     <button
@@ -437,14 +408,13 @@ export default function WebSocketView() {
                     ariaLabel="Frame payload"
                   />
                   {formatView === "hex" && (
-                    <div className="toolbar" style={{ gap: 6, borderTop: "1px solid var(--border)" }}>
-                      <span className="dim" style={{ fontSize: 11 }}>Binary Hex Patch:</span>
+                    <div className="toolbar g6 bt">
+                      <span className="dim fs11">Binary Hex Patch:</span>
                       <input
-                        className="mono grow"
+                        className="mono grow fs11"
                         value={hexPatchDraft}
                         onChange={(e) => setHexPatchDraft(e.target.value)}
                         placeholder={Array.from(frameBytes(selFrame).slice(0, 24), (b) => b.toString(16).padStart(2, "0")).join(" ")}
-                        style={{ fontSize: 11 }}
                       />
                       <button
                         type="button"
@@ -460,7 +430,7 @@ export default function WebSocketView() {
                       </button>
                     </div>
                   )}
-                  <div className="toolbar" style={{ gap: 8 }}>
+                  <div className="toolbar g8">
                     <b>Send frame</b>
                     <SelectMenu
                       ariaLabel="Replay frame opcode"
@@ -489,9 +459,9 @@ export default function WebSocketView() {
                     )}
                   </div>
                   {fuzzerOpen ? (
-                    <div className="split-v" style={{ gap: 6, padding: 8 }}>
-                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                        <label className="row" style={{ gap: 6, fontSize: 11.5 }}>
+                    <div className="split-v g6 p8">
+                      <div className="row wrap g8">
+                        <label className="row g6 fs115">
                           <span className="dim">Delay (ms):</span>
                           <input
                             type="number"
@@ -501,7 +471,7 @@ export default function WebSocketView() {
                             style={{ width: 70 }}
                           />
                         </label>
-                        <label className="row" style={{ gap: 5, fontSize: 11.5 }}>
+                        <label className="row g5 fs115">
                           <input
                             type="checkbox"
                             checked={fuzzTemplateMode}
@@ -509,29 +479,27 @@ export default function WebSocketView() {
                           />
                           <span>§Template§ mode</span>
                         </label>
-                        <span className="dim" style={{ fontSize: 11 }}>
+                        <span className="dim fs11">
                           {fuzzTemplateMode ? "Replaces §...§ markers in template with each line" : "One frame payload per line"}
                         </span>
                       </div>
                       {fuzzTemplateMode && (
                         <input
-                          className="mono"
+                          className="mono fs115"
                           value={fuzzTemplate}
                           onChange={(e) => setFuzzTemplate(e.target.value)}
                           placeholder='{"action":"§fuzz§"}'
-                          style={{ fontSize: 11.5 }}
                         />
                       )}
                       <textarea
-                        className="mono pane"
+                        className="mono pane p6"
                         rows={4}
                         value={fuzzList}
                         onChange={(e) => setFuzzList(e.target.value)}
-                        style={{ padding: 6 }}
                       />
                     </div>
                   ) : (
-                    <div style={{ height: 110, margin: 8, display: "flex", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)", overflow: "hidden" }}>
+                    <div className="editor-box m8" style={{ height: 110 }}>
                       <LazyCodeEditor
                         value={replayPayload}
                         editable

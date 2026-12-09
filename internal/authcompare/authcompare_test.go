@@ -86,3 +86,71 @@ func TestCustomHeadersAndUnauthenticatedStripping(t *testing.T) {
 		t.Fatalf("expected TenantB SAME_ACCESS (BOLA detected), got %+v", rows[0].Outcomes[1])
 	}
 }
+
+func TestApplyRoleHeadersStripsAllDefaultTokensForCredentialedRoleAndSkipSession(t *testing.T) {
+	raw := []byte("GET /v1/secret HTTP/1.1\r\n" +
+		"Host: example.com\r\n" +
+		"Cookie: sid=admin\r\n" +
+		"Cookie2: legacy=admin\r\n" +
+		"Authorization: Bearer admin-jwt\r\n" +
+		"X-API-Key: admin-apikey\r\n" +
+		"X-Auth-Token: admin-authtok\r\n" +
+		"X-Access-Token: admin-accesstok\r\n" +
+		"X-CSRF-Token: admin-csrf\r\n" +
+		"X-Trace: keep-me\r\n\r\n")
+
+	rewritten := string(ApplyRoleHeaders(raw, RoleSpec{
+		Name:   "LowPrivCookieOnly",
+		Cookie: "sid=lowpriv",
+	}))
+	for _, leaked := range []string{"admin-jwt", "admin-apikey", "admin-authtok", "admin-accesstok", "admin-csrf", "legacy=admin", "sid=admin"} {
+		if strings.Contains(rewritten, leaked) {
+			t.Fatalf("expected baseline auth token %q stripped for low-priv role, got:\n%s", leaked, rewritten)
+		}
+	}
+	if !strings.Contains(rewritten, "Cookie: sid=lowpriv\r\n") || !strings.Contains(rewritten, "X-Trace: keep-me\r\n") {
+		t.Fatalf("expected low-priv Cookie and non-auth headers preserved, got:\n%s", rewritten)
+	}
+
+	// Verify Run invokes Sender with SkipSession=true so Session Cookie Jar does not overwrite role credentials.
+	var gotSkipSession bool
+	var gotCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	sender := proxy.NewSender(proxy.SenderConfig{
+		Middleware: &proxy.SenderMiddleware{
+			PrepareRequestCtx: func(ctx context.Context, tool, scheme, h string, r []byte, skipSession bool) ([]byte, bool, error) {
+				gotSkipSession = skipSession
+				return r, false, nil
+			},
+		},
+	})
+	base := &proxy.Flow{
+		ID:         1,
+		Scheme:     "http",
+		Method:     "GET",
+		Host:       host,
+		Path:       "/",
+		URL:        srv.URL + "/",
+		StatusCode: 200,
+		Request:    proxy.Message{Raw: []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\nCookie: sid=admin\r\n\r\n")},
+		Response:   proxy.Message{Body: []byte("admin")},
+	}
+	_, err := Run(t.Context(), Options{
+		Sender: sender,
+		LookupFlow: func(id int64) (*proxy.Flow, bool) {
+			return base, id == 1
+		},
+	}, []RoleSpec{{Name: "Anon", Unauthenticated: true}}, []int64{1})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !gotSkipSession || gotCookie != "" {
+		t.Fatalf("expected SkipSession=true and empty Cookie, got skip=%v cookie=%q", gotSkipSession, gotCookie)
+	}
+}

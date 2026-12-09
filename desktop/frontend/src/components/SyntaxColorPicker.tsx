@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { applyEditorSettings, EditorSettings, SyntaxRole, SYNTAX_ROLES } from "../lib/editorSettings";
+import { applyEditorSettings, EditorSettings, resolveThemeTokenHex, SyntaxRole, SYNTAX_ROLES } from "../lib/editorSettings";
 import { currentColorMode, subscribeAppearance } from "../lib/theme";
 import SelectMenu from "./SelectMenu";
 
@@ -8,9 +8,7 @@ const roles = Object.entries(SYNTAX_ROLES).map(([value, label]) => ({ value, lab
 export default function SyntaxColorPicker({ editor }: { editor: EditorSettings }) {
   const [role, setRole] = useState<SyntaxRole>("header-key");
   const mode = useSyncExternalStore(subscribeAppearance, currentColorMode);
-  const themeColor = useSyncExternalStore(subscribeAppearance, () =>
-    getComputedStyle(document.documentElement).getPropertyValue(`--tok-${role}`).trim()
-  );
+  const themeColor = useSyncExternalStore(subscribeAppearance, () => resolveThemeTokenHex(role));
   const custom = editor.colors[mode];
   const color = custom[role] ?? themeColor;
 

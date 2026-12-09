@@ -221,4 +221,42 @@ func TestProtocolNegotiationHTTP1AndHTTP2AndRawCL(t *testing.T) {
 	if got := syncRawContentLength(getEmpty); string(got) != string(getEmpty) {
 		t.Fatalf("empty GET altered: %q", got)
 	}
+
+	// SSRF redirect guard must block unported [::1] and localtest.me even under RedirectPolicyAlways.
+	if ok, _ := RedirectAllowed(RedirectPolicyAlways, "https", "app.example.com", "http", "[::1]", "/", nil); ok {
+		t.Fatal("expected [::1] redirect target to be blocked under RedirectPolicyAlways")
+	}
+	if ok, _ := RedirectAllowed(RedirectPolicyAlways, "https", "app.example.com", "http", "sub.localtest.me:8080", "/", nil); ok {
+		t.Fatal("expected localtest.me redirect target to be blocked under RedirectPolicyAlways")
+	}
+}
+
+func TestAutoCLSyncsAndHostHeaderDoesNotHijackDialTarget(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, "host="+r.Host+"|proto="+r.Proto+"|body="+string(body))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	targetAddr := strings.TrimPrefix(srv.URL, "https://")
+	s := NewSender(SenderConfig{InsecureUpstream: true})
+
+	// Stale Content-Length: 4 paired with a 15-byte body + forged Host header must
+	// auto-sync CL and still dial targetAddr instead of forged.invalid across protocols.
+	for _, proto := range []string{"auto", "http1", "http2"} {
+		raw := []byte("POST /submit HTTP/1.1\r\nHost: forged.invalid\r\nContent-Length: 4\r\n\r\nupdated_payload")
+		f := s.SendWithOptions(t.Context(), raw, "https", targetAddr, SendOptions{Protocol: proto})
+		if f.Error != "" || f.StatusCode != 200 {
+			t.Fatalf("proto=%s send failed: status=%d err=%s", proto, f.StatusCode, f.Error)
+		}
+		got := string(f.Response.Body)
+		if !strings.Contains(got, "host=forged.invalid|") || !strings.Contains(got, "|body=updated_payload") {
+			t.Fatalf("proto=%s mismatch: got %q (reqRaw=%q)", proto, got, string(f.Request.Raw))
+		}
+		if f.URL != "https://"+targetAddr+"/submit" {
+			t.Fatalf("proto=%s URL=%q want https://%s/submit", proto, f.URL, targetAddr)
+		}
+	}
 }

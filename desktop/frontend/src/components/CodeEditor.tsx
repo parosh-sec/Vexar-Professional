@@ -1,10 +1,11 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, forwardRef } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 import type { TextareaHTMLAttributes } from "react";
-import { Compartment, EditorState, Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Extension, RangeSetBuilder, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration,
   DecorationSet,
   EditorView,
+  KeyBinding,
   MatchDecorator,
   ViewPlugin,
   ViewUpdate,
@@ -15,10 +16,6 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { HighlightStyle, StreamLanguage, StringStream, syntaxHighlighting } from "@codemirror/language";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { Tag, tags as t } from "@lezer/highlight";
 import { headerValueRole, useEditorSettings, useEditorTokenStyles } from "../lib/editorSettings";
 import {
   computeMinimalDiffAndMapSelection,
@@ -44,69 +41,96 @@ export interface CodeEditorHandle {
   setEditable: (editable: boolean) => void;
 }
 
-const tHttpGet = Tag.define();
-const tHttpPost = Tag.define();
-const tHttpPut = Tag.define();
-const tHttpDelete = Tag.define();
-const tHttpPatch = Tag.define();
-const tHttpHead = Tag.define();
-const tHttpOptions = Tag.define();
-const tHttpOther = Tag.define();
-const tHttpVersion = Tag.define();
-const tHttpStatus1 = Tag.define();
-const tHttpStatus2 = Tag.define();
-const tHttpStatus3 = Tag.define();
-const tHttpStatus4 = Tag.define();
-const tHttpStatus5 = Tag.define();
-const tHttpStatusReason = Tag.define();
-const tHttpPath = Tag.define();
-const tHttpHost = Tag.define();
-const tHttpQueryKey = Tag.define();
-const tHttpQueryVal = Tag.define();
-const tHttpHeaderKey = Tag.define();
-const tHttpHeaderHostVal = Tag.define();
-const tHttpHeaderTokenVal = Tag.define();
-const tHttpHeaderVal = Tag.define();
+type HistStep = { inv: ChangeSet; sel: EditorSelection };
+const histNav = Annotation.define<"undo" | "redo">();
+const historyField = StateField.define<{ done: HistStep[]; undone: HistStep[] }>({
+  create: () => ({ done: [], undone: [] }),
+  update(val, tr) {
+    if (!tr.docChanged) return val;
+    const nav = tr.annotation(histNav);
+    const step: HistStep = { inv: tr.changes.invert(tr.startState.doc), sel: tr.startState.selection };
+    if (nav === "undo") return { done: val.done.slice(0, -1), undone: [...val.undone, step].slice(-150) };
+    if (nav === "redo") return { done: [...val.done, step].slice(-150), undone: val.undone.slice(0, -1) };
+    if (tr.annotation(Transaction.addToHistory) === false) return val;
+    return { done: [...val.done, step].slice(-150), undone: [] };
+  },
+});
 
-const HTTP_TOKEN_TABLE: Record<string, Tag> = {
-  httpGet: tHttpGet,
-  httpPost: tHttpPost,
-  httpPut: tHttpPut,
-  httpDelete: tHttpDelete,
-  httpPatch: tHttpPatch,
-  httpHead: tHttpHead,
-  httpOptions: tHttpOptions,
-  httpOther: tHttpOther,
-  httpVersion: tHttpVersion,
-  httpStatus1: tHttpStatus1,
-  httpStatus2: tHttpStatus2,
-  httpStatus3: tHttpStatus3,
-  httpStatus4: tHttpStatus4,
-  httpStatus5: tHttpStatus5,
-  httpStatusReason: tHttpStatusReason,
-  httpPath: tHttpPath,
-  httpHost: tHttpHost,
-  httpQueryKey: tHttpQueryKey,
-  httpQueryVal: tHttpQueryVal,
-  httpHeaderKey: tHttpHeaderKey,
-  httpHeaderHostVal: tHttpHeaderHostVal,
-  httpHeaderTokenVal: tHttpHeaderTokenVal,
-  httpHeaderVal: tHttpHeaderVal,
-  propertyName: t.propertyName,
-  string: t.string,
-  number: t.number,
-  bool: t.bool,
-  null: t.null,
-  keyword: t.keyword,
-  tagName: t.tagName,
-  attributeName: t.attributeName,
-  angleBracket: t.angleBracket,
-  functionName: t.function(t.variableName),
-  variableName: t.variableName,
-  operator: t.operator,
-  punctuation: t.punctuation,
-  comment: t.comment,
+const runHist = (view: EditorView, dir: "undo" | "redo") => {
+  if (view.state.readOnly) return false;
+  const st = view.state.field(historyField);
+  const stack = dir === "undo" ? st.done : st.undone;
+  const top = stack[stack.length - 1];
+  if (!top) return false;
+  view.dispatch({ changes: top.inv, selection: top.sel, scrollIntoView: true, annotations: histNav.of(dir) });
+  return true;
 };
+
+const tinyHistoryKeymap: KeyBinding[] = [
+  { key: "Mod-z", run: (v) => runHist(v, "undo") },
+  { key: "Mod-Shift-z", run: (v) => runHist(v, "redo") },
+  { key: "Mod-y", run: (v) => runHist(v, "redo") },
+];
+
+const TOKEN_MARKS: Record<string, Decoration> = {};
+[
+  "httpGet", "httpPost", "httpPut", "httpDelete", "httpPatch", "httpHead", "httpOptions", "httpOther",
+  "httpVersion", "httpStatus1", "httpStatus2", "httpStatus3", "httpStatus4", "httpStatus5",
+  "httpStatusReason", "httpPath", "httpHost", "httpQueryKey", "httpQueryVal",
+  "httpHeaderKey", "httpHeaderHostVal", "httpHeaderTokenVal", "httpHeaderVal",
+  "propertyName", "string", "number", "bool", "null", "keyword", "tagName",
+  "attributeName", "angleBracket", "functionName", "variableName", "operator", "punctuation", "comment",
+].forEach((name, idx) => {
+  TOKEN_MARKS[name] = Decoration.mark({ class: `ct-${idx}` });
+});
+
+const stickyRegexpCache = new WeakMap<RegExp, RegExp>();
+
+class LexStream {
+  pos = 0;
+  constructor(public readonly string: string) {}
+  sol() {
+    return this.pos === 0;
+  }
+  eol() {
+    return this.pos >= this.string.length;
+  }
+  peek() {
+    return this.pos < this.string.length ? this.string[this.pos] : undefined;
+  }
+  next() {
+    return this.pos < this.string.length ? this.string[this.pos++] : undefined;
+  }
+  skipToEnd() {
+    this.pos = this.string.length;
+  }
+  eatSpace() {
+    const start = this.pos;
+    while (this.pos < this.string.length && /\s/.test(this.string[this.pos])) this.pos++;
+    return this.pos > start;
+  }
+  match(pattern: string | RegExp, consume = true): boolean | RegExpExecArray | null {
+    if (typeof pattern === "string") {
+      if (this.string.startsWith(pattern, this.pos)) {
+        if (consume) this.pos += pattern.length;
+        return true;
+      }
+      return false;
+    }
+    let sticky = stickyRegexpCache.get(pattern);
+    if (!sticky) {
+      const src = pattern.source.startsWith("^") ? pattern.source.slice(1) : pattern.source;
+      const flags = pattern.flags.replace(/[gy]/g, "") + "y";
+      sticky = new RegExp(src, flags);
+      stickyRegexpCache.set(pattern, sticky);
+    }
+    sticky.lastIndex = this.pos;
+    const m = sticky.exec(this.string);
+    if (!m) return null;
+    if (consume) this.pos = sticky.lastIndex;
+    return m;
+  }
+}
 
 interface HttpLexState {
   phase: "first" | "headers" | "header_val" | "body";
@@ -135,31 +159,11 @@ function methodTokenFor(method: string): string {
   }
 }
 
-function createHttpLanguage(
-  bodyLang: "json" | "html" | "xml" | "javascript" | "yaml" | "plain",
-  enableColors: boolean,
-  initialPhase: "first" | "body" = "first"
-) {
-  return StreamLanguage.define<HttpLexState>({
-    tokenTable: HTTP_TOKEN_TABLE,
-    startState: () => ({
-      phase: initialPhase,
-      lineKind: "",
-      statusSeen: false,
-      inQuery: false,
-      headerName: "",
-      inString: false,
-      escaped: false,
-      quoteChar: '"',
-      inComment: false,
-      isTag: false,
-      bodyBytes: 0,
-    }),
-    token(stream: StringStream, state: HttpLexState): string | null {
-      if (!enableColors) {
-        stream.skipToEnd();
-        return null;
-      }
+function nextHttpToken(
+  stream: LexStream,
+  state: HttpLexState,
+  bodyLang: "json" | "html" | "xml" | "javascript" | "yaml" | "plain"
+): string | null {
 
       if (stream.sol()) {
         if (state.phase === "header_val") {
@@ -435,172 +439,81 @@ function createHttpLanguage(
 
       stream.skipToEnd();
       return null;
-    },
-    blankLine(state: HttpLexState) {
+}
+
+function buildHttpDecorations(
+  view: EditorView,
+  bodyLang: "json" | "html" | "xml" | "javascript" | "yaml" | "plain",
+  enableColors: boolean,
+  initialPhase: "first" | "body"
+): DecorationSet {
+  if (!enableColors || view.visibleRanges.length === 0) return Decoration.none;
+  const ranges = view.visibleRanges;
+  const maxTo = Math.min(view.state.doc.length, ranges[ranges.length - 1].to);
+  const state: HttpLexState = {
+    phase: initialPhase,
+    lineKind: "",
+    statusSeen: false,
+    inQuery: false,
+    headerName: "",
+    inString: false,
+    escaped: false,
+    quoteChar: '"',
+    inComment: false,
+    isTag: false,
+    bodyBytes: 0,
+  };
+  const builder = new RangeSetBuilder<Decoration>();
+  const endLine = view.state.doc.lineAt(maxTo).number;
+  let rIdx = 0;
+  for (let ln = 1; ln <= endLine; ln++) {
+    const line = view.state.doc.line(ln);
+    while (rIdx < ranges.length && ranges[rIdx].to < line.from) rIdx++;
+    const visible = rIdx < ranges.length && line.to >= ranges[rIdx].from && line.from <= ranges[rIdx].to;
+    if (line.text.length === 0) {
       if (state.phase === "first" || state.phase === "headers" || state.phase === "header_val") {
         state.phase = "body";
         state.headerName = "";
         state.inQuery = false;
       }
-    },
-  });
+      continue;
+    }
+    if (state.phase === "body" && state.bodyBytes > LARGE_BODY_BYTES) break;
+    const stream = new LexStream(line.text);
+    while (!stream.eol()) {
+      const startPos = stream.pos;
+      const tok = nextHttpToken(stream, state, bodyLang);
+      if (stream.pos === startPos) stream.next();
+      if (tok && visible) {
+        const mark = TOKEN_MARKS[tok];
+        if (mark) builder.add(line.from + startPos, line.from + stream.pos, mark);
+      }
+    }
+  }
+  return builder.finish();
 }
 
-const vexarHighlightStyle = HighlightStyle.define([
-  { tag: tHttpGet, color: "var(--tok-method-get)", fontWeight: "700" },
-  { tag: tHttpPost, color: "var(--tok-method-post)", fontWeight: "700" },
-  { tag: tHttpPut, color: "var(--tok-method-put)", fontWeight: "700" },
-  { tag: tHttpDelete, color: "var(--tok-method-delete)", fontWeight: "700" },
-  { tag: tHttpPatch, color: "var(--tok-method-patch)", fontWeight: "700" },
-  { tag: tHttpHead, color: "var(--tok-method-head)", fontWeight: "700" },
-  { tag: tHttpOptions, color: "var(--tok-method-options)", fontWeight: "700" },
-  { tag: tHttpOther, color: "var(--tok-method-other)", fontWeight: "700" },
-  { tag: tHttpVersion, color: "var(--tok-version)", fontWeight: "500" },
-  { tag: tHttpStatus1, color: "var(--tok-status-1xx)", fontWeight: "700" },
-  { tag: tHttpStatus2, color: "var(--tok-status-2xx)", fontWeight: "700" },
-  { tag: tHttpStatus3, color: "var(--tok-status-3xx)", fontWeight: "700" },
-  { tag: tHttpStatus4, color: "var(--tok-status-4xx)", fontWeight: "700" },
-  { tag: tHttpStatus5, color: "var(--tok-status-5xx)", fontWeight: "700" },
-  { tag: tHttpStatusReason, color: "var(--tok-version)", fontWeight: "500" },
-  { tag: tHttpPath, color: "var(--tok-path)", fontWeight: "500" },
-  { tag: tHttpHost, color: "var(--tok-header-host)", fontWeight: "600" },
-  { tag: tHttpQueryKey, color: "var(--tok-query-key)", fontWeight: "600" },
-  { tag: tHttpQueryVal, color: "var(--tok-query-val)" },
-  { tag: tHttpHeaderKey, color: "var(--tok-header-key)", fontWeight: "600" },
-  { tag: tHttpHeaderHostVal, color: "var(--tok-header-host)", fontWeight: "500" },
-  { tag: tHttpHeaderTokenVal, color: "var(--tok-token-val)" },
-  { tag: tHttpHeaderVal, color: "var(--tok-header-val)" },
-  { tag: t.propertyName, color: "var(--tok-json-key)", fontWeight: "600" },
-  { tag: t.string, color: "var(--tok-string)" },
-  { tag: t.number, color: "var(--tok-number)" },
-  { tag: t.bool, color: "var(--tok-bool)", fontWeight: "600" },
-  { tag: t.null, color: "var(--tok-null)", fontWeight: "600" },
-  { tag: t.keyword, color: "var(--tok-keyword)", fontWeight: "700" },
-  { tag: t.tagName, color: "var(--tok-tag)", fontWeight: "600" },
-  { tag: t.attributeName, color: "var(--tok-attr)" },
-  { tag: t.angleBracket, color: "var(--tok-bracket)" },
-  { tag: t.function(t.variableName), color: "var(--tok-function)" },
-  { tag: t.variableName, color: "var(--tok-var)" },
-  { tag: t.operator, color: "var(--tok-punct)" },
-  { tag: t.punctuation, color: "var(--tok-punct)" },
-  { tag: t.comment, color: "var(--tok-comment)", fontStyle: "italic" },
-]);
-
-const vexarEditorTheme = EditorView.theme({
-  "&": {
-    height: "100%",
-    backgroundColor: "var(--editor-bg, var(--bg))",
-    color: "var(--text)",
-    fontFamily: "var(--editor-font-family, var(--mono))",
-    fontSize: "var(--editor-font-size, 12px)",
-    lineHeight: "var(--editor-line-height, 1.5)",
-  },
-  ".cm-scroller": {
-    fontFamily: "var(--editor-font-family, var(--mono))",
-    fontVariantLigatures: "none",
-    fontFeatureSettings: '"liga" 0, "calt" 0',
-    lineHeight: "var(--editor-line-height, 1.5)",
-    overflow: "auto",
-  },
-  ".cm-line": {
-    padding: "0 10px",
-  },
-  ".cm-gutters": {
-    backgroundColor: "var(--bg-elev)",
-    color: "var(--text-muted)",
-    borderRight: "1px solid var(--border-subtle)",
-    userSelect: "none",
-    fontSize: "11px",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "var(--bg-elev-2)",
-    color: "var(--text)",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "var(--hover-bg)",
-  },
-  ".cm-selectionLayer": {
-    zIndex: "0",
-    pointerEvents: "none",
-  },
-  ".cm-content": {
-    caretColor: "var(--accent)",
-    fontVariantLigatures: "none",
-    fontFeatureSettings: '"liga" 0, "calt" 0',
-    padding: "8px 0",
-    minHeight: "100%",
-    position: "relative",
-    zIndex: "1",
-  },
-  ".cm-selectionBackground": {
-    backgroundColor: "rgba(148, 163, 184, 0.28)",
-  },
-  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-    backgroundColor: "var(--accent-border)",
-  },
-  ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--accent)",
-    borderLeftWidth: "2px",
-  },
-  ".cm-panels": {
-    backgroundColor: "var(--bg-elev)",
-    color: "var(--text)",
-    borderBottom: "1px solid var(--border)",
-    fontFamily: "var(--sans)",
-    fontSize: "12px",
-  },
-  ".cm-panel.cm-search": {
-    padding: "6px 10px",
-    display: "flex",
-    flexWrap: "wrap",
-    gap: "6px",
-    alignItems: "center",
-  },
-  ".cm-panel.cm-search input": {
-    backgroundColor: "var(--editor-bg)",
-    color: "var(--text)",
-    border: "1px solid var(--border)",
-    borderRadius: "4px",
-    padding: "3px 7px",
-    fontFamily: "var(--mono)",
-    fontSize: "11.5px",
-  },
-  ".cm-panel.cm-search button": {
-    backgroundColor: "var(--bg-elev-2)",
-    color: "var(--text)",
-    border: "1px solid var(--border)",
-    borderRadius: "4px",
-    padding: "2px 8px",
-    fontSize: "11px",
-    cursor: "pointer",
-  },
-  ".cm-panel.cm-search label": {
-    fontSize: "11px",
-    color: "var(--text-dim)",
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "3px",
-  },
-  ".cm-searchMatch": {
-    backgroundColor: "rgba(229, 160, 0, 0.28)",
-    outline: "1px solid rgba(229, 160, 0, 0.55)",
-  },
-  ".cm-searchMatch.cm-searchMatch-selected": {
-    backgroundColor: "var(--accent-border)",
-  },
-  ".cm-payload-range": {
-    backgroundColor: "var(--accent-subtle)",
-    borderBottom: "1px solid var(--accent-border)",
-    borderRadius: "2px",
-  },
-  ".cm-payload-marker": {
-    backgroundColor: "var(--accent-border)",
-    color: "var(--accent-2, #ff884d)",
-    borderRadius: "2px",
-    fontWeight: "inherit",
-    boxShadow: "inset 0 0 0 1px var(--accent-border)",
-  },
-});
+function createHttpLanguage(
+  bodyLang: "json" | "html" | "xml" | "javascript" | "yaml" | "plain",
+  enableColors: boolean,
+  initialPhase: "first" | "body" = "first"
+): Extension {
+  if (!enableColors) return [];
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = buildHttpDecorations(view, bodyLang, enableColors, initialPhase);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = buildHttpDecorations(update.view, bodyLang, enableColors, initialPhase);
+        }
+      }
+    },
+    { decorations: (v) => v.decorations }
+  );
+}
 
 function buildPayloadMarkerPlugin(markerText?: string, paired = false): Extension {
   if (!markerText) return [];
@@ -695,20 +608,47 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   const wrapComp = useRef(new Compartment());
   const markerComp = useRef(new Compartment());
   const tabComp = useRef(new Compartment());
+  const searchComp = useRef(new Compartment());
+
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCase, setFindCase] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+
+  const openFindBar = () => {
+    const view = viewRef.current;
+    if (view) {
+      const sel = view.state.selection.main;
+      if (!sel.empty && sel.to - sel.from <= 160) {
+        const picked = view.state.sliceDoc(sel.from, sel.to);
+        if (!picked.includes("\n")) setFindQuery(picked);
+      }
+    }
+    setFindOpen(true);
+    setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 0);
+  };
+  const closeFindBar = () => {
+    setFindOpen(false);
+    setFindQuery("");
+    viewRef.current?.focus();
+  };
+  const openFindRef = useRef(openFindBar);
+  openFindRef.current = openFindBar;
+  const closeFindRef = useRef(closeFindBar);
+  closeFindRef.current = closeFindBar;
 
   const { headersRaw, body } = useMemo(
     () => (language === "http" ? splitRawHeadersBody(value) : { headersRaw: "", body: value }),
     [value, language]
   );
-  const bodyLang = useMemo<"json" | "html" | "xml" | "javascript" | "yaml" | "plain">(() => {
-    if (language === "json") return "json";
-    if (language === "html") return "html";
-    if (language === "xml") return "xml";
-    if (language === "javascript") return "javascript";
-    if (language === "yaml") return "yaml";
-    if (language === "plain") return "plain";
-    return detectBodyLanguage(headersRaw, body);
-  }, [language, headersRaw, body]);
+  const bodyLang = useMemo<"json" | "html" | "xml" | "javascript" | "yaml" | "plain">(
+    () => (language === "http" ? detectBodyLanguage(headersRaw, body) : language),
+    [language, headersRaw, body]
+  );
   const hasHttpStartLine = useMemo(() => {
     if (language !== "http") return false;
     const firstLine = (value || "").split(/\r?\n/, 1)[0]?.trimStart() || "";
@@ -718,6 +658,33 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
   const lfValue = useMemo(() => toEditorLF(value), [value]);
   const latestLfRef = useRef(lfValue);
   latestLfRef.current = lfValue;
+
+  const findMatches = useMemo(() => {
+    if (!findOpen || !findQuery) return [] as Array<{ from: number; to: number }>;
+    const hay = findCase ? lfValue : lfValue.toLowerCase();
+    const needle = findCase ? findQuery : findQuery.toLowerCase();
+    if (!needle) return [];
+    const out: Array<{ from: number; to: number }> = [];
+    let pos = 0;
+    while (out.length < 5000) {
+      const idx = hay.indexOf(needle, pos);
+      if (idx < 0) break;
+      out.push({ from: idx, to: idx + needle.length });
+      pos = idx + Math.max(1, needle.length);
+    }
+    return out;
+  }, [findOpen, findQuery, findCase, lfValue]);
+
+  const jumpToMatch = (idx: number) => {
+    if (findMatches.length === 0) return;
+    const norm = ((idx % findMatches.length) + findMatches.length) % findMatches.length;
+    setActiveMatchIdx(norm);
+    const m = findMatches[norm];
+    viewRef.current?.dispatch({
+      selection: { anchor: m.from, head: m.to },
+      effects: EditorView.scrollIntoView(m.from, { y: "center" }),
+    });
+  };
 
   useImperativeHandle(
     ref,
@@ -780,12 +747,10 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         return hostRef.current?.getBoundingClientRect() ?? new DOMRect();
       },
       openSearch() {
-        const view = viewRef.current;
-        if (view) openSearchPanel(view);
+        openFindRef.current();
       },
       closeSearch() {
-        const view = viewRef.current;
-        if (view) closeSearchPanel(view);
+        closeFindRef.current();
       },
       setWordWrap(nextWrap: boolean) {
         viewRef.current?.dispatch({
@@ -814,15 +779,50 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
       extensions: [
         lineNumbers(),
         highlightSpecialChars(),
-        history(),
+        historyField,
         drawSelection({ cursorBlinkRate: blinkRate }),
         highlightActiveLine(),
         highlightActiveLineGutter(),
-        highlightSelectionMatches(),
-        syntaxHighlighting(vexarHighlightStyle),
-        vexarEditorTheme,
-        search({ top: true }),
-        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+        keymap.of([
+          {
+            key: "Tab",
+            run: (view) => {
+              if (view.state.readOnly) return false;
+              view.dispatch(view.state.replaceSelection(" ".repeat(view.state.tabSize)));
+              return true;
+            },
+          },
+          {
+            key: "Enter",
+            run: (view) => {
+              if (view.state.readOnly) return false;
+              view.dispatch(view.state.replaceSelection("\n"));
+              return true;
+            },
+          },
+          {
+            key: "Mod-a",
+            run: (view) => {
+              view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+              return true;
+            },
+          },
+          {
+            key: "Mod-f",
+            run: () => {
+              openFindRef.current();
+              return true;
+            },
+          },
+          {
+            key: "Escape",
+            run: () => {
+              closeFindRef.current();
+              return false;
+            },
+          },
+          ...tinyHistoryKeymap,
+        ] as KeyBinding[]),
         tabComp.current.of(EditorState.tabSize.of(settings.tabSize)),
         readOnlyComp.current.of([
           EditorState.readOnly.of(!editable),
@@ -831,6 +831,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         wrapComp.current.of(effectiveWrap ? EditorView.lineWrapping : []),
         langComp.current.of(createHttpLanguage(bodyLang, effectiveColors, initialPhase)),
         markerComp.current.of(buildPayloadMarkerPlugin(payloadMarkers?.text, payloadMarkers?.paired)),
+        searchComp.current.of([]),
         EditorView.contentAttributes.of({
           "aria-label": ariaLabel || "HTTP message",
           ...(editorAttributes?.["aria-describedby"]
@@ -877,6 +878,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     view.dispatch({
       changes: { from: mapped.from, to: mapped.to, insert: mapped.insert },
       selection: { anchor: mapped.anchor, head: mapped.head },
+      annotations: Transaction.addToHistory.of(false),
     });
   }, [lfValue, value]);
 
@@ -907,18 +909,80 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     });
   }, [payloadMarkers?.text, payloadMarkers?.paired]);
 
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (!findOpen || findMatches.length === 0) {
+      view.dispatch({ effects: searchComp.current.reconfigure([]) });
+      return;
+    }
+    const normIdx = Math.min(activeMatchIdx, findMatches.length - 1);
+    const builder = new RangeSetBuilder<Decoration>();
+    for (let i = 0; i < findMatches.length; i++) {
+      const m = findMatches[i];
+      if (m.to <= view.state.doc.length) {
+        builder.add(
+          m.from,
+          m.to,
+          Decoration.mark({
+            class: i === normIdx ? "cm-searchMatch cm-searchMatch-selected" : "cm-searchMatch",
+          })
+        );
+      }
+    }
+    const decos = builder.finish();
+    view.dispatch({ effects: searchComp.current.reconfigure(EditorView.decorations.of(decos)) });
+  }, [findOpen, findMatches, activeMatchIdx]);
+
   return (
     <div
       className="cm-host"
-      style={{ ...tokenStyles, flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }}
+      style={{ ...tokenStyles, flex: 1, minHeight: 0, position: "relative", overflow: "hidden", display: "flex", flexDirection: "column" }}
       data-placeholder={placeholder && !value ? placeholder : undefined}
       onContextMenu={editorAttributes?.onContextMenu as any}
       onKeyDown={editorAttributes?.onKeyDown as any}
     >
-      <div ref={hostRef} className="cm-host-inner" />
-      {placeholder && !value && (
-        <div className="cm-empty-placeholder dim">{placeholder}</div>
+      {findOpen && (
+        <div className="cm-panels sh0">
+          <div className="cm-panel cm-search">
+            <input
+              ref={findInputRef}
+              value={findQuery}
+              placeholder="Find..."
+              aria-label="Find in message"
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                setActiveMatchIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  closeFindBar();
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  jumpToMatch(activeMatchIdx + (e.shiftKey ? -1 : 1));
+                }
+              }}
+            />
+            <button type="button" onClick={() => jumpToMatch(activeMatchIdx - 1)} disabled={findMatches.length === 0}>Prev</button>
+            <button type="button" onClick={() => jumpToMatch(activeMatchIdx + 1)} disabled={findMatches.length === 0}>Next</button>
+            <label>
+              <input type="checkbox" checked={findCase} onChange={(e) => setFindCase(e.target.checked)} />
+              Aa
+            </label>
+            <span className="dim mono fs11">
+              {findQuery ? `${findMatches.length ? (activeMatchIdx % findMatches.length) + 1 : 0}/${findMatches.length}` : ""}
+            </span>
+            <button type="button" onClick={closeFindBar} style={{ marginLeft: "auto" }} aria-label="Close search">×</button>
+          </div>
+        </div>
       )}
+      <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+        <div ref={hostRef} className="cm-host-inner" />
+        {placeholder && !value && (
+          <div className="cm-empty-placeholder dim">{placeholder}</div>
+        )}
+      </div>
     </div>
   );
 });

@@ -99,15 +99,20 @@ func (l *Limiter) Release() {
 	}
 }
 
-// Manager stores custom + default pool specs safely.
+// Manager stores custom + default pool specs safely and shares active limiters
+// across concurrent callers targeting the same pool ID.
 type Manager struct {
-	mu    sync.RWMutex
-	specs []Spec
+	mu       sync.RWMutex
+	specs    []Spec
+	limiters map[string]*Limiter
 }
 
 // NewManager initializes a pool manager with DefaultSpecs.
 func NewManager() *Manager {
-	return &Manager{specs: DefaultSpecs()}
+	return &Manager{
+		specs:    DefaultSpecs(),
+		limiters: make(map[string]*Limiter),
+	}
 }
 
 // List returns all configured resource pools.
@@ -125,19 +130,66 @@ func (m *Manager) Replace(in []Spec) {
 	defer m.mu.Unlock()
 	if len(in) == 0 {
 		m.specs = DefaultSpecs()
+	} else {
+		m.specs = append([]Spec(nil), in...)
+	}
+	if m.limiters == nil {
+		m.limiters = make(map[string]*Limiter)
 		return
 	}
-	m.specs = append([]Spec(nil), in...)
+	next := make(map[string]*Limiter, len(m.specs))
+	for _, s := range m.specs {
+		if existing, ok := m.limiters[s.ID]; ok && existing.matchesSpec(s) {
+			next[s.ID] = existing
+		}
+	}
+	m.limiters = next
 }
 
 // Get finds a pool by ID or Name, falling back to Standard if missing.
 func (m *Manager) Get(idOrName string) Spec {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.findSpecLocked(idOrName)
+}
+
+func (m *Manager) findSpecLocked(idOrName string) Spec {
 	for _, s := range m.specs {
 		if s.ID == idOrName || s.Name == idOrName {
 			return s
 		}
 	}
 	return Spec{ID: "standard", Name: "Standard (10 threads)", Concurrency: 10}
+}
+
+// Limiter returns the shared Limiter for idOrName so concurrent attacks using
+// the same resource pool coordinate concurrency and RPS pacing globally.
+func (m *Manager) Limiter(idOrName string) *Limiter {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.limiters == nil {
+		m.limiters = make(map[string]*Limiter)
+	}
+	s := m.findSpecLocked(idOrName)
+	if lim, ok := m.limiters[s.ID]; ok && lim != nil {
+		return lim
+	}
+	lim := NewLimiter(s)
+	m.limiters[s.ID] = lim
+	return lim
+}
+
+func (l *Limiter) matchesSpec(s Spec) bool {
+	if l == nil {
+		return false
+	}
+	conc := s.Concurrency
+	if conc <= 0 {
+		conc = 10
+	}
+	var gap time.Duration
+	if s.RequestsPerSec > 0 {
+		gap = time.Second / time.Duration(s.RequestsPerSec)
+	}
+	return cap(l.sem) == conc && l.minGap == gap
 }

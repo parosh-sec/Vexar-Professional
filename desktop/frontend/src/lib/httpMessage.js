@@ -1,6 +1,8 @@
 // Raw HTTP message parsing, serialization, Content-Length recalculation,
 // method/body conversion, and multi-language snippet generation.
 
+const TEXT_ENCODER = new TextEncoder();
+
 function splitRawMessage(raw) {
   const crlfIdx = raw.indexOf("\r\n\r\n");
   const lfIdx = raw.indexOf("\n\n");
@@ -263,7 +265,7 @@ export function serializeRawHttp(msg, opts = {}) {
   const hasConflict = clIndices.length > 1 || (clIndices.length >= 1 && hasTE);
 
   if (!opts.preserveContentLength && !hasConflict && !hasTE) {
-    const byteLen = new TextEncoder().encode(body).length;
+    const byteLen = TEXT_ENCODER.encode(body).length;
     const clIdx = clIndices.length === 1 ? clIndices[0] : -1;
     const methodUpper = (msg.method || "").toUpperCase();
     if (byteLen > 0) {
@@ -321,9 +323,8 @@ export function analyzeContentLength(raw) {
     if (name === "content-length") clLines.push({ lineIdx: i, value });
     else if (name === "transfer-encoding") hasTransferEncoding = true;
   }
-  const encoder = new TextEncoder();
-  const bodyBytes = encoder.encode(body).length;
-  const totalBytes = encoder.encode(src).length;
+  const bodyBytes = TEXT_ENCODER.encode(body).length;
+  const totalBytes = TEXT_ENCODER.encode(src).length;
   const hasConflict = clLines.length > 1 || (clLines.length >= 1 && hasTransferEncoding);
   const declared = clLines.length === 1 ? clLines[0].value : null;
   const mismatch =

@@ -48,4 +48,7 @@ func TestRepeaterFollowRedirectHopAndConfig(t *testing.T) {
 	if strings.Contains(string(nextTab.Raw), "Cookie:") || strings.Contains(string(nextTab.Raw), "Authorization:") {
 		t.Fatalf("expected updated tab raw to strip cross-origin credentials: %q", string(nextTab.Raw))
 	}
+	if len(nextTab.History) != 2 || nextTab.History[1] != f2 {
+		t.Fatalf("expected returned tab history to include followed flow (%d items), got %+v", len(nextTab.History), nextTab.History)
+	}
 }

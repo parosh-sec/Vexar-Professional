@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -110,4 +111,45 @@ func LimitAcceptEncoding(h http.Header) bool {
 func (m Message) DecodedBody() []byte {
 	body, _ := DecodeBody(m.Headers, m.Body)
 	return body
+}
+
+// DecodeHTTPResponseRaw returns a raw HTTP response and body suitable for regex
+// rewriting or JS tamper inspection by transparently decoding gzip/deflate
+// Content-Encoding and stripping Content-Encoding + syncing Content-Length when decoded.
+func DecodeHTTPResponseRaw(raw []byte, headers http.Header, body []byte) (plainRaw []byte, plainHdr http.Header, plainBody []byte, compressed bool) {
+	if headers == nil {
+		headers = http.Header{}
+	}
+	decoded, enc, err := DecodeBodyChecked(headers, body)
+	if err != nil || enc == "" || enc == "identity" {
+		return raw, headers, body, false
+	}
+	plainHdr = headers.Clone()
+	plainHdr.Del("Content-Encoding")
+	plainHdr.Set("Content-Length", fmt.Sprintf("%d", len(decoded)))
+
+	statusLine := "HTTP/1.1 200 OK"
+	if lineEnd := bytes.IndexAny(raw, "\r\n"); lineEnd > 0 {
+		statusLine = string(raw[:lineEnd])
+	}
+	var b bytes.Buffer
+	b.WriteString(statusLine)
+	b.WriteString("\r\n")
+	writeHeadersLen(&b, plainHdr, int64(len(decoded)))
+	b.WriteString("\r\n")
+	b.Write(decoded)
+	return b.Bytes(), plainHdr, decoded, true
+}
+
+// ParseHTTPResponse parses raw HTTP response bytes into status code, headers, and body.
+func ParseHTTPResponse(raw []byte) (int, http.Header, []byte, error) {
+	resp, err := rawToResponse(raw, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	body, _ := captureBody(&resp.Body)
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	return resp.StatusCode, resp.Header, body, nil
 }

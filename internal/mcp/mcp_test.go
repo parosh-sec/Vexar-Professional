@@ -132,8 +132,8 @@ func TestInitializeNegotiatesVersionAndListsTools(t *testing.T) {
 		t.Fatalf("unknown version should fall back to latest, got %v", res["protocolVersion"])
 	}
 	tools := rpc(t, fx.srv, "tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 72 {
-		t.Fatalf("tools = %d, want 72", len(tools))
+	if len(tools) != 73 {
+		t.Fatalf("tools = %d, want 73", len(tools))
 	}
 	if errObj := rpc(t, fx.srv, "nope", nil)["error"].(map[string]any); errObj["code"].(float64) != -32601 {
 		t.Fatalf("unknown method error = %v", errObj)
@@ -171,6 +171,17 @@ func TestListFindingsDefaultsToIssuesAndPaginates(t *testing.T) {
 	structured := result["structuredContent"].(map[string]any)
 	if structured["total"].(float64) != 3 || len(structured["findings"].([]any)) != 3 {
 		t.Fatalf("structured findings: %v", structured)
+	}
+
+	// Active scan leads (plus*, TimeSQLi, SSRF) must be visible in default list_findings calls.
+	fx.scanner.Add(scanner.Finding{Severity: scanner.High, Kind: "lead", Confidence: "tentative", Title: "Possible SSRF in url", Host: "example.com"})
+	defOut, bad := fx.call(t, "list_findings", map[string]any{})
+	if bad || !strings.Contains(defOut, "Possible SSRF in url") || strings.Contains(defOut, "Missing HSTS") {
+		t.Fatalf("expected default list_findings to include leads and exclude observations, got: %q", defOut)
+	}
+	issueOut, bad := fx.call(t, "list_findings", map[string]any{"kind": "issue"})
+	if bad || strings.Contains(issueOut, "Possible SSRF in url") || !strings.Contains(issueOut, "1 active lead suppressed") {
+		t.Fatalf("expected explicit kind=issue to exclude lead and note suppressed lead count, got: %q", issueOut)
 	}
 }
 

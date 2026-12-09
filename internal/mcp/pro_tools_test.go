@@ -779,8 +779,8 @@ func TestMCPPhase6TransformData(t *testing.T) {
 }
 
 func TestToolRegistryDispatchAndSchemaParity(t *testing.T) {
-	if len(toolDefs) != 72 {
-		t.Fatalf("expected 72 tools in toolDefs, got %d", len(toolDefs))
+	if len(toolDefs) != 73 {
+		t.Fatalf("expected 73 tools in toolDefs, got %d", len(toolDefs))
 	}
 	seen := make(map[string]bool, len(toolDefs))
 	s := NewServer(Deps{

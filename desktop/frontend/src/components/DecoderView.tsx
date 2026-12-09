@@ -277,8 +277,8 @@ export default function DecoderView({ seed, clearSeed }: Props) {
   };
 
   return (
-    <div className="split-v pad" style={{ gap: 8, height: "100%" }}>
-      <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+    <div className="split-v pad g8 h100">
+      <div className="row wrap">
         <b>Decoder / Encoder Workbench</b>
         <span className="dim">Chainable transformations, smart unwrap, and instant hashing</span>
         <span className="grow" />
@@ -379,19 +379,22 @@ export default function DecoderView({ seed, clearSeed }: Props) {
           onChange={handleSelectHash}
         />
 
-        <div style={{ width: 1, height: 16, background: "var(--border)", margin: "0 3px" }} />
-
-        <button onClick={() => void applyStep("URL Encode", urlEncode)} title="Quick URL Encode">URL</button>
-        <button onClick={() => void applyStep("URL Decode", urlDecode)} title="Quick URL Decode">URL Dec</button>
-        <button onClick={() => void applyStep("Base64 Encode", base64Encode)} title="Quick Base64 Encode">Base64</button>
-        <button onClick={() => void applyStep("Base64 Decode", base64Decode)} title="Quick Base64 Decode">B64 Dec</button>
-        <button onClick={() => void applyStep("Hex Encode", hexEncode)} title="Quick Hex Encode">Hex</button>
-        <button onClick={() => void applyStep("Hex Decode", hexDecode)} title="Quick Hex Decode">Hex Dec</button>
+        <span className="history-toolbar-divider" aria-hidden="true" />
+        {([
+          ["URL Encode", urlEncode, "URL"],
+          ["URL Decode", urlDecode, "URL Dec"],
+          ["Base64 Encode", base64Encode, "Base64"],
+          ["Base64 Decode", base64Decode, "B64 Dec"],
+          ["Hex Encode", hexEncode, "Hex"],
+          ["Hex Decode", hexDecode, "Hex Dec"],
+        ] as const).map(([name, fn, lbl]) => (
+          <button key={name} onClick={() => void applyStep(name, fn)} title={`Quick ${name}`}>{lbl}</button>
+        ))}
       </div>
 
       {pipeline.length > 0 && (
         <div className="decoder-pipeline-bar">
-          <span className="dim" style={{ fontWeight: 600, marginRight: 4 }}>Pipeline:</span>
+          <span className="dim fw6 mr4">Pipeline:</span>
           <span
             className={`pipeline-step-pill ${activeStepIdx === null ? "active" : ""}`}
             onClick={() => setActiveStepIdx(null)}
@@ -436,7 +439,7 @@ export default function DecoderView({ seed, clearSeed }: Props) {
         storageKey="decoder.split"
         initialSize={50}
         first={
-          <div className="split-v msg" style={{ width: "100%", height: "100%" }}>
+          <div className="split-v msg wh100">
             <EditorPaneHeader title="Input" meta={`${input.length} characters`} />
             <LazyCodeEditor
               value={input}
@@ -456,7 +459,7 @@ export default function DecoderView({ seed, clearSeed }: Props) {
           </div>
         }
         second={
-          <div className="split-v msg" style={{ width: "100%", height: "100%" }}>
+          <div className="split-v msg wh100">
             <EditorPaneHeader title="Output" meta={`${finalOutput.length} characters`}
               controls={lastOp && <span className="pill">{lastOp}</span>}>
               <button onClick={() => copyOut(finalOutput)} disabled={!finalOutput} title="Copy result to clipboard">

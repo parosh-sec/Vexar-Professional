@@ -22,6 +22,7 @@
   --ok: #a4ae85;
   --warn: #e6bc78;
   --err: #efa29b;
+  --on-err: #201d19;
   --tok-method-get: #9bbadd;
   --tok-method-post: #e4a987;
   --tok-method-put: var(--warn);
@@ -53,6 +54,7 @@
   --ok: #4f603e;
   --warn: #805514;
   --err: #a43535;
+  --on-err: #ffffff;
   --tok-method-get: #305b80;
   --tok-method-post: #894d31;
   --tok-method-patch: #6e4979;

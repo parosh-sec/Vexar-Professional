@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, FlowView, on, OrganizerItem } from "../lib/api";
 import { confirmDialog } from "../lib/dialogs";
 import { notify } from "../lib/toast";
@@ -27,6 +27,10 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
   const [search, setSearch] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newURL, setNewURL] = useState("");
+
+  const [draft, setDraft] = useState<{ id: number; title: string; notes: string } | null>(null);
+  const draftRef = useRef<{ item: OrganizerItem; title: string; notes: string } | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
 
   const refresh = () => {
     api.organizerList().then((list) => setItems(list)).catch(() => {});
@@ -80,6 +84,45 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
     }
   };
 
+  const flushPendingDraft = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = draftRef.current;
+    draftRef.current = null;
+    if (pending) {
+      void updateItem({ ...pending.item, title: pending.title, notes: pending.notes });
+    }
+  };
+
+  useEffect(() => {
+    if (!selected) {
+      setDraft(null);
+      return;
+    }
+    if (!draft || draft.id !== selected.id) {
+      flushPendingDraft();
+      setDraft({ id: selected.id, title: selected.title, notes: selected.notes });
+    }
+  }, [selected?.id]);
+
+  useEffect(() => () => flushPendingDraft(), []);
+
+  const scheduleTextDraft = (item: OrganizerItem, patch: { title?: string; notes?: string }) => {
+    const nextTitle = patch.title ?? (draft?.id === item.id ? draft.title : item.title);
+    const nextNotes = patch.notes ?? (draft?.id === item.id ? draft.notes : item.notes);
+    setDraft({ id: item.id, title: nextTitle, notes: nextNotes });
+    setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, title: nextTitle, notes: nextNotes } : it)));
+    draftRef.current = { item, title: nextTitle, notes: nextNotes };
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      flushPendingDraft();
+    }, 300);
+  };
+
   const addManual = async () => {
     if (!newTitle.trim()) return;
     const item = await api.organizerAdd({
@@ -102,7 +145,7 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
 
   return (
     <div className="split-v">
-      <div className="toolbar" style={{ gap: 8, padding: "8px 12px" }}>
+      <div className="toolbar g8 p8-12">
         <Icon name="check" size={14} />
         <b>Organizer</b>
         <span className="grow" />
@@ -123,20 +166,9 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
         )}
       </div>
 
-      <div className="row wrap" style={{ gap: 6, padding: "6px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-elev-2)" }}>
-        <input
-          placeholder="New triage note / hypothesis title..."
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-          style={{ minWidth: 220, flex: 1 }}
-        />
-        <input
-          placeholder="Optional target URL..."
-          value={newURL}
-          onChange={(e) => setNewURL(e.target.value)}
-          style={{ minWidth: 200, flex: 1 }}
-          onKeyDown={(e) => e.key === "Enter" && void addManual()}
-        />
+      <div className="row wrap g6 p6-14 bb bg-e2">
+        <input className="f1" placeholder="New triage note / hypothesis title..." value={newTitle} onChange={(e) => setNewTitle(e.target.value)} style={{ minWidth: 220 }} />
+        <input className="f1" placeholder="Optional target URL..." value={newURL} onChange={(e) => setNewURL(e.target.value)} style={{ minWidth: 200 }} onKeyDown={(e) => e.key === "Enter" && void addManual()} />
         <button className="primary" onClick={addManual} disabled={!newTitle.trim()}>
           Add item
         </button>
@@ -181,8 +213,8 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
           {items.length ? "Change the filters to see more items." : "Add an item here or send a request from History."}
         </EmptyState>
       ) : (
-        <div className="row" style={{ flex: 1, minHeight: 0, alignItems: "stretch" }}>
-          <div style={{ flex: 1.4, overflowY: "auto", borderRight: "1px solid var(--border)" }}>
+        <div className="row f1" style={{ alignItems: "stretch" }}>
+          <div className="ovy" style={{ flex: 1.4, borderRight: "1px solid var(--border)" }}>
             <table className="race-table">
               <thead>
                 <tr>
@@ -196,24 +228,23 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                 {visible.map((it) => (
                   <tr
                     key={it.id}
-                    className={selected?.id === it.id ? "selected" : ""}
+                    className={`cp${selected?.id === it.id ? " selected" : ""}`}
                     onClick={() => setSelectedId(it.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setSelectedId(it.id);
                       setCtx({ x: e.clientX, y: e.clientY, item: it });
                     }}
-                    style={{ cursor: "pointer" }}
                   >
                     <td>
-                      <span className="pill" style={{ fontSize: 10, textTransform: "uppercase" }}>
+                      <span className="pill fs10" style={{ textTransform: "uppercase" }}>
                         {it.priority}
                       </span>
                     </td>
-                    <td className="mono" style={{ fontSize: 11 }}>{it.status}</td>
+                    <td className="mono fs11">{it.status}</td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{it.title}</div>
-                      {it.url && <div className="mono dim" style={{ fontSize: 11 }}>{it.method} {it.url}</div>}
+                      <div className="fw6">{it.title}</div>
+                      {it.url && <div className="mono dim fs11">{it.method} {it.url}</div>}
                     </td>
                     <td className="mono dim">{it.flowId ? `#${it.flowId}` : "—"}</td>
                   </tr>
@@ -223,10 +254,10 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
           </div>
 
           {selected && (
-            <div className="split-v pad" style={{ flex: 1, overflowY: "auto", gap: 10 }}>
-              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+            <div className="split-v pad f1 ovy g10">
+              <div className="row row-bet g8">
                 <strong>Triage Detail #{selected.id}</strong>
-                <div className="row" style={{ gap: 6 }}>
+                <div className="row g6">
                   {selected.flowId ? (
                     <>
                       <button onClick={() => onOpenFlow(selected.flowId!)}>Open Flow</button>
@@ -250,12 +281,13 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
               <label className="field">
                 Title
                 <input
-                  value={selected.title}
-                  onChange={(e) => void updateItem({ ...selected, title: e.target.value })}
+                  value={draft?.id === selected.id ? draft.title : selected.title}
+                  onChange={(e) => scheduleTextDraft(selected, { title: e.target.value })}
+                  onBlur={flushPendingDraft}
                 />
               </label>
 
-              <div className="row" style={{ gap: 10 }}>
+              <div className="row g10">
                 <label className="field grow">
                   Priority
                   <SelectMenu
@@ -268,7 +300,10 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                       { value: "low", label: "Low" },
                       { value: "info", label: "Info" },
                     ]}
-                    onChange={(val) => void updateItem({ ...selected, priority: val as OrganizerItem["priority"] })}
+                    onChange={(val) => {
+                      flushPendingDraft();
+                      void updateItem({ ...selected, priority: val as OrganizerItem["priority"] });
+                    }}
                   />
                 </label>
                 <label className="field grow">
@@ -281,7 +316,10 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                       { value: "in-progress", label: "In Progress" },
                       { value: "done", label: "Done" },
                     ]}
-                    onChange={(val) => void updateItem({ ...selected, status: val as OrganizerItem["status"] })}
+                    onChange={(val) => {
+                      flushPendingDraft();
+                      void updateItem({ ...selected, status: val as OrganizerItem["status"] });
+                    }}
                   />
                 </label>
               </div>
@@ -291,22 +329,23 @@ export default function OrganizerView({ onSendToRepeater, onOpenFlow }: Props) {
                 <textarea
                   className="pane mono"
                   style={{ minHeight: linkedFlow ? 96 : 180, padding: 8, resize: "vertical" }}
-                  value={selected.notes}
-                  onChange={(e) => void updateItem({ ...selected, notes: e.target.value })}
+                  value={draft?.id === selected.id ? draft.notes : selected.notes}
+                  onChange={(e) => scheduleTextDraft(selected, { notes: e.target.value })}
+                  onBlur={flushPendingDraft}
                   placeholder="Write reproduction notes, impact, or test vectors..."
                 />
               </label>
 
               {linkedFlow && (
-                <div className="split-v" style={{ flex: 1, minHeight: 220, border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
-                  <div className="toolbar workbench-bar" style={{ padding: "4px 8px", borderBottom: "1px solid var(--border)" }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 600 }}>Captured flow #{linkedFlow.id}</span>
+                  <div className="editor-box wh100 mnh220 f1 col" style={{ borderRadius: 6 }}>
+                  <div className="toolbar workbench-bar bb p4-8">
+                    <span className="fs115 fw6">Captured flow #{linkedFlow.id}</span>
                     <nav className="workbench-views" aria-label="Linked flow preview">
                       <button type="button" aria-pressed={previewSide === "request"} onClick={() => setPreviewSide("request")}>Request</button>
                       <button type="button" aria-pressed={previewSide === "response"} onClick={() => setPreviewSide("response")}>Response</button>
                     </nav>
                     <span className="grow" />
-                    <span className="dim mono" style={{ fontSize: 11 }}>
+                    <span className="dim mono fs11">
                       {linkedFlow.statusCode || "—"} · {linkedFlow.respLength} B
                     </span>
                   </div>

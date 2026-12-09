@@ -417,12 +417,15 @@ export default function RawMessage({
       items.push({
         label: "Copy as Code",
         icon: "code",
-        submenu: [
-          { label: "cURL", onClick: () => void copyText(requestToCurl(value, urlHint)).then((ok) => ok && notify("Copied cURL command.", "ok")) },
-          { label: "Python (requests)", onClick: () => void copyText(requestToPython(value, urlHint)).then((ok) => ok && notify("Copied Python snippet.", "ok")) },
-          { label: "JavaScript (fetch)", onClick: () => void copyText(requestToFetch(value, urlHint)).then((ok) => ok && notify("Copied fetch snippet.", "ok")) },
-          { label: "Go (net/http)", onClick: () => void copyText(requestToGo(value, urlHint)).then((ok) => ok && notify("Copied Go snippet.", "ok")) },
-        ],
+        submenu: ([
+          ["cURL", requestToCurl, "cURL command"],
+          ["Python (requests)", requestToPython, "Python snippet"],
+          ["JavaScript (fetch)", requestToFetch, "fetch snippet"],
+          ["Go (net/http)", requestToGo, "Go snippet"],
+        ] as const).map(([label, gen, msg]) => ({
+          label,
+          onClick: () => void copyText(gen(value, urlHint)).then((ok) => ok && notify(`Copied ${msg}.`, "ok")),
+        })),
       });
     }
 
@@ -653,36 +656,15 @@ export default function RawMessage({
         <div className="msg-toolbar-divider" aria-hidden="true" />
 
         <div className="msg-toolbar-group" aria-label="Editing utilities">
-          <button
-            type="button"
-            className="msg-btn"
-            disabled={viewMode === "preview"}
-            onClick={openFindControl}
-            title={viewMode === "headers" ? "Filter headers (Ctrl+F)" : "Find in message (Ctrl+F)"}
-            aria-label="Find in message"
-          >
-            <Icon name="search" size={13} />
-          </button>
-          <button
-            type="button"
-            className="msg-btn"
-            disabled={!activeTextForExport}
-            onClick={handleCopy}
-            title="Copy current view to clipboard"
-            aria-label="Copy message"
-          >
-            <Icon name="copy" size={13} />
-          </button>
-          <button
-            type="button"
-            className="msg-btn"
-            disabled={!value && !rawBase64}
-            onClick={handleSave}
-            title="Save message to file"
-            aria-label="Save message"
-          >
-            <Icon name="download" size={13} />
-          </button>
+          {([
+            ["search", viewMode === "preview", openFindControl, viewMode === "headers" ? "Filter headers (Ctrl+F)" : "Find in message (Ctrl+F)", "Find in message"],
+            ["copy", !activeTextForExport, handleCopy, "Copy current view to clipboard", "Copy message"],
+            ["download", !value && !rawBase64, handleSave, "Save message to file", "Save message"],
+          ] as const).map(([icon, disabled, onClick, title, aria]) => (
+            <button key={icon} type="button" className="msg-btn" disabled={disabled} onClick={onClick} title={title} aria-label={aria}>
+              <Icon name={icon} size={13} />
+            </button>
+          ))}
         </div>
       </div>
 
@@ -723,7 +705,7 @@ export default function RawMessage({
                 Clear
               </button>
             )}
-            <span className="dim" style={{ fontSize: 11 }}>{filteredHeaders.length} of {headerRows.length}</span>
+            <span className="dim fs11">{filteredHeaders.length} of {headerRows.length}</span>
           </div>
           <div className="msg-headers-scroll">
             {filteredHeaders.length === 0 ? (
@@ -740,9 +722,9 @@ export default function RawMessage({
                   {filteredHeaders.map((h, idx) => (
                     <tr
                       key={`${h.name}-${idx}`}
+                      className="cp"
                       title="Click value to copy"
                       onClick={() => void copyText(`${h.name}: ${h.value}`).then((ok) => ok && notify(`Copied ${h.name} header.`, "ok"))}
-                      style={{ cursor: "pointer" }}
                     >
                       <td className="mono msg-header-key-cell">{h.name}</td>
                       <td className="mono msg-header-val-cell" style={{ color: `var(--tok-${headerValueRole(h.name)})` }}>{h.value}</td>

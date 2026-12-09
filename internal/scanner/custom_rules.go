@@ -3,7 +3,6 @@ package scanner
 import (
 	"fmt"
 	"regexp"
-	"sync"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -20,15 +19,11 @@ type CustomRule struct {
 	compiled   *regexp.Regexp
 }
 
-type customRuleRegistry struct {
-	mu    sync.RWMutex
-	rules []CustomRule
-}
-
-var defaultCustomRules = &customRuleRegistry{}
-
-// SetCustomRules compiles and stores custom passive rules applied by Scanner.Inspect.
+// SetCustomRules compiles and stores custom passive rules on this Scanner instance.
 func (s *Scanner) SetCustomRules(rules []CustomRule) error {
+	if s == nil {
+		return nil
+	}
 	compiled := make([]CustomRule, 0, len(rules))
 	for _, r := range rules {
 		if r.BodyRegex == "" {
@@ -41,25 +36,25 @@ func (s *Scanner) SetCustomRules(rules []CustomRule) error {
 		r.compiled = re
 		compiled = append(compiled, r)
 	}
-	defaultCustomRules.mu.Lock()
-	defaultCustomRules.rules = compiled
-	defaultCustomRules.mu.Unlock()
+	s.mu.Lock()
+	s.customRules = compiled
+	s.mu.Unlock()
 	return nil
 }
 
-// CustomRules returns a copy of currently configured custom passive rules.
+// CustomRules returns a copy of currently configured custom passive rules on this Scanner.
 func (s *Scanner) CustomRules() []CustomRule {
-	defaultCustomRules.mu.RLock()
-	defer defaultCustomRules.mu.RUnlock()
-	out := make([]CustomRule, len(defaultCustomRules.rules))
-	copy(out, defaultCustomRules.rules)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]CustomRule, len(s.customRules))
+	copy(out, s.customRules)
 	return out
 }
 
-func evaluateCustomRules(f *proxy.Flow) []candidate {
-	defaultCustomRules.mu.RLock()
-	rules := append([]CustomRule(nil), defaultCustomRules.rules...)
-	defaultCustomRules.mu.RUnlock()
+func evaluateCustomRules(f *proxy.Flow, rules []CustomRule) []candidate {
 	if len(rules) == 0 {
 		return nil
 	}

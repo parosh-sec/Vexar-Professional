@@ -25,27 +25,27 @@ import (
 
 // Config configures a crawl job.
 type Config struct {
-	SeedURL          string                  `json:"seedUrl"`
-	MaxDepth         int                     `json:"maxDepth"`
-	MaxPages         int                     `json:"maxPages"`
-	Concurrency      int                     `json:"concurrency"`
-	RateLimitMs      int                     `json:"rateLimitMs,omitempty"`
-	AutoThrottle     bool                    `json:"autoThrottle,omitempty"`
-	ExcludePatterns  []string                `json:"excludePatterns,omitempty"`
-	SkipStatic       bool                    `json:"skipStatic,omitempty"`
-	ParseRobots      bool                    `json:"parseRobots,omitempty"`
-	PassiveOnly      bool                    `json:"passiveOnly,omitempty"`
-	UseBrowser       bool                    `json:"useBrowser"`
-	AutoBrowser      bool                    `json:"autoBrowser,omitempty"`
-	DisableDOMTaint  bool                    `json:"disableDomTaint,omitempty"`
-	InsecureUpstream bool                    `json:"insecureUpstream"`
-	UpstreamProxy    string                  `json:"upstreamProxy,omitempty"`
-	ProxyAddr        string                  `json:"proxyAddr,omitempty"` // needed for headless Chromium mode
-	CA               *cert.Authority         `json:"-"`
-	Middleware       *proxy.SenderMiddleware `json:"-"`
-	ScopeInclude     []scope.Rule            `json:"-"`
-	ScopeExclude     []scope.Rule            `json:"-"`
-	AllowedHost      string                  `json:"-"` // fallback same-host bound if no scope rules
+	SeedURL          string                     `json:"seedUrl"`
+	MaxDepth         int                        `json:"maxDepth"`
+	MaxPages         int                        `json:"maxPages"`
+	Concurrency      int                        `json:"concurrency"`
+	RateLimitMs      int                        `json:"rateLimitMs,omitempty"`
+	AutoThrottle     bool                       `json:"autoThrottle,omitempty"`
+	ExcludePatterns  []string                   `json:"excludePatterns,omitempty"`
+	SkipStatic       bool                       `json:"skipStatic,omitempty"`
+	ParseRobots      bool                       `json:"parseRobots,omitempty"`
+	PassiveOnly      bool                       `json:"passiveOnly,omitempty"`
+	UseBrowser       bool                       `json:"useBrowser"`
+	AutoBrowser      bool                       `json:"autoBrowser,omitempty"`
+	DisableDOMTaint  bool                       `json:"disableDomTaint,omitempty"`
+	InsecureUpstream bool                       `json:"insecureUpstream"`
+	UpstreamProxy    string                     `json:"upstreamProxy,omitempty"`
+	ProxyAddr        string                     `json:"proxyAddr,omitempty"` // needed for headless Chromium mode
+	CA               *cert.Authority            `json:"-"`
+	Middleware       *proxy.SenderMiddleware    `json:"-"`
+	ScopeInclude     []scope.Rule               `json:"-"`
+	ScopeExclude     []scope.Rule               `json:"-"`
+	AllowedHost      string                     `json:"-"` // fallback same-host bound if no scope rules
 	SeedFlows        []*proxy.Flow              `json:"-"` // captured flows used when PassiveOnly is true
 	BeforeSend       func() bool                `json:"-"`
 	WaitIfPaused     func(context.Context) bool `json:"-"`
@@ -432,20 +432,30 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 		onProgress(p)
 	}
 
+	drainDOMFindings := func() []DOMFinding {
+		cdpMu.Lock()
+		finalCDP := cdpSession
+		cdpMu.Unlock()
+		if finalCDP == nil {
+			return nil
+		}
+		return finalCDP.drainFindings()
+	}
+
 	emit(seed.String(), "running")
 
 	for len(queue) > 0 && visited < cfg.MaxPages {
 		if ctx.Err() != nil {
 			emit("", "stopped")
-			return Result{Visited: visited, URLs: discovered, Mode: mode}, ctx.Err()
+			return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, ctx.Err()
 		}
 		if cfg.WaitIfPaused != nil && !cfg.WaitIfPaused(ctx) {
 			emit("", "stopped")
-			return Result{Visited: visited, URLs: discovered, Mode: mode}, ctx.Err()
+			return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, ctx.Err()
 		}
 		if cfg.AutoThrottle && consecutive429.Load() >= 8 {
 			emit("", "stopped")
-			return Result{Visited: visited, URLs: discovered, Mode: mode}, nil
+			return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, nil
 		}
 
 		cdpMu.Lock()
@@ -643,14 +653,7 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	}
 
 	emit("", "completed")
-	var domFindings []DOMFinding
-	cdpMu.Lock()
-	finalCDP := cdpSession
-	cdpMu.Unlock()
-	if finalCDP != nil {
-		domFindings = finalCDP.drainFindings()
-	}
-	return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: domFindings}, nil
+	return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, nil
 }
 
 func fetchSingleURLWithHeaders(ctx context.Context, sender *proxy.Sender, targetURL, cookieHeader, userAgent string, onFlow func(*proxy.Flow)) *proxy.Flow {

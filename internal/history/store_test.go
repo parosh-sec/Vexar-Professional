@@ -352,3 +352,77 @@ func TestStoreAddAssignsUniquePositiveIDsWhenZero(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+type testBatchBackend struct {
+	flows   map[int64]*proxy.Flow
+	ftsIDs  []int64
+	storeMu *Store
+	batches int
+}
+
+func (b *testBatchBackend) EnqueueFlow(*proxy.Flow)                {}
+func (b *testBatchBackend) UpdateAnnotation(int64, string, string) {}
+func (b *testBatchBackend) TruncatedFTSFlowIDs() ([]int64, error)  { return nil, nil }
+func (b *testBatchBackend) ClearFlows() error                      { return nil }
+func (b *testBatchBackend) PruneOldest(int) error                  { return nil }
+func (b *testBatchBackend) Flush() error                           { return nil }
+func (b *testBatchBackend) Close() error                           { return nil }
+func (b *testBatchBackend) GetFlow(id int64) (*proxy.Flow, bool)   { f, ok := b.flows[id]; return f, ok }
+func (b *testBatchBackend) SearchFlowIDsFTS(string, int) ([]int64, error) {
+	if b.ftsIDs == nil {
+		return []int64{}, nil
+	}
+	return b.ftsIDs, nil
+}
+func (b *testBatchBackend) GetFlows(ids []int64) map[int64]*proxy.Flow {
+	b.batches++
+	// Acquiring write lock inside backend hydration proves ListPage released Store.mu.RLock.
+	b.storeMu.mu.Lock()
+	defer b.storeMu.mu.Unlock()
+	out := make(map[int64]*proxy.Flow, len(ids))
+	for _, id := range ids {
+		if f, ok := b.flows[id]; ok {
+			out[id] = cloneFlow(f)
+		}
+	}
+	return out
+}
+
+func TestListPageBackedHydrationOutsideLockAndFTSMethodHostPathFallback(t *testing.T) {
+	s := New(50)
+	f1 := &proxy.Flow{
+		ID: 1, Method: "POST", Scheme: "https", Host: "api.example.com", Path: "/login",
+		URL: "https://api.example.com/login", StatusCode: 200,
+		Request:  proxy.Message{Raw: []byte("POST /login HTTP/1.1\r\nHost: api.example.com\r\n\r\n")},
+		Response: proxy.Message{Body: []byte(`{"token":"needle-alpha"}`)},
+	}
+	f2 := &proxy.Flow{
+		ID: 2, Method: "GET", Scheme: "https", Host: "cdn.example.com", Path: "/static",
+		URL: "https://cdn.example.com/static", StatusCode: 200,
+		Response: proxy.Message{Body: []byte("asset")},
+	}
+	be := &testBatchBackend{
+		flows:   map[int64]*proxy.Flow{1: f1, 2: f2},
+		storeMu: s,
+	}
+	s.AttachBackend(be)
+	s.AddBacked(&proxy.Flow{ID: 1, Method: "POST", Scheme: "https", Host: "api.example.com", Path: "/login", StatusCode: 200})
+	s.AddBacked(&proxy.Flow{ID: 2, Method: "GET", Scheme: "https", Host: "cdn.example.com", Path: "/static", StatusCode: 200})
+
+	// 1. Even if legacy FTS returns empty slice for cross-column "POST api.example.com", ListPage still returns flow #1.
+	pageMeta := s.ListPage(Filter{Text: "POST api.example.com", SearchBodies: true}, 0, 50)
+	if pageMeta.Total != 1 || len(pageMeta.Entries) != 1 || pageMeta.Entries[0].ID != 1 {
+		t.Fatalf("expected Method+Host metadata fallback to keep flow 1, got %+v", pageMeta)
+	}
+
+	// 2. Body query on backedOnly flows hydrates in one batch outside Store.mu.RLock.
+	be.batches = 0
+	qFilter, err := Filter{Query: `resp.body:needle-alpha`}.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageBody := s.ListPage(qFilter, 0, 50)
+	if pageBody.Total != 1 || pageBody.Entries[0].ID != 1 || be.batches != 1 {
+		t.Fatalf("expected 1 match via 1 lock-free batch hydration, got total=%d batches=%d", pageBody.Total, be.batches)
+	}
+}

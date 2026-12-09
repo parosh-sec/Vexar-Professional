@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func opsString(r Result) string {
@@ -95,5 +96,36 @@ func TestWordsAndBytesCompare(t *testing.T) {
 	rb := Compare("AB", "AC", "bytes")
 	if rb.Stats.Added != 1 || rb.Stats.Removed != 1 {
 		t.Fatalf("bytes diff stats = %+v, want 1/1", rb.Stats)
+	}
+}
+
+func TestBinaryBytesWithEarlyNewlineAndLateDiff(t *testing.T) {
+	bufA := make([]byte, 50000)
+	bufB := make([]byte, 50000)
+	for i := range bufA {
+		bufA[i] = byte(i%251 + 1)
+		bufB[i] = bufA[i]
+	}
+	// Put an early newline byte (0x0a) and mutate bytes near offset 45,000.
+	bufA[5] = '\n'
+	bufB[5] = '\n'
+	bufA[45000] = 0xaa
+	bufB[45000] = 0xbb
+
+	res := Bytes(string(bufA), string(bufB))
+	if res.Stats.Added != 1 || res.Stats.Removed != 1 {
+		t.Fatalf("expected 1 inserted + 1 deleted byte token on 50KB binary payload, got %+v (total lines=%d)", res.Stats, len(res.Lines))
+	}
+	if len(res.Lines) < 49999 {
+		t.Fatalf("binary diff was prematurely truncated to %d lines", len(res.Lines))
+	}
+}
+
+func TestCapInputUTF8BoundaryAndSingleLine(t *testing.T) {
+	// 20-byte comment + 500-byte single-line payload capped to 100 bytes must not revert to line 1.
+	in := "// header comment\n" + strings.Repeat("é", 250)
+	out := CapInput(in, 100)
+	if len(out) < 90 || !utf8.ValidString(out) {
+		t.Fatalf("expected ~100 byte valid UTF-8 output, got len=%d valid=%v", len(out), utf8.ValidString(out))
 	}
 }

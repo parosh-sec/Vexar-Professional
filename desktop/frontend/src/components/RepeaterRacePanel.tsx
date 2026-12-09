@@ -14,7 +14,7 @@ export interface RaceResultItem {
 interface RepeaterRacePanelProps {
   results: RaceResultItem[];
   activeTabId: number | null;
-  mode: "parallel" | "sequence" | "single_packet";
+  mode: "parallel" | "sequence" | "single_packet" | "last_byte_h1";
   onSelectTab: (tabId: number) => void;
   onClose: () => void;
 }
@@ -31,35 +31,19 @@ export default function RepeaterRacePanel({
 }: RepeaterRacePanelProps) {
   return (
     <div className="race-panel">
-      <div
-        className="row"
-        style={{
-          justifyContent: "space-between",
-          padding: "5px 10px",
-          background: "var(--bg-elev-2)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11.5,
-          fontWeight: 600,
-        }}
-      >
-        <div className="row" style={{ gap: 6 }}>
+      <div className="row row-bet bg-e2 bb fs115 fw6" style={{ padding: "5px 10px" }}>
+        <div className="row g6">
           <span>Group results</span>
           <span className="dim">
             ({results.length}{" "}
-            {mode === "parallel"
-              ? "parallel"
-              : mode === "single_packet"
-                ? "single-packet"
-                : "sequential"}{" "}
+            {mode === "parallel" ? "parallel" : mode === "single_packet" ? "single-packet" : mode === "last_byte_h1" ? "H1 last-byte sync" : "sequential"}{" "}
             requests sent)
           </span>
         </div>
-        <button style={{ padding: "1px 6px", fontSize: 10.5 }} onClick={onClose}>
-          ✕ Close Results
-        </button>
+        <button className="fs105" style={{ padding: "1px 6px" }} onClick={onClose}>✕ Close Results</button>
       </div>
 
-      <div style={{ overflowY: "auto", flex: 1 }}>
+      <div className="ovy f1">
         <table className="race-table">
           <thead>
             <tr>
@@ -80,46 +64,23 @@ export default function RepeaterRacePanel({
               return (
                 <tr
                   key={r.tabId + "-" + i}
-                  className={isCur ? "selected" : ""}
+                  className={`cp${isCur ? " selected" : ""}`}
                   onClick={() => onSelectTab(r.tabId)}
-                  style={{ cursor: "pointer" }}
                 >
                   <td className="dim">{i + 1}</td>
-                  <td style={{ fontWeight: 600 }}>{r.tabName}</td>
+                  <td className="fw6">{r.tabName}</td>
                   <td className="mono" title={`${r.method} ${r.path}`}>
                     {r.method} {r.path}
                   </td>
-                  <td className="mono dim" style={{ fontSize: 11 }}>
+                  <td className="mono dim fs11">
                     {r.proto || "HTTP/1.1"}
-                    {r.altSvcH3 && (
-                      <span
-                        className="badge"
-                        style={{
-                          marginLeft: 4,
-                          fontSize: 9,
-                          background: "var(--accent-subtle)",
-                          color: "var(--accent)",
-                        }}
-                      >
-                        H3
-                      </span>
-                    )}
+                    {r.altSvcH3 && <span className="badge acc-pill ml4" style={{ fontSize: 9 }}>H3</span>}
                   </td>
-                  <td>
-                    <span className={`status-pill ${statusClass}`}>{r.statusCode}</span>
-                  </td>
-                  <td className="mono" style={{ fontWeight: 600, color: "var(--accent)" }}>
-                    {r.durationMs} ms
-                  </td>
+                  <td><span className={`status-pill ${statusClass}`}>{r.statusCode}</span></td>
+                  <td className="mono fw6 c-acc">{r.durationMs} ms</td>
                   <td className="dim mono">{r.length} B</td>
-                  <td style={{ textAlign: "right" }}>
-                    <button
-                      style={{ padding: "2px 7px", fontSize: 10.5 }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectTab(r.tabId);
-                      }}
-                    >
+                  <td className="tar">
+                    <button className="fs105" style={{ padding: "2px 7px" }} onClick={(e) => { e.stopPropagation(); onSelectTab(r.tabId); }}>
                       Inspect
                     </button>
                   </td>

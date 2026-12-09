@@ -110,3 +110,58 @@ func TestPersistentCDPRuntimeDOMTaintAndSPADiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlAbortedPreservesCDPFindings(t *testing.T) {
+	if _, err := launcher.Find(); err != nil {
+		t.Skipf("no Chromium browser binary available: %v", err)
+	}
+
+	spa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><html><body>
+<div id="out"></div>
+<a href="/page2">Next</a>
+<script>
+  const sp = new URLSearchParams(location.search);
+  const v = sp.get("vxdom");
+  if (v) document.getElementById("out").innerHTML = "<span>" + v + "</span>";
+</script>
+</body></html>`))
+	}))
+	defer spa.Close()
+
+	ca, err := cert.NewAuthority(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := proxy.New(proxy.Config{Addr: "127.0.0.1:0", CA: ca, InsecureUpstream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(t.Context())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+
+	res, err := Crawl(ctx, Config{
+		SeedURL:          spa.URL + "/",
+		MaxDepth:         1,
+		MaxPages:         5,
+		UseBrowser:       true,
+		ProxyAddr:        p.Addr(),
+		CA:               ca,
+		InsecureUpstream: true,
+		OnVisit: func(ev VisitEvent) {
+			cancel() // abort right after first page
+		},
+	}, nil, nil)
+	if err == nil {
+		t.Fatal("expected context cancellation error on aborted crawl")
+	}
+	if len(res.Findings) == 0 {
+		t.Fatalf("expected DOM taint findings captured before abort to be returned, got 0")
+	}
+}

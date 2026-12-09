@@ -86,10 +86,10 @@ export default function HttpExchangeSplit({
   );
 
   if (viewMode === "request") {
-    return <div className="split-v" style={{ flex: 1, minHeight: 0 }}>{reqNode}</div>;
+    return <div className="split-v f1">{reqNode}</div>;
   }
   if (viewMode === "response") {
-    return <div className="split-v" style={{ flex: 1, minHeight: 0 }}>{respNode}</div>;
+    return <div className="split-v f1">{respNode}</div>;
   }
 
   if (storageKey) {

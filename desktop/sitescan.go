@@ -506,8 +506,8 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 				EnabledChecks: opts.EnabledChecks,
 				OASTGenerator: func(id int64, ruleID string) string {
-					if a.oastClient != nil {
-						return a.oastClient.GeneratePayload(id, ruleID)
+					if client := a.getOASTClient(); client != nil {
+						return client.GeneratePayload(id, ruleID)
 					}
 					return ""
 				},
@@ -1137,50 +1137,83 @@ func (a *App) emit(event string, data any) {
 	}
 }
 
-// SiteScanFromSchema imports an OpenAPI or GraphQL schema JSON into seed flows
-// and launches an active scan across the parsed endpoints for an authorized target.
-func (a *App) SiteScanFromSchema(schemaJSON string, isGraphQL bool, endpointURL string, opts SiteScanOptions) (int, error) {
-	if err := activescan.ValidateCheckSelection(opts.EnabledChecks, opts.Aggressive, opts.Plus); err != nil {
-		return 0, err
-	}
-	var (
-		seeds []apischema.Seed
-		err   error
-	)
+func (a *App) parseSchemaSeeds(schema string, isGraphQL bool, endpointURL string) ([]apischema.Seed, error) {
 	if isGraphQL {
-		seeds, err = apischema.ParseGraphQL(schemaJSON, endpointURL)
-	} else {
-		seeds, err = apischema.ParseOpenAPI(schemaJSON)
+		return apischema.ParseGraphQL(schema, endpointURL)
 	}
+	return apischema.ParseOpenAPI(schema)
+}
+
+// PreviewAPISchema parses an OpenAPI/Swagger or GraphQL schema and returns discovered endpoint seeds.
+func (a *App) PreviewAPISchema(schema string, isGraphQL bool, endpointURL string) ([]apischema.Seed, error) {
+	return a.parseSchemaSeeds(schema, isGraphQL, endpointURL)
+}
+
+// SeedSiteMapFromSchema imports authorized API schema seeds into Proxy History & Site Map without scanning.
+func (a *App) SeedSiteMapFromSchema(schema string, isGraphQL bool, endpointURL string) (int, error) {
+	seeds, err := a.parseSchemaSeeds(schema, isGraphQL, endpointURL)
 	if err != nil {
 		return 0, err
 	}
 	if len(seeds) == 0 {
 		return 0, errors.New("schema produced zero API request seeds")
 	}
+	return a.seedSchemaFlows(seeds)
+}
+
+func (a *App) seedSchemaFlows(seeds []apischema.Seed) (int, error) {
 	if err := a.checkTarget(seeds[0].Host); err != nil {
 		return 0, err
 	}
 	var seeded int
+	var lastID int64
 	for _, s := range seeds {
 		if a.checkTarget(s.Host) != nil {
 			continue
+		}
+		pathVal := "/"
+		if pu, err := url.Parse(s.URL); err == nil {
+			if reqURI := pu.RequestURI(); reqURI != "" {
+				pathVal = reqURI
+			}
 		}
 		fl := &proxy.Flow{
 			Scheme: s.Scheme,
 			Host:   s.Host,
 			Method: s.Method,
 			URL:    s.URL,
-			Path:   s.URL,
+			Path:   pathVal,
 			Request: proxy.Message{
 				Raw: []byte(s.Raw),
 			},
 		}
 		a.store.Add(fl)
+		lastID = fl.ID
 		seeded++
 	}
 	if seeded == 0 {
 		return 0, errors.New("no schema seeds matched an authorized scope target")
+	}
+	a.emit("history:changed", lastID)
+	return seeded, nil
+}
+
+// SiteScanFromSchema imports an OpenAPI or GraphQL schema JSON/YAML into seed flows
+// and launches an active scan across the parsed endpoints for an authorized target.
+func (a *App) SiteScanFromSchema(schemaJSON string, isGraphQL bool, endpointURL string, opts SiteScanOptions) (int, error) {
+	if err := activescan.ValidateCheckSelection(opts.EnabledChecks, opts.Aggressive, opts.Plus); err != nil {
+		return 0, err
+	}
+	seeds, err := a.parseSchemaSeeds(schemaJSON, isGraphQL, endpointURL)
+	if err != nil {
+		return 0, err
+	}
+	if len(seeds) == 0 {
+		return 0, errors.New("schema produced zero API request seeds")
+	}
+	seeded, err := a.seedSchemaFlows(seeds)
+	if err != nil {
+		return 0, err
 	}
 	if err := a.ScanSite(seeds[0].Host, opts); err != nil {
 		return seeded, err

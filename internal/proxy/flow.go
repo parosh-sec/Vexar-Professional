@@ -50,13 +50,13 @@ var errBodyTooLarge = errors.New("proxy: message body exceeds 64 MiB, truncated"
 // intruder. A Flow is a plain value container; capturing code fills it and
 // downstream consumers read it.
 type Flow struct {
-	ID       int64        `json:"id"`
-	Scheme   string       `json:"scheme"` // "http" or "https"
-	Method   string       `json:"method"`
-	Host     string       `json:"host"` // authority, e.g. example.com:443
-	Path     string       `json:"path"` // path + raw query
-	URL      string       `json:"url"`  // full reconstructed URL
-	Started  time.Time    `json:"started"`
+	ID            int64         `json:"id"`
+	Scheme        string        `json:"scheme"` // "http" or "https"
+	Method        string        `json:"method"`
+	Host          string        `json:"host"` // authority, e.g. example.com:443
+	Path          string        `json:"path"` // path + raw query
+	URL           string        `json:"url"`  // full reconstructed URL
+	Started       time.Time     `json:"started"`
 	Duration      int64         `json:"durationMs"`
 	Timings       *FlowTimings  `json:"timings,omitempty"`
 	RedirectChain []RedirectHop `json:"redirectChain,omitempty"`

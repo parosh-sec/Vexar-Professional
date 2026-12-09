@@ -1,5 +1,15 @@
 export const LARGE_BODY_BYTES = 384 * 1024;
 
+export function statusClass(code, err) {
+  if (err) return "status-5";
+  return code >= 100 && code < 600 ? "status-" + Math.floor(code / 100) : "dim";
+}
+
+export function toCsv(columns, rows) {
+  const quote = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  return [columns.join(","), ...rows.map((r) => r.map(quote).join(","))].join("\n");
+}
+
 export function splitRawHeadersBody(raw) {
   if (!raw) return { headersRaw: "", body: "", sep: "", headerLines: [] };
   const crlfIdx = raw.indexOf("\r\n\r\n");

@@ -92,6 +92,8 @@ type Config struct {
 	BChecks []BCheck
 	// Pool configures worker concurrency and per-second rate limiting (default 8 workers).
 	Pool pool.Spec
+	// PoolLimiter optionally supplies a pre-created shared Limiter (takes precedence over Pool).
+	PoolLimiter *pool.Limiter
 }
 
 var checkModes = map[string]string{
@@ -366,11 +368,14 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	}
 	progress("Baseline response received")
 
-	poolSpec := cfg.Pool
-	if poolSpec.Concurrency <= 0 {
-		poolSpec.Concurrency = 8
+	lim := cfg.PoolLimiter
+	if lim == nil {
+		poolSpec := cfg.Pool
+		if poolSpec.Concurrency <= 0 {
+			poolSpec.Concurrency = 8
+		}
+		lim = pool.NewLimiter(poolSpec)
 	}
-	lim := pool.NewLimiter(poolSpec)
 
 	type scanTask struct {
 		label string

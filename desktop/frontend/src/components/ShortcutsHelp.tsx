@@ -29,7 +29,7 @@ export default function ShortcutsHelp({ open, onClose }: Props) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row">
             <Icon name="terminal" size={16} />
             <h3 style={{ margin: 0 }}>Keyboard shortcuts</h3>
           </div>

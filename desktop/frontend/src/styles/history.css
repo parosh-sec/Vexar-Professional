@@ -17,7 +17,7 @@
   min-width: 740px;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-size: var(--fs12);
 }
 
 .hist-table th {
@@ -28,7 +28,7 @@
   padding: 7px 10px;
   color: var(--text-dim);
   font-weight: 600;
-  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-size: var(--fs11);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   border-bottom: 1px solid var(--border);
@@ -176,7 +176,7 @@
 .method {
   font-weight: 700;
   font-family: var(--mono);
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-size: var(--fs115);
 }
 
 

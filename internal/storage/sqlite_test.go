@@ -8,9 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -226,7 +227,9 @@ func TestSQLiteSubprocessSIGKILLCrashRecovery(t *testing.T) {
 			})
 		}
 		db.Flush()
-		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		if p, err := os.FindProcess(os.Getpid()); err == nil {
+			_ = p.Kill()
+		}
 		return
 	}
 
@@ -488,5 +491,89 @@ func TestSQLiteIsolatesBatchPoisonConstraintFromHealthyFlows(t *testing.T) {
 	cnt, err := db.CountFlows()
 	if err != nil || cnt != 3 {
 		t.Fatalf("expected all 3 healthy flows persisted despite poison row 666, got cnt=%d err=%v", cnt, err)
+	}
+}
+
+func TestEnqueueFlowCloseRaceAndPrivateFilePerms(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "race-perms.vexar.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(dbPath)
+		if err != nil {
+			t.Fatalf("stat db: %v", err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("expected private 0600 db perms, got %o", info.Mode().Perm())
+		}
+	}
+
+	snapPath := filepath.Join(dir, "snap.vexar.db")
+	if err := db.ExportSnapshot(snapPath); err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(snapPath)
+		if err != nil {
+			t.Fatalf("stat snapshot: %v", err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("expected private 0600 snapshot perms, got %o", info.Mode().Perm())
+		}
+	}
+
+	// Concurrent writers racing Close must never panic with send on closed channel.
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range 200 {
+				id := int64(worker*1000 + i + 1)
+				db.EnqueueFlow(&proxy.Flow{
+					ID: id, Started: time.Now(), Scheme: "https", Method: "GET", Host: "race.test", Path: "/",
+					URL: "https://race.test/", StatusCode: 200,
+					Request:  proxy.Message{Raw: []byte("GET / HTTP/1.1\r\n\r\n")},
+					Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\n\r\nok")},
+				})
+			}
+		}(g)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	wg.Wait()
+}
+
+func TestSQLiteFTSIndexesMethodHostPathAndGetFlowsBatch(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "batch.vexar.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	for i := int64(1); i <= 3; i++ {
+		db.EnqueueFlow(&proxy.Flow{
+			ID: i, Started: time.Now(), Scheme: "https", Method: "POST", Host: "api.example.com", Path: fmt.Sprintf("/v%d/pay", i),
+			URL: fmt.Sprintf("https://api.example.com/v%d/pay", i), StatusCode: 201,
+			Request:  proxy.Message{Raw: []byte("POST /pay HTTP/1.1\r\n\r\n")},
+			Response: proxy.Message{Raw: []byte("HTTP/1.1 201 Created\r\n\r\nok")},
+		})
+	}
+	ids, err := db.SearchFlowIDsFTS("POST api.example.com", 0)
+	if err != nil {
+		t.Fatalf("SearchFlowIDsFTS: %v", err)
+	}
+	if len(ids) != 3 {
+		t.Fatalf("expected all 3 flows indexed for Method+Host+Path search, got %v", ids)
+	}
+	batch := db.GetFlows([]int64{1, 3})
+	if len(batch) != 2 || batch[1].Path != "/v1/pay" || batch[3].Path != "/v3/pay" {
+		t.Fatalf("unexpected GetFlows batch result: %+v", batch)
 	}
 }

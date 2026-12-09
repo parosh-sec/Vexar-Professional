@@ -35,13 +35,22 @@ type LocalStatus struct {
 type LocalListener struct {
 	store *Store
 
-	mu      sync.Mutex
-	running bool
-	cfg     ResponderConfig
-	httpLn  net.Listener
-	httpSrv *http.Server
-	dnsConn net.PacketConn
-	seq     int64
+	mu        sync.Mutex
+	running   bool
+	cfg       ResponderConfig
+	correlate func(raw string) (flowID int64, ruleID string, ok bool)
+	httpLn    net.Listener
+	httpSrv   *http.Server
+	dnsConn   net.PacketConn
+	seq       int64
+}
+
+// SetCorrelator configures a lookup callback mapping incoming hosts/requests to
+// active OAST payload FlowID and RuleID values for automated scanner promotion.
+func (l *LocalListener) SetCorrelator(fn func(raw string) (int64, string, bool)) {
+	l.mu.Lock()
+	l.correlate = fn
+	l.mu.Unlock()
 }
 
 // NewLocalListener creates a local OAST server wired to store.
@@ -178,15 +187,27 @@ func (l *LocalListener) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	l.seq++
 	id := fmt.Sprintf("local-http-%d", l.seq)
+	corrFn := l.correlate
 	l.mu.Unlock()
 
 	corr, _, _ := strings.Cut(r.Host, ".")
+	ruleID := "local-http"
+	var flowID int64
+	if corrFn != nil {
+		if fid, rid, ok := corrFn(r.Host + " " + r.URL.RequestURI() + " " + string(rawReq)); ok {
+			flowID = fid
+			if rid != "" {
+				ruleID = rid
+			}
+		}
+	}
 	rawResp := fmt.Sprintf("HTTP/1.1 %d %s\r\n\r\n%s", code, http.StatusText(code), cfg.Body)
 	if l.store != nil {
 		l.store.Add(Interaction{
 			ID:            id,
 			CorrelationID: corr,
-			RuleID:        "local-http",
+			FlowID:        flowID,
+			RuleID:        ruleID,
 			Protocol:      ProtocolHTTP,
 			ClientIP:      r.RemoteAddr,
 			RemoteAddr:    r.RemoteAddr,
@@ -214,12 +235,24 @@ func (l *LocalListener) serveDNS(pc net.PacketConn) {
 			l.mu.Lock()
 			l.seq++
 			id := fmt.Sprintf("local-dns-%d", l.seq)
+			corrFn := l.correlate
 			l.mu.Unlock()
 			corr, _, _ := strings.Cut(qname, ".")
+			ruleID := "local-dns"
+			var flowID int64
+			if corrFn != nil {
+				if fid, rid, ok := corrFn(qname); ok {
+					flowID = fid
+					if rid != "" {
+						ruleID = rid
+					}
+				}
+			}
 			l.store.Add(Interaction{
 				ID:            id,
 				CorrelationID: corr,
-				RuleID:        "local-dns",
+				FlowID:        flowID,
+				RuleID:        ruleID,
 				Protocol:      ProtocolDNS,
 				ClientIP:      addr.String(),
 				RemoteAddr:    addr.String(),
@@ -267,7 +300,10 @@ func buildMinimalDNSReply(req []byte) []byte {
 	reply := make([]byte, qEnd+16)
 	copy(reply[:qEnd], req[:qEnd])
 	binary.BigEndian.PutUint16(reply[2:4], 0x8180)
-	binary.BigEndian.PutUint16(reply[6:8], 1)
+	binary.BigEndian.PutUint16(reply[4:6], 1)   // QDCOUNT = 1
+	binary.BigEndian.PutUint16(reply[6:8], 1)   // ANCOUNT = 1
+	binary.BigEndian.PutUint16(reply[8:10], 0)  // NSCOUNT = 0
+	binary.BigEndian.PutUint16(reply[10:12], 0) // ARCOUNT = 0 (strip EDNS0 OPT)
 	// Answer: pointer to offset 12 (0xC00C), Type A (1), Class IN (1), TTL 60, RDLen 4, 127.0.0.1
 	ans := reply[qEnd:]
 	binary.BigEndian.PutUint16(ans[0:2], 0xC00C)

@@ -7,6 +7,7 @@ import SelectMenu from "./SelectMenu";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import { api, downloadFile, FlowView, IntruderResult, IntruderRunMeta } from "../lib/api";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
+import { toCsv } from "../lib/httpEditorUtils";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
 const RESULT_PAGE_SIZE = 200;
@@ -296,40 +297,27 @@ export default function IntruderResultsView({
   );
 
   const exportResults = () => {
-    const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const columns = [
-      "index",
-      "payloads",
-      "status",
-      "length",
-      "durationMs",
-      "matched",
-      "extracted",
-      "error",
-    ];
-    const lines = shownResults.map((r) =>
-      [
-        r.index,
-        r.payloads.join(" | "),
-        r.statusCode,
-        r.length,
-        r.durationMs,
-        r.matched,
-        r.extractedValues?.join(" | ") || r.extracted || "",
-        r.error ?? "",
-      ]
-        .map(quote)
-        .join(",")
-    );
     downloadFile(
       `vexar-intruder-${run.seq || 1}-${Date.now()}.csv`,
-      [columns.join(","), ...lines].join("\n"),
+      toCsv(
+        ["index", "payloads", "status", "length", "durationMs", "matched", "extracted", "error"],
+        shownResults.map((r) => [
+          r.index,
+          r.payloads.join(" | "),
+          r.statusCode,
+          r.length,
+          r.durationMs,
+          r.matched,
+          r.extractedValues?.join(" | ") || r.extracted || "",
+          r.error ?? "",
+        ])
+      ),
       "text/csv"
     );
   };
 
   return (
-    <section className="split-v intruder-results" aria-label={`${run.name} results`} style={{ height: "100%" }}>
+    <section className="split-v intruder-results h100" aria-label={`${run.name} results`}>
       <div className="toolbar workbench-bar">
         {!isPopout && <b>{run.name}</b>}
         <span className="pill">
@@ -365,46 +353,25 @@ export default function IntruderResultsView({
           </span>
         )}
         {resultPageCount > 1 && (
-          <div className="row" style={{ gap: 4 }}>
-            <button
-              aria-label="Previous result page"
-              disabled={currentResultPage === 0}
-              onClick={() => setResultPage(currentResultPage - 1)}
-            >
-              ‹
-            </button>
-            <span className="dim mono">
-              {currentResultPage + 1} / {resultPageCount}
-            </span>
-            <button
-              aria-label="Next result page"
-              disabled={currentResultPage >= resultPageCount - 1}
-              onClick={() => setResultPage(currentResultPage + 1)}
-            >
-              ›
-            </button>
+          <div className="row g4">
+            {([["Previous result page", currentResultPage === 0, -1, "‹"], ["Next result page", currentResultPage >= resultPageCount - 1, 1, "›"]] as const).map(([aria, dis, d, lbl]) => (
+              <button key={lbl} aria-label={aria} disabled={dis} onClick={() => setResultPage(currentResultPage + d)}>{lbl}</button>
+            ))}
+            <span className="dim mono">{currentResultPage + 1} / {resultPageCount}</span>
           </div>
         )}
         <span className="grow" />
         {running ? (
           <>
-            <button onClick={() => onPauseToggle(!paused)} title={paused ? "Resume attack" : "Pause attack"}>
-              {paused ? "Resume" : "Pause"}
-            </button>
-            <button className="danger" onClick={onStop} title="Stop running attack">
-              Stop
-            </button>
+            <button onClick={() => onPauseToggle(!paused)} title={`${paused ? "Resume" : "Pause"} attack`}>{paused ? "Resume" : "Pause"}</button>
+            <button className="danger" onClick={onStop} title="Stop running attack">Stop</button>
           </>
-        ) : onRerun && (
-          <button onClick={onRerun} title="Load this attack configuration back into Setup">
-            Re-run Setup
-          </button>
-        )}
-        <div className="row" style={{ gap: 4 }}>
+        ) : onRerun && <button onClick={onRerun} title="Load this attack configuration back into Setup">Re-run Setup</button>}
+        <div className="row g4">
           <input
             aria-label="Search payloads, requests, or responses"
             type="search"
-            style={{ width: 220 }}
+            className="w220"
             placeholder="Search request, response, payload…"
             value={payloadQuery}
             onChange={(e) => setPayloadQuery(e.target.value)}
@@ -456,11 +423,7 @@ export default function IntruderResultsView({
         )}
       </div>
 
-      {searchError && (
-        <div className="err-text" style={{ padding: "4px 12px", fontSize: 11.5 }}>
-          Search error: {searchError}
-        </div>
-      )}
+      {searchError && <div className="err-text p4-12 fs115">Search error: {searchError}</div>}
 
       {resultFiltersOpen && (
         <div className="intruder-result-filter-panel">
@@ -514,84 +477,26 @@ export default function IntruderResultsView({
               onChange={setClusterFilter}
             />
           </label>
-          <label>
-            Minimum Status
-            <input
-              type="number"
-              min="100"
-              max="599"
-              placeholder="Any"
-              value={statusMin}
-              onChange={(e) => setStatusMin(e.target.value)}
-            />
-          </label>
-          <label>
-            Maximum Status
-            <input
-              type="number"
-              min="100"
-              max="599"
-              placeholder="Any"
-              value={statusMax}
-              onChange={(e) => setStatusMax(e.target.value)}
-            />
-          </label>
-          <label>
-            Minimum Wire Body (bytes)
-            <input
-              type="number"
-              min="0"
-              placeholder="Any"
-              value={lengthMin}
-              onChange={(e) => setLengthMin(e.target.value)}
-            />
-          </label>
-          <label>
-            Maximum Wire Body (bytes)
-            <input
-              type="number"
-              min="0"
-              placeholder="Any"
-              value={lengthMax}
-              onChange={(e) => setLengthMax(e.target.value)}
-            />
-          </label>
-          <label>
-            Minimum Time (ms)
-            <input
-              type="number"
-              min="0"
-              placeholder="Any"
-              value={timeMin}
-              onChange={(e) => setTimeMin(e.target.value)}
-            />
-          </label>
-          <label>
-            Maximum Time (ms)
-            <input
-              type="number"
-              min="0"
-              placeholder="Any"
-              value={timeMax}
-              onChange={(e) => setTimeMax(e.target.value)}
-            />
-          </label>
+          {([
+            ["Minimum Status", statusMin, setStatusMin, "100", "599"],
+            ["Maximum Status", statusMax, setStatusMax, "100", "599"],
+            ["Minimum Wire Body (bytes)", lengthMin, setLengthMin, "0", undefined],
+            ["Maximum Wire Body (bytes)", lengthMax, setLengthMax, "0", undefined],
+            ["Minimum Time (ms)", timeMin, setTimeMin, "0", undefined],
+            ["Maximum Time (ms)", timeMax, setTimeMax, "0", undefined],
+          ] as const).map(([label, val, set, min, max]) => (
+            <label key={label}>
+              {label}
+              <input type="number" min={min} max={max} placeholder="Any" value={val} onChange={(e) => set(e.target.value)} />
+            </label>
+          ))}
           <button
             onClick={() => {
               setResultFilter("all");
               setClusterFilter("all");
-              setPayloadQuery("");
               setSearchScope("all");
               setSearchRegex(false);
-              setSearchError("");
-              setStatusExpr("");
-              setExtractQuery("");
-              setStatusMin("");
-              setStatusMax("");
-              setLengthMin("");
-              setLengthMax("");
-              setTimeMin("");
-              setTimeMax("");
+              for (const fn of [setPayloadQuery, setSearchError, setStatusExpr, setExtractQuery, setStatusMin, setStatusMax, setLengthMin, setLengthMax, setTimeMin, setTimeMax]) fn("");
             }}
           >
             Reset Filters
@@ -615,16 +520,7 @@ export default function IntruderResultsView({
           first={
             <div className="table-scroll-container">
               <table className="hist-table intruder-results-table">
-                <colgroup>
-                  <col style={{ width: 58 }} />
-                  <col />
-                  <col style={{ width: 112 }} />
-                  <col style={{ width: 92 }} />
-                  {includeBaseline && <col style={{ width: 84 }} />}
-                  <col style={{ width: 94 }} />
-                  <col style={{ width: 78 }} />
-                  {hasExtract && <col style={{ width: 150 }} />}
-                </colgroup>
+                <colgroup>{[58, 0, 112, 92, ...(includeBaseline ? [84] : []), 94, 78, ...(hasExtract ? [150] : [])].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
                 <thead>
                   <tr>
                     {sortHeader("index", "#")}
@@ -689,64 +585,29 @@ export default function IntruderResultsView({
                       </td>
                       <td title={r.error || undefined}>
                         {r.error ? "Error" : r.statusCode || "—"}
-                        {r.isBaseline && (
-                          <span className="pill" style={{ marginLeft: 4, fontSize: 9 }}>
-                            BASE
-                          </span>
-                        )}
-                        {r.statusChanged && !r.isBaseline && (
-                          <span
-                            className="pill"
-                            style={{ marginLeft: 4, fontSize: 9, color: "var(--accent)" }}
-                          >
-                            DIFF
-                          </span>
-                        )}
+                        {r.isBaseline && <span className="pill ml4" style={{ fontSize: 9 }}>BASE</span>}
+                        {r.statusChanged && !r.isBaseline && <span className="pill ml4 c-acc" style={{ fontSize: 9 }}>DIFF</span>}
                       </td>
                       <td className="dim">{r.length.toLocaleString()}</td>
                       {includeBaseline && (
-                        <td className="dim mono" style={{ fontSize: 11 }}>
-                          {r.isBaseline
-                            ? "—"
-                            : r.lengthDelta
-                              ? `${r.lengthDelta > 0 ? "+" : ""}${r.lengthDelta}`
-                              : "0"}
+                        <td className="dim mono fs11">
+                          {r.isBaseline ? "—" : r.lengthDelta ? `${r.lengthDelta > 0 ? "+" : ""}${r.lengthDelta}` : "0"}
                         </td>
                       )}
                       <td className="dim">{r.durationMs.toLocaleString()}</td>
                       <td className={r.matched ? "matched" : "dim"}>
-                        {r.matched ? (
-                          <span className="pill" style={{ fontSize: 10, color: "var(--ok)", borderColor: "var(--ok)" }}>
-                            MATCH
-                          </span>
-                        ) : (
-                          "—"
-                        )}
+                        {r.matched ? <span className="pill fs10" style={{ color: "var(--ok)", borderColor: "var(--ok)" }}>MATCH</span> : "—"}
                       </td>
                       {hasExtract && (
-                        <td
-                          className="mono"
-                          title={(r.extractedValues || []).filter(Boolean).join(" | ") || r.extracted || ""}
-                        >
+                        <td className="mono" title={(r.extractedValues || []).filter(Boolean).join(" | ") || r.extracted || ""}>
                           {(r.extractedValues || []).filter(Boolean).length > 0 ? (
-                            <span className="row" style={{ gap: 4, flexWrap: "nowrap", overflow: "hidden" }}>
-                              {(r.extractedValues || [])
-                                .filter(Boolean)
-                                .slice(0, 3)
-                                .map((val, vi) => (
-                                  <span
-                                    key={vi}
-                                    className="pill mono"
-                                    style={{ fontSize: 10, maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis" }}
-                                  >
-                                    {val}
-                                  </span>
-                                ))}
+                            <span className="row g4 oh nw">
+                              {(r.extractedValues || []).filter(Boolean).slice(0, 3).map((val, vi) => (
+                                <span key={vi} className="pill mono fs10 trunc" style={{ maxWidth: 120 }}>{val}</span>
+                              ))}
                             </span>
                           ) : r.extracted ? (
-                            <span className="pill mono" style={{ fontSize: 10 }}>
-                              {r.extracted}
-                            </span>
+                            <span className="pill mono fs10">{r.extracted}</span>
                           ) : (
                             <span className="dim">—</span>
                           )}
@@ -814,7 +675,7 @@ export default function IntruderResultsView({
                     Loading exchange…
                   </p>
                 ) : (
-                  <div key={selectedIndex} className="split-v" style={{ flex: 1, minHeight: 0 }}>
+                  <div key={selectedIndex} className="split-v f1">
                     <HttpExchangeSplit
                       requestRaw={selectedFlow.requestRaw}
                       responseRaw={selectedFlow.responseRaw}

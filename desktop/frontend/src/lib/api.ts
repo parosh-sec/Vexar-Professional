@@ -1057,7 +1057,7 @@ interface WailsBackend {
   ): Promise<FlowView>;
   RepeaterFollowRedirect(id: number): Promise<RepeaterFollowResult>;
   RepeaterSendGroup(ids: number[], inParallel: boolean): Promise<FlowView[]>;
-  RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence" | "single_packet"): Promise<FlowView[]>;
+  RepeaterSendGroupMode(ids: number[], mode: "parallel" | "sequence" | "single_packet" | "last_byte_h1"): Promise<FlowView[]>;
   RepeaterAbort(id: number): Promise<void>;
   RepeaterAbortAll(): Promise<void>;
   RepeaterClose(id: number): Promise<void>;
@@ -1118,7 +1118,7 @@ interface WailsBackend {
   OASTPoll(): Promise<number>;
   OASTConfigure(serverURL: string, token: string, autoPoll: boolean): Promise<void>;
   TamperSetScript(code: string): Promise<void>;
-  TamperGetScript(): Promise<[string, boolean]>;
+  TamperGetScript(): Promise<TamperState>;
   TamperSetEnabled(enabled: boolean): Promise<void>;
   TamperGetLogs(): Promise<TamperLogEntry[]>;
   TamperClearLogs(): Promise<void>;
@@ -1127,7 +1127,19 @@ interface WailsBackend {
   TamperSetLibrary(items: TamperScriptItem[]): Promise<void>;
   ExtractTargetDiscovery(): Promise<DiscoveryItem[]>;
   ImportOpenAPIToRepeater(specJSON: string): Promise<RepeaterTab[]>;
+  PreviewAPISchema(schema: string, isGraphQL: boolean, endpointURL: string): Promise<APISchemaSeed[]>;
+  SeedSiteMapFromSchema(schema: string, isGraphQL: boolean, endpointURL: string): Promise<number>;
+  SiteScanFromSchema(schemaJSON: string, isGraphQL: boolean, endpointURL: string, opts: SiteScanOptions): Promise<number>;
+  SequencerStatus(): Promise<SequencerStatusView>;
+  SequencerStartLive(rawReq: string, protocol: string, cfg: SequencerExtractConfig, count: number, concurrency: number): Promise<void>;
+  SequencerStop(): Promise<void>;
+  SequencerClear(): Promise<SequencerStatusView>;
+  SequencerImportSamples(samplesText: string, appendExisting: boolean): Promise<SequencerStatusView>;
+  SequencerExtractFromHistory(flowIDs: number[], cfg: SequencerExtractConfig, appendExisting: boolean): Promise<SequencerStatusView>;
+  SequencerAnalyze(): Promise<SequencerStatusView>;
+  SequencerExport(format: "json" | "csv"): Promise<string>;
   RunAuthCompare(roles: AuthRoleSpec[], flowIDs: number[]): Promise<AuthCompareRow[]>;
+  RunIDORProbe(flowIDs: number[]): Promise<number>;
   GetCustomScanRules(): Promise<CustomScanRule[]>;
   SetCustomScanRules(rules: CustomScanRule[]): Promise<void>;
   ExportScanReport(format: "html" | "markdown" | "sarif"): Promise<string>;
@@ -1226,281 +1238,103 @@ function asHistoryPage(value: HistoryPage | null | undefined): HistoryPage {
   return { entries: asList(value?.entries), total: value?.total ?? 0 };
 }
 
-export const api = {
-  getStatus: () => backend().GetStatus(),
-  startProxy: (addr: string) => backend().StartProxy(addr),
-  stopProxy: () => backend().StopProxy(),
-  getNetworkSettings: () => backend().GetNetworkSettings(),
-  setNetworkSettings: (settings: NetworkSettings) => backend().SetNetworkSettings(settings),
-  getPerformanceSettings: () => backend().GetPerformanceSettings(),
-  applyPerformancePreset: (preset: string) => backend().ApplyPerformancePreset(preset),
-  setPerformanceSettings: (settings: PerformanceSettings) => backend().SetPerformanceSettings(settings),
-  getHistoryStats: () => backend().GetHistoryStats(),
-  getRootCA: () => backend().GetRootCAPEM(),
-  getCAInfo: () => backend().GetCAInfo(),
-  regenerateCA: () => backend().RegenerateCA(),
-  exportRootCA: () => backend().ExportRootCA(),
-  getTrustStatus: () => backend().GetTrustStatus(),
-  installCA: () => backend().InstallCA(),
-  removeCA: () => backend().RemoveCA(),
-  responseSnapshot: (document: string, open: boolean) => backend().ResponseSnapshot(document, open),
-  capturedPreviewAssets: (base: string, refs: string[]) => backend().CapturedPreviewAssets(base, refs),
-  openBrowser: () => backend().OpenBrowser(),
-  exportExtension: () => backend().ExportExtension(),
-  getScope: () => backend().GetScope(),
-  setScope: (cfg: ScopeConfig) => backend().SetScope(cfg),
-  addTarget: (host: string) => backend().AddTarget(host),
-  addScopeRule: (exclude: boolean, raw: string) => backend().AddScopeRule(exclude, raw),
-  removeTarget: (hostOrPattern: string) => backend().RemoveTarget(hostOrPattern),
-  testScopeURL: (raw: string) => backend().TestScopeURL(raw),
-  planSiteScan: (host: string, opts: SiteScanOptions) =>
-    backend().PlanSiteScan(host, opts),
-  scanSite: (host: string, opts: SiteScanOptions) =>
-    backend().ScanSite(host, opts),
-  runPassiveAudit: (seedOrHost: string) =>
-    backend().RunPassiveAudit(seedOrHost),
-  stopSiteScan: () => backend().StopSiteScan(),
-  pauseSiteScan: (paused: boolean) => backend().PauseSiteScan(paused),
-  siteScanStatus: () => backend().SiteScanStatus(),
-  getSiteScanJob: () => backend().GetSiteScanJob(),
-  getSiteScanItems: () => backend().GetSiteScanItems().then(asList),
-  skipSiteScanItem: (flowId: number) => backend().SkipSiteScanItem(flowId),
-  startCrawlAudit: (cfg: CrawlAuditConfig) => backend().StartCrawlAudit(cfg),
-  proceedCrawlToAudit: () => backend().ProceedCrawlToAudit(),
-  stopCrawlAudit: () => backend().StopCrawlAudit(),
-  pauseCrawlAudit: (paused: boolean) => backend().PauseCrawlAudit(paused),
-  getCrawlAuditState: () => backend().GetCrawlAuditState(),
-  listHistory: (text: string, methods: string[], searchBodies: boolean, hideStatus: number[]) =>
-    backend().ListHistory(text, methods, searchBodies, hideStatus).then(asList),
-  listHistoryPage: (query: HistoryQuery) => backend().ListHistoryPage(query).then(asHistoryPage),
-  validateHistoryQuery: (query: string) => backend().ValidateHistoryQuery(query),
-  listHistorySnapshot: (query: HistoryQuery) => backend().ListHistorySnapshot(query).then(asList),
-  historyEntriesByID: (ids: number[]) => backend().HistoryEntriesByID(ids).then(asList),
-  clearHistory: () => backend().ClearHistory(),
-  annotateFlow: (id: number, comment: string, highlight: string) =>
-    backend().AnnotateFlow(id, comment, highlight),
-  getFlow: (id: number) => backend().GetFlow(id),
-  getRules: () => backend().GetRules().then(asList),
-  setRules: (rules: Rule[]) => backend().SetRules(rules),
-  previewRules: (phase: RulePhase, host: string, raw: string, rules: Rule[]) => backend().PreviewRules(phase, host, raw, rules),
-  getFindings: () => backend().GetFindings().then(asList),
-  setFindingStatus: (id: number, status: FindingStatus) =>
-    backend().SetFindingStatus(id, status),
-  clearFindings: () => backend().ClearFindings(),
-  activeScan: (flowId: number, aggressive: boolean, plus: boolean) =>
-    backend().ActiveScan(flowId, aggressive, plus),
-  activeScanWithOptions: (flowId: number, opts: SingleScanOptions) => backend().ActiveScanWithOptions(flowId, opts),
-  getActiveScanJobs: () => backend().GetActiveScanJobs().then(asList),
-  getScanActivity: () => backend().GetScanActivity().then(asList),
-  getScanTraffic: () => backend().GetScanTraffic().then(asList),
-  getScanTrafficEntry: (id: number) => backend().GetScanTrafficEntry(id),
-  stopActiveScan: (flowId: number) => backend().StopActiveScan(flowId),
-  pauseActiveScan: (flowId: number, paused: boolean) => backend().PauseActiveScan(flowId, paused),
-  getScanDefaults: () => backend().GetScanDefaults(),
-  setScanDefaults: (options: SingleScanOptions) => backend().SetScanDefaults(options),
-  getScanProfiles: () => backend().GetScanProfiles().then(asList),
-  saveScanProfile: (profile: ScanProfile) => backend().SaveScanProfile(profile),
-  deleteScanProfile: (name: string) => backend().DeleteScanProfile(name),
-  getScanRetention: () => backend().GetScanRetention(),
-  setScanRetention: (value: number) => backend().SetScanRetention(value),
-  exportHAR: () => backend().ExportHAR(),
-  saveProject: () => backend().SaveProject(),
-  saveProjectWithWorkspace: (workspace: RepeaterTab[]) => backend().SaveProjectWithWorkspace(workspace),
-  loadProject: () => backend().LoadProject(),
-  migrateLegacyProjectToSQLite: (legacyPath: string) => backend().MigrateLegacyProjectToSQLite(legacyPath),
-  getWSSessions: () => backend().GetWSSessions().then(asList),
-  sendWSFrame: (sessionId: number, opcode: string, dataBase64: string) => backend().SendWSFrame(sessionId, opcode, dataBase64),
-  sendWSBatch: (sessionId: number, opcode: string, payloads: string[], delayMs: number) =>
-    backend().SendWSBatch(sessionId, opcode, payloads, delayMs),
-  sendWSBatchFuzz: (sessionId: number, opcode: string, template: string, payloads: string[], delayMs: number) =>
-    backend().SendWSBatchFuzz(sessionId, opcode, template, payloads, delayMs),
-  setWSIntercept: (enabled: boolean) => backend().SetWSIntercept(enabled),
-  getWSIntercept: () => backend().GetWSIntercept(),
-  getPendingWSFrames: () => backend().GetPendingWSFrames().then(asList),
-  forwardHeldWSFrame: (id: number, opcode: string, dataBase64: string) =>
-    backend().ForwardHeldWSFrame(id, opcode, dataBase64),
-  dropHeldWSFrame: (id: number) => backend().DropHeldWSFrame(id),
-  clearWSSessions: () => backend().ClearWSSessions(),
-  importHAR: () => backend().ImportHAR(),
-  getSiteMap: () => backend().GetSiteMap().then(asList),
-  getSiteMapInScope: () => backend().GetSiteMapInScope().then(asList),
-  getSiteMapEntries: (scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number) => backend().GetSiteMapEntries(scheme, host, path, descendants, offset, limit).then(asHistoryPage),
-  diffText: (before: string, after: string) => backend().DiffText(before, after),
-  diffTextMode: (before: string, after: string, mode: string) => backend().DiffTextMode(before, after, mode),
-  setIntercept: (on: boolean) => backend().SetIntercept(on),
-  setInterceptResponses: (on: boolean) => backend().SetInterceptResponses(on),
-  getInterceptResponses: () => backend().GetInterceptResponses(),
-  getPendingHeld: () => backend().GetPendingHeld().then(asList),
-  armInterceptForFlow: (id: number) => backend().ArmInterceptForFlow(id),
-  getArmedIntercepts: () => backend().GetArmedIntercepts().then(asList),
-  cancelArmedIntercept: (host: string, path: string) => backend().CancelArmedIntercept(host, path),
-  forwardHeld: (id: number, raw: string) => backend().ForwardHeld(id, raw),
-  forwardHeldWithResponseIntercept: (id: number, raw: string) => backend().ForwardHeldWithResponseIntercept(id, raw),
-  dropHeld: (id: number) => backend().DropHeld(id),
-  forwardAll: () => backend().ForwardAll(),
-  getInterceptRules: () => backend().GetInterceptRules().then(asList),
-  setInterceptRules: (rules: InterceptRule[]) => backend().SetInterceptRules(rules),
-  organizerList: () => backend().OrganizerList().then(asList),
-  organizerAdd: (item: OrganizerItem) => backend().OrganizerAdd(item),
+type ApiKeyOf<K extends keyof WailsBackend> = K extends "GetRootCAPEM"
+  ? "getRootCA"
+  : K extends `JWT${infer R}`
+    ? `jwt${R}`
+    : K extends `OAST${infer R}`
+      ? `oast${R}`
+      : Uncapitalize<K & string>;
+
+type ApiMethodMap = {
+  [K in keyof WailsBackend as ApiKeyOf<K>]: WailsBackend[K];
+};
+
+export type VexarApi = Omit<
+  ApiMethodMap,
+  "organizerAddFlow" | "oastGeneratePayload" | "searchWordlists" | "loadWordlistFileLines"
+> & {
+  organizerAddFlow: (flowId: number, title: string, priority?: string) => Promise<OrganizerItem>;
+  oastGeneratePayload: (ruleId?: string) => Promise<OASTPayloadView>;
+  searchWordlists: (
+    root: string,
+    category: string,
+    query: string,
+    refresh?: boolean
+  ) => Promise<WordlistSearchResult>;
+  loadWordlistFileLines: (path: string, maxLines?: number) => Promise<string[]>;
+};
+
+const LIST_METHODS = new Set([
+  "getSiteScanItems",
+  "listHistory",
+  "listHistorySnapshot",
+  "historyEntriesByID",
+  "getRules",
+  "getFindings",
+  "getActiveScanJobs",
+  "getScanActivity",
+  "getScanTraffic",
+  "getScanProfiles",
+  "getWSSessions",
+  "getPendingWSFrames",
+  "getSiteMap",
+  "getSiteMapInScope",
+  "getPendingHeld",
+  "getArmedIntercepts",
+  "getInterceptRules",
+  "organizerList",
+  "getRepeaterWorkspace",
+  "getRepeaterSendSummaries",
+  "listIntruderRuns",
+  "filterIntruderRun",
+  "loadIntruderWordlistFile",
+  "jwtAttackVariants",
+  "getMCPActivity",
+  "oastGetInteractions",
+  "oastGetPayloads",
+  "tamperGetLogs",
+  "tamperTestRun",
+  "tamperGetLibrary",
+  "extractTargetDiscovery",
+  "importOpenAPIToRepeater",
+  "previewAPISchema",
+  "runAuthCompare",
+  "getCustomScanRules",
+  "getSessionRules",
+  "getCookieJar",
+  "getCrawlEntries",
+  "getCrawlTaskEntries",
+  "runContentDiscovery",
+  "runContentDiscoveryTask",
+  "getDiscoveryEntries",
+  "getDiscoveryTaskEntries",
+  "detectWordlistsFolders",
+  "scanWordlistsFolder",
+  "loadWordlistFileLines",
+  "previewWordlistFile",
+  "loadDiscoveryWordlistFile",
+  "getBChecks",
+  "parseBCheckYAML",
+  "importGraphQLToRepeater",
+  "getResourcePools",
+  "getBambdaRules",
+  "getExtraListeners",
+  "parseJWKSToPEM",
+]);
+
+const PAGE_METHODS = new Set(["listHistoryPage", "getSiteMapEntries"]);
+
+const CUSTOM_API: Partial<VexarApi> = {
   organizerAddFlow: (flowId: number, title: string, priority = "medium") =>
     backend().OrganizerAddFlow(flowId, title, priority),
-  organizerUpdate: (item: OrganizerItem) => backend().OrganizerUpdate(item),
-  organizerDelete: (id: number) => backend().OrganizerDelete(id),
-  organizerClear: () => backend().OrganizerClear(),
-  repeaterFromFlow: (id: number) => backend().RepeaterFromFlow(id),
-  repeaterNewTab: (scheme: string, host: string, raw: string) =>
-    backend().RepeaterNewTab(scheme, host, raw),
-  repeaterUpdate: (id: number, scheme: string, host: string, raw: string) =>
-    backend().RepeaterUpdate(id, scheme, host, raw),
-  repeaterUpdateBase64: (id: number, scheme: string, host: string, rawBase64: string) =>
-    backend().RepeaterUpdateBase64(id, scheme, host, rawBase64),
-  repeaterUpdateMeta: (
-    id: number,
-    name: string,
-    group: string,
-    notes: string,
-    protocol: string,
-    followRedirects: boolean,
-    preserveCL: boolean
-  ) => backend().RepeaterUpdateMeta(id, name, group, notes, protocol, followRedirects, preserveCL),
-  repeaterUpdateConfig: (
-    id: number,
-    name: string,
-    group: string,
-    notes: string,
-    protocol: string,
-    redirectPolicy: RedirectPolicy,
-    maxRedirects: number,
-    preserveCL: boolean
-  ) => backend().RepeaterUpdateConfig(id, name, group, notes, protocol, redirectPolicy, maxRedirects, preserveCL),
-  repeaterSend: (id: number) => backend().RepeaterSend(id),
-  repeaterSendWithOptions: (
-    id: number,
-    protocol: string,
-    followRedirects: boolean,
-    preserveCL: boolean
-  ) => backend().RepeaterSendWithOptions(id, protocol, followRedirects, preserveCL),
-  repeaterSendConfigured: (
-    id: number,
-    protocol: string,
-    redirectPolicy: RedirectPolicy,
-    maxRedirects: number,
-    preserveCL: boolean
-  ) => backend().RepeaterSendConfigured(id, protocol, redirectPolicy, maxRedirects, preserveCL),
-  repeaterFollowRedirect: (id: number) => backend().RepeaterFollowRedirect(id),
-  repeaterSendGroup: (ids: number[], inParallel: boolean) =>
-    backend().RepeaterSendGroup(ids, inParallel),
-  repeaterSendGroupMode: (ids: number[], mode: "parallel" | "sequence" | "single_packet") =>
-    backend().RepeaterSendGroupMode(ids, mode),
-  repeaterAbort: (id: number) => backend().RepeaterAbort(id),
-  repeaterAbortAll: () => backend().RepeaterAbortAll(),
-  repeaterClose: (id: number) => backend().RepeaterClose(id),
-  getRepeaterWorkspace: () => backend().GetRepeaterWorkspace().then(asList),
-  getRepeaterSendSummaries: (id: number) => backend().GetRepeaterSendSummaries(id).then(asList),
-  getRepeaterSendPage: (id: number, offset: number, limit: number) => backend().GetRepeaterSendPage(id, offset, limit),
-  getRepeaterSend: (id: number, index: number) => backend().GetRepeaterSend(id, index),
-  previewIntruder: (cfg: IntruderConfig) => backend().PreviewIntruder(cfg),
-  startIntruder: (cfg: IntruderConfig) => backend().StartIntruder(cfg),
-  startIntruderAttack: (cfg: IntruderConfig) => backend().StartIntruderAttack(cfg),
-  listIntruderRuns: () => backend().ListIntruderRuns().then(asList),
-  pauseIntruder: (paused: boolean) => backend().PauseIntruder(paused),
-  pauseIntruderRun: (runId: number, paused: boolean) => backend().PauseIntruderRun(runId, paused),
-  stopIntruder: () => backend().StopIntruder(),
-  stopIntruderRun: (runId: number) => backend().StopIntruderRun(runId),
-  closeIntruderRun: (runId: number) => backend().CloseIntruderRun(runId),
-  getIntruderFlow: (index: number) => backend().GetIntruderFlow(index),
-  getIntruderRunFlow: (runId: number, index: number) => backend().GetIntruderRunFlow(runId, index),
-  filterIntruderRun: (runId: number, filter: IntruderSearchFilter) => backend().FilterIntruderRun(runId, filter).then(asList),
-  getIntruderSession: () => backend().GetIntruderSession(),
-  getIntruderResultsPage: (offset: number, limit: number) => backend().GetIntruderResultsPage(offset, limit),
-  getIntruderRunResultsPage: (runId: number, offset: number, limit: number) => backend().GetIntruderRunResultsPage(runId, offset, limit),
-  loadIntruderWordlistFile: () => backend().LoadIntruderWordlistFile().then(asList),
-  getIntruderWordlistPresets: () => backend().GetIntruderWordlistPresets(),
-  decodeJWT: (token: string) => backend().DecodeJWT(token),
-  signJWT: (header: string, payload: string, alg: string, secret: string) =>
-    backend().SignJWT(header, payload, alg, secret),
-  verifyJWT: (token: string, secret: string) => backend().VerifyJWT(token, secret),
-  jwtAttackVariants: (token: string, publicPEM: string) =>
-    backend().JWTAttackVariants(token, publicPEM).then(asList),
-  jwtCrackHMAC: (token: string, candidates: string[]) => backend().JWTCrackHMAC(token, candidates),
-  getMCPStatus: () => backend().GetMCPStatus(),
-  setMCPSettings: (
-    enabled: boolean,
-    level: MCPLevel,
-    mask: boolean,
-    allowDelete: boolean
-  ) => backend().SetMCPSettings(enabled, level, mask, allowDelete),
-  setMCPAutomationSettings: (
-    fullRaw: boolean,
-    budget: number,
-    unlimitedBudget: boolean,
-    maxBodyBytes: number,
-    allowAllScope: boolean
-  ) => backend().SetMCPAutomationSettings(fullRaw, budget, unlimitedBudget, maxBodyBytes, allowAllScope),
-  setMCPScopeMutation: (allow: boolean) => backend().SetMCPScopeMutation(allow),
-  regenerateMCPToken: () => backend().RegenerateMCPToken(),
-  getMCPActivity: () => backend().GetMCPActivity().then(asList),
-  addToClaudeDesktop: () => backend().AddToClaudeDesktop(),
-  oastGetInteractions: () => backend().OASTGetInteractions().then(asList),
   oastGeneratePayload: (ruleId = "manual") => backend().OASTGeneratePayload(ruleId),
-  oastGetPayloads: () => backend().OASTGetPayloads().then(asList),
-  oastClear: () => backend().OASTClear(),
-  oastGetStatus: () => backend().OASTGetStatus(),
-  oastPoll: () => backend().OASTPoll(),
-  oastConfigure: (serverURL: string, token: string, autoPoll: boolean) => backend().OASTConfigure(serverURL, token, autoPoll),
-  tamperSetScript: (code: string) => backend().TamperSetScript(code),
-  tamperGetScript: () => backend().TamperGetScript(),
-  tamperSetEnabled: (enabled: boolean) => backend().TamperSetEnabled(enabled),
-  tamperGetLogs: () => backend().TamperGetLogs().then(asList),
-  tamperClearLogs: () => backend().TamperClearLogs(),
-  tamperTestRun: () => backend().TamperTestRun().then(asList),
-  tamperGetLibrary: () => backend().TamperGetLibrary().then(asList),
-  tamperSetLibrary: (items: TamperScriptItem[]) => backend().TamperSetLibrary(items),
-  extractTargetDiscovery: () => backend().ExtractTargetDiscovery().then(asList),
-  importOpenAPIToRepeater: (specJSON: string) => backend().ImportOpenAPIToRepeater(specJSON).then(asList),
-  runAuthCompare: (roles: AuthRoleSpec[], flowIDs: number[]) => backend().RunAuthCompare(roles, flowIDs).then(asList),
-  getCustomScanRules: () => backend().GetCustomScanRules().then(asList),
-  setCustomScanRules: (rules: CustomScanRule[]) => backend().SetCustomScanRules(rules),
-  exportScanReport: (format: "html" | "markdown" | "sarif") => backend().ExportScanReport(format),
-  getSessionRules: () => backend().GetSessionRules().then(asList),
-  setSessionRules: (rules: SessionRule[]) => backend().SetSessionRules(rules),
-  runSessionMacro: (macro: { steps: MacroStep[] }, targetRaw: string) => backend().RunSessionMacro(macro, targetRaw),
-  getCookieJarEnabled: () => backend().GetCookieJarEnabled(),
-  setCookieJarEnabled: (enabled: boolean) => backend().SetCookieJarEnabled(enabled),
-  getCookieJar: () => backend().GetCookieJar().then(asList),
-  setCookieJar: (cookies: StoredCookie[]) => backend().SetCookieJar(cookies),
-  clearCookieJar: () => backend().ClearCookieJar(),
-  startCrawl: (cfg: CrawlConfig) => backend().StartCrawl(cfg),
-  startCrawlTask: (taskId: string, cfg: CrawlConfig) => backend().StartCrawlTask(taskId, cfg),
-  pauseCrawlTask: (taskId: string, paused: boolean) => backend().PauseCrawlTask(taskId, paused),
-  stopCrawl: () => backend().StopCrawl(),
-  stopCrawlTask: (taskId: string) => backend().StopCrawlTask(taskId),
-  getCrawlProgress: () => backend().GetCrawlProgress(),
-  getCrawlTaskProgress: (taskId: string) => backend().GetCrawlTaskProgress(taskId),
-  getCrawlEntries: () => backend().GetCrawlEntries().then(asList),
-  getCrawlTaskEntries: (taskId: string) => backend().GetCrawlTaskEntries(taskId).then(asList),
-  getCrawlEntry: (id: number) => backend().GetCrawlEntry(id),
-  getCrawlTaskEntry: (taskId: string, id: number) => backend().GetCrawlTaskEntry(taskId, id),
-  clearCrawlLog: () => backend().ClearCrawlLog(),
-  clearCrawlTaskLog: (taskId: string) => backend().ClearCrawlTaskLog(taskId),
-  runContentDiscovery: (cfg: DiscoveryConfig) => backend().RunContentDiscovery(cfg).then(asList),
-  runContentDiscoveryTask: (taskId: string, cfg: DiscoveryConfig) => backend().RunContentDiscoveryTask(taskId, cfg).then(asList),
-  pauseContentDiscoveryTask: (taskId: string, paused: boolean) => backend().PauseContentDiscoveryTask(taskId, paused),
-  stopContentDiscovery: () => backend().StopContentDiscovery(),
-  stopContentDiscoveryTask: (taskId: string) => backend().StopContentDiscoveryTask(taskId),
-  getDiscoveryProgress: () => backend().GetDiscoveryProgress(),
-  getDiscoveryTaskProgress: (taskId: string) => backend().GetDiscoveryTaskProgress(taskId),
-  getDiscoveryEntries: () => backend().GetDiscoveryEntries().then(asList),
-  getDiscoveryTaskEntries: (taskId: string) => backend().GetDiscoveryTaskEntries(taskId).then(asList),
-  getDiscoveryEntry: (id: number) => backend().GetDiscoveryEntry(id),
-  getDiscoveryTaskEntry: (taskId: string, id: number) => backend().GetDiscoveryTaskEntry(taskId, id),
-  clearDiscoveryLog: () => backend().ClearDiscoveryLog(),
-  clearDiscoveryTaskLog: (taskId: string) => backend().ClearDiscoveryTaskLog(taskId),
-  getDiscoveryPresets: () => backend().GetDiscoveryPresets(),
-  detectWordlistsFolders: () => backend().DetectWordlistsFolders().then(asList),
-  chooseWordlistsFolder: () => backend().ChooseWordlistsFolder(),
-  scanWordlistsFolder: (root: string, query: string) => backend().ScanWordlistsFolder(root, query).then(asList),
-  searchWordlists: async (root: string, category: string, query: string, refresh = false): Promise<WordlistSearchResult> => {
+  searchWordlists: async (
+    root: string,
+    category: string,
+    query: string,
+    refresh = false
+  ): Promise<WordlistSearchResult> => {
     const res = await backend().SearchWordlists(root, category, query, refresh);
     return {
       items: asList(res?.items),
@@ -1508,30 +1342,32 @@ export const api = {
       totalIndexed: res?.totalIndexed ?? 0,
     };
   },
-  loadWordlistFileLines: (path: string, maxLines = 50000) => backend().LoadWordlistFileLines(path, maxLines).then(asList),
-  previewWordlistFile: (path: string) => backend().PreviewWordlistFile(path).then(asList),
-  loadDiscoveryWordlistFile: () => backend().LoadDiscoveryWordlistFile().then(asList),
-  getBChecks: () => backend().GetBChecks().then(asList),
-  setBChecks: (rules: BCheck[]) => backend().SetBChecks(rules),
-  parseBCheckYAML: (yamlSource: string) => backend().ParseBCheckYAML(yamlSource).then(asList),
-  importGraphQLToRepeater: (schemaJSON: string, endpointURL: string) =>
-    backend().ImportGraphQLToRepeater(schemaJSON, endpointURL).then(asList),
-  getResourcePools: () => backend().GetResourcePools().then(asList),
-  setResourcePools: (specs: ResourcePoolSpec[]) => backend().SetResourcePools(specs),
-  validateBambda: (filterExpr: string, colExpr: string) => backend().ValidateBambda(filterExpr, colExpr),
-  getBambdaRules: () => backend().GetBambdaRules().then(asList),
-  setBambdaRules: (rules: BambdaRule[]) => backend().SetBambdaRules(rules),
-  getExtraListeners: () => backend().GetExtraListeners().then(asList),
-  startExtraListener: (addr: string, invisible: boolean, enableHTTP2: boolean) =>
-    backend().StartExtraListener(addr, invisible, enableHTTP2),
-  stopExtraListener: (addr: string) => backend().StopExtraListener(addr),
-  startOASTLocal: (cfg: OASTResponderConfig) => backend().StartOASTLocal(cfg),
-  stopOASTLocal: () => backend().StopOASTLocal(),
-  getOASTLocalStatus: () => backend().GetOASTLocalStatus(),
-  setOASTResponder: (cfg: OASTResponderConfig) => backend().SetOASTResponder(cfg),
-  getOASTResponder: () => backend().GetOASTResponder(),
-  parseJWKSToPEM: (input: string) => backend().ParseJWKSToPEM(input).then(asList),
+  loadWordlistFileLines: (path: string, maxLines = 50000) =>
+    backend().LoadWordlistFileLines(path, maxLines).then(asList),
 };
+
+function toBackendMethod(prop: string): keyof WailsBackend {
+  if (prop === "getRootCA") return "GetRootCAPEM";
+  if (prop.startsWith("oast")) return ("OAST" + prop.slice(4)) as keyof WailsBackend;
+  if (prop.startsWith("jwt")) return ("JWT" + prop.slice(3)) as keyof WailsBackend;
+  return (prop[0].toUpperCase() + prop.slice(1)) as keyof WailsBackend;
+}
+
+export const api: VexarApi = new Proxy({} as VexarApi, {
+  get(_target, prop) {
+    if (typeof prop !== "string" || prop === "then") return undefined;
+    const custom = (CUSTOM_API as Record<string, unknown>)[prop];
+    if (custom) return custom;
+    const methodName = toBackendMethod(prop);
+    return (...args: unknown[]) => {
+      const fn = (backend() as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[methodName as string];
+      const promise = fn(...args);
+      if (LIST_METHODS.has(prop)) return promise.then(asList as (v: unknown) => unknown);
+      if (PAGE_METHODS.has(prop)) return promise.then(asHistoryPage as (v: unknown) => unknown);
+      return promise;
+    };
+  },
+});
 
 /** on subscribes to a Wails runtime event and returns an unsubscribe fn. */
 export function on(event: string, cb: (...data: any[]) => void): () => void {
@@ -1686,7 +1522,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "2.5.2" },
+        creator: { name: "VEXAR Professional", version: "2.6.0" },
         entries,
       },
     },
@@ -1736,6 +1572,11 @@ export interface OASTPayloadRecord {
   createdAt: string;
 }
 
+export interface TamperState {
+  script: string;
+  enabled: boolean;
+}
+
 export interface TamperLogEntry {
   timestamp: string;
   level: "INFO" | "WARN" | "ERROR";
@@ -1756,6 +1597,16 @@ export interface DiscoveryItem {
   value: string;
   host: string;
   flowId: number;
+}
+
+export interface APISchemaSeed {
+  name: string;
+  method: string;
+  url: string;
+  scheme: string;
+  host: string;
+  raw: string;
+  group: string;
 }
 
 export interface AuthRoleSpec {
@@ -1805,5 +1656,46 @@ export interface CustomScanRule {
   bodyRegex: string;
   headerName?: string;
   detail?: string;
+}
+
+export interface SequencerExtractConfig {
+  mode: "cookie" | "header" | "json" | "regex";
+  param: string;
+  target?: "response" | "headers" | "body";
+}
+
+export interface SequencerReport {
+  sampleCount: number;
+  uniqueCount: number;
+  duplicateCount: number;
+  minLength: number;
+  maxLength: number;
+  avgLength: number;
+  uniqueChars: number;
+  charset: string;
+  shannonBitsPerChar: number;
+  estimatedTotalEntropyBits: number;
+  monobitRatio: number;
+  monobitZScore: number;
+  monobitPass: boolean;
+  runsRatio: number;
+  runsPass: boolean;
+  byteChiSquared: number;
+  chiSquaredUniform: boolean;
+  confidence: string;
+  summary: string;
+  limitations: string;
+  topDuplicates?: { token: string; count: number }[];
+  topChars?: { char: string; count: number }[];
+}
+
+export interface SequencerStatusView {
+  running: boolean;
+  collected: number;
+  target: number;
+  errors: number;
+  lastError?: string;
+  samples: string[];
+  report: SequencerReport;
 }
 

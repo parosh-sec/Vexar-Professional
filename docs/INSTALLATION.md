@@ -31,7 +31,7 @@ For HTTPS inspection in an external browser that uses Windows trust, export the 
 On Debian, Ubuntu, or Kali x64, open a terminal in the download directory and run:
 
 ```bash
-sudo apt install ./vexar_2.5.2_amd64.deb
+sudo apt install ./vexar_2.6.0_amd64.deb
 vexar
 ```
 

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, copyText, DiscoveryItem } from "../../lib/api";
+import { api, APISchemaSeed, copyText, DiscoveryItem } from "../../lib/api";
 import { buildHttpFlowMenu } from "../../lib/flowMenu";
 import { notify } from "../../lib/toast";
 import { useWorkbenchActions } from "../../lib/workbenchActions";
@@ -28,8 +28,53 @@ export default function ApisAndSecretsPanel({
   const [gqlEndpoint, setGqlEndpoint] = useState(() =>
     selectedOrigin ? `${selectedOrigin}/graphql` : "https://example.com/graphql"
   );
+  const [schemaPreview, setSchemaPreview] = useState<{ seeds: APISchemaSeed[]; isGraphQL: boolean; raw: string; endpoint: string } | null>(null);
+  const [schemaBusy, setSchemaBusy] = useState(false);
   const openApiFileRef = useRef<HTMLInputElement>(null);
   const gqlFileRef = useRef<HTMLInputElement>(null);
+
+  const inspectSchema = async (raw: string, isGraphQL: boolean, endpoint = "") => {
+    setSchemaBusy(true);
+    try {
+      const seeds = await api.previewAPISchema(raw, isGraphQL, endpoint);
+      setSchemaPreview({ seeds, isGraphQL, raw, endpoint });
+      notify(`Discovered ${seeds.length} endpoint(s) from schema.`, "ok");
+    } catch (e: any) {
+      notify(`Schema parse failed: ${e?.message ?? e}`, "error");
+    } finally {
+      setSchemaBusy(false);
+    }
+  };
+
+  const seedOrScanSchema = async (scan: boolean) => {
+    if (!schemaPreview) return;
+    setSchemaBusy(true);
+    try {
+      if (scan) {
+        const defaults = await api.getScanDefaults();
+        const count = await api.siteScanFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint, {
+          includeUnsafe: false,
+          includeDelete: false,
+          aggressive: defaults.aggressive,
+          plus: defaults.plus,
+          skipQuery: defaults.skipQuery,
+          skipBody: defaults.skipBody,
+          skipJson: defaults.skipJson,
+          rateLimitMs: defaults.rateLimitMs,
+          maxRequests: defaults.maxRequests,
+          enabledChecks: defaults.enabledChecks,
+        });
+        notify(`Seeded ${count} endpoint(s) and started authorized Site Scan.`, "ok");
+      } else {
+        const count = await api.seedSiteMapFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint);
+        notify(`Added ${count} endpoint(s) to Site Map.`, "ok");
+      }
+    } catch (e: any) {
+      notify(String(e?.message ?? e), "error");
+    } finally {
+      setSchemaBusy(false);
+    }
+  };
 
   const [artifactSearch, setArtifactSearch] = useState("");
   const [artifactKind, setArtifactKind] = useState("");
@@ -76,9 +121,9 @@ export default function ApisAndSecretsPanel({
       {/* API Schema Import */}
       <div className="discovery-scroll-view" style={{ display: section === "apis" ? "flex" : "none" }}>
         <section className="discovery-card">
-          <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
+          <div className="row wrap row-bet">
             <b>Import OpenAPI 3 / Swagger 2 Spec into Repeater</b>
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row">
               <button type="button" onClick={() => openApiFileRef.current?.click()}>
                 Load Spec File…
               </button>
@@ -86,7 +131,7 @@ export default function ApisAndSecretsPanel({
                 ref={openApiFileRef}
                 type="file"
                 accept=".json,.yaml,.yml"
-                style={{ display: "none" }}
+                hidden
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
@@ -96,6 +141,9 @@ export default function ApisAndSecretsPanel({
                   e.target.value = "";
                 }}
               />
+              <button type="button" disabled={!openApiText.trim() || schemaBusy} onClick={() => void inspectSchema(openApiText, false)}>
+                Inspect Endpoints
+              </button>
               <button
                 className="primary"
                 disabled={!openApiText.trim()}
@@ -123,7 +171,7 @@ export default function ApisAndSecretsPanel({
         </section>
 
         <section className="discovery-card">
-          <div className="row wrap" style={{ gap: 8 }}>
+          <div className="row wrap">
             <b>Import GraphQL Introspection (__schema) to Repeater</b>
             <input
               className="mono grow"
@@ -143,7 +191,7 @@ export default function ApisAndSecretsPanel({
               ref={gqlFileRef}
               type="file"
               accept=".json"
-              style={{ display: "none" }}
+              hidden
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
@@ -153,6 +201,9 @@ export default function ApisAndSecretsPanel({
                 e.target.value = "";
               }}
             />
+            <button type="button" disabled={!gqlText.trim() || schemaBusy} onClick={() => void inspectSchema(gqlText, true, gqlEndpoint)}>
+              Inspect Ops
+            </button>
             <button
               className="primary"
               disabled={!gqlText.trim()}
@@ -177,12 +228,39 @@ export default function ApisAndSecretsPanel({
             onChange={(e) => setGqlText(e.target.value)}
           />
         </section>
+
+        {schemaPreview && (
+          <section className="discovery-card">
+            <div className="row wrap row-bet">
+              <b>Discovered Endpoints ({schemaPreview.seeds.length})</b>
+              <div className="row g6">
+                <button type="button" disabled={schemaBusy || schemaPreview.seeds.length === 0} onClick={() => void seedOrScanSchema(false)}>
+                  Add to Site Map
+                </button>
+                <button type="button" className="primary" disabled={schemaBusy || schemaPreview.seeds.length === 0} onClick={() => void seedOrScanSchema(true)}>
+                  Scan Authorized Target
+                </button>
+                <button type="button" onClick={() => setSchemaPreview(null)}>Close</button>
+              </div>
+            </div>
+            <div className="discovery-table-wrap">
+              <table className="hist-table mw0">
+                <thead><tr><th style={{ width: 80 }}>Method</th><th>URL</th><th>Name</th></tr></thead>
+                <tbody>
+                  {schemaPreview.seeds.map((s, i) => (
+                    <tr key={i}><td className="method">{s.method}</td><td className="mono">{s.url}</td><td className="dim">{s.name}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Passive Extracted Artifacts */}
       <div className="discovery-scroll-view" style={{ display: section === "artifacts" ? "flex" : "none" }}>
         <section className="discovery-card">
-          <div className="row wrap" style={{ gap: 8 }}>
+          <div className="row wrap">
             <b>Passively Extracted Endpoints, Secrets &amp; Comments ({filteredArtifacts.length})</b>
             <span className="grow" />
             <input
@@ -231,16 +309,10 @@ export default function ApisAndSecretsPanel({
                         setArtifactCtx({ x: e.clientX, y: e.clientY, item });
                       }}
                     >
-                      <td>
-                        <span className="pill" style={{ fontSize: 10 }}>
-                          {item.kind}
-                        </span>
-                      </td>
+                      <td><span className="pill fs10">{item.kind}</span></td>
                       <td>{item.label}</td>
                       <td className="mono dim">{item.host}</td>
-                      <td className="mono" style={{ wordBreak: "break-all" }}>
-                        {item.value}
-                      </td>
+                      <td className="mono wb-all">{item.value}</td>
                       <td className="mono">
                         <button type="button" onClick={() => onSendToRepeater(item.flowId)}>
                           #{item.flowId}

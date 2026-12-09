@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/scope"
+	"golang.org/x/net/publicsuffix"
 )
 
 // StoredCookie represents a single cookie held in VEXAR's shared Cookie Jar.
@@ -134,8 +136,20 @@ func (j *Jar) CaptureFromResponse(scheme, host string, hdr http.Header) {
 		dom := strings.ToLower(strings.TrimPrefix(rawDom, "."))
 		if dom == "" {
 			dom = reqHost
-		} else if reqHost != dom && !strings.HasSuffix(reqHost, "."+dom) {
-			continue
+		} else {
+			if net.ParseIP(reqHost) != nil || net.ParseIP(dom) != nil {
+				if reqHost != dom {
+					continue
+				}
+			} else if strings.Contains(dom, ".") || reqHost != dom {
+				// Reject public suffixes / supercookies (e.g. "com", "co.uk") per RFC 6265 §5.3.
+				if etld1, err := publicsuffix.EffectiveTLDPlusOne(dom); err != nil || etld1 == "" {
+					continue
+				}
+				if reqHost != dom && !strings.HasSuffix(reqHost, "."+dom) {
+					continue
+				}
+			}
 		}
 		p := c.Path
 		if p == "" {
@@ -227,7 +241,14 @@ func (j *Jar) InjectIntoRaw(scheme, host, reqPath string, raw []byte) []byte {
 			break
 		}
 	}
+	jarApplied := make(map[string]bool, len(matched))
 	for _, c := range matched {
+		// matched is sorted longest-path first; never overwrite a more-specific
+		// path match (e.g. /api) with a broader one (e.g. /).
+		if jarApplied[c.Name] {
+			continue
+		}
+		jarApplied[c.Name] = true
 		if _, exists := pairs[c.Name]; !exists {
 			order = append(order, c.Name)
 		}
@@ -479,12 +500,14 @@ func (e *Engine) RunMacro(ctx context.Context, m Macro, targetRaw []byte) ([]byt
 		e.mu.RLock()
 		sender := e.sender
 		e.mu.RUnlock()
-		stepRaw := e.jar.InjectIntoRaw(scheme, step.Host, extractPath([]byte(step.Raw)), []byte(step.Raw))
-		flow := sender.SendWithOptions(ctx, stepRaw, scheme, step.Host, proxy.SendOptions{SkipMiddleware: true})
+		renderedHost := substituteMacroVars(step.Host, vars)
+		renderedRaw := []byte(substituteMacroVars(step.Raw, vars))
+		stepRaw := e.jar.InjectIntoRaw(scheme, renderedHost, extractPath(renderedRaw), renderedRaw)
+		flow := sender.SendWithOptions(ctx, stepRaw, scheme, renderedHost, proxy.SendOptions{SkipMiddleware: true})
 		if flow.Error != "" {
 			return cur, vars, fmt.Errorf("macro step %d (%s): %s", i+1, step.Name, flow.Error)
 		}
-		e.jar.CaptureFromResponse(scheme, step.Host, flow.Response.Headers)
+		e.jar.CaptureFromResponse(scheme, renderedHost, flow.Response.Headers)
 		val := extractValueFromFlow(step, flow)
 		if val != "" {
 			key := step.TargetKey
@@ -496,6 +519,18 @@ func (e *Engine) RunMacro(ctx context.Context, m Macro, targetRaw []byte) ([]byt
 		}
 	}
 	return cur, vars, nil
+}
+
+func substituteMacroVars(src string, vars map[string]string) string {
+	if len(vars) == 0 || src == "" {
+		return src
+	}
+	out := src
+	for k, v := range vars {
+		out = strings.ReplaceAll(out, "{{"+k+"}}", v)
+		out = strings.ReplaceAll(out, "${"+k+"}", v)
+	}
+	return out
 }
 
 func (e *Engine) executeMacro(ctx context.Context, m Macro, targetRaw []byte) ([]byte, error) {
@@ -539,7 +574,8 @@ func ruleMatchesResponse(r Rule, f *proxy.Flow) bool {
 		}
 	}
 	if r.re != nil {
-		if !r.re.Match(f.Response.Raw) && !r.re.Match(f.Response.Body) {
+		decoded := f.Response.DecodedBody()
+		if !r.re.Match(f.Response.Raw) && !r.re.Match(f.Response.Body) && !r.re.Match(decoded) {
 			return false
 		}
 	}
@@ -571,7 +607,7 @@ func extractValueFromFlow(step MacroStep, f *proxy.Flow) string {
 		}
 	case "json":
 		var doc any
-		if err := json.Unmarshal(f.Response.Body, &doc); err != nil {
+		if err := json.Unmarshal(f.Response.DecodedBody(), &doc); err != nil {
 			return ""
 		}
 		cur := doc
@@ -617,18 +653,22 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 	}
 	switch strings.ToLower(strings.TrimSpace(targetType)) {
 	case "header":
+		safeKey := stripCRLF(targetKey)
+		safeVal := stripCRLF(val)
 		replaced := false
 		for i := 1; i < len(lines); i++ {
-			if k, _, ok := strings.Cut(lines[i], ":"); ok && strings.EqualFold(strings.TrimSpace(k), targetKey) {
-				lines[i] = targetKey + ": " + val
+			if k, _, ok := strings.Cut(lines[i], ":"); ok && strings.EqualFold(strings.TrimSpace(k), safeKey) {
+				lines[i] = safeKey + ": " + safeVal
 				replaced = true
 				break
 			}
 		}
 		if !replaced {
-			lines = append(lines, targetKey+": "+val)
+			lines = append(lines, safeKey+": "+safeVal)
 		}
 	case "cookie":
+		safeKey := stripCRLF(targetKey)
+		safeVal := stripCRLF(val)
 		replaced := false
 		for i := 1; i < len(lines); i++ {
 			if k, v, ok := strings.Cut(lines[i], ":"); ok && strings.EqualFold(strings.TrimSpace(k), "cookie") {
@@ -636,13 +676,13 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 				found := false
 				for p := range parts {
 					ck, _, hasEq := strings.Cut(strings.TrimSpace(parts[p]), "=")
-					if hasEq && strings.TrimSpace(ck) == targetKey {
-						parts[p] = targetKey + "=" + val
+					if hasEq && strings.TrimSpace(ck) == safeKey {
+						parts[p] = safeKey + "=" + safeVal
 						found = true
 					}
 				}
 				if !found {
-					parts = append(parts, targetKey+"="+val)
+					parts = append(parts, safeKey+"="+safeVal)
 				}
 				lines[i] = "Cookie: " + strings.Join(parts, "; ")
 				replaced = true
@@ -650,7 +690,7 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 			}
 		}
 		if !replaced {
-			lines = append(lines, "Cookie: "+targetKey+"="+val)
+			lines = append(lines, "Cookie: "+safeKey+"="+safeVal)
 		}
 	case "query":
 		reqParts := strings.SplitN(lines[0], " ", 3)
@@ -664,14 +704,49 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 				lines[0] = strings.Join(reqParts, " ")
 			}
 		}
-	case "body":
+	case "body", "json":
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			var doc map[string]any
+			if err := json.Unmarshal(trimmed, &doc); err == nil && doc != nil {
+				setNestedJSONKey(doc, targetKey, val)
+				if nextJSON, merr := json.Marshal(doc); merr == nil {
+					body = nextJSON
+					return proxy.SyncRawContentLength(append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), body...))
+				}
+			}
+		}
 		form, err := url.ParseQuery(string(body))
 		if err == nil {
 			form.Set(targetKey, val)
 			body = []byte(form.Encode())
 		}
 	}
-	return append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), body...)
+	return proxy.SyncRawContentLength(append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), body...))
+}
+
+func stripCRLF(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
+func setNestedJSONKey(doc map[string]any, dottedKey, val string) {
+	parts := strings.Split(strings.TrimSpace(dottedKey), ".")
+	cur := doc
+	for i := 0; i < len(parts)-1; i++ {
+		seg := parts[i]
+		if seg == "" {
+			continue
+		}
+		sub, ok := cur[seg].(map[string]any)
+		if !ok {
+			sub = make(map[string]any)
+			cur[seg] = sub
+		}
+		cur = sub
+	}
+	if last := parts[len(parts)-1]; last != "" {
+		cur[last] = val
+	}
 }
 
 func extractPath(raw []byte) string {

@@ -2,9 +2,13 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
+	"time"
 )
 
 // chanListener feeds non-TLS connections from the InvisibleProxy accept loop
@@ -86,6 +90,19 @@ func (p *Proxy) handleInvisibleConn(rawConn net.Conn, plainLn *chanListener) {
 		plainLn.enqueue(pc)
 		return
 	}
+	if sni := peekTLSClientHelloSNI(br); sni != "" && p.shouldPassThrough(sni) {
+		defer pc.Close()
+		upConn, err := DialUpstreamContext(context.Background(), ensureHostPort(sni, "https"), p.cfg.UpstreamProxy, 15*time.Second)
+		if err != nil {
+			return
+		}
+		defer upConn.Close()
+		done := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(upConn, pc); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(pc, upConn); done <- struct{}{} }()
+		<-done
+		return
+	}
 	defer pc.Close()
 
 	activeCA := p.getCA()
@@ -119,4 +136,84 @@ func (p *Proxy) handleInvisibleConn(rawConn net.Conn, plainLn *chanListener) {
 		return
 	}
 	p.serveTunnel(tlsConn, negotiatedSNI, "https")
+}
+
+// peekTLSClientHelloSNI reads the SNI server_name extension from a buffered TLS
+// ClientHello without consuming bytes from br.
+func peekTLSClientHelloSNI(br *bufio.Reader) string {
+	hdr, err := br.Peek(5)
+	if err != nil || hdr[0] != tlsHandshakeRecord {
+		return ""
+	}
+	recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+	if recLen < 42 || recLen > 16384 {
+		return ""
+	}
+	rec, err := br.Peek(5 + recLen)
+	if err != nil {
+		return ""
+	}
+	b := rec[5:]
+	if len(b) < 4 || b[0] != 0x01 { // HandshakeType ClientHello
+		return ""
+	}
+	b = b[4:] // skip type(1) + length(3)
+	if len(b) < 34 {
+		return ""
+	}
+	b = b[34:] // version(2) + random(32)
+	if len(b) < 1 {
+		return ""
+	}
+	sidLen := int(b[0])
+	if len(b) < 1+sidLen+2 {
+		return ""
+	}
+	b = b[1+sidLen:]
+	csLen := int(binary.BigEndian.Uint16(b[:2]))
+	if len(b) < 2+csLen+1 {
+		return ""
+	}
+	b = b[2+csLen:]
+	cmLen := int(b[0])
+	if len(b) < 1+cmLen+2 {
+		return ""
+	}
+	b = b[1+cmLen:]
+	extLen := int(binary.BigEndian.Uint16(b[:2]))
+	b = b[2:]
+	if len(b) < extLen {
+		return ""
+	}
+	b = b[:extLen]
+	for len(b) >= 4 {
+		extType := binary.BigEndian.Uint16(b[:2])
+		eLen := int(binary.BigEndian.Uint16(b[2:4]))
+		b = b[4:]
+		if len(b) < eLen {
+			return ""
+		}
+		if extType == 0 && eLen >= 5 { // server_name
+			extData := b[:eLen]
+			listLen := int(binary.BigEndian.Uint16(extData[:2]))
+			if listLen+2 <= len(extData) {
+				extData = extData[2 : 2+listLen]
+				for len(extData) >= 3 {
+					nameType := extData[0]
+					nameLen := int(binary.BigEndian.Uint16(extData[1:3]))
+					extData = extData[3:]
+					if len(extData) < nameLen {
+						break
+					}
+					if nameType == 0 {
+						return string(extData[:nameLen])
+					}
+					extData = extData[nameLen:]
+				}
+			}
+			return ""
+		}
+		b = b[eLen:]
+	}
+	return ""
 }

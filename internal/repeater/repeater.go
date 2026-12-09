@@ -212,9 +212,10 @@ func (r *Repeater) FollowRedirectHop(ctx context.Context, id int64, opts proxy.S
 		r.mu.Unlock()
 		return nil, nil, err
 	}
-	t.Scheme = target.Scheme
-	t.Host = target.Host
-	t.Raw = target.Raw
+	if allowed, reason := proxy.RedirectAllowed(proxy.RedirectPolicyAlways, last.Scheme, last.Host, target.Scheme, target.Host, target.Path, opts.ScopeCheck); !allowed {
+		r.mu.Unlock()
+		return nil, nil, fmt.Errorf("%s", reason)
+	}
 	opts.Protocol = t.Protocol
 	opts.PreserveCL = t.PreserveCL
 	opts.FollowRedirects = false
@@ -223,17 +224,28 @@ func (r *Repeater) FollowRedirectHop(ctx context.Context, id int64, opts proxy.S
 		opts.Tool = "repeater"
 	}
 	sender := r.sender
-	copyTab := *t
-	copyTab.Raw = append([]byte(nil), t.Raw...)
 	r.mu.Unlock()
 
 	f := sender.SendWithOptions(ctx, target.Raw, target.Scheme, target.Host, opts)
 	r.mu.Lock()
+	var copyTab *Tab
 	if cur, ok := r.tabs[id]; ok {
+		if f != nil && f.Error == "" {
+			cur.Scheme = target.Scheme
+			cur.Host = target.Host
+			cur.Raw = target.Raw
+		}
 		appendTabHistory(cur, f)
+		cp := *cur
+		cp.Raw = append([]byte(nil), cur.Raw...)
+		cp.History = append([]*proxy.Flow(nil), cur.History...)
+		copyTab = &cp
 	}
 	r.mu.Unlock()
-	return &copyTab, f, nil
+	if copyTab == nil {
+		return nil, f, fmt.Errorf("repeater tab %d closed", id)
+	}
+	return copyTab, f, nil
 }
 
 const MaxTabHistory = 200

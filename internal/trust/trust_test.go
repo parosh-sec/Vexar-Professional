@@ -94,3 +94,29 @@ func TestInstallAndRemoveRunSecurity(t *testing.T) {
 		t.Fatalf("unexpected security calls: %v", calls)
 	}
 }
+
+func TestSupportedAndWithCertFileCleanup(t *testing.T) {
+	wantSupported := runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+	if Supported() != wantSupported {
+		t.Fatalf("Supported() = %v, want %v", Supported(), wantSupported)
+	}
+	ca := newCA(t)
+	var seenPath string
+	if err := withCertFile(ca, func(path string) error {
+		seenPath = path
+		info, err := os.Stat(path)
+		if err != nil || info.Size() == 0 {
+			t.Fatalf("expected non-empty cert file at %q, err=%v", path, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("withCertFile: %v", err)
+	}
+	if _, err := os.Stat(seenPath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp cert file %q to be removed, err=%v", seenPath, err)
+	}
+	emptyPool := x509.NewCertPool()
+	if trustedWith(ca, emptyPool) {
+		t.Fatal("trustedWith should return false for empty root pool")
+	}
+}

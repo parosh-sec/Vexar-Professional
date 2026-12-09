@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, copyText, on, ScopeConfig, ScopeRule, ScopeTestResult } from "../lib/api";
 import { notify } from "../lib/toast";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import CheckPill from "./CheckPill";
 import ResizableSplit from "./ResizableSplit";
 import SelectMenu from "./SelectMenu";
 
@@ -336,16 +337,16 @@ export default function ScopeEditor() {
     const setQuickVal = isInc ? setIncludeInput : setExcludeInput;
 
     return (
-      <div className="split-v" style={{ height: "100%", minHeight: 0 }}>
+      <div className="split-v h100 mw0">
         <div className="scope-section-bar">
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row">
             <strong className="scope-section-title">{isInc ? "Include in scope" : "Exclude from scope"}</strong>
             <span className="pill mono">{list.length} {list.length === 1 ? "rule" : "rules"}</span>
             <span className="dim">
               {isInc ? "Traffic, Site Map, and Scanner match these rules." : "Exclusions override Include rules."}
             </span>
           </div>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row">
             <input
               className="grow mono"
               aria-label={isInc ? "Add include target" : "Add exclude target"}
@@ -382,13 +383,13 @@ export default function ScopeEditor() {
           <table className="hist-table scope-rules-table">
             <thead>
               <tr>
-                <th style={{ width: 58, textAlign: "center" }}>On</th>
+                <th className="tac" style={{ width: 58 }}>On</th>
                 <th style={{ width: 92 }}>Protocol</th>
                 <th>Host / IP range</th>
                 <th style={{ width: 88 }}>Port</th>
                 <th>File / Path</th>
                 <th style={{ width: 100 }}>Match</th>
-                <th style={{ width: 148, textAlign: "right" }}>Actions</th>
+                <th className="tar" style={{ width: 148 }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -403,7 +404,7 @@ export default function ScopeEditor() {
                     setCtx({ x: e.clientX, y: e.clientY, target, index: idx });
                   }}
                 >
-                  <td style={{ textAlign: "center" }}>
+                  <td className="tac">
                     <input
                       type="checkbox"
                       className="hist-checkbox"
@@ -413,7 +414,7 @@ export default function ScopeEditor() {
                     />
                   </td>
                   <td className="mono">{(rule.protocol || "any").toUpperCase()}</td>
-                  <td className="mono" style={{ fontWeight: 600 }}>{rule.host || "Any host"}</td>
+                  <td className="mono fw6">{rule.host || "Any host"}</td>
                   <td className="mono dim">{rule.port || "Any"}</td>
                   <td className="mono dim">{rule.file || "All paths"}</td>
                   <td className="dim">
@@ -458,39 +459,27 @@ export default function ScopeEditor() {
   };
 
   return (
-    <div className="split-v" style={{ height: "100%", width: "100%", minHeight: 0 }}>
-      {/* Global Scope Options */}
+    <div className="col-f1 wh100">
       <div className="toolbar workbench-bar scope-controls-bar">
-        <label
-          className={`check-pill ${scope.enabled ? "checked" : ""}`}
+        <CheckPill
+          label="Drop out-of-scope traffic"
           title="When checked, Proxy History ignores requests outside Target Scope"
-        >
-          <input
-            type="checkbox"
-            checked={scope.enabled}
-            onChange={(e) =>
-              void persistScope(
-                { ...scope, enabled: e.target.checked },
-                e.target.checked
-                  ? "Out-of-scope recording disabled: Proxy now only logs in-scope requests."
-                  : "Proxy recording unrestricted: all traffic is logged."
-              )
-            }
-          />
-          <span>Drop out-of-scope traffic</span>
-        </label>
-
-        <label
-          className={`check-pill ${scope.advanced ? "checked" : ""}`}
+          checked={scope.enabled}
+          onChange={(v) =>
+            void persistScope(
+              { ...scope, enabled: v },
+              v
+                ? "Out-of-scope recording disabled: Proxy now only logs in-scope requests."
+                : "Proxy recording unrestricted: all traffic is logged."
+            )
+          }
+        />
+        <CheckPill
+          label="Regex rules"
           title="Parse new quick-add entries and dialogs as regular expressions"
-        >
-          <input
-            type="checkbox"
-            checked={!!scope.advanced}
-            onChange={(e) => void persistScope({ ...scope, advanced: e.target.checked })}
-          />
-          <span>Regex rules</span>
-        </label>
+          checked={!!scope.advanced}
+          onChange={(v) => void persistScope({ ...scope, advanced: v })}
+        />
       </div>
 
       {/* Dedicated Full-Width Scope URL Tester */}
@@ -513,8 +502,8 @@ export default function ScopeEditor() {
           Test URL
         </button>
         {testResult && (
-          <div className="row" style={{ gap: 8 }}>
-            <span className={`pill ${testResult.inScope ? "ok-text" : "err-text"}`} style={{ fontWeight: 600 }}>
+          <div className="row">
+            <span className={`pill fw6 ${testResult.inScope ? "ok-text" : "err-text"}`}>
               {testResult.inScope ? "In Scope" : testResult.ruleId ? "Excluded" : "Out of Scope"}
             </span>
             <span className="dim">{testResult.reason}</span>
@@ -524,7 +513,7 @@ export default function ScopeEditor() {
       </div>
 
       {/* Include & Exclude Scope Rule Split Tables */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <div className="col-f1">
         <ResizableSplit
           direction="vertical"
           storageKey="scope.includeExclude"
@@ -549,8 +538,8 @@ export default function ScopeEditor() {
               </h3>
               <button onClick={() => setDialog(null)}>Close</button>
             </div>
-            <div className="modal-body col" style={{ gap: 12 }}>
-              <div className="row" style={{ gap: 8 }}>
+            <div className="modal-body col g12">
+              <div className="row">
                 <input
                   className="grow mono"
                   placeholder="Paste URL to auto-fill fields (optional, e.g. https://api.example.com:8443/v1)"
@@ -568,7 +557,7 @@ export default function ScopeEditor() {
                 </button>
               </div>
 
-              <div className="row wrap" style={{ gap: 12 }}>
+              <div className="row wrap g12">
                 <label className="field" style={{ minWidth: 110 }}>
                   Protocol
                   <SelectMenu
@@ -614,24 +603,9 @@ export default function ScopeEditor() {
                 />
               </label>
 
-              <div className="row wrap" style={{ gap: 10 }}>
-                <label className={`check-pill ${dialog.rule.regex ? "checked" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={!!dialog.rule.regex}
-                    onChange={(e) => setDialog({ ...dialog, rule: { ...dialog.rule, regex: e.target.checked } })}
-                  />
-                  <span>Match using regular expressions</span>
-                </label>
-
-                <label className={`check-pill ${dialog.rule.enabled ? "checked" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={dialog.rule.enabled}
-                    onChange={(e) => setDialog({ ...dialog, rule: { ...dialog.rule, enabled: e.target.checked } })}
-                  />
-                  <span>Rule enabled</span>
-                </label>
+              <div className="row wrap g10">
+                <CheckPill label="Match using regular expressions" checked={!!dialog.rule.regex} onChange={(v) => setDialog({ ...dialog, rule: { ...dialog.rule, regex: v } })} />
+                <CheckPill label="Rule enabled" checked={dialog.rule.enabled} onChange={(v) => setDialog({ ...dialog, rule: { ...dialog.rule, enabled: v } })} />
               </div>
             </div>
             <div className="modal-foot">

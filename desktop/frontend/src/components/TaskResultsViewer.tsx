@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { TaskFlowDetail, TaskFlowSummary } from "../lib/api";
+import { statusClass } from "../lib/httpEditorUtils";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
@@ -44,15 +46,6 @@ interface Props {
   onConfigure?: () => void;
   onPopoutToggle?: () => void;
   isPopout?: boolean;
-}
-
-function statusClass(code: number, err?: string): string {
-  if (err) return "status-5";
-  if (code >= 500) return "status-5";
-  if (code >= 400) return "status-4";
-  if (code >= 300) return "status-3";
-  if (code >= 200) return "status-2";
-  return "dim";
 }
 
 function hostSchemeFromUrl(rawUrl?: string): { scheme?: string; host?: string } {
@@ -154,34 +147,14 @@ export default function TaskResultsViewer({
         .includes(q);
     });
     return [...list].sort((a, b) => {
-      let cmp = 0;
-      switch (sortCol) {
-        case "id":
-          cmp = a.id - b.id;
-          break;
-        case "method":
-          cmp = a.method.localeCompare(b.method);
-          break;
-        case "path":
-          cmp = (a.path || a.url).localeCompare(b.path || b.url);
-          break;
-        case "statusCode":
-          cmp = a.statusCode - b.statusCode;
-          break;
-        case "length":
-          cmp = a.length - b.length;
-          break;
-        case "durationMs":
-          cmp = a.durationMs - b.durationMs;
-          break;
-        case "kind":
-          cmp = a.kind.localeCompare(b.kind);
-          break;
-      }
-      if (cmp === 0) cmp = a.id - b.id;
+      const av = sortCol === "path" ? (a.path || a.url) : a[sortCol];
+      const bv = sortCol === "path" ? (b.path || b.url) : b[sortCol];
+      const cmp = (typeof av === "string" ? av.localeCompare(String(bv)) : Number(av) - Number(bv)) || a.id - b.id;
       return sortDir === "asc" ? cmp : -cmp;
     });
   }, [entries, kindFilter, minLength, statusGroup, mode, search, sortCol, sortDir]);
+
+  const tableContainerRef = useRef<HTMLDivElement>(null);
 
   const hitsCount = useMemo(
     () =>
@@ -195,6 +168,19 @@ export default function TaskResultsViewer({
     () => entries.filter((r) => Boolean(r.error) || r.kind === "error" || r.kind === "rate-limited").length,
     [entries]
   );
+
+  const rowVirtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => tableContainerRef.current,
+    estimateSize: () => 28,
+    overscan: 16,
+  });
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const paddingTop = virtualRows.length > 0 ? virtualRows[0].start : 0;
+  const paddingBottom =
+    virtualRows.length > 0
+      ? rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end
+      : 0;
 
   const renderTh = (col: SortCol, label: string) => (
     <SortableTh
@@ -256,7 +242,7 @@ export default function TaskResultsViewer({
   const detailTarget = hostSchemeFromUrl(detail?.url);
 
   const tablePane = (
-    <div className="split-v" style={{ minHeight: 0, overflow: "hidden" }}>
+    <div className="split-v oh">
       <div className="task-results-toolbar">
         <div className="row" style={{ gap: 8, alignItems: "center", minWidth: 0 }}>
           <b style={{ whiteSpace: "nowrap" }}>{title}</b>
@@ -287,15 +273,19 @@ export default function TaskResultsViewer({
             </Tooltip>
           )}
         </div>
-        <div className="row wrap" style={{ gap: 7, alignItems: "center", minWidth: 0 }}>
+        <div className="row wrap" style={{ gap: 7, minWidth: 0 }}>
           <div className="seg-control" role="group" aria-label="Filter status group">
-            <button type="button" className={statusGroup === "all" ? "active" : ""} onClick={() => setStatusGroup("all")}>All</button>
-            <button type="button" className={statusGroup === "hits" ? "active" : ""} onClick={() => setStatusGroup("hits")}>
-              {mode === "discovery" ? `Hits (${hitsCount})` : `OK (${hitsCount})`}
-            </button>
-            <button type="button" className={statusGroup === "3xx" ? "active" : ""} onClick={() => setStatusGroup("3xx")}>3xx</button>
-            <button type="button" className={statusGroup === "4xx" ? "active" : ""} onClick={() => setStatusGroup("4xx")}>4xx</button>
-            <button type="button" className={statusGroup === "5xx" ? "active" : ""} onClick={() => setStatusGroup("5xx")}>5xx</button>
+            {([
+              ["all", "All"],
+              ["hits", mode === "discovery" ? `Hits (${hitsCount})` : `OK (${hitsCount})`],
+              ["3xx", "3xx"],
+              ["4xx", "4xx"],
+              ["5xx", "5xx"],
+            ] as const).map(([g, label]) => (
+              <button key={g} type="button" className={statusGroup === g ? "active" : ""} onClick={() => setStatusGroup(g)}>
+                {label}
+              </button>
+            ))}
             {errCount > 0 && (
               <button type="button" className={statusGroup === "errors" ? "active seg-warn" : ""} onClick={() => setStatusGroup("errors")}>
                 Err/429 ({errCount})
@@ -328,7 +318,7 @@ export default function TaskResultsViewer({
         </div>
       </div>
 
-      <div className="table-scroll-container" style={{ flex: 1, minHeight: 0 }}>
+      <div ref={tableContainerRef} className="table-scroll-container f1">
         <table className="hist-table" style={{ minWidth: 660 }}>
           <colgroup>
             <col style={{ width: 62 }} />
@@ -353,7 +343,14 @@ export default function TaskResultsViewer({
             </tr>
           </thead>
           <tbody>
-            {filtered.map((row) => (
+            {paddingTop > 0 && (
+              <tr className="virtual-spacer-row">
+                <td colSpan={8} style={{ height: paddingTop, padding: 0, border: 0 }} />
+              </tr>
+            )}
+            {virtualRows.map((vRow) => {
+              const row = filtered[vRow.index];
+              return (
                 <tr
                   key={row.id}
                   className={selectedId === row.id ? "sel" : undefined}
@@ -368,7 +365,7 @@ export default function TaskResultsViewer({
                     {row.error ? "ERR" : row.statusCode || "—"}
                   </td>
                   <td>
-                    <span className={`pill mono ${row.kind === "hit" || row.kind === "page" ? "status-2" : row.kind === "error" || row.kind === "rate-limited" ? "status-5" : "dim"}`} style={{ fontSize: 10 }}>
+                    <span className={`pill mono fs10 ${row.kind === "hit" || row.kind === "page" ? "status-2" : row.kind === "error" || row.kind === "rate-limited" ? "status-5" : "dim"}`}>
                       {row.kind}
                     </span>
                   </td>
@@ -378,7 +375,13 @@ export default function TaskResultsViewer({
                     {mode === "crawler" ? (row.linksFound ? `+${row.linksFound}` : "0") : (row.contentType || "—")}
                   </td>
                 </tr>
-              ))}
+              );
+            })}
+            {paddingBottom > 0 && (
+              <tr className="virtual-spacer-row">
+                <td colSpan={8} style={{ height: paddingBottom, padding: 0, border: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
         {filtered.length === 0 && (
@@ -395,7 +398,7 @@ export default function TaskResultsViewer({
   );
 
   const inspectorPane = (
-    <div className="split-v" style={{ minHeight: 0, overflow: "hidden" }}>
+    <div className="split-v oh">
       {detailErr ? (
         <div className="pad err-text">{detailErr}</div>
       ) : !detail ? (
@@ -420,7 +423,7 @@ export default function TaskResultsViewer({
   );
 
   return (
-    <div className="task-results-panel" style={{ height: "100%", flex: 1, minHeight: 0 }}>
+    <div className="task-results-panel h100 f1">
       {entries.length === 0 ? tablePane : <ResizableSplit
         direction="vertical"
         storageKey={`vexar.${mode}.resultsSplit`}

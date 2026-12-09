@@ -23,6 +23,12 @@ type FlowBackend interface {
 	Close() error
 }
 
+// FlowBatchBackend is an optional extension allowing ListPage/List to hydrate
+// multiple lazy backed flows in one batched query outside the store RLock.
+type FlowBatchBackend interface {
+	GetFlows(ids []int64) map[int64]*proxy.Flow
+}
+
 // CleanupOrphanSpools removes stale vexar-spool-*.bin files left behind by
 // crashed sessions when older than minAge (default 1 hour when <= 0).
 func CleanupOrphanSpools(dir string, minAge time.Duration) int {

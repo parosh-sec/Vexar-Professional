@@ -222,14 +222,14 @@ func (s *Sender) middleware() *SenderMiddleware {
 }
 
 // Send parses raw request bytes, dispatches them to scheme://host and returns
-// a fully-populated Flow describing the exchange.
+// a fully-populated Flow describing the exchange while keeping any edited Host header intact.
 func (s *Sender) Send(ctx context.Context, raw []byte, scheme, host string) *Flow {
-	return s.send(ctx, raw, scheme, host, false, SendOptions{FollowRedirects: s.cfg.FollowRedirects})
+	return s.send(ctx, raw, scheme, host, strings.TrimSpace(host) != "", SendOptions{FollowRedirects: s.cfg.FollowRedirects})
 }
 
 // SendWithOptions dispatches raw bytes with explicit protocol, redirect, and header flags.
 func (s *Sender) SendWithOptions(ctx context.Context, raw []byte, scheme, host string, opts SendOptions) *Flow {
-	return s.send(ctx, raw, scheme, host, false, opts)
+	return s.send(ctx, raw, scheme, host, strings.TrimSpace(host) != "", opts)
 }
 
 // SendTo is Send, but always connects to scheme://addr, whatever the Host
@@ -424,7 +424,7 @@ func (s *Sender) send(ctx context.Context, raw []byte, scheme, host string, pinn
 		curRaw = nextTarget.Raw
 		curScheme = nextTarget.Scheme
 		curHost = nextTarget.Host
-		curPinned = false
+		curPinned = strings.TrimSpace(curHost) != ""
 	}
 }
 
@@ -489,6 +489,10 @@ func (s *Sender) sendSingleHop(ctx context.Context, raw []byte, scheme, host str
 		return mw.OnResponse(opts.Tool, scheme, host, raw, cur, retry)
 	}
 
+	if !opts.PreserveCL {
+		raw = syncRawContentLength(raw)
+	}
+
 	protoMode := normalizeSendProtocol(opts.Protocol)
 	if protoMode == "raw" || (opts.PreserveCL && protoMode != "http2") {
 		res := s.sendRawWire(ctx, raw, scheme, host, opts, start, timings, f)
@@ -506,9 +510,13 @@ func (s *Sender) sendSingleHop(ctx context.Context, raw []byte, scheme, host str
 		req.ProtoMajor = 1
 		req.ProtoMinor = 1
 	}
-	if pinned {
-		// The client dials URL.Host and sends req.Host as the header.
+	if pinned && strings.TrimSpace(host) != "" {
+		// Dial the caller's explicit target host:port while leaving req.Host intact on the wire.
 		req.URL.Host = host
+	}
+	f.Host = host
+	if f.Host == "" {
+		f.Host = req.URL.Host
 	}
 	reqBody, reqBodyErr := captureBody(&req.Body)
 	reqTruncated := errors.Is(reqBodyErr, errBodyTooLarge)
@@ -700,8 +708,17 @@ func syncRawContentLength(raw []byte) []byte {
 		return raw
 	}
 	method := ""
+	isRespWithoutBody := false
 	if parts := strings.Fields(lines[0]); len(parts) > 0 {
-		method = strings.ToUpper(parts[0])
+		firstUpper := strings.ToUpper(parts[0])
+		if strings.HasPrefix(firstUpper, "HTTP/") && len(parts) >= 2 {
+			st := parts[1]
+			if st == "204" || st == "304" || strings.HasPrefix(st, "1") {
+				isRespWithoutBody = true
+			}
+		} else {
+			method = firstUpper
+		}
 	}
 	var clIndices []int
 	hasTE := false
@@ -715,7 +732,7 @@ func syncRawContentLength(raw []byte) []byte {
 			}
 		}
 	}
-	if len(clIndices) > 1 || hasTE {
+	if len(clIndices) > 1 || hasTE || isRespWithoutBody {
 		return raw
 	}
 	if bodyLen > 0 {

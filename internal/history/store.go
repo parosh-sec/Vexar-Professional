@@ -43,8 +43,8 @@ type flowRecord struct {
 	flow        *proxy.Flow
 	entry       Entry
 	hasParams   bool
-	coldChecked bool // true once evaluated outside hotLimit (avoids O(N^2) rescan of small flows)
-	backedOnly  bool // true when loaded lazily from FlowBackend without RAM payloads
+	coldChecked bool   // true once evaluated outside hotLimit (avoids O(N^2) rescan of small flows)
+	backedOnly  bool   // true when loaded lazily from FlowBackend without RAM payloads
 	compGZ      []byte // gzipped packed payloads when demoted from hot cache
 	spoolOff    int64  // >= 0 when written to temp disk spool
 	spoolLen    int32
@@ -61,10 +61,11 @@ type StoreStats struct {
 
 // Store is a ring buffer of flows keyed by ID with a fast index for retrieval.
 type Store struct {
-	mu    sync.RWMutex
-	max   int
-	order []int64
-	byID  map[int64]*flowRecord
+	mu      sync.RWMutex
+	max     int
+	order   []int64
+	records []*flowRecord
+	byID    map[int64]*flowRecord
 	// monotonicIDs lets paged reads avoid sorting normal capture traffic.
 	monotonicIDs bool
 
@@ -133,6 +134,8 @@ func (s *Store) Configure(maxFlows, hotFlows int, spoolDir string) {
 	for len(s.order) > s.max {
 		oldest := s.order[0]
 		s.order = s.order[1:]
+		s.records[0] = nil
+		s.records = s.records[1:]
 		if rec := s.byID[oldest]; rec != nil {
 			s.unaccountLocked(rec)
 		}
@@ -323,13 +326,22 @@ func (s *Store) AddBacked(f *proxy.Flow) {
 			s.monotonicIDs = false
 		}
 		s.order = append(s.order, f.ID)
+		s.records = append(s.records, rec)
 	} else {
 		s.unaccountLocked(prev)
+		for i := len(s.records) - 1; i >= 0; i-- {
+			if s.records[i] != nil && s.records[i].flow != nil && s.records[i].flow.ID == f.ID {
+				s.records[i] = rec
+				break
+			}
+		}
 	}
 	s.byID[f.ID] = rec
 	for len(s.order) > s.max {
 		oldest := s.order[0]
 		s.order = s.order[1:]
+		s.records[0] = nil
+		s.records = s.records[1:]
 		if old := s.byID[oldest]; old != nil {
 			s.unaccountLocked(old)
 		}
@@ -373,13 +385,22 @@ func (s *Store) Add(f *proxy.Flow) {
 			s.monotonicIDs = false
 		}
 		s.order = append(s.order, f.ID)
+		s.records = append(s.records, rec)
 	} else {
 		s.unaccountLocked(prev)
+		for i := len(s.records) - 1; i >= 0; i-- {
+			if s.records[i] != nil && s.records[i].flow != nil && s.records[i].flow.ID == f.ID {
+				s.records[i] = rec
+				break
+			}
+		}
 	}
 	s.byID[f.ID] = rec
 	for len(s.order) > s.max {
 		oldest := s.order[0]
 		s.order = s.order[1:]
+		s.records[0] = nil
+		s.records = s.records[1:]
 		if old := s.byID[oldest]; old != nil {
 			s.unaccountLocked(old)
 		}
@@ -630,6 +651,7 @@ func (s *Store) Len() int {
 func (s *Store) Clear() {
 	s.mu.Lock()
 	s.order = nil
+	s.records = nil
 	s.byID = make(map[int64]*flowRecord, 1024)
 	s.monotonicIDs = true
 	s.compressedN = 0
@@ -895,7 +917,7 @@ func dedupKey(f *proxy.Flow) string {
 	return strings.ToUpper(f.Method) + "|" + strings.ToLower(f.Host) + "|" + pathPart + "|" + fmtInt(f.StatusCode)
 }
 
-func (s *Store) evalRecord(rec *flowRecord, filter Filter, bambdaEval func(*proxy.Flow, bool) (bool, string), wantEntry bool, seenDedup map[string]bool) (Entry, bool) {
+func (s *Store) evalRecord(rec *flowRecord, filter Filter, bambdaEval func(*proxy.Flow, bool) (bool, string), wantEntry bool, seenDedup map[string]bool, hydrated ...map[int64]*proxy.Flow) (Entry, bool) {
 	if rec == nil || rec.flow == nil {
 		return Entry{}, false
 	}
@@ -903,9 +925,22 @@ func (s *Store) evalRecord(rec *flowRecord, filter Filter, bambdaEval func(*prox
 		return Entry{}, false
 	}
 	var mat *proxy.Flow
+	hydrate := func() *proxy.Flow {
+		if mat != nil {
+			return mat
+		}
+		if len(hydrated) > 0 && hydrated[0] != nil {
+			if hf := hydrated[0][rec.flow.ID]; hf != nil {
+				mat = hf
+				return mat
+			}
+		}
+		mat = s.materializeNoBackendLocked(rec)
+		return mat
+	}
 	if filter.SearchBodies || filter.parsedQuery != nil || filter.Query != "" {
-		mat = s.materializeLocked(rec)
-		if !filter.matchesFull(mat) {
+		m := hydrate()
+		if !filter.matchesFull(m) {
 			return Entry{}, false
 		}
 	}
@@ -914,10 +949,7 @@ func (s *Store) evalRecord(rec *flowRecord, filter Filter, bambdaEval func(*prox
 		wantFilter := filter.compiledBambda.NeedsFilter()
 		wantCol := wantEntry && filter.compiledBambda.NeedsColumn()
 		if wantFilter || wantCol {
-			if mat == nil {
-				mat = s.materializeLocked(rec)
-			}
-			ok, colVal := bambdaEval(mat, wantCol)
+			ok, colVal := bambdaEval(hydrate(), wantCol)
 			if !ok {
 				return Entry{}, false
 			}
@@ -939,6 +971,85 @@ func (s *Store) evalRecord(rec *flowRecord, filter Filter, bambdaEval func(*prox
 	return e, true
 }
 
+func (s *Store) materializeNoBackendLocked(rec *flowRecord) *proxy.Flow {
+	if rec == nil || rec.flow == nil {
+		return nil
+	}
+	if len(rec.compGZ) == 0 && rec.spoolLen <= 0 {
+		return cloneFlow(rec.flow)
+	}
+	return s.materializeLocked(rec)
+}
+
+func (f Filter) isZero() bool {
+	return f.Text == "" &&
+		len(f.Methods) == 0 &&
+		f.Scope == nil &&
+		f.URLScope == nil &&
+		len(f.HideStatus) == 0 &&
+		f.MinStatus == 0 && f.MaxStatus == 0 &&
+		f.MinLength == 0 && !f.MaxLengthSet &&
+		f.MinDuration == 0 && !f.MaxDurationSet &&
+		f.MIME == "" && f.Extension == "" &&
+		!f.HasParameters && !f.Annotated && !f.Edited &&
+		f.Listener == "" && f.Host == "" && f.Path == "" &&
+		f.Query == "" && f.parsedQuery == nil &&
+		f.Bambda == "" && f.CustomColScript == "" && f.compiledBambda == nil &&
+		!f.Deduplicate
+}
+
+func (f Filter) matchesMetaText(e *proxy.Flow) bool {
+	if f.Text == "" || e == nil {
+		return false
+	}
+	needle := strings.ToLower(f.Text)
+	if containsFold(e.Method, needle) || containsFold(e.Host, needle) || containsFold(e.Path, needle) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(e.Method+" "+e.Host+" "+e.Path), needle)
+}
+
+func (s *Store) hydrateBacked(filter Filter, ftsSet map[int64]bool) map[int64]*proxy.Flow {
+	needFull := filter.SearchBodies || filter.parsedQuery != nil || filter.Query != ""
+	needBambda := filter.compiledBambda != nil && (filter.compiledBambda.NeedsFilter() || filter.compiledBambda.NeedsColumn())
+	if !needFull && !needBambda {
+		return nil
+	}
+	s.mu.RLock()
+	b := s.backend
+	if b == nil {
+		s.mu.RUnlock()
+		return nil
+	}
+	var ids []int64
+	for _, rec := range slices.Backward(s.records) {
+		if rec == nil || rec.flow == nil || !rec.backedOnly {
+			continue
+		}
+		if ftsSet != nil && !ftsSet[rec.flow.ID] && !filter.matchesMetaText(rec.flow) {
+			continue
+		}
+		if !filter.matchesMeta(rec.flow, rec.entry.Length, rec.entry.MIME, rec.hasParams) {
+			continue
+		}
+		ids = append(ids, rec.flow.ID)
+	}
+	s.mu.RUnlock()
+	if len(ids) == 0 {
+		return nil
+	}
+	if batcher, ok := b.(FlowBatchBackend); ok {
+		return batcher.GetFlows(ids)
+	}
+	hydrated := make(map[int64]*proxy.Flow, len(ids))
+	for _, id := range ids {
+		if full, ok := b.GetFlow(id); ok && full != nil {
+			hydrated[id] = full
+		}
+	}
+	return hydrated
+}
+
 // List returns matching entries newest-first. A zero Filter returns all.
 func (s *Store) List(filter Filter) []Entry {
 	filter = filter.ensureCompiled()
@@ -950,27 +1061,28 @@ func (s *Store) List(filter Filter) []Entry {
 	if filter.Deduplicate {
 		seenDedup = make(map[string]bool)
 	}
+	hydrated := s.hydrateBacked(filter, nil)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.monotonicIDs {
-		out := make([]Entry, 0, minInt(len(s.order), 1024))
-		for _, v := range slices.Backward(s.order) {
-			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, true, seenDedup); ok {
+		out := make([]Entry, 0, minInt(len(s.records), 1024))
+		for _, rec := range slices.Backward(s.records) {
+			if e, ok := s.evalRecord(rec, filter, bambdaEval, true, seenDedup, hydrated); ok {
 				out = append(out, e)
 			}
 		}
 		return out
 	}
-	recs := make([]*flowRecord, 0, len(s.order))
-	for _, id := range s.order {
-		if rec := s.byID[id]; rec != nil && rec.flow != nil {
+	recs := make([]*flowRecord, 0, len(s.records))
+	for _, rec := range s.records {
+		if rec != nil && rec.flow != nil {
 			recs = append(recs, rec)
 		}
 	}
 	sort.Slice(recs, func(i, j int) bool { return recs[i].flow.ID > recs[j].flow.ID })
 	out := make([]Entry, 0, len(recs))
 	for _, rec := range recs {
-		if e, ok := s.evalRecord(rec, filter, bambdaEval, true, seenDedup); ok {
+		if e, ok := s.evalRecord(rec, filter, bambdaEval, true, seenDedup, hydrated); ok {
 			out = append(out, e)
 		}
 	}
@@ -1039,19 +1151,39 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 		}
 	}
 
+	hydrated := s.hydrateBacked(filter, ftsSet)
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	sortBy := strings.ToLower(strings.TrimSpace(filter.SortBy))
 	sortDir := strings.ToLower(strings.TrimSpace(filter.SortDir))
 	customSort := (sortBy != "" && sortBy != "id") || sortDir == "asc"
+	if s.monotonicIDs && !customSort && filter.isZero() {
+		total := len(s.records)
+		start := total - 1 - offset
+		if start < 0 {
+			return Page{Entries: []Entry{}, Total: total}
+		}
+		end := max(start-limit+1, 0)
+		entries := make([]Entry, 0, start-end+1)
+		for i := start; i >= end; i-- {
+			if rec := s.records[i]; rec != nil && rec.flow != nil {
+				entries = append(entries, rec.entry)
+			}
+		}
+		return Page{Entries: entries, Total: total}
+	}
 	if s.monotonicIDs && !customSort {
 		page := Page{Entries: make([]Entry, 0, limit)}
-		for _, v := range slices.Backward(s.order) {
-			if ftsSet != nil && !ftsSet[v] {
+		for _, rec := range slices.Backward(s.records) {
+			if rec == nil || rec.flow == nil {
+				continue
+			}
+			if ftsSet != nil && !ftsSet[rec.flow.ID] && !filter.matchesMetaText(rec.flow) {
 				continue
 			}
 			wantEntry := page.Total >= offset && len(page.Entries) < limit
-			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, wantEntry, seenDedup); ok {
+			if e, ok := s.evalRecord(rec, filter, bambdaEval, wantEntry, seenDedup, hydrated); ok {
 				if wantEntry {
 					page.Entries = append(page.Entries, e)
 				}
@@ -1061,12 +1193,15 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 		return page
 	}
 	if customSort {
-		matched := make([]Entry, 0, minInt(limit*4, len(s.order)))
-		for _, v := range slices.Backward(s.order) {
-			if ftsSet != nil && !ftsSet[v] {
+		matched := make([]Entry, 0, minInt(limit*4, len(s.records)))
+		for _, rec := range slices.Backward(s.records) {
+			if rec == nil || rec.flow == nil {
 				continue
 			}
-			if e, ok := s.evalRecord(s.byID[v], filter, bambdaEval, true, seenDedup); ok {
+			if ftsSet != nil && !ftsSet[rec.flow.ID] && !filter.matchesMetaText(rec.flow) {
+				continue
+			}
+			if e, ok := s.evalRecord(rec, filter, bambdaEval, true, seenDedup, hydrated); ok {
 				matched = append(matched, e)
 			}
 		}
@@ -1107,20 +1242,21 @@ func (s *Store) ListPage(filter Filter, offset, limit int) Page {
 		}
 		return Page{Entries: slice, Total: len(matched)}
 	}
-	recs := make([]*flowRecord, 0, len(s.order))
-	for _, id := range s.order {
-		if ftsSet != nil && !ftsSet[id] {
+	recs := make([]*flowRecord, 0, len(s.records))
+	for _, rec := range s.records {
+		if rec == nil || rec.flow == nil {
 			continue
 		}
-		if rec := s.byID[id]; rec != nil && rec.flow != nil {
-			recs = append(recs, rec)
+		if ftsSet != nil && !ftsSet[rec.flow.ID] && !filter.matchesMetaText(rec.flow) {
+			continue
 		}
+		recs = append(recs, rec)
 	}
 	sort.Slice(recs, func(i, j int) bool { return recs[i].flow.ID > recs[j].flow.ID })
 	page := Page{Entries: make([]Entry, 0, limit)}
 	for _, rec := range recs {
 		wantEntry := page.Total >= offset && len(page.Entries) < limit
-		if e, ok := s.evalRecord(rec, filter, bambdaEval, wantEntry, seenDedup); ok {
+		if e, ok := s.evalRecord(rec, filter, bambdaEval, wantEntry, seenDedup, hydrated); ok {
 			if wantEntry {
 				page.Entries = append(page.Entries, e)
 			}

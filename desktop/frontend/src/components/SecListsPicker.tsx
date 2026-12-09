@@ -210,7 +210,7 @@ export default function SecListsPicker({
 
   return (
     <div className="seclists-picker">
-      <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+      <div className="row wrap">
         <b>Wordlist &amp; SecLists Library</b>
         <div className="seg-control" role="tablist" aria-label="Wordlist sources">
           <button type="button" role="tab" aria-selected={sourceTab === "builtin"} className={sourceTab === "builtin" ? "active" : ""} onClick={() => setSourceTab("builtin")}>
@@ -220,7 +220,7 @@ export default function SecListsPicker({
             Local SecLists{totalIndexed > 0 ? ` (${totalIndexed.toLocaleString()})` : ""}
           </button>
         </div>
-        <div className="row grow" style={{ gap: 4, minWidth: 220, alignItems: "center" }}>
+        <div className="row grow g4" style={{ minWidth: 220 }}>
           <input
             className="mono grow"
             placeholder="Multi-word search (e.g. raft dir, api fuzz, sqli, admin)…"
@@ -241,7 +241,7 @@ export default function SecListsPicker({
         )}
       </div>
 
-      <div className="row wrap" style={{ gap: 5, alignItems: "center" }}>
+      <div className="row wrap g5">
         {CATEGORY_FILTERS.map((cat) => (
           <button
             key={cat.id || "all"}
@@ -254,7 +254,7 @@ export default function SecListsPicker({
         ))}
         <span className="grow" />
         {sourceTab === "local" && root && (
-          <span className="dim mono" style={{ fontSize: 11 }}>
+          <span className="dim mono fs11">
             {loading
               ? "Indexing…"
               : totalMatched > files.length
@@ -285,8 +285,8 @@ export default function SecListsPicker({
                       className={isSel ? "sel" : undefined}
                       onClick={() => setSelectedBuiltin({ kind: entry.kind, key: entry.key })}
                     >
-                      <td className="mono" style={{ fontWeight: 600 }}>{entry.label}</td>
-                      <td className="dim" style={{ fontSize: 11 }}>{entry.group}</td>
+                      <td className="mono fw6">{entry.label}</td>
+                      <td className="dim fs11">{entry.group}</td>
                       <td className="mono dim">{entry.lines.length}</td>
                       <td>
                         <button
@@ -307,9 +307,9 @@ export default function SecListsPicker({
             </table>
           </div>
           <div className="seclists-preview">
-            <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-              <b style={{ fontSize: 11.5 }}>{activeBuiltin ? `Preview: ${activeBuiltin.label}` : "Preview"}</b>
-              {activeBuiltin && <span className="dim mono" style={{ fontSize: 11 }}>{activeBuiltin.lines.length} items</span>}
+            <div className="row row-bet mb6">
+              <b className="fs115">{activeBuiltin ? `Preview: ${activeBuiltin.label}` : "Preview"}</b>
+              {activeBuiltin && <span className="dim mono fs11">{activeBuiltin.lines.length} items</span>}
             </div>
             <pre className="mono seclists-preview-code">
               {activeBuiltin ? activeBuiltin.lines.slice(0, 60).join("\n") : "Select a pack to preview entries."}
@@ -318,7 +318,7 @@ export default function SecListsPicker({
         </div>
       ) : (
         <>
-          <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+          <div className="row wrap">
             {folders.length > 0 && (
               <SelectMenu
                 ariaLabel="Wordlists root directory"
@@ -346,14 +346,14 @@ export default function SecListsPicker({
           </div>
 
           {!root ? (
-            <div className="dim" style={{ fontSize: 12, lineHeight: 1.5 }}>
+            <div className="dim fs12" style={{ lineHeight: 1.5 }}>
               No local SecLists folder found in <span className="mono">/usr/share/seclists</span> or <span className="mono">~/SecLists</span>.
               Click <b>Browse SecLists Folder…</b> to open your local SecLists repository, or switch to <b>Built-in Packs</b>.
             </div>
           ) : loading && files.length === 0 ? (
-            <div className="dim" style={{ fontSize: 12 }}>Indexing {root}…</div>
+            <div className="dim fs12">Indexing {root}…</div>
           ) : files.length === 0 ? (
-            <div className="dim" style={{ fontSize: 12 }}>
+            <div className="dim fs12">
               No matching wordlists in {category ? <span className="mono">{category}</span> : "this folder"}.
               {category && (
                 <>
@@ -381,10 +381,8 @@ export default function SecListsPicker({
                         className={selectedFile?.path === item.path ? "sel" : undefined}
                         onClick={() => void previewLocalFile(item)}
                       >
-                        <td className="mono" title={item.path} style={{ wordBreak: "break-all" }}>
-                          {item.relPath}
-                        </td>
-                        <td className="dim" style={{ fontSize: 11 }}>{item.category}</td>
+                        <td className="mono wb-all" title={item.path}>{item.relPath}</td>
+                        <td className="dim fs11">{item.category}</td>
                         <td className="mono dim">{item.sizeKb} KB</td>
                         <td>
                           <button
@@ -405,9 +403,9 @@ export default function SecListsPicker({
                 </table>
               </div>
               <div className="seclists-preview">
-                <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                  <b style={{ fontSize: 11.5 }}>{selectedFile ? selectedFile.name : "File Preview"}</b>
-                  {selectedFile && <span className="dim mono" style={{ fontSize: 11 }}>{selectedFile.sizeKb} KB</span>}
+                <div className="row row-bet mb6">
+                  <b className="fs115">{selectedFile ? selectedFile.name : "File Preview"}</b>
+                  {selectedFile && <span className="dim mono fs11">{selectedFile.sizeKb} KB</span>}
                 </div>
                 <pre className="mono seclists-preview-code">
                   {previewLoading

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/har"
@@ -126,8 +127,8 @@ func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
 		tamperScript, tamperEnabled = a.tamperEngine.GetScript()
 	}
 	var oastPayloads []oast.PayloadRecord
-	if a.oastClient != nil {
-		oastPayloads = a.oastClient.Payloads()
+	if client := a.getOASTClient(); client != nil {
+		oastPayloads = client.Payloads()
 	}
 	var wsDTOs []project.WSSessionDTO
 	if a.ws != nil {
@@ -210,6 +211,12 @@ func (a *App) loadProjectFrom(path string) error {
 	if err := a.restoreScanState(f.ScanState); err != nil {
 		return err
 	}
+	// Detach and close any active .vexar.db workspace before clearing store so
+	// loading a portable archive never deletes rows from an open database file on disk.
+	a.closeWorkspaceDB()
+	if a.ctx != nil {
+		a.initWorkspaceDB()
+	}
 	a.suppressEvents.Store(true)
 	a.store.Clear()
 	if a.siteMap != nil {
@@ -280,8 +287,26 @@ func (a *App) applyProjectMetadata(f project.File) error {
 		if err := a.tamperEngine.SetScript(f.TamperScript); err != nil {
 			return fmt.Errorf("load tamper script: %w", err)
 		}
-		a.tamperEngine.SetLibrary(f.TamperLibrary)
-		a.tamperEngine.SetEnabled(f.TamperEnabled)
+		hadEnabled := f.TamperEnabled
+		libCopy := make([]tamper.ScriptItem, len(f.TamperLibrary))
+		for i, item := range f.TamperLibrary {
+			if item.Enabled {
+				hadEnabled = true
+			}
+			item.Enabled = false
+			libCopy[i] = item
+		}
+		if err := a.tamperEngine.SetLibrary(libCopy); err != nil {
+			return fmt.Errorf("load tamper library: %w", err)
+		}
+		// Never auto-enable executable JS tamper scripts from an untrusted project file on load.
+		a.tamperEngine.SetEnabled(false)
+		if a.ctx != nil {
+			wruntime.EventsEmit(a.ctx, "tamper:changed")
+			if hadEnabled && (strings.TrimSpace(f.TamperScript) != "" || len(libCopy) > 0) {
+				wruntime.EventsEmit(a.ctx, "project:tamper-disabled")
+			}
+		}
 	}
 	sessEng := a.ensureSession()
 	if err := sessEng.SetRules(f.SessionRules); err != nil {
@@ -289,8 +314,8 @@ func (a *App) applyProjectMetadata(f project.File) error {
 	}
 	sessEng.Jar().SetCookies(f.Cookies)
 	sessEng.Jar().SetEnabled(f.CookieJarEnabled)
-	if a.oastClient != nil {
-		a.oastClient.RestorePayloads(f.OASTPayloads)
+	if client := a.getOASTClient(); client != nil {
+		client.RestorePayloads(f.OASTPayloads)
 	}
 	if a.ws != nil {
 		restoredWS := make([]WSSession, 0, len(f.WSSessions))
@@ -325,6 +350,10 @@ func (a *App) ImportHAR() error {
 	if err != nil || path == "" {
 		return err
 	}
+	return a.importHARFrom(path)
+}
+
+func (a *App) importHARFrom(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -333,6 +362,12 @@ func (a *App) ImportHAR() error {
 	if err != nil {
 		return err
 	}
+	// Detach and close any open .vexar.db before clearing captured flows.
+	a.closeWorkspaceDB()
+	if a.ctx != nil {
+		a.initWorkspaceDB()
+	}
+	a.suppressEvents.Store(true)
 	a.store.Clear()
 	if a.siteMap != nil {
 		a.siteMap.Clear()
@@ -345,6 +380,7 @@ func (a *App) ImportHAR() error {
 			a.siteMap.Add(fl)
 		}
 	}
+	a.suppressEvents.Store(false)
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
 	}

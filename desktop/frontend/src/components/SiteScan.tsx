@@ -33,42 +33,26 @@ interface PanelProps {
 export function ScanPlanPanel({ host, onClose }: PanelProps) {
   const [plan, setPlan] = useState<SiteScanPlan | null>(null);
   const [err, setErr] = useState("");
-  const [includeUnsafe, setIncludeUnsafe] = useState(false);
-  const [includeDelete, setIncludeDelete] = useState(false);
-  const [aggressive, setAggressive] = useState(false);
-  const [plus, setPlus] = useState(false);
-  const [skipQuery, setSkipQuery] = useState(false);
-  const [skipBody, setSkipBody] = useState(false);
-  const [skipJson, setSkipJson] = useState(false);
-  const [rateLimitMs, setRateLimitMs] = useState(0);
-  const [maxRequests, setMaxRequests] = useState(200);
-  const [enabledChecks, setEnabledChecks] = useState<string[] | undefined>(undefined);
+  const [opts, setOpts] = useState({
+    includeUnsafe: false,
+    includeDelete: false,
+    aggressive: false,
+    plus: false,
+    skipQuery: false,
+    skipBody: false,
+    skipJson: false,
+    rateLimitMs: 0,
+    maxRequests: 200,
+    enabledChecks: undefined as string[] | undefined,
+  });
+  const patchOpts = (p: Partial<typeof opts>) => setOpts((cur) => ({ ...cur, ...p }));
+  const { includeUnsafe, includeDelete, aggressive, plus, skipQuery, skipBody, skipJson, rateLimitMs, maxRequests, enabledChecks } = opts;
 
   useEffect(() => {
-    api.getScanDefaults().then((defaults) => {
-      setAggressive(defaults.aggressive);
-      setPlus(defaults.plus);
-      setSkipQuery(defaults.skipQuery);
-      setSkipBody(defaults.skipBody);
-      setSkipJson(defaults.skipJson);
-      setRateLimitMs(defaults.rateLimitMs);
-      setMaxRequests(defaults.maxRequests);
-      setEnabledChecks(defaults.enabledChecks);
-    }).catch(() => {});
+    api.getScanDefaults().then((d) =>
+      patchOpts({ aggressive: d.aggressive, plus: d.plus, skipQuery: d.skipQuery, skipBody: d.skipBody, skipJson: d.skipJson, rateLimitMs: d.rateLimitMs, maxRequests: d.maxRequests, enabledChecks: d.enabledChecks })
+    ).catch(() => {});
   }, []);
-
-  const opts = {
-    includeUnsafe,
-    includeDelete,
-    aggressive,
-    plus,
-    skipQuery,
-    skipBody,
-    skipJson,
-    rateLimitMs,
-    maxRequests,
-    enabledChecks,
-  };
 
   const load = async () => {
     setPlan(null);
@@ -153,7 +137,7 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
               <input
                 type="checkbox"
                 checked={includeUnsafe}
-                onChange={(e) => setIncludeUnsafe(e.target.checked)}
+                onChange={(e) => patchOpts({ includeUnsafe: e.target.checked })}
               />
               <span>
                 Also scan {plural(plan.unsafe, "form or API submission")} (POST, PUT,
@@ -169,45 +153,31 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
             <input
               type="checkbox"
               checked={includeDelete}
-              onChange={(e) => setIncludeDelete(e.target.checked)}
+              onChange={(e) => patchOpts({ includeDelete: e.target.checked })}
             />
             <span>
               Include DELETE requests{" "}
               <span className="dim">— probes never delete without this opt-in.</span>
             </span>
           </label>
-          <div className="row dim" style={{ gap: 12 }}>
+          <div className="row dim g12">
             <span>Probe:</span>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={!skipQuery}
-                onChange={(e) => setSkipQuery(!e.target.checked)}
-              />
-              <span>query</span>
-            </label>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={!skipBody}
-                onChange={(e) => setSkipBody(!e.target.checked)}
-              />
-              <span>form body</span>
-            </label>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={!skipJson}
-                onChange={(e) => setSkipJson(!e.target.checked)}
-              />
-              <span>JSON body</span>
-            </label>
+            {([
+              ["query", !skipQuery, (v: boolean) => patchOpts({ skipQuery: !v })],
+              ["form body", !skipBody, (v: boolean) => patchOpts({ skipBody: !v })],
+              ["JSON body", !skipJson, (v: boolean) => patchOpts({ skipJson: !v })],
+            ] as const).map(([lbl, chk, fn]) => (
+              <label key={lbl} className="row">
+                <input type="checkbox" checked={chk} onChange={(e) => fn(e.target.checked)} />
+                <span>{lbl}</span>
+              </label>
+            ))}
           </div>
           <label className="ai-option">
             <input
               type="checkbox"
               checked={aggressive}
-              onChange={(e) => setAggressive(e.target.checked)}
+              onChange={(e) => patchOpts({ aggressive: e.target.checked })}
             />
             <span>
               Aggressive checks{" "}
@@ -221,7 +191,7 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
             <input
               type="checkbox"
               checked={plus}
-              onChange={(e) => setPlus(e.target.checked)}
+              onChange={(e) => patchOpts({ plus: e.target.checked })}
             />
             <span>
               ActiveScan++ checks{" "}
@@ -232,18 +202,22 @@ export function ScanPlanPanel({ host, onClose }: PanelProps) {
               </span>
             </span>
           </label>
-          <div className="row wrap" style={{ gap: 8 }}>
+          <div className="row wrap">
             <span className="dim">Rate preset:</span>
-            <button type="button" onClick={() => { setRateLimitMs(600); setMaxRequests(150); setAggressive(false); }}>Bug Bounty Safe (600ms / 150 req)</button>
-            <button type="button" onClick={() => { setRateLimitMs(150); setMaxRequests(400); setAggressive(false); }}>Balanced (150ms / 400 req)</button>
-            <button type="button" onClick={() => { setRateLimitMs(0); setMaxRequests(1000); }}>Fast Lab (0ms / 1000 req)</button>
+            {([
+              ["Bug Bounty Safe (600ms / 150 req)", 600, 150, false],
+              ["Balanced (150ms / 400 req)", 150, 400, false],
+              ["Fast Lab (0ms / 1000 req)", 0, 1000, undefined],
+            ] as [string, number, number, boolean | undefined][]).map(([lbl, r, m, a]) => (
+              <button key={lbl} type="button" onClick={() => patchOpts({ rateLimitMs: r, maxRequests: m, ...(a !== undefined ? { aggressive: a } : {}) })}>{lbl}</button>
+            ))}
           </div>
           <label className="row dim">
             <span>Delay between requests (ms, auto-backs off on HTTP 429)</span>
-            <input type="number" min="0" max="5000" step="50" value={rateLimitMs} onChange={(e) => setRateLimitMs(Number(e.target.value))} />
+            <input type="number" min="0" max="5000" step="50" value={rateLimitMs} onChange={(e) => patchOpts({ rateLimitMs: Number(e.target.value) })} />
           </label>
-          <label className="row dim"><span>Request budget</span><input type="number" min="1" max="20000" value={maxRequests} onChange={(e) => setMaxRequests(Number(e.target.value))} /></label>
-          <details className="scan-rule-options"><summary>Checks {enabledChecks ? `(${enabledChecks.length} selected)` : "(all enabled)"}</summary><div className="row wrap scan-options">{SCAN_RULES.filter((rule) => rule.mode === "standard" || (rule.mode === "aggressive" && aggressive) || (rule.mode === "plus" && plus)).map((rule) => <label key={rule.key}><input type="checkbox" checked={enabledChecks === undefined || enabledChecks.includes(rule.key)} onChange={() => setEnabledChecks(toggleScanRule(enabledChecks, rule.key))} /> {rule.label}</label>)}</div></details>
+          <label className="row dim"><span>Request budget</span><input type="number" min="1" max="20000" value={maxRequests} onChange={(e) => patchOpts({ maxRequests: Number(e.target.value) })} /></label>
+          <details className="scan-rule-options"><summary>Checks {enabledChecks ? `(${enabledChecks.length} selected)` : "(all enabled)"}</summary><div className="row wrap scan-options">{SCAN_RULES.filter((rule) => rule.mode === "standard" || (rule.mode === "aggressive" && aggressive) || (rule.mode === "plus" && plus)).map((rule) => <label key={rule.key}><input type="checkbox" checked={enabledChecks === undefined || enabledChecks.includes(rule.key)} onChange={() => patchOpts({ enabledChecks: toggleScanRule(enabledChecks, rule.key) })} /> {rule.label}</label>)}</div></details>
           <div className="row">
             <button className="primary" disabled={toScan === 0} onClick={start}>
               Scan {plural(toScan, "request")}

@@ -63,8 +63,11 @@ func (s *Server) addScopeRule(args json.RawMessage) toolResult {
 				}
 				return nil
 			}(); cfg != nil && cfg.Advanced {
-				if strings.Contains(pat, ".*") || strings.Contains(pat, "127.") || strings.Contains(pat, "169.254.") {
-					return errorResult("refusing regex loopback/metadata/wildcard pattern %q via MCP; enable AllowAllScope to allow", pat)
+				lowPat := strings.ToLower(pat)
+				for _, badFrag := range []string{".*", ".+", "127.", "169.254.", "localhost", "::1", "0.0.0.0", "metadata", "localtest.me"} {
+					if strings.Contains(lowPat, badFrag) {
+						return errorResult("refusing regex loopback/metadata/wildcard pattern %q via MCP; enable AllowAllScope to allow", pat)
+					}
 				}
 			}
 			if _, ipNet, err := net.ParseCIDR(pat); err == nil {
@@ -76,7 +79,7 @@ func (s *Server) addScopeRule(args json.RawMessage) toolResult {
 			if parsed := scope.ParseInput(pat); parsed.Host != "" {
 				patHost = parsed.Host
 			}
-			if isMetadataHost(patHost) || isLoopbackOrUnspecifiedHost(patHost) || pat == "*" || patHost == "*" || strings.HasSuffix(strings.ToLower(patHost), ".localhost") {
+			if isMetadataHost(patHost) || isLoopbackOrUnspecifiedHost(patHost) || pat == "*" || patHost == "*" {
 				return errorResult("refusing to add loopback, metadata, or catch-all pattern %q via MCP; add it manually in Scope settings or enable AllowAllScope", pat)
 			}
 		}
@@ -335,7 +338,7 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if msg, ok := s.allowedURL(a.Scheme, a.Host, requestPath([]byte(rawTemplate))); !ok {
 		return errorResult("%s", msg)
 	}
-	if strings.EqualFold(strings.SplitN(strings.TrimSpace(rawTemplate), " ", 2)[0], "DELETE") && !s.opts().AllowDelete {
+	if rawRequestMethod([]byte(rawTemplate)) == "DELETE" && !s.opts().AllowDelete {
 		return errorResult("DELETE requests are disabled in MCP settings")
 	}
 	tmpl, err := intruder.Parse([]byte(rawTemplate), a.Marker)
@@ -1465,8 +1468,8 @@ func (s *Server) runSessionMacroTool(ctx context.Context, args json.RawMessage) 
 		if strings.TrimSpace(step.Host) == "" {
 			return errorResult("macro step #%d missing host", i+1)
 		}
-		method, _, _ := strings.Cut(strings.TrimSpace(step.Raw), " ")
-		if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+		method := rawRequestMethod([]byte(step.Raw))
+		if method == "DELETE" && !o.AllowDelete {
 			return errorResult("macro step #%d: DELETE requests are disabled in MCP settings", i+1)
 		}
 		scheme := step.Scheme

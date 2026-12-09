@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -146,5 +148,47 @@ func TestDiscoveryFollowCanonicalSameSiteRedirect(t *testing.T) {
 	}
 	if len(probes) < 4 {
 		t.Fatalf("expected redirect + calibration + probe events, got %d", len(probes))
+	}
+}
+
+func TestDiscoveryAutoThrottle429DoesNotDeadlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/_vexar") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte("rate limited"))
+	}))
+	defer srv.Close()
+
+	var candidates []string
+	for i := range 32 {
+		candidates = append(candidates, fmt.Sprintf("p%d", i))
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, Config{
+			BaseURL:      srv.URL,
+			Preset:       "custom",
+			CustomPaths:  candidates,
+			Concurrency:  8,
+			AutoThrottle: true,
+			HideStatuses: []int{429},
+		}, nil, nil)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected clean early return without error on 429 throttle stop, got %v", err)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("discovery.Run deadlocked when workers aborted after consecutive 429 responses")
 	}
 }

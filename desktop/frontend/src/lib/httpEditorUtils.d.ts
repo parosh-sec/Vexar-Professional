@@ -1,5 +1,9 @@
 export const LARGE_BODY_BYTES: number;
 
+export function statusClass(code: number, err?: string): string;
+
+export function toCsv(columns: string[], rows: unknown[][]): string;
+
 export function splitRawHeadersBody(raw: string): {
   headersRaw: string;
   body: string;

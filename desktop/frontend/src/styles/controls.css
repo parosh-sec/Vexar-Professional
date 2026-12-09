@@ -30,7 +30,6 @@ input[type="checkbox"].toggle-switch:checked {
   background: var(--accent);
   border-color: var(--accent);
 }
-[data-appearance="brutalist"] input.toggle-switch:checked { color: var(--action-ink); background: var(--action-fill); }
 input[type="checkbox"]:indeterminate::before {
   width: 8px;
   height: 2px;
@@ -85,8 +84,6 @@ button.btn-tertiary:hover:not(:disabled) { color: var(--text); background: var(-
   padding-inline: .4rem;
 }
 input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--on-accent); }
-[data-appearance="brutalist"] input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--action-ink); }
-:is(.seg-control button.active,.msg-seg button[aria-pressed="true"]) { font-weight: 650; }
 .select-menu-trigger:disabled, .num-stepper input:disabled, select:disabled { color: var(--text-muted); }
 @media (forced-colors: active) {
   input[type="checkbox"].toggle-switch::before { background: ButtonText; }
@@ -195,7 +192,7 @@ button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
   box-shadow: none;
   padding: 0;
 }
-button:not(:disabled):focus-visible {
+:root:not([data-appearance="brutalist"]) button:not(:disabled):focus-visible {
   outline: none;
   border-color: var(--focus-ink, var(--text));
 }
@@ -305,7 +302,7 @@ button:not(:disabled):focus-visible {
 }
 
 :root {
-  --ui-compact-control-h: calc(var(--ui-control-h, 30px) - 4px);
+  --ui-compact-control-h: calc(var(--ui-control-h) - 4px);
   --ui-toolbar-pad-y: 6px;
 }
 :root[data-density="compact"] { --ui-toolbar-pad-y: 4px; }

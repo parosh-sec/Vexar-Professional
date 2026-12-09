@@ -8,7 +8,14 @@ import (
 func (a *App) ensureOASTLocal() *oast.LocalListener {
 	a.mu.Lock()
 	if a.oastLocal == nil && a.oastClient != nil {
-		a.oastLocal = oast.NewLocalListener(a.oastClient.Store())
+		ll := oast.NewLocalListener(a.oastClient.Store())
+		ll.SetCorrelator(func(raw string) (int64, string, bool) {
+			if c := a.getOASTClient(); c != nil {
+				return c.Correlate(raw)
+			}
+			return 0, "", false
+		})
+		a.oastLocal = ll
 	}
 	ll := a.oastLocal
 	a.mu.Unlock()

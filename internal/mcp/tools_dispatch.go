@@ -228,6 +228,8 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		return s.setTamperEnabledTool(args), true
 	case "extract_target_discovery":
 		return s.extractTargetDiscoveryTool(args), true
+	case "sequencer_analyze":
+		return s.sequencerAnalyzeTool(args), true
 	}
 	return toolResult{}, false
 }

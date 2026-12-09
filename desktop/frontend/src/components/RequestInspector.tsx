@@ -52,28 +52,28 @@ function PairTable({
   };
 
   return (
-    <div className="split-v" style={{ gap: 6 }}>
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <span style={{ fontWeight: 600, fontSize: 11.5 }}>{title} ({pairs.length})</span>
+    <div className="split-v g6">
+      <div className="row row-bet">
+        <span className="fw6 fs115">{title} ({pairs.length})</span>
       </div>
       {pairs.length === 0 ? (
-        <div className="dim" style={{ fontSize: 11, padding: "4px 0" }}>No entries</div>
+        <div className="dim fs11" style={{ padding: "4px 0" }}>No entries</div>
       ) : (
-        <div className="split-v" style={{ gap: 4 }}>
+        <div className="split-v g4">
           {pairs.map((p, idx) => (
-            <div key={idx} className="pane" style={{ padding: 5, border: "1px solid var(--border)", borderRadius: 5, gap: 4, display: "flex", flexDirection: "column" }}>
-              <div className="row" style={{ gap: 4 }}>
+            <div key={idx} className="pane col g4 bdr" style={{ padding: 5, borderRadius: 5 }}>
+              <div className="row g4">
                 <input
-                  className="mono"
-                  style={{ width: "38%", fontSize: 11, padding: "2px 5px" }}
+                  className="mono fs11"
+                  style={{ width: "38%", padding: "2px 5px" }}
                   value={p.name}
                   readOnly={readOnly}
                   placeholder="name"
                   onChange={(e) => updateRow(idx, "name", e.target.value)}
                 />
                 <input
-                  className="mono grow"
-                  style={{ fontSize: 11, padding: "2px 5px" }}
+                  className="mono grow fs11"
+                  style={{ padding: "2px 5px" }}
                   value={p.value}
                   readOnly={readOnly}
                   placeholder="value"
@@ -81,27 +81,17 @@ function PairTable({
                 />
                 {!readOnly && (
                   <>
-                    <button
-                      className="icon-btn"
-                      title="Inline decode / encode value"
-                      onClick={() => setDecodedIdx(decodedIdx === idx ? null : idx)}
-                      style={{ padding: "2px 4px" }}
-                    >
+                    <button className="icon-btn" title="Inline decode / encode value" onClick={() => setDecodedIdx(decodedIdx === idx ? null : idx)} style={{ padding: "2px 4px" }}>
                       <Icon name="code" size={11} />
                     </button>
-                    <button
-                      className="icon-btn"
-                      title="Remove item"
-                      onClick={() => removeRow(idx)}
-                      style={{ padding: "2px 4px", color: "var(--err)" }}
-                    >
+                    <button className="icon-btn c-err" title="Remove item" onClick={() => removeRow(idx)} style={{ padding: "2px 4px" }}>
                       ✕
                     </button>
                   </>
                 )}
               </div>
               {decodedIdx === idx && !readOnly && (
-                <div className="row wrap" style={{ gap: 4, paddingTop: 2 }}>
+                <div className="row wrap g4" style={{ paddingTop: 2 }}>
                   <SelectMenu
                     ariaLabel="Value transformation"
                     value={decodeOp}
@@ -117,9 +107,7 @@ function PairTable({
                       { value: "html_encode", label: "HTML Encode" },
                     ]}
                   />
-                  <button style={{ fontSize: 10.5, padding: "2px 8px" }} onClick={() => transformVal(idx, decodeOp)}>
-                    Apply
-                  </button>
+                  <button className="btn-xs" onClick={() => transformVal(idx, decodeOp)}>Apply</button>
                 </div>
               )}
             </div>
@@ -127,35 +115,27 @@ function PairTable({
         </div>
       )}
       {!readOnly && (
-        <div className="row" style={{ gap: 4, marginTop: 2 }}>
+        <div className="row g4" style={{ marginTop: 2 }}>
+          <input className="mono fs11" style={{ width: "38%", padding: "2px 5px" }} placeholder="New key" value={addingKey} onChange={(e) => setAddingKey(e.target.value)} />
           <input
-            className="mono"
-            style={{ width: "38%", fontSize: 11, padding: "2px 5px" }}
-            placeholder="New key"
-            value={addingKey}
-            onChange={(e) => setAddingKey(e.target.value)}
-          />
-          <input
-            className="mono grow"
-            style={{ fontSize: 11, padding: "2px 5px" }}
+            className="mono grow fs11"
+            style={{ padding: "2px 5px" }}
             placeholder="Value"
             value={addingVal}
             onChange={(e) => setAddingVal(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && addingKey.trim()) {
                 onSave([...pairs, { name: addingKey.trim(), value: addingVal }]);
-                setAddingKey("");
-                setAddingVal("");
+                setAddingKey(""); setAddingVal("");
               }
             }}
           />
           <button
-            style={{ fontSize: 11, padding: "2px 8px" }}
+            className="btn-xs"
             disabled={!addingKey.trim()}
             onClick={() => {
               onSave([...pairs, { name: addingKey.trim(), value: addingVal }]);
-              setAddingKey("");
-              setAddingVal("");
+              setAddingKey(""); setAddingVal("");
             }}
           >
             Add
@@ -175,13 +155,13 @@ export default function RequestInspector({ raw, onChange, notes = "", onNotesCha
   );
 
   return (
-    <div className="split-v pane" style={{ width: "100%", height: "100%", borderLeft: "1px solid var(--border)" }}>
-      <div className="msg-head row" style={{ justifyContent: "space-between", padding: "6px 10px" }}>
+    <div className="split-v pane wh100" style={{ borderLeft: "1px solid var(--border)" }}>
+      <div className="msg-head row row-bet" style={{ padding: "6px 10px" }}>
         <span className="msg-head-title">Request Inspector</span>
-        <span className="pill" style={{ fontSize: 10 }}>{parsed.bodyFormat}</span>
+        <span className="pill fs10">{parsed.bodyFormat}</span>
       </div>
 
-      <div className="row wrap" style={{ gap: 4, padding: "6px 8px", borderBottom: "1px solid var(--border)", background: "var(--bg-elev-2)" }}>
+      <div className="row wrap g4 bb bg-e2" style={{ padding: "6px 8px" }}>
         {(
           [
             ["query", `Query (${parsed.queryParams.length})`],
@@ -191,18 +171,13 @@ export default function RequestInspector({ raw, onChange, notes = "", onNotesCha
             ["notes", "Notes"],
           ] as [InspectorSection, string][]
         ).map(([id, label]) => (
-          <button
-            key={id}
-            className={section === id ? "primary" : ""}
-            style={{ fontSize: 10.5, padding: "3px 7px" }}
-            onClick={() => setSection(id)}
-          >
+          <button key={id} className={section === id ? "primary" : ""} style={{ fontSize: 10.5, padding: "3px 7px" }} onClick={() => setSection(id)}>
             {label}
           </button>
         ))}
       </div>
 
-      <div className="pane pad" style={{ flex: 1, overflowY: "auto", gap: 10, display: "flex", flexDirection: "column" }}>
+      <div className="pane pad f1 ovy col g10">
         {section === "query" && (
           <PairTable
             title="Query Parameters"
@@ -243,11 +218,11 @@ export default function RequestInspector({ raw, onChange, notes = "", onNotesCha
           />
         )}
         {section === "notes" && (
-          <div className="split-v" style={{ flex: 1, gap: 6 }}>
-            <span style={{ fontWeight: 600, fontSize: 11.5 }}>Tab Notes</span>
+          <div className="split-v f1 g6">
+            <span className="fw6 fs115">Tab Notes</span>
             <textarea
-              className="pane mono"
-              style={{ flex: 1, minHeight: 160, resize: "vertical", padding: 8, fontSize: 12 }}
+              className="pane mono f1 p8 fs12"
+              style={{ minHeight: 160, resize: "vertical" }}
               placeholder="Record observations, bypass ideas, or authorization notes for this request..."
               value={notes}
               onChange={(e) => onNotesChange?.(e.target.value)}

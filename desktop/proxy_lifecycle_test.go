@@ -1,22 +1,38 @@
 package main
 
 import (
+	"fmt"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
 
-func TestStartProxyDoesNotDeadlock(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-
+func reserveNonEphemeralAddr(t *testing.T) string {
+	t.Helper()
+	base := 19100 + (os.Getpid() % 5000)
+	for offset := range 200 {
+		addr := fmt.Sprintf("127.0.0.1:%d", base+offset)
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			_ = ln.Close()
+			return addr
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("reserve ephemeral port: %v", err)
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
+	return addr
+}
+
+func TestStartProxyDoesNotDeadlock(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+
+	addr := reserveNonEphemeralAddr(t)
 
 	app, err := NewApp()
 	if err != nil {

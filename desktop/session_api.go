@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 
@@ -53,23 +54,44 @@ func (a *App) outboundMiddleware() *proxy.SenderMiddleware {
 				return f
 			}
 		}
-		if a.rules != nil && len(res.Response.Raw) > 0 {
-			rewritten := a.rules.Apply(rules.PhaseResponse, host, res.Response.Raw)
-			if len(rewritten) > 0 && string(rewritten) != string(res.Response.Raw) {
-				res.Response.Raw = rewritten
+		if len(res.Response.Raw) > 0 && !res.Response.Truncated {
+			workRaw, workHdr, workBody, _ := proxy.DecodeHTTPResponseRaw(res.Response.Raw, res.Response.Headers, res.Response.Body)
+			if a.rules != nil {
+				rewritten := a.rules.Apply(rules.PhaseResponse, host, workRaw)
+				if len(rewritten) > 0 && !bytes.Equal(rewritten, workRaw) {
+					workRaw = rewritten
+					res.Response.Raw = rewritten
+					res.Edited = true
+					if statusCode, hdr, body, perr := proxy.ParseHTTPResponse(rewritten); perr == nil {
+						workHdr = hdr
+						workBody = body
+						res.Response.Headers = hdr
+						res.Response.Body = body
+						res.StatusCode = statusCode
+					}
+				}
 			}
-		}
-		if a.tamperEngine != nil && len(res.Response.Raw) > 0 {
-			hdr := res.Response.Headers
-			if hdr == nil {
-				hdr = http.Header{}
-			}
-			nRaw, nStatus, nHdr, nBody, dropped, err := a.tamperEngine.ToolProcessResponse(tool, res.Response.Raw, res.StatusCode, hdr, res.Response.Body)
-			if err == nil && !dropped && len(nRaw) > 0 {
-				res.Response.Raw = nRaw
-				res.StatusCode = nStatus
-				res.Response.Headers = nHdr
-				res.Response.Body = nBody
+			if a.tamperEngine != nil {
+				if workHdr == nil {
+					workHdr = http.Header{}
+				}
+				nRaw, nStatus, nHdr, nBody, dropped, err := a.tamperEngine.ToolProcessResponse(tool, workRaw, res.StatusCode, workHdr, workBody)
+				if err != nil {
+					if res.Error == "" {
+						res.Error = "tamper response: " + err.Error()
+					}
+				} else if dropped {
+					res.Error = "response dropped by tamper rule"
+					res.StatusCode = 0
+					res.Response = proxy.Message{}
+					return res
+				} else if len(nRaw) > 0 && (!bytes.Equal(nRaw, workRaw) || nStatus != res.StatusCode || !bytes.Equal(nBody, workBody)) {
+					res.Response.Raw = nRaw
+					res.StatusCode = nStatus
+					res.Response.Headers = nHdr
+					res.Response.Body = nBody
+					res.Edited = true
+				}
 			}
 		}
 		return res

@@ -53,6 +53,11 @@ func validateNetworkSettings(s NetworkSettings) error {
 			return fmt.Errorf("unsupported upstream proxy scheme %q", u.Scheme)
 		}
 	}
+	for _, cc := range s.ClientCerts {
+		if err := proxy.ValidateClientCert(cc); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

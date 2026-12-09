@@ -45,6 +45,7 @@ function formatJson(src, canonical) {
     throw new Error("Unterminated string");
   }
 
+  const NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
   function parsePrimitiveToken() {
     const start = pos;
     if (src.startsWith("true", pos)) {
@@ -59,9 +60,10 @@ function formatJson(src, canonical) {
       pos += 4;
       return "null";
     }
-    const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(src.slice(pos));
+    NUMBER_RE.lastIndex = pos;
+    const m = NUMBER_RE.exec(src);
     if (m) {
-      pos += m[0].length;
+      pos = NUMBER_RE.lastIndex;
       return m[0];
     }
     throw new Error(`Unexpected token at ${start}`);

@@ -6,15 +6,24 @@ package jwt
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
+	"math/big"
 	"strings"
 )
 
@@ -87,8 +96,7 @@ func Decode(token string) (*Token, error) {
 	return t, nil
 }
 
-// hashFor maps HMAC algs to constructors. Asymmetric algs (RS/ES/PS) need key
-// handling the UI does not offer; they decode fine but cannot be forged here.
+// hashFor maps HMAC algs to constructors.
 func hashFor(alg string) (func() hash.Hash, error) {
 	switch strings.ToUpper(alg) {
 	case "HS256":
@@ -98,7 +106,101 @@ func hashFor(alg string) (func() hash.Hash, error) {
 	case "HS512":
 		return sha512.New, nil
 	default:
-		return nil, fmt.Errorf("jwt: cannot forge alg %q (HMAC only)", alg)
+		return nil, fmt.Errorf("jwt: unsupported HMAC alg %q", alg)
+	}
+}
+
+func asymSpec(alg string) (kind string, h crypto.Hash, curve elliptic.Curve, err error) {
+	switch strings.ToUpper(strings.TrimSpace(alg)) {
+	case "RS256":
+		return "rsa", crypto.SHA256, nil, nil
+	case "RS384":
+		return "rsa", crypto.SHA384, nil, nil
+	case "RS512":
+		return "rsa", crypto.SHA512, nil, nil
+	case "PS256":
+		return "pss", crypto.SHA256, nil, nil
+	case "PS384":
+		return "pss", crypto.SHA384, nil, nil
+	case "PS512":
+		return "pss", crypto.SHA512, nil, nil
+	case "ES256":
+		return "ec", crypto.SHA256, elliptic.P256(), nil
+	case "ES384":
+		return "ec", crypto.SHA384, elliptic.P384(), nil
+	case "ES512":
+		return "ec", crypto.SHA512, elliptic.P521(), nil
+	case "EDDSA":
+		return "eddsa", 0, nil, nil
+	default:
+		return "", 0, nil, fmt.Errorf("jwt: unsupported algorithm %q", alg)
+	}
+}
+
+func isPublicKeyPEM(b []byte) bool {
+	s := strings.TrimSpace(string(b))
+	return strings.HasPrefix(s, "-----BEGIN PUBLIC KEY-----") ||
+		strings.HasPrefix(s, "-----BEGIN RSA PUBLIC KEY-----") ||
+		strings.HasPrefix(s, "-----BEGIN EC PUBLIC KEY-----") ||
+		strings.HasPrefix(s, "-----BEGIN CERTIFICATE-----")
+}
+
+func parsePEMPrivateKey(pemBytes []byte) (any, error) {
+	block, _ := pem.Decode(bytes.TrimSpace(pemBytes))
+	if block == nil {
+		return nil, errors.New("jwt: invalid PEM private key")
+	}
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		return x509.ParsePKCS1PrivateKey(block.Bytes)
+	case "EC PRIVATE KEY":
+		return x509.ParseECPrivateKey(block.Bytes)
+	case "PRIVATE KEY":
+		return x509.ParsePKCS8PrivateKey(block.Bytes)
+	default:
+		return nil, fmt.Errorf("jwt: unsupported private key PEM type %q", block.Type)
+	}
+}
+
+func parsePEMPublicKey(pemBytes []byte) (any, error) {
+	block, _ := pem.Decode(bytes.TrimSpace(pemBytes))
+	if block == nil {
+		return nil, errors.New("jwt: invalid PEM key")
+	}
+	switch block.Type {
+	case "PUBLIC KEY":
+		return x509.ParsePKIXPublicKey(block.Bytes)
+	case "RSA PUBLIC KEY":
+		return x509.ParsePKCS1PublicKey(block.Bytes)
+	case "CERTIFICATE":
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		return cert.PublicKey, nil
+	case "RSA PRIVATE KEY":
+		k, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		return &k.PublicKey, nil
+	case "EC PRIVATE KEY":
+		k, err := x509.ParseECPrivateKey(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		return &k.PublicKey, nil
+	case "PRIVATE KEY":
+		k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		if s, ok := k.(crypto.Signer); ok {
+			return s.Public(), nil
+		}
+		return nil, errors.New("jwt: parsed private key has no public key")
+	default:
+		return nil, fmt.Errorf("jwt: unsupported key PEM type %q", block.Type)
 	}
 }
 
@@ -124,11 +226,29 @@ func unmarshalObject(data []byte, dst *map[string]any) error {
 }
 
 // Sign builds a token from raw header/payload JSON objects and an explicit
-// algorithm with an HMAC secret. alg is written into the header, so the
-// signed header and the signature can never disagree. alg "none" produces an
-// unsigned token (for probing accept-none flaws). Raw JSON is decoded with
-// json.Number, preserving 64-bit numeric claims exactly.
+// algorithm. For HS*, secret is the raw HMAC key; for RS*/PS*/ES*/EdDSA, secret
+// is a PEM-encoded private key. alg "none" produces an unsigned token.
 func Sign(headerJSON, payloadJSON []byte, alg string, secret []byte) (string, error) {
+	alg = strings.TrimSpace(alg)
+	if alg == "" {
+		return "", errors.New("jwt: no alg selected")
+	}
+	if strings.EqualFold(alg, "none") {
+		return SignWithKey(headerJSON, payloadJSON, alg, nil)
+	}
+	if _, err := hashFor(alg); err == nil {
+		return SignWithKey(headerJSON, payloadJSON, alg, secret)
+	}
+	priv, err := parsePEMPrivateKey(secret)
+	if err != nil {
+		return "", err
+	}
+	return SignWithKey(headerJSON, payloadJSON, alg, priv)
+}
+
+// SignWithKey builds and signs a JWT using a typed Go key ([]byte for HS*,
+// *rsa.PrivateKey for RS*/PS*, *ecdsa.PrivateKey for ES*, ed25519.PrivateKey for EdDSA).
+func SignWithKey(headerJSON, payloadJSON []byte, alg string, key any) (string, error) {
 	alg = strings.TrimSpace(alg)
 	if alg == "" {
 		return "", errors.New("jwt: no alg selected")
@@ -150,20 +270,71 @@ func Sign(headerJSON, payloadJSON []byte, alg string, secret []byte) (string, er
 		return "", fmt.Errorf("jwt: marshal payload: %w", err)
 	}
 	head, body := base64.RawURLEncoding.EncodeToString(hb), base64.RawURLEncoding.EncodeToString(pb)
+	signingInput := head + "." + body
 	if strings.EqualFold(alg, "none") {
-		return head + "." + body + ".", nil
+		return signingInput + ".", nil
 	}
-	hf, err := hashFor(alg)
+	if hf, err := hashFor(alg); err == nil {
+		secret, ok := key.([]byte)
+		if !ok {
+			return "", errors.New("jwt: HMAC signing requires []byte secret")
+		}
+		mac := hmac.New(hf, secret)
+		mac.Write([]byte(signingInput))
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	}
+
+	kind, h, curve, err := asymSpec(alg)
 	if err != nil {
 		return "", err
 	}
-	mac := hmac.New(hf, secret)
-	mac.Write([]byte(head + "." + body))
-	return head + "." + body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	var sig []byte
+	switch kind {
+	case "rsa", "pss":
+		priv, ok := key.(*rsa.PrivateKey)
+		if !ok || priv == nil || priv.N == nil || priv.N.BitLen() < 2048 {
+			return "", fmt.Errorf("jwt: %s requires an RSA private key >= 2048 bits", alg)
+		}
+		digest := h.New()
+		digest.Write([]byte(signingInput))
+		sum := digest.Sum(nil)
+		if kind == "pss" {
+			sig, err = rsa.SignPSS(rand.Reader, priv, h, sum, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+		} else {
+			sig, err = rsa.SignPKCS1v15(rand.Reader, priv, h, sum)
+		}
+	case "ec":
+		priv, ok := key.(*ecdsa.PrivateKey)
+		if !ok || priv == nil || priv.Curve != curve {
+			return "", fmt.Errorf("jwt: %s requires an ECDSA private key on %s", alg, curve.Params().Name)
+		}
+		digest := h.New()
+		digest.Write([]byte(signingInput))
+		r, s, signErr := ecdsa.Sign(rand.Reader, priv, digest.Sum(nil))
+		if signErr != nil {
+			return "", signErr
+		}
+		coordLen := (curve.Params().BitSize + 7) / 8
+		sig = make([]byte, 2*coordLen)
+		rb, sb := r.Bytes(), s.Bytes()
+		copy(sig[coordLen-len(rb):coordLen], rb)
+		copy(sig[2*coordLen-len(sb):], sb)
+	case "eddsa":
+		priv, ok := key.(ed25519.PrivateKey)
+		if !ok || len(priv) != ed25519.PrivateKeySize {
+			return "", errors.New("jwt: EdDSA requires an Ed25519 private key")
+		}
+		sig = ed25519.Sign(priv, []byte(signingInput))
+	}
+	if err != nil {
+		return "", err
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-// Verify checks an HMAC token's signature against secret. Unsigned tokens
-// never verify (use Decode to inspect them).
+// Verify checks a JWT signature against secret ([]byte for HS*, or PEM-encoded
+// public/private key for RS*/PS*/ES*/EdDSA). Rejects unsigned tokens and rejects
+// PEM public keys passed for HS* verification to prevent algorithm confusion.
 func Verify(token string, secret []byte) (bool, error) {
 	t, err := Decode(token)
 	if err != nil {
@@ -172,13 +343,82 @@ func Verify(token string, secret []byte) (bool, error) {
 	if t.Unsigned {
 		return false, nil
 	}
-	hf, err := hashFor(t.Algorithm)
+	if _, err := hashFor(t.Algorithm); err == nil {
+		if isPublicKeyPEM(secret) {
+			return false, errors.New("jwt: refusing PEM public key for HMAC verification (algorithm confusion)")
+		}
+		return VerifyWithKey(token, secret)
+	}
+	pub, err := parsePEMPublicKey(secret)
 	if err != nil {
 		return false, err
 	}
-	mac := hmac.New(hf, secret)
-	mac.Write([]byte(t.SignedParts[0] + "." + t.SignedParts[1]))
-	return hmac.Equal(mac.Sum(nil), t.Signature), nil
+	return VerifyWithKey(token, pub)
+}
+
+// VerifyWithKey checks a JWT signature against a typed Go key ([]byte for HS*,
+// *rsa.PublicKey for RS*/PS*, *ecdsa.PublicKey for ES*, ed25519.PublicKey for EdDSA).
+func VerifyWithKey(token string, key any) (bool, error) {
+	t, err := Decode(token)
+	if err != nil {
+		return false, err
+	}
+	if t.Unsigned {
+		return false, nil
+	}
+	signingInput := []byte(t.SignedParts[0] + "." + t.SignedParts[1])
+	if hf, err := hashFor(t.Algorithm); err == nil {
+		secret, ok := key.([]byte)
+		if !ok {
+			return false, errors.New("jwt: HMAC verification requires []byte secret")
+		}
+		mac := hmac.New(hf, secret)
+		mac.Write(signingInput)
+		return hmac.Equal(mac.Sum(nil), t.Signature), nil
+	}
+
+	kind, h, curve, err := asymSpec(t.Algorithm)
+	if err != nil {
+		return false, err
+	}
+	switch kind {
+	case "rsa", "pss":
+		pub, ok := key.(*rsa.PublicKey)
+		if !ok || pub == nil || pub.N == nil || pub.E <= 1 || pub.N.BitLen() < 2048 {
+			return false, fmt.Errorf("jwt: %s requires a valid RSA public key >= 2048 bits", t.Algorithm)
+		}
+		digest := h.New()
+		digest.Write(signingInput)
+		sum := digest.Sum(nil)
+		if kind == "pss" {
+			return rsa.VerifyPSS(pub, h, sum, t.Signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil, nil
+		}
+		return rsa.VerifyPKCS1v15(pub, h, sum, t.Signature) == nil, nil
+	case "ec":
+		pub, ok := key.(*ecdsa.PublicKey)
+		if !ok || pub == nil || pub.Curve != curve || pub.X == nil || pub.Y == nil {
+			return false, fmt.Errorf("jwt: %s requires an ECDSA public key on %s", t.Algorithm, curve.Params().Name)
+		}
+		coordLen := (curve.Params().BitSize + 7) / 8
+		if len(t.Signature) != 2*coordLen {
+			return false, nil
+		}
+		r := new(big.Int).SetBytes(t.Signature[:coordLen])
+		s := new(big.Int).SetBytes(t.Signature[coordLen:])
+		if r.Sign() <= 0 || s.Sign() <= 0 {
+			return false, nil
+		}
+		digest := h.New()
+		digest.Write(signingInput)
+		return ecdsa.Verify(pub, digest.Sum(nil), r, s), nil
+	case "eddsa":
+		pub, ok := key.(ed25519.PublicKey)
+		if !ok || len(pub) != ed25519.PublicKeySize {
+			return false, errors.New("jwt: EdDSA requires an Ed25519 public key")
+		}
+		return ed25519.Verify(pub, signingInput, t.Signature), nil
+	}
+	return false, fmt.Errorf("jwt: unsupported algorithm %q", t.Algorithm)
 }
 
 // AttackVariant represents a security-test mutation of a JWT token.

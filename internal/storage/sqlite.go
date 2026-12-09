@@ -57,6 +57,7 @@ type DB struct {
 
 	mu         sync.Mutex
 	closed     bool
+	inflight   sync.WaitGroup
 	ftsReady   bool
 	lastErr    error
 	onWriteErr func(error)
@@ -82,6 +83,11 @@ func Open(path string) (*DB, error) {
 	if matches, err := filepath.Glob(path + ".migrating*"); err == nil {
 		for _, m := range matches {
 			_ = os.Remove(m)
+		}
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		if f, createErr := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); createErr == nil {
+			_ = f.Close()
 		}
 	}
 
@@ -138,6 +144,7 @@ func Open(path string) (*DB, error) {
 		_ = sqldb.Close()
 		return nil, err
 	}
+	enforcePrivateDBPerms(path)
 	go d.writerLoop()
 	return d, nil
 }
@@ -363,11 +370,14 @@ func (d *DB) EnqueueFlow(f *proxy.Flow) {
 		return
 	}
 	d.mu.Lock()
-	closed := d.closed
-	d.mu.Unlock()
-	if closed {
+	if d.closed {
+		d.mu.Unlock()
 		return
 	}
+	d.inflight.Add(1)
+	d.mu.Unlock()
+	defer d.inflight.Done()
+
 	select {
 	case d.writeCh <- f:
 	default:
@@ -405,6 +415,19 @@ func (d *DB) Flush() error {
 	}
 }
 
+// Checkpoint flushes queued flows and checkpoints the WAL cleanly into the main database file.
+func (d *DB) Checkpoint() error {
+	if d == nil {
+		return nil
+	}
+	if err := d.Flush(); err != nil {
+		return err
+	}
+	_, err := d.sql.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	enforcePrivateDBPerms(d.path)
+	return err
+}
+
 // Close flushes pending writes, checkpoints WAL cleanly, and closes SQLite.
 func (d *DB) Close() error {
 	if d == nil {
@@ -417,12 +440,16 @@ func (d *DB) Close() error {
 		return nil
 	}
 	d.closed = true
-	close(d.writeCh)
 	d.mu.Unlock()
+
+	d.inflight.Wait()
+	close(d.writeCh)
 
 	<-d.doneCh
 	_, _ = d.sql.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-	return d.sql.Close()
+	err := d.sql.Close()
+	enforcePrivateDBPerms(d.path)
+	return err
 }
 
 func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
@@ -493,7 +520,8 @@ func (d *DB) insertFlowsBatch(flows []*proxy.Flow) error {
 		if stmtFTS != nil {
 			reqT := clipText(string(f.Request.Raw), maxFTSTextBytes)
 			respT := clipText(fullRespText, maxFTSTextBytes)
-			_, _ = stmtFTS.Exec(f.ID, f.URL, reqT, respT, f.Comment)
+			ftsMeta := strings.TrimSpace(f.Method+" "+f.Host+" "+f.Path) + "\n" + f.URL
+			_, _ = stmtFTS.Exec(f.ID, ftsMeta, reqT, respT, f.Comment)
 		}
 	}
 	return tx.Commit()
@@ -558,7 +586,21 @@ func quarantineIfFileExists(path string) string {
 	}
 	corruptPath := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
 	_ = os.Rename(path, corruptPath)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(path + suffix)
+	}
 	return corruptPath
+}
+
+func enforcePrivateDBPerms(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chmod(p, 0o600)
+		}
+	}
 }
 
 func checkDiskSpace(path string, minBytes uint64) error {
@@ -710,6 +752,7 @@ func (d *DB) ExportSnapshot(dstPath string) error {
 	if _, err := d.sql.Exec(fmt.Sprintf("VACUUM INTO '%s';", escaped)); err != nil {
 		return fmt.Errorf("storage: export snapshot: %w", err)
 	}
+	_ = os.Chmod(tmp, 0o600)
 	return os.Rename(tmp, dstPath)
 }
 
@@ -746,6 +789,66 @@ func (d *DB) GetFlow(id int64) (*proxy.Flow, bool) {
 	dto.RespRaw = gunzipBytes(respRawGZ)
 	dto.RespBody = gunzipBytes(respBodyGZ)
 	return dto.ToFlow(), true
+}
+
+// GetFlows loads multiple flows by ID in bounded batched queries with a single Flush.
+func (d *DB) GetFlows(ids []int64) map[int64]*proxy.Flow {
+	out := make(map[int64]*proxy.Flow, len(ids))
+	if d == nil || len(ids) == 0 {
+		return out
+	}
+	_ = d.Flush()
+	const batchSize = 400
+	for start := 0; start < len(ids); start += batchSize {
+		end := min(start+batchSize, len(ids))
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		var ph strings.Builder
+		for i, id := range chunk {
+			if i > 0 {
+				ph.WriteByte(',')
+			}
+			ph.WriteByte('?')
+			args[i] = id
+		}
+		q := `SELECT
+			f.id, f.started_ns, f.scheme, f.method, f.host, f.path, f.url, f.status_code, f.duration_ms,
+			f.listener, f.edited, f.comment, f.highlight, f.error, f.req_truncated, f.resp_truncated, f.proto,
+			p.req_headers, p.resp_headers, p.req_raw, p.req_body, p.resp_raw, p.resp_body
+			FROM flows f JOIN flow_payloads p ON p.flow_id = f.id WHERE f.id IN (` + ph.String() + `)`
+		rows, err := d.sql.Query(q, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var dto project.FlowDTO
+			var startedNs int64
+			var editedInt, reqTrunc, respTrunc int
+			var reqHdrGZ, respHdrGZ, reqRawGZ, reqBodyGZ, respRawGZ, respBodyGZ []byte
+			if err := rows.Scan(
+				&dto.ID, &startedNs, &dto.Scheme, &dto.Method, &dto.Host, &dto.Path, &dto.URL,
+				&dto.StatusCode, &dto.DurationMs, &dto.Listener, &editedInt, &dto.Comment, &dto.Highlight, &dto.Error,
+				&reqTrunc, &respTrunc, &dto.Proto, &reqHdrGZ, &respHdrGZ, &reqRawGZ, &reqBodyGZ, &respRawGZ, &respBodyGZ,
+			); err != nil {
+				continue
+			}
+			dto.Started = time.Unix(0, startedNs)
+			dto.Edited = editedInt != 0
+			dto.ReqTruncated = reqTrunc != 0
+			dto.RespTruncated = respTrunc != 0
+			_ = json.Unmarshal(gunzipBytes(reqHdrGZ), &dto.ReqHeaders)
+			_ = json.Unmarshal(gunzipBytes(respHdrGZ), &dto.RespHeaders)
+			dto.ReqRaw = gunzipBytes(reqRawGZ)
+			dto.ReqBody = gunzipBytes(reqBodyGZ)
+			dto.RespRaw = gunzipBytes(respRawGZ)
+			dto.RespBody = gunzipBytes(respBodyGZ)
+			fl := dto.ToFlow()
+			out[fl.ID] = fl
+		}
+		_ = rows.Err()
+		_ = rows.Close()
+	}
+	return out
 }
 
 // UpdateAnnotation updates comment & highlight on an already-persisted flow.
@@ -901,6 +1004,61 @@ func (d *DB) AppendIntruderResults(rows []IntruderResultRow) error {
 	return tx.Commit()
 }
 
+func scanIntruderRow(sc interface{ Scan(...any) error }) (IntruderResultRow, error) {
+	var r IntruderResultRow
+	var pj, ej string
+	var matched int
+	if err := sc.Scan(&r.RunID, &r.Idx, &pj, &r.StatusCode, &r.Length, &r.DurationMs, &matched, &r.Extracted, &ej, &r.Error); err != nil {
+		return r, err
+	}
+	r.Matched = matched != 0
+	_ = json.Unmarshal([]byte(pj), &r.Payloads)
+	_ = json.Unmarshal([]byte(ej), &r.ExtractedM)
+	return r, nil
+}
+
+// GetIntruderResult fetches a single persisted Intruder summary row by run ID and index.
+func (d *DB) GetIntruderResult(runID int64, idx int) (IntruderResultRow, bool, error) {
+	if d == nil {
+		return IntruderResultRow{}, false, nil
+	}
+	row := d.sql.QueryRow(`SELECT run_id, idx, payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, error
+		FROM intruder_results WHERE run_id = ? AND idx = ?`, runID, idx)
+	r, err := scanIntruderRow(row)
+	if err == sql.ErrNoRows {
+		return IntruderResultRow{}, false, nil
+	}
+	if err != nil {
+		return IntruderResultRow{}, false, err
+	}
+	return r, true, nil
+}
+
+// ListIntruderResultsAfter returns a keyset-paged batch of persisted Intruder rows with idx > afterIdx.
+func (d *DB) ListIntruderResultsAfter(runID int64, afterIdx, limit int) ([]IntruderResultRow, error) {
+	if d == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 2000
+	}
+	rows, err := d.sql.Query(`SELECT run_id, idx, payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, error
+		FROM intruder_results WHERE run_id = ? AND idx > ? ORDER BY idx ASC LIMIT ?`, runID, afterIdx, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IntruderResultRow, 0, min(limit, 256))
+	for rows.Next() {
+		r, err := scanIntruderRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ListIntruderResultsPage queries one sorted page of Intruder results from SQLite.
 func (d *DB) ListIntruderResultsPage(runID int64, offset, limit int) ([]IntruderResultRow, int, error) {
 	if d == nil {
@@ -924,15 +1082,10 @@ func (d *DB) ListIntruderResultsPage(runID int64, offset, limit int) ([]Intruder
 	defer rows.Close()
 	out := make([]IntruderResultRow, 0, limit)
 	for rows.Next() {
-		var r IntruderResultRow
-		var pj, ej string
-		var matched int
-		if err := rows.Scan(&r.RunID, &r.Idx, &pj, &r.StatusCode, &r.Length, &r.DurationMs, &matched, &r.Extracted, &ej, &r.Error); err != nil {
+		r, err := scanIntruderRow(rows)
+		if err != nil {
 			return nil, total, err
 		}
-		r.Matched = matched != 0
-		_ = json.Unmarshal([]byte(pj), &r.Payloads)
-		_ = json.Unmarshal([]byte(ej), &r.ExtractedM)
 		out = append(out, r)
 	}
 	return out, total, rows.Err()
@@ -1030,9 +1183,13 @@ func MigrateLegacyProject(legacyPath, dbPath string) (project.File, string, erro
 		return project.File{}, backupPath, err
 	}
 
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(dbPath + suffix)
+	}
 	if err := os.Rename(tmpDB, dbPath); err != nil {
 		return project.File{}, backupPath, fmt.Errorf("storage: promote migrated db: %w", err)
 	}
+	enforcePrivateDBPerms(dbPath)
 	return f, backupPath, nil
 }
 

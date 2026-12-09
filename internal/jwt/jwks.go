@@ -1,6 +1,7 @@
 package jwt
 
 import (
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
@@ -72,14 +73,26 @@ func ParseJWKSToPEM(input string) ([]string, error) {
 				continue
 			}
 			var curve elliptic.Curve
+			var dhCurve ecdh.Curve
 			switch crvName {
 			case "P-256":
-				curve = elliptic.P256()
+				curve, dhCurve = elliptic.P256(), ecdh.P256()
 			case "P-384":
-				curve = elliptic.P384()
+				curve, dhCurve = elliptic.P384(), ecdh.P384()
 			case "P-521":
-				curve = elliptic.P521()
+				curve, dhCurve = elliptic.P521(), ecdh.P521()
 			default:
+				continue
+			}
+			coordLen := (curve.Params().BitSize + 7) / 8
+			if len(xb) == 0 || len(yb) == 0 || len(xb) > coordLen || len(yb) > coordLen {
+				continue
+			}
+			uncompressed := make([]byte, 1+2*coordLen)
+			uncompressed[0] = 0x04
+			copy(uncompressed[1+coordLen-len(xb):1+coordLen], xb)
+			copy(uncompressed[1+2*coordLen-len(yb):], yb)
+			if _, err := dhCurve.NewPublicKey(uncompressed); err != nil {
 				continue
 			}
 			pub := &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(xb), Y: new(big.Int).SetBytes(yb)}

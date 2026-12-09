@@ -6,7 +6,23 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   build: {
+    target: "es2022",
     outDir: "dist",
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/") || id.includes("/node_modules/scheduler/") || id.includes("/node_modules/@tanstack/")) {
+            return "vendor";
+          }
+          if (id.includes("/src/lib/") || /\/src\/components\/(SelectMenu|Icon|Tooltip|NumberStepper|ToggleSwitch|CheckPill|SortableTh|ContextMenu|EmptyState|ResizableSplit|EditorPaneHeader|DiffLines|FloatingToolWindow|WorkspaceTabStrip|SecListsPicker|RawMessage|HttpExchangeSplit|RequestInspector|LazyCodeEditor)\./.test(id)) {
+            return "shared";
+          }
+        },
+      },
+      treeshake: {
+        moduleSideEffects: (id: string) => !id.includes("@lezer/"),
+      },
+    },
   },
 });

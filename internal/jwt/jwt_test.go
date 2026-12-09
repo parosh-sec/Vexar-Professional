@@ -1,8 +1,15 @@
 package jwt
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"strings"
 	"testing"
 )
@@ -152,5 +159,95 @@ func TestAttackVariantsAndCrackHMAC(t *testing.T) {
 	secret, found, err := CrackHMAC(tok, []string{"wrong", "secret", testSecret, "admin"})
 	if err != nil || !found || secret != testSecret {
 		t.Fatalf("CrackHMAC = (%q, %v, %v), want (%q, true, nil)", secret, found, err, testSecret)
+	}
+}
+
+func TestAsymmetricSignVerifyAndConfusionPrevention(t *testing.T) {
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPrivPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaPriv)})
+	rsaPubDER, _ := x509.MarshalPKIXPublicKey(&rsaPriv.PublicKey)
+	rsaPubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: rsaPubDER})
+
+	for _, alg := range []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512"} {
+		tok, err := Sign([]byte(`{"typ":"JWT"}`), []byte(`{"sub":"42"}`), alg, rsaPrivPEM)
+		if err != nil {
+			t.Fatalf("Sign(%s): %v", alg, err)
+		}
+		if ok, err := Verify(tok, rsaPubPEM); err != nil || !ok {
+			t.Fatalf("Verify(%s) = (%v, %v)", alg, ok, err)
+		}
+		if ok, _ := Verify(tok+"x", rsaPubPEM); ok {
+			t.Fatalf("Verify(%s) accepted tampered signature", alg)
+		}
+	}
+
+	ec256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ec384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	ec521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	for _, tc := range []struct {
+		alg  string
+		priv *ecdsa.PrivateKey
+	}{
+		{"ES256", ec256},
+		{"ES384", ec384},
+		{"ES512", ec521},
+	} {
+		der, _ := x509.MarshalECPrivateKey(tc.priv)
+		ecPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+		pubDER, _ := x509.MarshalPKIXPublicKey(&tc.priv.PublicKey)
+		pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+
+		tok, err := Sign([]byte(`{"typ":"JWT"}`), []byte(`{"sub":"ec"}`), tc.alg, ecPEM)
+		if err != nil {
+			t.Fatalf("Sign(%s): %v", tc.alg, err)
+		}
+		if ok, err := Verify(tok, pubPEM); err != nil || !ok {
+			t.Fatalf("Verify(%s) = (%v, %v)", tc.alg, ok, err)
+		}
+	}
+
+	// Curve mismatch must fail cleanly.
+	tokES256, _ := SignWithKey([]byte(`{"typ":"JWT"}`), []byte(`{"sub":"1"}`), "ES256", ec256)
+	if ok, err := VerifyWithKey(tokES256, &ec384.PublicKey); err == nil || ok {
+		t.Fatalf("expected curve mismatch error for ES256 with P-384 key, got ok=%v err=%v", ok, err)
+	}
+
+	// EdDSA round-trip.
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPKCS8, _ := x509.MarshalPKCS8PrivateKey(edPriv)
+	edPrivPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edPKCS8})
+	edPubPKIX, _ := x509.MarshalPKIXPublicKey(edPub)
+	edPubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edPubPKIX})
+
+	tokEd, err := Sign([]byte(`{"typ":"JWT"}`), []byte(`{"sub":"ed"}`), "EdDSA", edPrivPEM)
+	if err != nil {
+		t.Fatalf("Sign(EdDSA): %v", err)
+	}
+	if ok, err := Verify(tokEd, edPubPEM); err != nil || !ok {
+		t.Fatalf("Verify(EdDSA) = (%v, %v)", ok, err)
+	}
+
+	// Algorithm confusion prevention: Verify must reject PEM public key on HS256 token.
+	confusedTok, err := Sign([]byte(`{"typ":"JWT"}`), []byte(`{"admin":true}`), "HS256", rsaPubPEM)
+	if err != nil {
+		t.Fatalf("Sign(HS256 confused): %v", err)
+	}
+	if ok, err := Verify(confusedTok, rsaPubPEM); err == nil || ok {
+		t.Fatalf("expected algorithm confusion rejection, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := VerifyWithKey(confusedTok, &rsaPriv.PublicKey); err == nil || ok {
+		t.Fatalf("expected key-type mismatch rejection in VerifyWithKey, got ok=%v err=%v", ok, err)
+	}
+
+	// Reject < 2048-bit RSA keys.
+	smallRSA, _ := rsa.GenerateKey(rand.Reader, 1024)
+	if _, err := SignWithKey([]byte(`{"typ":"JWT"}`), []byte(`{"sub":"1"}`), "RS256", smallRSA); err == nil {
+		t.Fatal("expected SignWithKey to reject 1024-bit RSA key")
 	}
 }

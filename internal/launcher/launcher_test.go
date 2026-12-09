@@ -106,3 +106,16 @@ func TestSPKIHashesMatchVEXARCertificates(t *testing.T) {
 		t.Fatalf("TrustedKeys = %q, want %q", keys, strings.Join(got, ","))
 	}
 }
+
+func TestLocalAddrEdgeCasesAndArgsWithoutStartURL(t *testing.T) {
+	if got := LocalAddr("[::]:8443"); got != "127.0.0.1:8443" {
+		t.Fatalf("LocalAddr([::]:8443) = %q, want 127.0.0.1:8443", got)
+	}
+	if got := LocalAddr("invalid-addr"); got != "invalid-addr" {
+		t.Fatalf("LocalAddr(invalid-addr) = %q, want invalid-addr", got)
+	}
+	args := Args(Options{ProxyAddr: "127.0.0.1:8080", ProfileDir: "/tmp/p"})
+	if len(args) == 0 || strings.HasPrefix(args[len(args)-1], "http") {
+		t.Fatalf("expected no trailing StartURL in args: %v", args)
+	}
+}

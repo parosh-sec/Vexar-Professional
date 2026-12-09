@@ -138,3 +138,35 @@ export function useEditorTokenStyles(settings: EditorSettings): CSSProperties {
     Object.entries(settings.colors[mode]).map(([role, color]) => [`--tok-${role}`, color])
   ) as CSSProperties, [settings.colors, mode]);
 }
+
+export function normalizeColorToHex(raw: string, fallback = "#888888"): string {
+  const trimmed = raw.trim();
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+  const shortHex = trimmed.match(/^#([0-9a-f]{3})$/i);
+  if (shortHex) {
+    const [r, g, b] = shortHex[1].split("");
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  const rgb = trimmed.match(/^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})/i);
+  if (rgb) {
+    const toHex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0");
+    return `#${toHex(rgb[1])}${toHex(rgb[2])}${toHex(rgb[3])}`;
+  }
+  return fallback;
+}
+
+export function resolveThemeTokenHex(role: string, fallback = "#888888"): string {
+  if (typeof document === "undefined") return fallback;
+  const direct = getComputedStyle(document.documentElement).getPropertyValue(`--tok-${role}`).trim();
+  if (/^#[0-9a-f]{6}$/i.test(direct) || /^#[0-9a-f]{3}$/i.test(direct) || /^rgba?\(/i.test(direct)) {
+    return normalizeColorToHex(direct, fallback);
+  }
+  const probe = document.createElement("span");
+  probe.style.color = `var(--tok-${role})`;
+  probe.style.position = "fixed";
+  probe.style.visibility = "hidden";
+  document.documentElement.appendChild(probe);
+  const computed = getComputedStyle(probe).color;
+  probe.remove();
+  return normalizeColorToHex(computed, fallback);
+}

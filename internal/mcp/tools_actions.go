@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,28 +62,88 @@ func (s *Server) refundBudget(count int) {
 	s.mu.Unlock()
 }
 
+func parseFlexibleIP(h string) net.IP {
+	h = strings.TrimSpace(strings.Trim(h, "[]"))
+	if ip := net.ParseIP(h); ip != nil {
+		return ip
+	}
+	// Single-integer decimal or hex form (e.g. 2130706433 or 0x7f000001).
+	if v, err := strconv.ParseUint(h, 0, 32); err == nil {
+		return net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+	}
+	// Shorthand / octal / hex dotted forms (e.g. 127.1, 127.0.1, 0177.0.0.1, 0x7f.0.0.1).
+	parts := strings.Split(h, ".")
+	if len(parts) < 2 || len(parts) > 4 {
+		return nil
+	}
+	vals := make([]uint64, len(parts))
+	for i, part := range parts {
+		if part == "" {
+			return nil
+		}
+		v, err := strconv.ParseUint(part, 0, 32)
+		if err != nil {
+			return nil
+		}
+		vals[i] = v
+	}
+	switch len(vals) {
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return nil
+		}
+		return net.IPv4(byte(vals[0]), byte(vals[1]>>16), byte(vals[1]>>8), byte(vals[1]))
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return nil
+		}
+		return net.IPv4(byte(vals[0]), byte(vals[1]), byte(vals[2]>>8), byte(vals[2]))
+	case 4:
+		for _, v := range vals {
+			if v > 0xff {
+				return nil
+			}
+		}
+		return net.IPv4(byte(vals[0]), byte(vals[1]), byte(vals[2]), byte(vals[3]))
+	}
+	return nil
+}
+
 func isMetadataHost(h string) bool {
-	h = strings.ToLower(strings.TrimSpace(h))
+	h = strings.ToLower(strings.TrimSpace(strings.Trim(h, "[]")))
 	if h == "" {
 		return false
 	}
 	if h == "metadata.google.internal" || h == "metadata" {
 		return true
 	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLinkLocalUnicast()
+	ip := parseFlexibleIP(h)
+	return ip != nil && (ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast())
 }
 
 func isLoopbackOrUnspecifiedHost(h string) bool {
-	h = strings.ToLower(strings.TrimSpace(h))
+	h = strings.ToLower(strings.TrimSpace(strings.Trim(h, "[]")))
 	if h == "" {
 		return false
 	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		h == "localtest.me" || strings.HasSuffix(h, ".localtest.me") {
 		return true
 	}
-	ip := net.ParseIP(h)
+	ip := parseFlexibleIP(h)
 	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+
+func rawRequestMethod(raw []byte) string {
+	s := strings.TrimLeft(string(raw), "\r\n \t")
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = s[:i]
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToUpper(fields[0])
 }
 
 func hasExactScopeHost(hosts []string, target string) bool {
@@ -288,8 +349,8 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		return errorResult("%s", msg)
 	}
 	o := s.opts()
-	method, _, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
-	if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+	method := rawRequestMethod(raw)
+	if method == "DELETE" && !o.AllowDelete {
 		return errorResult("DELETE requests are disabled; the user can allow them in VEXAR's AI settings")
 	}
 	if msg, ok := s.reserveBudget(1); !ok {
@@ -761,8 +822,8 @@ func (s *Server) sendRaceGroup(ctx context.Context, args json.RawMessage) toolRe
 			}
 			host = net.JoinHostPort(strings.Trim(host, "[]"), port)
 		}
-		method, _, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
-		if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+		method := rawRequestMethod(raw)
+		if method == "DELETE" && !o.AllowDelete {
 			return errorResult("target #%d: DELETE requests are disabled in MCP settings", i+1)
 		}
 		if msg, ok := s.allowedURL(scheme, host, requestPath(raw)); !ok {

@@ -44,89 +44,24 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div
-          style={{
-            height: "100vh",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            background: "var(--bg, #1c1d22)",
-            color: "var(--text, #f0f2f5)",
-            fontFamily: "var(--sans, system-ui, -apple-system, sans-serif)",
-            padding: 24,
-          }}
-        >
-          <div
-            style={{
-              maxWidth: 600,
-              width: "100%",
-              background: "var(--glass-bg-strong, #24262d)",
-              border: "1px solid var(--border, #383c48)",
-              borderRadius: "var(--radius-lg, 8px)",
-              padding: 24,
-              boxShadow: "var(--overlay-shadow)",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
-              <span style={{ fontSize: 20, color: "var(--accent, #e05d26)", fontWeight: 700 }}>!</span>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
-                VEXAR Interface Recovered
-              </h2>
+        <div className="eb-root">
+          <div className="eb-card">
+            <div className="row g10 mb16">
+              <span className="c-acc fw7" style={{ fontSize: 20 }}>!</span>
+              <h2 className="m0" style={{ fontSize: 16 }}>VEXAR Interface Recovered</h2>
             </div>
-            <p style={{ margin: "0 0 16px", color: "var(--text-dim, #9aa0ac)", fontSize: 13, lineHeight: 1.5 }}>
+            <p className="c-dim fs13 m0 mb16" style={{ lineHeight: 1.5 }}>
               A UI rendering error occurred. The application caught it to prevent a blank window.
             </p>
             {this.state.error && (
-              <pre
-                style={{
-                  background: "var(--bg-elev-2, #16171b)",
-                  border: "1px solid var(--border, #383c48)",
-                  borderRadius: 4,
-                  padding: 12,
-                  fontSize: 11,
-                  fontFamily: "var(--mono, ui-monospace, monospace)",
-                  color: "var(--err, #ff7733)",
-                  overflowX: "auto",
-                  maxHeight: 180,
-                  margin: "0 0 16px",
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-all",
-                }}
-              >
+              <pre className="eb-pre">
                 {this.state.error.toString()}
                 {this.state.errorInfo?.componentStack}
               </pre>
             )}
-            <div style={{ display: "flex", gap: 10 }}>
-              <button
-                onClick={this.handleReload}
-                style={{
-                  background: "var(--accent, #e05d26)",
-                  color: "var(--on-accent)",
-                  border: "none",
-                  borderRadius: 4,
-                  padding: "8px 16px",
-                  cursor: "pointer",
-                  fontWeight: 600,
-                  fontSize: 12,
-                }}
-              >
-                Reload Window
-              </button>
-              <button
-                onClick={this.handleReset}
-                style={{
-                  background: "var(--bg-elev-3, #2c2f38)",
-                  color: "var(--text, #f0f2f5)",
-                  border: "1px solid var(--border, #383c48)",
-                  borderRadius: 4,
-                  padding: "8px 16px",
-                  cursor: "pointer",
-                  fontSize: 12,
-                }}
-              >
-                Reset Layout Cache &amp; Reload
-              </button>
+            <div className="row g10">
+              <button onClick={this.handleReload} className="primary">Reload Window</button>
+              <button onClick={this.handleReset}>Reset Layout Cache &amp; Reload</button>
             </div>
           </div>
         </div>

@@ -358,13 +358,15 @@ func clipHopRaw(raw []byte) string {
 }
 
 func isRedirectLoopbackOrMetadata(authority string) bool {
-	h := strings.ToLower(hostOnly(authority))
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "metadata.google.internal" || h == "metadata" {
+	h := strings.ToLower(strings.TrimSpace(hostOnly(authority)))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		h == "localtest.me" || strings.HasSuffix(h, ".localtest.me") ||
+		h == "metadata.google.internal" || h == "metadata" {
 		return true
 	}
 	ip := net.ParseIP(h)
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }

@@ -9,27 +9,21 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/vexar/vexar/internal/cert"
-	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/history"
-	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/launcher"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
-	"github.com/vexar/vexar/internal/organizer"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
@@ -292,546 +286,40 @@ func startMCP(
 	if readOnly {
 		cfg.Level = mcp.LevelRead
 	}
-	type cliIntruderRun struct {
-		id        string
-		name      string
-		status    string
-		planned   int
-		total     int
-		startedAt int64
-		cancel    context.CancelFunc
-		results   []mcp.IntruderResultSummary
-		flows     map[int]*proxy.Flow
-		flowOrder []int
-	}
-	var intrMu sync.Mutex
-	var intrSeq int
-	var intrLatestID string
-	intrRuns := make(map[string]*cliIntruderRun)
-	var intrOrder []string
-	cliOrg := organizer.New()
-
-	launchCLIIntruder := func(req mcp.IntruderAttackRequest) (string, int, error) {
-		marker := req.Marker
-		if marker == "" {
-			marker = intruder.DefaultMarker
-		}
-		tmpl, err := intruder.Parse([]byte(req.Template), marker)
-		if err != nil {
-			return "", 0, err
-		}
-		payloads := req.Payloads
-		if len(req.Specs) > 0 {
-			payloads = make([][]string, 0, len(req.Specs))
-			for _, sp := range req.Specs {
-				payloads = append(payloads, sp.Generate())
-			}
-		}
-		att, err := intruder.NewAttack(tmpl, intruder.Config{
-			Type: intruder.AttackType(req.Type), Scheme: req.Scheme, Host: req.Host,
-			Payloads: payloads, Concurrency: req.Threads, DelayMs: req.DelayMs,
-			GrepMatch: req.GrepMatch, ExtractGrep: req.ExtractGrep, ExtractGreps: req.ExtractGreps,
-			FollowRedirects: req.FollowRedirects, RetryOnRateLimit: req.RetryOnRateLimit,
-			Protocol: req.Protocol, IncludeBaseline: req.IncludeBaseline, MaxRequests: req.MaxRequests,
-			InsecureUpstream: insecure, UpstreamProxy: upstream, Middleware: mw,
-		})
-		if err != nil {
-			return "", 0, err
-		}
-		ictx, icancel := context.WithCancel(context.Background())
-		intrMu.Lock()
-		intrSeq++
-		runID := fmt.Sprintf("%d", intrSeq)
-		run := &cliIntruderRun{
-			id:        runID,
-			name:      fmt.Sprintf("Attack #%d — %s", intrSeq, req.Host),
-			status:    "running",
-			planned:   att.Count(),
-			startedAt: time.Now().UnixMilli(),
-			cancel:    icancel,
-			flows:     make(map[int]*proxy.Flow),
-		}
-		intrRuns[runID] = run
-		intrOrder = append(intrOrder, runID)
-		intrLatestID = runID
-		for len(intrOrder) > 24 {
-			evict := intrOrder[0]
-			if r := intrRuns[evict]; r != nil && r.status == "running" {
-				break
-			}
-			intrOrder = intrOrder[1:]
-			delete(intrRuns, evict)
-		}
-		intrMu.Unlock()
-
-		const maxCLIIntruderResults = 10000
-		const maxCLIIntruderFlows = 1000
-		go func() {
-			defer icancel()
-			for res := range att.Run(ictx) {
-				intrMu.Lock()
-				run.total++
-				if len(run.results) < maxCLIIntruderResults {
-					run.results = append(run.results, mcp.IntruderResultSummary{
-						Index: res.Index, Payloads: res.Payloads, StatusCode: res.StatusCode,
-						Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched,
-						Extracted: res.Extracted, ExtractedVals: res.ExtractedValues,
-						LengthDelta: res.LengthDelta, StatusChanged: res.StatusChanged, Error: res.Error,
-					})
-				}
-				if res.Flow != nil {
-					run.flows[res.Index] = res.Flow
-					run.flowOrder = append(run.flowOrder, res.Index)
-					for len(run.flowOrder) > maxCLIIntruderFlows {
-						oldest := run.flowOrder[0]
-						run.flowOrder = run.flowOrder[1:]
-						delete(run.flows, oldest)
-					}
-				}
-				intrMu.Unlock()
-			}
-			intrMu.Lock()
-			if ictx.Err() != nil {
-				run.status = "stopped"
-			} else {
-				run.status = "completed"
-			}
-			intrMu.Unlock()
-		}()
-		return runID, run.planned, nil
-	}
-	getCLIIntruderPage := func(runID string, offset, limit int) (string, int, []mcp.IntruderResultSummary) {
-		intrMu.Lock()
-		defer intrMu.Unlock()
-		if runID == "" {
-			runID = intrLatestID
-		} else if intrRuns[runID] == nil {
-			return "not_found", 0, nil
-		}
-		run := intrRuns[runID]
-		if run == nil {
-			return "idle", 0, nil
-		}
-		retained := len(run.results)
-		if offset < 0 {
-			offset = 0
-		}
-		if offset > retained {
-			offset = retained
-		}
-		if limit <= 0 {
-			limit = 50
-		}
-		end := min(offset+limit, retained)
-		return run.status, max(run.total, retained), append([]mcp.IntruderResultSummary(nil), run.results[offset:end]...)
-	}
-
-	srv := mcp.NewServer(mcp.Deps{
-		Store:        store,
-		SiteMapRoots: siteMap.Roots,
-		Scanner:      findings,
-		Repeater:     rep,
-		WebSockets:   ws.list,
-		Scope: func() func(string) bool {
-			scopeMu.RLock()
-			hosts := append([]string(nil), scopeCfg.Hosts...)
-			scopeMu.RUnlock()
-			return scope.Matcher(hosts)
-		},
-		URLScope: func(scheme, authority, path string) bool {
-			scopeMu.RLock()
-			cfg := *scopeCfg
-			scopeMu.RUnlock()
-			if len(cfg.Include) == 0 && len(cfg.Exclude) == 0 {
-				if len(cfg.Hosts) == 0 {
-					return false
-				}
-				return scope.Matcher(cfg.Hosts)(hostOnlyCLI(authority))
-			}
-			if um := scope.URLMatcher(cfg.Include, cfg.Exclude); um != nil {
-				return um(scheme, authority, path)
-			}
-			if m := scope.Matcher(cfg.Hosts); m != nil {
-				return m(hostOnlyCLI(authority))
-			}
-			return false
-		},
-		ScopeHosts: func() []string {
-			scopeMu.RLock()
-			hosts := append([]string(nil), scopeCfg.Hosts...)
-			scopeMu.RUnlock()
-			return hosts
-		},
-		InsecureUpstream: func() bool { return insecure },
-		UpstreamProxy:    func() string { return upstream },
-		Send: func(raw []byte, scheme, host string) *proxy.Flow {
-			sender := proxy.NewSender(proxy.SenderConfig{
-				InsecureUpstream: insecure,
-				UpstreamProxy:    upstream,
-				Middleware:       mw,
-			})
-			return sender.Send(context.Background(), raw, scheme, host)
-		},
-		SendCtx: func(ctx context.Context, raw []byte, scheme, host string) *proxy.Flow {
-			sender := proxy.NewSender(proxy.SenderConfig{
-				InsecureUpstream: insecure,
-				UpstreamProxy:    upstream,
-				Middleware:       mw,
-			})
-			return sender.Send(ctx, raw, scheme, host)
-		},
-		SendWithOptionsCtx: func(ctx context.Context, raw []byte, scheme, host string, opts proxy.SendOptions) *proxy.Flow {
-			sender := proxy.NewSender(proxy.SenderConfig{
-				InsecureUpstream: insecure,
-				UpstreamProxy:    upstream,
-				Middleware:       mw,
-			})
-			if opts.Tool == "" {
-				opts.Tool = "mcp"
-			}
-			return sender.SendWithOptions(ctx, raw, scheme, host, opts)
-		},
-		ListOrganizer: cliOrg.Snapshot,
-		AddOrganizer: func(flowID int64, title, priority, notes string) (organizer.Item, error) {
-			f, ok := store.Get(flowID)
-			if !ok {
-				return organizer.Item{}, fmt.Errorf("flow %d not found", flowID)
-			}
-			if title == "" {
-				title = f.Method + " " + f.Path
-			}
-			return cliOrg.Add(organizer.Item{
-				FlowID: flowID, URL: f.URL, Method: f.Method,
-				StatusCode: f.StatusCode, Title: title, Priority: priority, Status: "todo", Notes: notes,
-			}), nil
-		},
-		ListRules: ruleSet.List,
-		AddRule: func(rule rules.Rule) error {
-			all := append(ruleSet.List(), rule)
-			return ruleSet.Replace(all)
-		},
-		ReplaceRules: ruleSet.Replace,
-		GetSessionState: func() (bool, []session.StoredCookie, []session.Rule) {
-			return sessEng.Jar().Enabled(), sessEng.Jar().Cookies(), sessEng.Rules()
-		},
-		SetCookieJarEnabled: func(enabled bool) { sessEng.Jar().SetEnabled(enabled) },
-		SetSessionRules:     sessEng.SetRules,
-		InterceptList: func() ([]mcp.HeldInterceptItem, bool, bool) {
-			reqOn := p.Interceptor().Enabled()
-			respOn := p.Interceptor().ResponsesEnabled()
-			held := p.Interceptor().Pending()
-			items := make([]mcp.HeldInterceptItem, 0, len(held))
-			for _, h := range held {
-				items = append(items, mcp.HeldInterceptItem{
-					ID:        h.ID,
-					Direction: string(h.Direction),
-					Host:      h.Host,
-					Method:    h.Method,
-					URL:       h.URL,
-					Raw:       append([]byte(nil), h.Raw...),
-				})
-			}
-			sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-			return items, reqOn, respOn
-		},
-		InterceptResolve: func(id int64, decision string, editedRaw []byte) bool {
-			found := false
-			for _, h := range p.Interceptor().Pending() {
-				if h.ID == id {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-			dec := proxy.DecisionForward
-			if decision == "drop" {
-				dec = proxy.DecisionDrop
-			}
-			p.Interceptor().Resolve(id, dec, editedRaw)
-			return true
-		},
-		InterceptForwardAll: func() { p.Interceptor().ForwardAll() },
-		InterceptSetEnabled: func(reqEnabled, respEnabled *bool) error {
-			if reqEnabled != nil {
-				p.Interceptor().SetEnabled(*reqEnabled)
-			}
-			if respEnabled != nil {
-				p.Interceptor().SetInterceptResponses(*respEnabled)
-			}
-			return nil
-		},
-		RunSessionMacro: func(ctx context.Context, m session.Macro, targetRaw string) (map[string]string, string, error) {
-			updated, vars, err := sessEng.RunMacro(ctx, m, []byte(targetRaw))
-			return vars, string(updated), err
-		},
-		SendWSFrame: func(sessionID int64, opcode, dataBase64 string) error {
-			host, open, found := ws.info(sessionID)
-			if !found || !open {
-				return errors.New("WebSocket session is no longer open")
-			}
-			_ = host
-			var op proxy.WSOpcode
-			switch opcode {
-			case "text":
-				op = proxy.WSOpText
-			case "binary":
-				op = proxy.WSOpBinary
-			default:
-				return errors.New("choose text or binary frame")
-			}
-			payload, err := base64.StdEncoding.DecodeString(dataBase64)
-			if err != nil {
-				return fmt.Errorf("decode WS frame: %w", err)
-			}
-			return p.SendWebSocketFrame(sessionID, op, payload)
-		},
-		Version: "cli",
-		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
-			if oastClient == nil {
-				return "", fmt.Errorf("oast client unavailable")
-			}
-			_ = oastClient.Start()
-			return oastClient.GeneratePayload(flowID, ruleID), nil
-		},
-		OASTGetInteractions: func(corr string) []oast.Interaction {
-			if oastClient == nil {
-				return nil
-			}
-			all := oastClient.Store().List()
-			if corr == "" {
-				return all
-			}
-			var out []oast.Interaction
-			for _, inter := range all {
-				if inter.CorrelationID == corr || inter.RuleID == corr {
-					out = append(out, inter)
-				}
-			}
-			return out
-		},
-		OASTClear: func() {
-			if oastClient != nil {
-				oastClient.Store().Clear()
+	srv := buildCLIMCPServer(cliMCPParams{
+		Proxy:      p,
+		CA:         ca,
+		Store:      store,
+		SiteMap:    siteMap.Roots,
+		Findings:   findings,
+		Repeater:   rep,
+		RuleSet:    ruleSet,
+		SessEng:    sessEng,
+		WS:         ws,
+		ScopeMu:    scopeMu,
+		ScopeCfg:   scopeCfg,
+		OASTClient: oastClient,
+		RaceEng:    raceEng,
+		TamperEng:  tamperEng,
+		Middleware: mw,
+		Upstream:   &upstream,
+		Insecure:   &insecure,
+		Opts: func() mcp.Options {
+			// AllowDelete is a persisted user setting, not a session flag: the
+			// desktop app (or a hand-edited mcp.json) decides whether assistants
+			// may send DELETE.
+			return mcp.Options{
+				Level:              cfg.Level,
+				Mask:               cfg.Mask,
+				FullRaw:            cfg.FullRaw,
+				Budget:             cfg.Budget,
+				UnlimitedBudget:    cfg.UnlimitedBudget,
+				MaxBodyBytes:       cfg.MaxBodyBytes,
+				AllowDelete:        cfg.AllowDelete,
+				AllowAllScope:      cfg.AllowAllScope,
+				AllowScopeMutation: cfg.AllowScopeMutation,
 			}
 		},
-		SendRaceGroup: func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error) {
-			return raceEng.SendRace(ctx, targets, mode)
-		},
-		TamperGetScript: func() string {
-			s, _ := tamperEng.GetScript()
-			return s
-		},
-		TamperSetScript: func(code string) error {
-			return tamperEng.SetScript(code)
-		},
-		GetScopeConfig: func() scope.Config {
-			scopeMu.RLock()
-			defer scopeMu.RUnlock()
-			cp := *scopeCfg
-			cp.Hosts = append([]string(nil), scopeCfg.Hosts...)
-			cp.Include = append([]scope.Rule(nil), scopeCfg.Include...)
-			cp.Exclude = append([]scope.Rule(nil), scopeCfg.Exclude...)
-			return cp
-		},
-		AddScopeRule: func(exclude bool, pattern string) error {
-			scopeMu.Lock()
-			defer scopeMu.Unlock()
-			rule := scope.ParseInputAdvanced(pattern, scopeCfg.Advanced)
-			if rule.Host == "" && rule.File == "" {
-				return fmt.Errorf("invalid scope pattern")
-			}
-			if exclude {
-				rule.ID = fmt.Sprintf("exc-%d", len(scopeCfg.Exclude)+1)
-				scopeCfg.Exclude = append(scopeCfg.Exclude, rule)
-			} else {
-				rule.ID = fmt.Sprintf("inc-%d", len(scopeCfg.Include)+1)
-				scopeCfg.Include = append(scopeCfg.Include, rule)
-				scopeCfg.Enabled = true
-				if rule.Host != "" {
-					scopeCfg.Hosts = scope.Normalize(append(scopeCfg.Hosts, rule.Host))
-				}
-			}
-			return nil
-		},
-		ManageScope: func(action string, exclude bool, pattern string) error {
-			scopeMu.Lock()
-			defer scopeMu.Unlock()
-			switch action {
-			case "remove":
-				norm := scope.Normalize([]string{pattern})
-				target := strings.TrimSpace(pattern)
-				if len(norm) > 0 {
-					target = norm[0]
-				}
-				if exclude {
-					kept := make([]scope.Rule, 0, len(scopeCfg.Exclude))
-					for _, r := range scopeCfg.Exclude {
-						if strings.EqualFold(r.ID, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, target) {
-							continue
-						}
-						kept = append(kept, r)
-					}
-					scopeCfg.Exclude = kept
-				} else {
-					kept := make([]scope.Rule, 0, len(scopeCfg.Include))
-					for _, r := range scopeCfg.Include {
-						if strings.EqualFold(r.ID, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, strings.TrimSpace(pattern)) || strings.EqualFold(r.Host, target) {
-							continue
-						}
-						kept = append(kept, r)
-					}
-					scopeCfg.Include = kept
-					keptHosts := make([]string, 0, len(scopeCfg.Hosts))
-					for _, h := range scopeCfg.Hosts {
-						if !strings.EqualFold(h, target) {
-							keptHosts = append(keptHosts, h)
-						}
-					}
-					scopeCfg.Hosts = keptHosts
-				}
-			case "clear":
-				if exclude {
-					scopeCfg.Exclude = nil
-				} else {
-					scopeCfg.Include = nil
-					scopeCfg.Hosts = nil
-				}
-			case "enable":
-				scopeCfg.Enabled = true
-			case "disable":
-				scopeCfg.Enabled = false
-			default:
-				return fmt.Errorf("unsupported scope action %q", action)
-			}
-			return nil
-		},
-		GetProxyConfig: func() mcp.ProxyConfigState {
-			return mcp.ProxyConfigState{
-				Running:            true,
-				ListenerAddr:       p.Addr(),
-				UpstreamProxy:      upstream,
-				InsecureUpstream:   insecure,
-				InterceptRequests:  p.Interceptor().Enabled(),
-				InterceptResponses: p.Interceptor().ResponsesEnabled(),
-			}
-		},
-		ConfigureProxy: func(upd mcp.ProxyConfigUpdate) (mcp.ProxyConfigState, error) {
-			if upd.UpstreamProxy != nil {
-				upstream = *upd.UpstreamProxy
-				rep.SetUpstreamProxy(upstream)
-				raceEng.UpstreamProxy = upstream
-				sessEng.UpdateNetwork(insecure, upstream)
-			}
-			if upd.InsecureUpstream != nil {
-				insecure = *upd.InsecureUpstream
-				rep.SetInsecureUpstream(insecure)
-				raceEng.InsecureUpstream = insecure
-				sessEng.UpdateNetwork(insecure, upstream)
-			}
-			if upd.InterceptRequests != nil {
-				p.Interceptor().SetEnabled(*upd.InterceptRequests)
-			}
-			if upd.InterceptResponses != nil {
-				p.Interceptor().SetInterceptResponses(*upd.InterceptResponses)
-			}
-			return mcp.ProxyConfigState{
-				Running:            true,
-				ListenerAddr:       p.Addr(),
-				UpstreamProxy:      upstream,
-				InsecureUpstream:   insecure,
-				InterceptRequests:  p.Interceptor().Enabled(),
-				InterceptResponses: p.Interceptor().ResponsesEnabled(),
-			}, nil
-		},
-		StartIntruder: func(req mcp.IntruderAttackRequest) (int, error) {
-			_, total, err := launchCLIIntruder(req)
-			return total, err
-		},
-		StartIntruderRun: launchCLIIntruder,
-		ListIntruderRuns: func() []mcp.IntruderRunSummary {
-			intrMu.Lock()
-			defer intrMu.Unlock()
-			out := make([]mcp.IntruderRunSummary, 0, len(intrOrder))
-			for _, id := range intrOrder {
-				if r := intrRuns[id]; r != nil {
-					out = append(out, mcp.IntruderRunSummary{
-						ID: r.id, Name: r.name, Status: r.status, Completed: r.total, Planned: r.planned, StartedAt: r.startedAt,
-					})
-				}
-			}
-			return out
-		},
-		StopIntruder: func() {
-			intrMu.Lock()
-			var cancels []context.CancelFunc
-			for _, r := range intrRuns {
-				if r.cancel != nil && r.status == "running" {
-					r.status = "stopped"
-					cancels = append(cancels, r.cancel)
-				}
-			}
-			intrMu.Unlock()
-			for _, c := range cancels {
-				c()
-			}
-		},
-		StopIntruderRun: func(runID string) {
-			intrMu.Lock()
-			if runID == "" {
-				runID = intrLatestID
-			}
-			var cancel context.CancelFunc
-			if r := intrRuns[runID]; r != nil && r.cancel != nil {
-				cancel = r.cancel
-				if r.status == "running" {
-					r.status = "stopped"
-				}
-			}
-			intrMu.Unlock()
-			if cancel != nil {
-				cancel()
-			}
-		},
-		GetIntruderResults: func(offset, limit int) (string, int, []mcp.IntruderResultSummary) {
-			return getCLIIntruderPage("", offset, limit)
-		},
-		GetIntruderRunResult: getCLIIntruderPage,
-		GetIntruderFlow: func(runID string, index int) (*proxy.Flow, error) {
-			intrMu.Lock()
-			defer intrMu.Unlock()
-			if runID == "" {
-				runID = intrLatestID
-			}
-			r := intrRuns[runID]
-			if r == nil {
-				return nil, fmt.Errorf("intruder run %q not found", runID)
-			}
-			f := r.flows[index]
-			if f == nil {
-				return nil, fmt.Errorf("attack result %d is no longer retained", index)
-			}
-			return f, nil
-		},
-		VerifyBrowser: func(ctx context.Context, req crawler.VerifyRequest) (*crawler.VerifyResult, error) {
-			return crawler.VerifyInBrowser(ctx, ca, p.Addr(), req)
-		},
-	}, func() mcp.Options {
-		// AllowDelete is a persisted user setting, not a session flag: the
-		// desktop app (or a hand-edited mcp.json) decides whether assistants
-		// may send DELETE.
-		return mcp.Options{
-			Level:              cfg.Level,
-			Mask:               cfg.Mask,
-			FullRaw:            cfg.FullRaw,
-			Budget:             cfg.Budget,
-			UnlimitedBudget:    cfg.UnlimitedBudget,
-			MaxBodyBytes:       cfg.MaxBodyBytes,
-			AllowDelete:        cfg.AllowDelete,
-			AllowAllScope:      cfg.AllowAllScope,
-			AllowScopeMutation: cfg.AllowScopeMutation,
-		}
 	})
 	if err := (&mcp.Service{Server: srv}).Start(cfg.Addr, cfg.Token); err != nil {
 		fatal("starting AI endpoint: %v", err)

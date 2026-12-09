@@ -55,8 +55,14 @@ func Normalize(in []string) []string {
 
 func normalizeHost(h string) string {
 	h = strings.ToLower(strings.TrimSpace(h))
+	if _, _, err := net.ParseCIDR(h); err == nil {
+		return h
+	}
 	if i := strings.Index(h, "://"); i >= 0 {
 		h = h[i+3:]
+	}
+	if _, _, err := net.ParseCIDR(h); err == nil {
+		return h
 	}
 	if i := strings.IndexAny(h, "/?#"); i >= 0 {
 		h = h[:i]
@@ -202,11 +208,17 @@ func splitAuthority(auth string) (host, port string) {
 }
 
 // Matches reports whether host matches pat: exactly, as a parent domain
-// ("example.com" covers "api.example.com"), or via "*.example.com" for
-// subdomains only. Both are expected lower-case.
+// ("example.com" covers "api.example.com"), via "*.example.com" for subdomains,
+// or by IP CIDR ("10.0.0.0/8"). Both are expected lower-case.
 func Matches(host, pat string) bool {
 	if pat == "" {
 		return false
+	}
+	if strings.Contains(pat, "/") {
+		if _, network, err := net.ParseCIDR(pat); err == nil {
+			ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+			return ip != nil && network.Contains(ip)
+		}
 	}
 	if strings.HasPrefix(pat, "*.") {
 		return strings.HasSuffix(host, pat[1:])
@@ -308,16 +320,61 @@ func deriveHosts(rules []Rule) []string {
 	return Normalize(raw)
 }
 
-type compiledRule struct {
-	rule   Rule
-	hostRe *regexp.Regexp
-	portRe *regexp.Regexp
-	fileRe *regexp.Regexp
-	cidr   *net.IPNet
-	valid  bool
+// ValidateRule checks whether an enabled scope Rule compiles cleanly.
+func ValidateRule(r Rule) error {
+	if !r.Enabled {
+		return nil
+	}
+	if r.Regex {
+		if r.Host != "" {
+			if _, err := regexp.Compile("(?i)" + r.Host); err != nil {
+				return fmt.Errorf("invalid host regex %q: %w", r.Host, err)
+			}
+		}
+		if r.Port != "" {
+			if _, err := regexp.Compile("^(" + r.Port + ")$"); err != nil {
+				return fmt.Errorf("invalid port regex %q: %w", r.Port, err)
+			}
+		}
+		if r.File != "" {
+			if _, err := regexp.Compile(r.File); err != nil {
+				return fmt.Errorf("invalid file/path regex %q: %w", r.File, err)
+			}
+		}
+	} else if strings.Contains(r.Host, "/") {
+		if _, _, err := net.ParseCIDR(r.Host); err != nil {
+			return fmt.Errorf("invalid CIDR %q: %w", r.Host, err)
+		}
+	}
+	return nil
 }
 
-func compileRules(rules []Rule) []compiledRule {
+// ValidateConfig validates all enabled Include and Exclude rules in cfg.
+func ValidateConfig(cfg Config) error {
+	for _, r := range cfg.Include {
+		if err := ValidateRule(r); err != nil {
+			return fmt.Errorf("include rule %q: %w", r.Host, err)
+		}
+	}
+	for _, r := range cfg.Exclude {
+		if err := ValidateRule(r); err != nil {
+			return fmt.Errorf("exclude rule %q: %w", r.Host, err)
+		}
+	}
+	return nil
+}
+
+type compiledRule struct {
+	rule              Rule
+	hostRe            *regexp.Regexp
+	portRe            *regexp.Regexp
+	fileRe            *regexp.Regexp
+	cidr              *net.IPNet
+	valid             bool
+	invalidFailClosed bool
+}
+
+func compileRulesWithMode(rules []Rule, failClosed bool) []compiledRule {
 	out := make([]compiledRule, 0, len(rules))
 	for _, r := range rules {
 		if !r.Enabled {
@@ -352,9 +409,16 @@ func compileRules(rules []Rule) []compiledRule {
 		} else if strings.Contains(r.Host, "/") {
 			if _, network, err := net.ParseCIDR(r.Host); err == nil {
 				cr.cidr = network
+			} else {
+				cr.valid = false
 			}
 		}
 		if cr.valid {
+			out = append(out, cr)
+		} else if failClosed {
+			// Invalid Exclude regex/CIDR rules must fail closed so excluded endpoints
+			// cannot silently leak into scope or active scanning.
+			cr.invalidFailClosed = true
 			out = append(out, cr)
 		}
 	}
@@ -362,6 +426,9 @@ func compileRules(rules []Rule) []compiledRule {
 }
 
 func (cr compiledRule) matches(scheme, host, port, path string) bool {
+	if cr.invalidFailClosed {
+		return true
+	}
 	if p := cr.rule.Protocol; p != "" && p != "any" && !strings.EqualFold(p, scheme) {
 		return false
 	}
@@ -426,11 +493,11 @@ func effectivePort(scheme, rawPort string) string {
 // URLMatcher returns a predicate over (scheme, authority, path) evaluating Include then Exclude
 // rules, or nil when no enabled Include rules exist.
 func URLMatcher(include, exclude []Rule) func(scheme, authority, path string) bool {
-	inc := compileRules(include)
+	inc := compileRulesWithMode(include, false)
 	if len(inc) == 0 {
 		return nil
 	}
-	exc := compileRules(exclude)
+	exc := compileRulesWithMode(exclude, true)
 	return func(scheme, authority, path string) bool {
 		if scheme == "" {
 			scheme = "https"
@@ -496,7 +563,7 @@ func MatchDetail(cfg Config, raw string) TestResult {
 		return TestResult{InScope: false, Reason: "Invalid port in target."}
 	}
 
-	inc := compileRules(norm.Include)
+	inc := compileRulesWithMode(norm.Include, false)
 	if len(inc) == 0 {
 		return TestResult{InScope: false, Reason: "No enabled Include rules configured."}
 	}
@@ -511,7 +578,7 @@ func MatchDetail(cfg Config, raw string) TestResult {
 		return TestResult{InScope: false, Reason: fmt.Sprintf("%s%s did not match any enabled Include rule.", authority, path)}
 	}
 
-	exc := compileRules(norm.Exclude)
+	exc := compileRulesWithMode(norm.Exclude, true)
 	for i := range exc {
 		if exc[i].matches(scheme, host, port, path) {
 			return TestResult{

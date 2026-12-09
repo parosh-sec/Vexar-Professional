@@ -14,6 +14,7 @@ func TestTamperLibraryAndVexarHTTP(t *testing.T) {
 	defer srv.Close()
 
 	e := NewEngine()
+	e.SetAllowLocalHTTP(true)
 	e.SetEnabled(true)
 	err := e.SetLibrary([]ScriptItem{
 		{
@@ -31,7 +32,7 @@ func TestTamperLibraryAndVexarHTTP(t *testing.T) {
 			Name:    "Secondary Stamp",
 			Enabled: true,
 			Tools:   []string{"proxy"},
-			Code: `function onRequest(req) { req.setHeader("X-Stamped", "yes"); }`,
+			Code:    `function onRequest(req) { req.setHeader("X-Stamped", "yes"); }`,
 		},
 	})
 	if err != nil {

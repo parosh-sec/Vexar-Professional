@@ -110,14 +110,9 @@ export default function RulesView() {
         <table className="results-table">
           <thead>
             <tr>
-              <th style={{ width: 40 }}>On</th>
-              <th style={{ width: 140 }}>Name</th>
-              <th style={{ width: 90 }}>Phase</th>
-              <th style={{ width: 100 }}>Part</th>
-              <th>Match (regex)</th>
-              <th>Replace</th>
-              <th style={{ width: 140 }}>Host (optional)</th>
-              <th style={{ width: 130 }}>Order</th>
+              {([[40, "On"], [140, "Name"], [90, "Phase"], [100, "Part"], [0, "Match (regex)"], [0, "Replace"], [140, "Host (optional)"], [130, "Order"]] as const).map(([w, t]) => (
+                <th key={t} style={w ? { width: w } : undefined}>{t}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -131,60 +126,21 @@ export default function RulesView() {
                   />
                 </td>
                 <td>
-                  <input
-                    style={{ width: "100%" }}
-                    value={r.name}
-                    onChange={(e) => patch(i, { name: e.target.value })}
-                  />
+                  <input className="w100" value={r.name} onChange={(e) => patch(i, { name: e.target.value })} />
                 </td>
+                {([
+                  ["Rule phase", r.phase, ["request", "response", "ws_client", "ws_server"], (v: string) => patch(i, { phase: v as RulePhase })],
+                  ["Rule part", r.part, ["first_line", "headers", "body"], (v: string) => patch(i, { part: v as RulePart })],
+                ] as [string, string, string[], (v: string) => void][]).map(([aria, val, opts, fn]) => (
+                  <td key={aria}>
+                    <SelectMenu ariaLabel={aria} value={val} options={opts.map((v) => ({ value: v, label: v.replace("_", " ") }))} onChange={fn} />
+                  </td>
+                ))}
+                {(["match", "replace"] as const).map((k) => (
+                  <td key={k}><input className="mono w100" value={r[k]} onChange={(e) => patch(i, { [k]: e.target.value })} /></td>
+                ))}
                 <td>
-                  <SelectMenu
-                    ariaLabel="Rule phase"
-                    value={r.phase}
-                    options={[
-                      { value: "request", label: "request" },
-                      { value: "response", label: "response" },
-                      { value: "ws_client", label: "ws_client" },
-                      { value: "ws_server", label: "ws_server" },
-                    ]}
-                    onChange={(val) => patch(i, { phase: val as RulePhase })}
-                  />
-                </td>
-                <td>
-                  <SelectMenu
-                    ariaLabel="Rule part"
-                    value={r.part}
-                    options={[
-                      { value: "first_line", label: "first line" },
-                      { value: "headers", label: "headers" },
-                      { value: "body", label: "body" },
-                    ]}
-                    onChange={(val) => patch(i, { part: val as RulePart })}
-                  />
-                </td>
-                <td>
-                  <input
-                    className="mono"
-                    style={{ width: "100%" }}
-                    value={r.match}
-                    onChange={(e) => patch(i, { match: e.target.value })}
-                  />
-                </td>
-                <td>
-                  <input
-                    className="mono"
-                    style={{ width: "100%" }}
-                    value={r.replace}
-                    onChange={(e) => patch(i, { replace: e.target.value })}
-                  />
-                </td>
-                <td>
-                  <input
-                    style={{ width: "100%" }}
-                    placeholder="any"
-                    value={r.host ?? ""}
-                    onChange={(e) => patch(i, { host: e.target.value })}
-                  />
+                  <input className="w100" placeholder="any" value={r.host ?? ""} onChange={(e) => patch(i, { host: e.target.value })} />
                 </td>
                 <td>
                   <div className="row wrap" role="group" aria-label={`Actions for rule ${i + 1}`}>
@@ -201,7 +157,7 @@ export default function RulesView() {
           <div className="table-empty-fill">
             <EmptyState icon="replace" title="No rules">
               Add match and replace rules to automatically rewrite requests or responses as they pass through the proxy.
-              <div style={{ marginTop: 12 }}>
+              <div className="mt12">
                 <button className="primary" onClick={() => setRules((p) => [...p, emptyRule()])}>
                   Add rule
                 </button>
@@ -213,10 +169,16 @@ export default function RulesView() {
       <section className="scan-work-panel">
         <div className="row wrap"><b>Dry Run</b><span className="dim">Apply the unsaved rule order to a sample message.</span><span className="grow" />
           <div className="seg-control" role="group" aria-label="Preview phase">
-            <button type="button" className={previewPhase === "request" ? "active" : ""} onClick={() => setPreviewPhase("request")}>Request</button>
-            <button type="button" className={previewPhase === "response" ? "active" : ""} onClick={() => setPreviewPhase("response")}>Response</button>
-            <button type="button" className={previewPhase === "ws_client" ? "active" : ""} onClick={() => setPreviewPhase("ws_client")}>WS Client</button>
-            <button type="button" className={previewPhase === "ws_server" ? "active" : ""} onClick={() => setPreviewPhase("ws_server")}>WS Server</button>
+            {([
+              ["request", "Request"],
+              ["response", "Response"],
+              ["ws_client", "WS Client"],
+              ["ws_server", "WS Server"],
+            ] as const).map(([p, label]) => (
+              <button key={p} type="button" className={previewPhase === p ? "active" : ""} onClick={() => setPreviewPhase(p)}>
+                {label}
+              </button>
+            ))}
           </div>
           <input aria-label="Preview host" placeholder="Host" value={previewHost} onChange={(e) => setPreviewHost(e.target.value)} />
           <button onClick={() => api.previewRules(previewPhase, previewHost, sample, rules).then((result) => { setPreview(result); setError(""); }).catch((e) => { setPreview(null); setError(String(e?.message ?? e)); })}>Preview</button>

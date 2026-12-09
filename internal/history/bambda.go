@@ -83,6 +83,7 @@ func (cb *CompiledBambda) NewEvaluator() func(f *proxy.Flow, wantCol bool) (bool
 		return func(*proxy.Flow, bool) (bool, string) { return true, "" }
 	}
 	vm := goja.New()
+	vm.SetMaxCallStackSize(256)
 	var filterFn, colFn goja.Callable
 	if cb.filterProg != nil {
 		if v, err := vm.RunProgram(cb.filterProg); err == nil {

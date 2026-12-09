@@ -20,14 +20,17 @@ const previewMaxBytes = 2048
 // defaultAuthHeaders are stripped automatically for unauthenticated roles or
 // whenever they are omitted without explicit custom overrides.
 var defaultAuthHeaders = map[string]bool{
-	"cookie":          true,
-	"authorization":   true,
-	"x-api-key":       true,
-	"api-key":         true,
-	"x-auth-token":    true,
-	"x-access-token":  true,
-	"x-csrf-token":    true,
-	"x-xsrf-token":    true,
+	"cookie":              true,
+	"cookie2":             true,
+	"authorization":       true,
+	"x-api-key":           true,
+	"api-key":             true,
+	"x-auth-token":        true,
+	"x-access-token":      true,
+	"x-session-token":     true,
+	"x-token":             true,
+	"x-csrf-token":        true,
+	"x-xsrf-token":        true,
 	"proxy-authorization": true,
 }
 
@@ -119,7 +122,9 @@ func Run(ctx context.Context, opts Options, roles []RoleSpec, flowIDs []int64) (
 				return rows, err
 			}
 			modRaw := ApplyRoleHeaders(f.Request.Raw, role)
-			resFlow := opts.Sender.Send(ctx, modRaw, f.Scheme, f.Host)
+			resFlow := opts.Sender.SendWithOptions(ctx, modRaw, f.Scheme, f.Host, proxy.SendOptions{
+				SkipSession: true,
+			})
 			if opts.OnReplay != nil {
 				opts.OnReplay(role, f, resFlow)
 			}
@@ -202,12 +207,7 @@ func ApplyRoleHeaders(raw []byte, role RoleSpec) []byte {
 			strip[k] = true
 		}
 	}
-	if role.Unauthenticated || (role.Cookie == "" && role.Authorization == "" && len(role.Headers) == 0) {
-		maps.Copy(strip, defaultAuthHeaders)
-	} else {
-		strip["cookie"] = true
-		strip["authorization"] = true
-	}
+	maps.Copy(strip, defaultAuthHeaders)
 
 	custom := make(map[string]string, len(role.Headers))
 	customKeys := make([]string, 0, len(role.Headers))

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import CheckPill from "./CheckPill";
 import {
   ActiveScanJob,
   api,
@@ -27,6 +29,7 @@ import {
 } from "../lib/api";
 import { confirmDialog } from "../lib/dialogs";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
+import { statusClass, toCsv } from "../lib/httpEditorUtils";
 import { SCAN_RULES, toggleScanRule } from "../lib/scanRules";
 import { notify } from "../lib/toast";
 import { useWorkbenchActions } from "../lib/workbenchActions";
@@ -449,47 +452,44 @@ matchRegex: propertySources`);
     }
   };
 
-  const visibleTraffic = traffic
-    .filter(
-      (entry) =>
-        (trafficSource === "all" || entry.source === trafficSource) &&
-        (trafficFlow === null || entry.flowId === trafficFlow) &&
-        (trafficStatus === "all" ||
-          (trafficStatus === "error" ? !!entry.error : Math.floor(entry.statusCode / 100) === Number(trafficStatus))) &&
-        (!trafficSearch ||
-          `${entry.check} ${entry.method} ${entry.url} ${entry.statusCode} ${entry.error ?? ""}`
-            .toLowerCase()
-            .includes(trafficSearch.toLowerCase()))
-    )
-    .sort((a, b) => {
-      if (trafficSort === "slowest") return b.durationMs - a.durationMs;
-      if (trafficSort === "largest") return b.responseBytes - a.responseBytes;
-      let cmp = 0;
-      switch (trafficColSort) {
-        case "check":
-          cmp = a.check.localeCompare(b.check);
-          break;
-        case "method":
-          cmp = a.method.localeCompare(b.method);
-          break;
-        case "url":
-          cmp = a.url.localeCompare(b.url);
-          break;
-        case "statusCode":
-          cmp = a.statusCode - b.statusCode;
-          break;
-        case "responseBytes":
-          cmp = a.responseBytes - b.responseBytes;
-          break;
-        case "durationMs":
-          cmp = a.durationMs - b.durationMs;
-          break;
-        default:
-          cmp = a.id - b.id;
-          break;
-      }
-      return (trafficSortDir === "asc" ? cmp : -cmp) || b.id - a.id;
-    });
+  const trafficScrollRef = useRef<HTMLDivElement>(null);
+
+  const visibleTraffic = useMemo(
+    () =>
+      traffic
+        .filter(
+          (entry) =>
+            (trafficSource === "all" || entry.source === trafficSource) &&
+            (trafficFlow === null || entry.flowId === trafficFlow) &&
+            (trafficStatus === "all" ||
+              (trafficStatus === "error" ? !!entry.error : Math.floor(entry.statusCode / 100) === Number(trafficStatus))) &&
+            (!trafficSearch ||
+              `${entry.check} ${entry.method} ${entry.url} ${entry.statusCode} ${entry.error ?? ""}`
+                .toLowerCase()
+                .includes(trafficSearch.toLowerCase()))
+        )
+        .sort((a, b) => {
+          if (trafficSort === "slowest") return b.durationMs - a.durationMs;
+          if (trafficSort === "largest") return b.responseBytes - a.responseBytes;
+          const av = a[trafficColSort], bv = b[trafficColSort];
+          const cmp = typeof av === "string" ? av.localeCompare(String(bv)) : Number(av) - Number(bv);
+          return (trafficSortDir === "asc" ? cmp : -cmp) || b.id - a.id;
+        }),
+    [traffic, trafficSource, trafficFlow, trafficStatus, trafficSearch, trafficSort, trafficColSort, trafficSortDir]
+  );
+
+  const trafficVirtualizer = useVirtualizer({
+    count: visibleTraffic.length,
+    getScrollElement: () => trafficScrollRef.current,
+    estimateSize: () => 28,
+    overscan: 16,
+  });
+  const trafficVirtualRows = trafficVirtualizer.getVirtualItems();
+  const trafficPaddingTop = trafficVirtualRows.length > 0 ? trafficVirtualRows[0].start : 0;
+  const trafficPaddingBottom =
+    trafficVirtualRows.length > 0
+      ? trafficVirtualizer.getTotalSize() - trafficVirtualRows[trafficVirtualRows.length - 1].end
+      : 0;
 
   const toggleTrafficSort = (col: typeof trafficColSort) => {
     if (trafficSort !== "newest") setTrafficSort("newest");
@@ -506,7 +506,6 @@ matchRegex: propertySources`);
   };
 
   const exportTraffic = () => {
-    const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const fields: (keyof ScanTrafficSummary)[] = [
       "id",
       "time",
@@ -523,7 +522,7 @@ matchRegex: propertySources`);
     ];
     downloadFile(
       `vexar-scan-traffic-${Date.now()}.csv`,
-      [fields.join(","), ...visibleTraffic.map((item) => fields.map((key) => quote(item[key])).join(","))].join("\n"),
+      toCsv(fields as string[], visibleTraffic.map((item) => fields.map((key) => item[key]))),
       "text/csv"
     );
   };
@@ -617,44 +616,10 @@ matchRegex: propertySources`);
   };
 
   const exportFindings = () => {
-    const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const columns = [
-      "id",
-      "ruleId",
-      "severity",
-      "confidence",
-      "status",
-      "kind",
-      "occurrences",
-      "title",
-      "host",
-      "url",
-      "detail",
-      "flowId",
-      "source",
-    ];
-    const csvLines = visible.map((f) =>
-      [
-        f.id,
-        f.ruleId ?? "",
-        f.severity,
-        f.confidence ?? "",
-        statusOf(f),
-        f.kind ?? "issue",
-        f.occurrences ?? 1,
-        f.title,
-        f.host,
-        f.url,
-        f.detail,
-        f.flowId,
-        f.source ?? "",
-      ]
-        .map(quote)
-        .join(",")
-    );
+    const cols = ["id", "ruleId", "severity", "confidence", "status", "kind", "occurrences", "title", "host", "url", "detail", "flowId", "source"];
     downloadFile(
       `vexar-findings-${Date.now()}.csv`,
-      [columns.join(","), ...csvLines].join("\n"),
+      toCsv(cols, visible.map((f) => [f.id, f.ruleId ?? "", f.severity, f.confidence ?? "", statusOf(f), f.kind ?? "issue", f.occurrences ?? 1, f.title, f.host, f.url, f.detail, f.flowId, f.source ?? ""])),
       "text/csv"
     );
     notify(`Exported ${visible.length} finding(s) to CSV.`, "ok");
@@ -662,10 +627,8 @@ matchRegex: propertySources`);
 
   const exportFormattedReport = async (format: "html" | "markdown" | "sarif") => {
     try {
-      const content = await api.exportScanReport(format);
-      const ext = format === "markdown" ? "md" : format === "sarif" ? "sarif.json" : "html";
-      const mime = format === "html" ? "text/html" : format === "sarif" ? "application/json" : "text/markdown";
-      downloadFile(`vexar-report-${Date.now()}.${ext}`, content, mime);
+      const [ext, mime] = { html: ["html", "text/html"], sarif: ["sarif.json", "application/json"], markdown: ["md", "text/markdown"] }[format];
+      downloadFile(`vexar-report-${Date.now()}.${ext}`, await api.exportScanReport(format), mime);
       notify(`Exported ${format.toUpperCase()} report.`, "ok");
     } catch (e: any) {
       setStatusErr(String(e?.message ?? e));
@@ -684,7 +647,7 @@ matchRegex: propertySources`);
   return (
     <div className="split-v scanner-view">
       {/* Compact Top Scanner Control Strip */}
-      <div className="toolbar" style={{ padding: "6px 14px", gap: 8, borderBottom: "1px solid var(--border)", flexShrink: 0, flexWrap: "wrap" }}>
+      <div className="toolbar p6-14 g8 bb sh0 wrap">
         <button
           type="button"
           className={launcherOpen ? "" : "primary"}
@@ -715,20 +678,22 @@ matchRegex: propertySources`);
             </span>
           ))
         ) : (scope?.include ?? []).some((r) => r.enabled) ? (
-          <span className="dim" style={{ fontSize: 12 }}>
+          <span className="dim fs12">
             {(scope?.include ?? []).filter((r) => r.enabled).length} include rule(s)
           </span>
         ) : (
-          <span className="dim" style={{ fontSize: 12 }}>No scope targets</span>
+          <span className="dim fs12">No scope targets</span>
         )}
 
-        <label className={`check-pill ${scope.enabled ? "checked" : ""}`} title="Record and keep only in-scope hosts in Proxy History">
-          <input type="checkbox" checked={scope.enabled} onChange={(e) => void saveScope({ ...scope, enabled: e.target.checked })} />
-          <span>In-scope log</span>
-        </label>
+        <CheckPill
+          label="In-scope log"
+          title="Record and keep only in-scope hosts in Proxy History"
+          checked={scope.enabled}
+          onChange={(v) => void saveScope({ ...scope, enabled: v })}
+        />
 
         {crawlProg?.current && (crawlProg.status === "running" || crawlProg.status === "paused") && (
-          <span className="pill mono" style={{ maxWidth: 380, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={crawlProg.current}>
+          <span className="pill mono trunc" style={{ maxWidth: 380 }} title={crawlProg.current}>
             Visiting: {crawlProg.current}
           </span>
         )}
@@ -747,7 +712,7 @@ matchRegex: propertySources`);
           <div className="scanner-row">
             <span className="scanner-row-label">Scope</span>
             <input
-              style={{ width: 220 }}
+              className="w220"
               placeholder="Add domain, IP, or URL…"
               spellCheck={false}
               value={newTarget}
@@ -760,43 +725,25 @@ matchRegex: propertySources`);
             <button disabled={!newTarget.trim()} onClick={() => void addTarget()}>
               Add target
             </button>
-            {targetErr && <span className="err-text" style={{ fontSize: 11.5 }}>{targetErr}</span>}
+            {targetErr && <span className="err-text fs115">{targetErr}</span>}
           </div>
 
           <div className="scanner-setup-fields">
-            <label className="field">Workflow
-              <SelectMenu ariaLabel="Scan workflow" value={launchMode}
-                options={[
-                  { value: "passive", label: "Passive only" },
-                  { value: "crawl", label: "Crawl only" },
-                  { value: "crawl_audit", label: "Crawl and audit" },
-                  { value: "audit", label: "Audit captured traffic" },
-                ]} onChange={value => setLaunchMode(value as typeof launchMode)} />
-            </label>
-            <label className="field">Rate profile
-              <SelectMenu ariaLabel="Rate profile" value={safetyPreset}
-                options={[
-                  { value: "safe", label: "Bug bounty safe" },
-                  { value: "balanced", label: "Balanced" },
-                  { value: "fast", label: "Fast lab" },
-                ]} onChange={value => setSafetyPreset(value as typeof safetyPreset)} />
-            </label>
-            {(launchMode === "crawl" || launchMode === "crawl_audit") && (
-              <label className="field">Crawler engine
-                <SelectMenu ariaLabel="Crawler engine" value={crawlEngine}
-                  options={[
-                    { value: "auto", label: "Automatic (HTTP and browser)" },
-                    { value: "http", label: "HTTP" },
-                    { value: "browser", label: "Browser (CDP)" },
-                  ]} onChange={value => setCrawlEngine(value as typeof crawlEngine)} />
+            {([
+              ["Workflow", "Scan workflow", launchMode, (v: string) => setLaunchMode(v as typeof launchMode), [["passive", "Passive only"], ["crawl", "Crawl only"], ["crawl_audit", "Crawl and audit"], ["audit", "Audit captured traffic"]]],
+              ["Rate profile", "Rate profile", safetyPreset, (v: string) => setSafetyPreset(v as typeof safetyPreset), [["safe", "Bug bounty safe"], ["balanced", "Balanced"], ["fast", "Fast lab"]]],
+              ...(launchMode === "crawl" || launchMode === "crawl_audit" ? [["Crawler engine", "Crawler engine", crawlEngine, (v: string) => setCrawlEngine(v as typeof crawlEngine), [["auto", "Automatic (HTTP and browser)"], ["http", "HTTP"], ["browser", "Browser (CDP)"]]]] : []),
+            ] as [string, string, string, (v: string) => void, [string, string][]][]).map(([label, aria, val, onChg, opts]) => (
+              <label key={aria} className="field">{label}
+                <SelectMenu ariaLabel={aria} value={val} options={opts.map(([value, l]) => ({ value, label: l }))} onChange={onChg} />
               </label>
-            )}
+            ))}
           </div>
 
           <div className="scanner-row">
             <span className="scanner-row-label">Target</span>
             {launchMode === "audit" ? (
-              <span className="dim" style={{ flex: 1 }}>
+              <span className="dim f1">
                 Will audit captured History entries matching {hasAnyScopeRule ? "configured Scope targets" : "the target added above"}.
               </span>
             ) : (
@@ -832,8 +779,8 @@ matchRegex: propertySources`);
       )}
 
       {wafAlert && (
-        <div className="row wrap" style={{ padding: "6px 14px", background: "var(--warn-subtle)", borderBottom: "1px solid var(--warn)", color: "var(--text)", gap: 10 }}>
-          <span className="mono" style={{ fontSize: 12 }}>⚠ {wafAlert}</span>
+        <div className="row wrap warn-banner">
+          <span className="mono fs12">⚠ {wafAlert}</span>
           <span className="grow" />
           <button onClick={() => { setWafAlert(""); void api.pauseSiteScan(false); }}>Resume Audit</button>
           <button onClick={() => setWafAlert("")}>Dismiss</button>
@@ -842,20 +789,18 @@ matchRegex: propertySources`);
 
       <ScanStatusBar />
 
-      <div className="toolbar" style={{ padding: "5px 14px", borderBottom: "1px solid var(--border)", flexShrink: 0 }}>
+      <div className="toolbar bb sh0 p5-14">
         <div className="workspace-line-tabs" role="tablist" aria-label="Scanner sections">
-          <button type="button" role="tab" aria-selected={subTab === "workbench"} className={subTab === "workbench" ? "active" : ""} onClick={() => setSubTab("workbench")}>
-            Jobs and traffic
-          </button>
-          <button type="button" role="tab" aria-selected={subTab === "findings"} className={subTab === "findings" ? "active" : ""} onClick={() => setSubTab("findings")}>
-            Findings ({visible.length})
-          </button>
-          <button type="button" role="tab" aria-selected={subTab === "rules"} className={subTab === "rules" ? "active" : ""} onClick={() => setSubTab("rules")}>
-            Rules &amp; BChecks ({customRules.filter((r) => r.enabled).length + bchecks.filter((b) => b.enabled).length})
-          </button>
-          <button type="button" role="tab" aria-selected={subTab === "events"} className={subTab === "events" ? "active" : ""} onClick={() => setSubTab("events")}>
-            Events ({activity.length})
-          </button>
+          {([
+            ["workbench", "Jobs and traffic"],
+            ["findings", `Findings (${visible.length})`],
+            ["rules", `Rules & BChecks (${customRules.filter((r) => r.enabled).length + bchecks.filter((b) => b.enabled).length})`],
+            ["events", `Events (${activity.length})`],
+          ] as const).map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={subTab === id} className={subTab === id ? "active" : ""} onClick={() => setSubTab(id)}>
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -941,31 +886,29 @@ matchRegex: propertySources`);
                 Aggressive
               </button>
             </div>
-            <label className={`check-pill ${scanOptions.plus ? "checked" : ""}`}>
-              <input type="checkbox" checked={scanOptions.plus} onChange={(e) => setScanOptions({ ...scanOptions, plus: e.target.checked })} />
-              <span>Extended checks</span>
-            </label>
-            <label className={`check-pill ${!scanOptions.skipQuery ? "checked" : ""}`}>
-              <input type="checkbox" checked={!scanOptions.skipQuery} onChange={(e) => setScanOptions({ ...scanOptions, skipQuery: !e.target.checked })} />
-              <span>Query</span>
-            </label>
-            <label className={`check-pill ${!scanOptions.skipBody ? "checked" : ""}`}>
-              <input type="checkbox" checked={!scanOptions.skipBody} onChange={(e) => setScanOptions({ ...scanOptions, skipBody: !e.target.checked })} />
-              <span>Form body</span>
-            </label>
-            <label className={`check-pill ${!scanOptions.skipJson ? "checked" : ""}`}>
-              <input type="checkbox" checked={!scanOptions.skipJson} onChange={(e) => setScanOptions({ ...scanOptions, skipJson: !e.target.checked })} />
-              <span>JSON body</span>
-            </label>
-            <label className="field">Max params <NumberStepper ariaLabel="Max parameters" min={1} max={100} value={scanOptions.maxParams} onChange={(v) => setScanOptions({ ...scanOptions, maxParams: v })} /></label>
-            <label className="field">Budget <NumberStepper ariaLabel="Request budget" min={1} max={1000} value={scanOptions.maxRequests} onChange={(v) => setScanOptions({ ...scanOptions, maxRequests: v })} /></label>
-            <label className="field">Delay (ms) <NumberStepper ariaLabel="Delay between requests ms" min={0} max={5000} step={50} value={scanOptions.rateLimitMs} onChange={(v) => setScanOptions({ ...scanOptions, rateLimitMs: v })} /></label>
-            {scanOptions.aggressive && (
-              <label className="field">
-                Timing (ms)
-                <NumberStepper ariaLabel="Timing delay probe ms" min={500} max={10000} step={250} value={scanOptions.timeDelayMs} onChange={(v) => setScanOptions({ ...scanOptions, timeDelayMs: v })} />
+            {([
+              ["plus", "Extended checks", false],
+              ["skipQuery", "Query", true],
+              ["skipBody", "Form body", true],
+              ["skipJson", "JSON body", true],
+            ] as const).map(([key, label, inv]) => (
+              <CheckPill
+                key={key}
+                label={label}
+                checked={inv ? !scanOptions[key] : Boolean(scanOptions[key])}
+                onChange={(v) => setScanOptions({ ...scanOptions, [key]: inv ? !v : v })}
+              />
+            ))}
+            {([
+              ["maxParams", "Max params", "Max parameters", 1, 100, 1],
+              ["maxRequests", "Budget", "Request budget", 1, 1000, 1],
+              ["rateLimitMs", "Delay (ms)", "Delay between requests ms", 0, 5000, 50],
+              ...(scanOptions.aggressive ? [["timeDelayMs", "Timing (ms)", "Timing delay probe ms", 500, 10000, 250] as const] : []),
+            ] as const).map(([key, label, aria, min, max, step]) => (
+              <label key={key} className="field">
+                {label} <NumberStepper ariaLabel={aria} min={min} max={max} step={step} value={Number(scanOptions[key])} onChange={(v) => setScanOptions({ ...scanOptions, [key]: v })} />
               </label>
-            )}
+            ))}
           </div>
           <details className="scan-rule-options">
             <summary>Checks {scanOptions.enabledChecks ? `(${scanOptions.enabledChecks.length} selected)` : "(all enabled)"}</summary>
@@ -999,7 +942,7 @@ matchRegex: propertySources`);
       <div className="scanner-workbench" hidden={subTab !== "workbench"}>
         {(crawlProg || siteJob || crawlAuditState) && (
           <section className="scan-work-panel" style={{ padding: "8px 12px", gap: 6, flexShrink: 0 }}>
-            <div className="row wrap" style={{ gap: 8 }}>
+            <div className="row wrap">
               <b>
                 {crawlAuditState?.phase === "crawling" || crawlAuditState?.phase === "paused"
                   ? "Crawl & Audit · Phase 1 Crawl"
@@ -1062,8 +1005,8 @@ matchRegex: propertySources`);
                 />
               )}
             </div>
-            <div className="row wrap dim" style={{ fontSize: 11.5, gap: 10 }}>
-              <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "70%" }} title={siteJob?.status === "running" ? siteJob.current : crawlProg?.current || crawlAuditState?.message}>
+            <div className="row wrap dim fs115 g10">
+              <span className="mono trunc" style={{ maxWidth: "70%" }} title={siteJob?.status === "running" ? siteJob.current : crawlProg?.current || crawlAuditState?.message}>
                 {siteJob?.status === "running"
                   ? `Probing: ${siteJob.current}`
                   : crawlProg?.status === "running"
@@ -1085,8 +1028,8 @@ matchRegex: propertySources`);
         )}
 
         {jobs.length > 0 && (
-          <section className="scan-work-panel" style={{ padding: "8px 12px", maxHeight: 160, overflowY: "auto", flexShrink: 0 }}>
-            <div className="row" style={{ marginBottom: 4 }}>
+          <section className="scan-work-panel p8-12 ovy sh0" style={{ maxHeight: 160 }}>
+            <div className="row mb4">
               <b>Request Scans</b>
               <span className="pill mono">{jobs.length}</span>
             </div>
@@ -1111,7 +1054,7 @@ matchRegex: propertySources`);
                       </button>
                     )}
                   </div>
-                  <div className="row wrap dim" style={{ fontSize: 11.5 }}>
+                  <div className="row wrap dim fs115">
                     <span>{job.current}</span>
                     <span className="grow" />
                     <span>{job.totalSteps ? `${job.step}/${job.totalSteps} checks` : "Preparing"}</span>
@@ -1126,45 +1069,19 @@ matchRegex: propertySources`);
           </section>
         )}
 
-        <section className="scan-work-panel" ref={trafficPanel} style={{ flex: 1, minHeight: 280, display: "flex", flexDirection: "column" }}>
-          <div className="row wrap" style={{ gap: 8 }}>
+        <section className="scan-work-panel col-f1" ref={trafficPanel} style={{ minHeight: 280 }}>
+          <div className="row wrap">
             <div className="workspace-line-tabs" role="tablist" aria-label="Scan activity">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workbenchFeed === "queue"}
-                className={workbenchFeed === "queue" ? "active" : ""}
-                onClick={() => setWorkbenchFeed("queue")}
-              >
-                Audit queue ({auditItems.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workbenchFeed === "workflow"}
-                className={workbenchFeed === "workflow" ? "active" : ""}
-                onClick={() => setWorkbenchFeed("workflow")}
-              >
-                Crawl and passive ({workflowEntries.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workbenchFeed === "probes"}
-                className={workbenchFeed === "probes" ? "active" : ""}
-                onClick={() => setWorkbenchFeed("probes")}
-              >
-                Active probes ({visibleTraffic.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workbenchFeed === "log"}
-                className={workbenchFeed === "log" ? "active" : ""}
-                onClick={() => setWorkbenchFeed("log")}
-              >
-                Live log ({activity.length})
-              </button>
+              {([
+                ["queue", `Audit queue (${auditItems.length})`],
+                ["workflow", `Crawl and passive (${workflowEntries.length})`],
+                ["probes", `Active probes (${visibleTraffic.length})`],
+                ["log", `Live log (${activity.length})`],
+              ] as const).map(([id, label]) => (
+                <button key={id} type="button" role="tab" aria-selected={workbenchFeed === id} className={workbenchFeed === id ? "active" : ""} onClick={() => setWorkbenchFeed(id)}>
+                  {label}
+                </button>
+              ))}
             </div>
             <span className="grow" />
             {workbenchFeed === "probes" && (
@@ -1204,7 +1121,7 @@ matchRegex: propertySources`);
                 />
                 <input
                   aria-label="Search scan traffic"
-                  style={{ width: 200 }}
+                  className="w200"
                   placeholder="Filter check, URL, status…"
                   value={trafficSearch}
                   onChange={(e) => setTrafficSearch(e.target.value)}
@@ -1215,32 +1132,18 @@ matchRegex: propertySources`);
             )}
           </div>
           {workbenchFeed === "queue" ? (
-            <div className="table-scroll-container" style={{ flex: 1, minHeight: 180, border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" }}>
-              <table className="hist-table" style={{ minWidth: 640 }}>
-                <colgroup>
-                  <col style={{ width: 72 }} />
-                  <col />
-                  <col style={{ width: 74 }} />
-                  <col style={{ width: 110 }} />
-                  <col style={{ width: 74 }} />
-                  <col style={{ width: 78 }} />
-                  <col style={{ width: 84 }} />
-                </colgroup>
+            <div className="table-scroll-container f1 bdr br4 mh180">
+              <table className="hist-table mnw640">
+                <colgroup>{[72, 0, 74, 110, 74, 78, 84].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
                 <thead>
                   <tr>
-                    <th>Method</th>
-                    <th>Endpoint URL</th>
-                    <th>Code</th>
-                    <th>Audit Status</th>
-                    <th>Probes</th>
-                    <th>Findings</th>
-                    <th>Action</th>
+                    {["Method", "Endpoint URL", "Code", "Audit Status", "Probes", "Findings", "Action"].map((h) => <th key={h}>{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {auditItems.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="dim" style={{ textAlign: "center", padding: 20 }}>
+                      <td colSpan={7} className="dim tac p20">
                         No endpoints queued for active audit yet. Start a Crawl &amp; Audit or Audit Captured scan to inspect queued targets.
                       </td>
                     </tr>
@@ -1271,7 +1174,7 @@ matchRegex: propertySources`);
               </table>
             </div>
           ) : workbenchFeed === "workflow" ? (
-            <div style={{ flex: 1, minHeight: 240, display: "flex", flexDirection: "column" }}>
+            <div className="col-f1 mnh240">
               <TaskResultsViewer
                 title={workflowTaskId === "scanner-passive" ? "Inspected traffic" : "Crawl traffic and discovered URLs"}
                 mode="crawler"
@@ -1287,7 +1190,7 @@ matchRegex: propertySources`);
               />
             </div>
           ) : workbenchFeed === "log" ? (
-            <div className="scan-activity-log" style={{ flex: 1, minHeight: 200 }}>
+            <div className="scan-activity-log f1 mnh200">
               {activity.length === 0 ? (
                 <div className="dim">No scanner activity logged yet.</div>
               ) : (
@@ -1303,76 +1206,86 @@ matchRegex: propertySources`);
           ) : (
             <>
           {trafficError && <span className="err-text">{trafficError}</span>}
-          <div className="table-scroll-container" style={{ flex: 1, minHeight: 160, border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" }}>
-            <table className="hist-table" style={{ minWidth: 640 }}>
-              <colgroup>
-                <col style={{ width: 62 }} />
-                <col style={{ width: 96 }} />
-                <col style={{ width: 124 }} />
-                <col style={{ width: 76 }} />
-                <col />
-                <col style={{ width: 76 }} />
-                <col style={{ width: 84 }} />
-                <col style={{ width: 78 }} />
-              </colgroup>
+          <div ref={trafficScrollRef} className="table-scroll-container f1 bdr br4">
+            <table className="hist-table mnw640">
+              <colgroup>{[62, 96, 124, 76, 0, 76, 84, 78].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
               <thead>
                 <tr>
                   <SortableTh label="#" active={trafficColSort === "id"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("id")} />
                   <th>Source</th>
-                  <SortableTh label="Check" active={trafficColSort === "check"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("check")} />
-                  <SortableTh label="Method" active={trafficColSort === "method"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("method")} />
-                  <SortableTh label="URL" active={trafficColSort === "url"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("url")} />
-                  <SortableTh label="Status" active={trafficColSort === "statusCode"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("statusCode")} />
-                  <SortableTh label="Bytes" active={trafficColSort === "responseBytes"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("responseBytes")} />
-                  <SortableTh label="Time" active={trafficColSort === "durationMs"} sortDir={trafficSortDir} onClick={() => toggleTrafficSort("durationMs")} />
+                  {([
+                    ["check", "Check"],
+                    ["method", "Method"],
+                    ["url", "URL"],
+                    ["statusCode", "Status"],
+                    ["responseBytes", "Bytes"],
+                    ["durationMs", "Time"],
+                  ] as const).map(([col, label]) => (
+                    <SortableTh key={col} label={label} active={trafficColSort === col} sortDir={trafficSortDir} onClick={() => toggleTrafficSort(col)} />
+                  ))}
                 </tr>
               </thead>
               <tbody>
                 {visibleTraffic.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="dim" style={{ textAlign: "center", padding: 18 }}>
+                    <td colSpan={8} className="dim tac p18">
                       No scanner probes sent yet. Run an active audit or request scan to inspect sent probes and responses.
                     </td>
                   </tr>
                 ) : (
-                  visibleTraffic.map((entry) => (
-                    <tr
-                      key={entry.id}
-                      className={trafficDetail?.id === entry.id ? "sel" : ""}
-                      onClick={() => selectTraffic(entry.id)}
-                      title={entry.error || entry.url}
-                      onContextMenu={async (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const x = e.clientX;
-                        const y = e.clientY;
-                        try {
-                          const d = trafficDetail?.id === entry.id ? trafficDetail : await api.getScanTrafficEntry(entry.id);
-                          setTrafficDetail(d);
-                          let scheme: string | undefined;
-                          let host: string | undefined;
-                          try { const u = new URL(d.url); scheme = u.protocol.replace(":", ""); host = u.host; } catch {}
-                          setTrafficCtx({
-                            x,
-                            y,
-                            items: buildHttpFlowMenu({
-                              target: { flowId: d.flowId || undefined, url: d.url, scheme, host, method: d.method, requestRaw: d.requestRaw, responseRaw: d.responseRaw },
-                              actions,
-                            }),
-                          });
-                        } catch {}
-                      }}
-                    >
-                      <td className="mono dim">{entry.id}</td>
-                      <td><span className="scan-source" title={`Source flow #${entry.flowId}`}>{entry.source} #{entry.flowId}</span></td>
-                      <td className="mono">{entry.check}</td>
-                      <td className="method">{entry.method || "—"}</td>
-                      <td className="mono">{entry.url || "Request failed"}</td>
-                      <td className={entry.error ? "status-5" : entry.statusCode >= 500 ? "status-5" : entry.statusCode >= 400 ? "status-4" : entry.statusCode >= 300 ? "status-3" : entry.statusCode >= 200 ? "status-2" : "dim"}>{entry.error ? "ERR" : entry.statusCode || "—"}</td>
-                      <td className="mono dim">{entry.responseBytes} B</td>
-                      <td className="mono dim">{entry.durationMs} ms</td>
-                    </tr>
-                  ))
+                  <>
+                    {trafficPaddingTop > 0 && (
+                      <tr className="virtual-spacer-row">
+                        <td colSpan={8} style={{ height: trafficPaddingTop, padding: 0, border: 0 }} />
+                      </tr>
+                    )}
+                    {trafficVirtualRows.map((vRow) => {
+                      const entry = visibleTraffic[vRow.index];
+                      return (
+                        <tr
+                          key={entry.id}
+                          className={trafficDetail?.id === entry.id ? "sel" : ""}
+                          onClick={() => selectTraffic(entry.id)}
+                          title={entry.error || entry.url}
+                          onContextMenu={async (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const x = e.clientX;
+                            const y = e.clientY;
+                            try {
+                              const d = trafficDetail?.id === entry.id ? trafficDetail : await api.getScanTrafficEntry(entry.id);
+                              setTrafficDetail(d);
+                              let scheme: string | undefined;
+                              let host: string | undefined;
+                              try { const u = new URL(d.url); scheme = u.protocol.replace(":", ""); host = u.host; } catch {}
+                              setTrafficCtx({
+                                x,
+                                y,
+                                items: buildHttpFlowMenu({
+                                  target: { flowId: d.flowId || undefined, url: d.url, scheme, host, method: d.method, requestRaw: d.requestRaw, responseRaw: d.responseRaw },
+                                  actions,
+                                }),
+                              });
+                            } catch {}
+                          }}
+                        >
+                          <td className="mono dim">{entry.id}</td>
+                          <td><span className="scan-source" title={`Source flow #${entry.flowId}`}>{entry.source} #{entry.flowId}</span></td>
+                          <td className="mono">{entry.check}</td>
+                          <td className="method">{entry.method || "—"}</td>
+                          <td className="mono">{entry.url || "Request failed"}</td>
+                          <td className={statusClass(entry.statusCode, entry.error)}>{entry.error ? "ERR" : entry.statusCode || "—"}</td>
+                          <td className="mono dim">{entry.responseBytes} B</td>
+                          <td className="mono dim">{entry.durationMs} ms</td>
+                        </tr>
+                      );
+                    })}
+                    {trafficPaddingBottom > 0 && (
+                      <tr className="virtual-spacer-row">
+                        <td colSpan={8} style={{ height: trafficPaddingBottom, padding: 0, border: 0 }} />
+                      </tr>
+                    )}
+                  </>
                 )}
               </tbody>
             </table>
@@ -1386,7 +1299,7 @@ matchRegex: propertySources`);
                 {trafficDetail.error && <span className="err-text">{trafficDetail.error}</span>}
                 <button onClick={() => setTrafficDetail(null)}>Close</button>
               </div>
-              <div style={{ minHeight: 260, display: "flex" }}>
+              <div className="df" style={{ minHeight: 260 }}>
                 <HttpExchangeSplit
                   requestRaw={trafficDetail.requestRaw}
                   responseRaw={trafficDetail.responseRaw}
@@ -1407,8 +1320,8 @@ matchRegex: propertySources`);
       </div>
 
       {/* Keep-Alive Tab 2: Findings */}
-      <div style={{ display: subTab === "findings" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
-        <div className="toolbar" style={{ flexWrap: "wrap", gap: 7, padding: "7px 14px", borderBottom: "1px solid var(--border)" }}>
+      <div className={`tab-panel${subTab === "findings" ? " active" : ""}`}>
+        <div className="toolbar wrap bb" style={{ gap: 7, padding: "7px 14px" }}>
           <b>Findings</b>
           {(["critical", "high", "medium", "low", "info"] as Severity[]).map((s) =>
             counts[s] ? (
@@ -1421,7 +1334,7 @@ matchRegex: propertySources`);
           <span className="grow" />
           <input
             aria-label="Search findings"
-            style={{ width: 200 }}
+            className="w200"
             placeholder="Search issue, host, rule…"
             value={findingSearch}
             onChange={(e) => setFindingSearch(e.target.value)}
@@ -1461,10 +1374,12 @@ matchRegex: propertySources`);
             Observations ({observationCount})
           </button>
           {targets.length > 0 && (
-            <label className={`check-pill ${onlyTargets ? "checked" : ""}`} title="Restrict findings list to configured Scope targets">
-              <input type="checkbox" checked={onlyTargets} onChange={(e) => setOnlyTargets(e.target.checked)} />
-              <span>Targets only</span>
-            </label>
+            <CheckPill
+              label="Targets only"
+              title="Restrict findings list to configured Scope targets"
+              checked={onlyTargets}
+              onChange={setOnlyTargets}
+            />
           )}
           <button onClick={exportFindings} disabled={visible.length === 0}>
             Export CSV
@@ -1496,23 +1411,20 @@ matchRegex: propertySources`);
           </button>
         </div>
 
-        <div className="pane" style={{ flex: 1, minHeight: 0 }}>
-          <table className="hist-table" style={{ minWidth: 700 }}>
-            <colgroup>
-              <col style={{ width: 92 }} />
-              <col />
-              <col style={{ width: 96 }} />
-              <col style={{ width: 185 }} />
-              <col style={{ width: 138 }} />
-              <col style={{ width: 120 }} />
-            </colgroup>
+        <div className="pane f1">
+          <table className="hist-table mnw700">
+            <colgroup>{[92, 0, 96, 185, 138, 120].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
             <thead>
               <tr>
-                <SortableTh label="Severity" active={findingSortCol === "severity"} sortDir={findingSortDir} onClick={() => toggleFindingSort("severity")} />
-                <SortableTh label="Issue" active={findingSortCol === "title"} sortDir={findingSortDir} onClick={() => toggleFindingSort("title")} />
-                <SortableTh label="Confidence" active={findingSortCol === "confidence"} sortDir={findingSortDir} onClick={() => toggleFindingSort("confidence")} />
-                <SortableTh label="Host" active={findingSortCol === "host"} sortDir={findingSortDir} onClick={() => toggleFindingSort("host")} />
-                <SortableTh label="Status" active={findingSortCol === "status"} sortDir={findingSortDir} onClick={() => toggleFindingSort("status")} />
+                {([
+                  ["severity", "Severity"],
+                  ["title", "Issue"],
+                  ["confidence", "Confidence"],
+                  ["host", "Host"],
+                  ["status", "Status"],
+                ] as const).map(([col, label]) => (
+                  <SortableTh key={col} label={label} active={findingSortCol === col} sortDir={findingSortDir} onClick={() => toggleFindingSort(col)} />
+                ))}
                 <th>Evidence</th>
               </tr>
             </thead>
@@ -1540,12 +1452,12 @@ matchRegex: propertySources`);
                     });
                   }}
                 >
-                  <td style={{ color: sevColor[f.severity], fontWeight: 700 }}>{f.severity.toUpperCase()}</td>
+                  <td className="fw7" style={{ color: sevColor[f.severity] }}>{f.severity.toUpperCase()}</td>
                   <td title={f.detail}>
                     {f.source === "ai" && <span className="ai-tag" title="Reported via MCP">MCP</span>}
                     {isObservation(f) && <span className="ai-tag">{f.kind === "lead" ? "Lead" : "Obs"}</span>}
                     <span>{f.title}</span>
-                    {f.ruleId && <span className="dim mono" style={{ marginLeft: 6, fontSize: 10.5 }}>{f.ruleId}</span>}
+                    {f.ruleId && <span className="dim mono ml6 fs105">{f.ruleId}</span>}
                     {(f.occurrences ?? 1) > 1 && <span className="dim"> ×{f.occurrences}</span>}
                   </td>
                   <td className="dim" title={f.confidenceReason || ""}>{f.confidence || "Unrated"}</td>
@@ -1555,7 +1467,7 @@ matchRegex: propertySources`);
                       ariaLabel={`Triage status for ${f.title}`}
                       value={statusOf(f)}
                       onChange={(val) => void setStatus(f, val as FindingStatus)}
-                      style={{ width: "100%" }}
+                      className="w100"
                       options={(["new", "confirmed", "resolved", "false-positive"] as FindingStatus[]).map((s) => ({
                         value: s,
                         label: STATUS_LABEL[s],
@@ -1563,11 +1475,11 @@ matchRegex: propertySources`);
                     />
                   </td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <div className="row" style={{ gap: 4 }}>
+                    <div className="row g4">
                       {f.scanTrafficId ? (
-                        <button onClick={() => { setSubTab("workbench"); selectTraffic(f.scanTrafficId!); }}>Probe</button>
+                        <button onClick={() => { setSubTab("workbench"); setWorkbenchFeed("probes"); selectTraffic(f.scanTrafficId!); }}>Probe</button>
                       ) : f.evidenceIds?.length ? (
-                        <button onClick={() => { setSubTab("workbench"); selectTraffic(f.evidenceIds![0]); }}>Probe ({f.evidenceIds.length})</button>
+                        <button onClick={() => { setSubTab("workbench"); setWorkbenchFeed("probes"); selectTraffic(f.evidenceIds![0]); }}>Probe ({f.evidenceIds.length})</button>
                       ) : null}
                       {f.flowId > 0 && <button onClick={() => onOpenFlow(f.flowId)}>Flow</button>}
                     </div>
@@ -1588,17 +1500,17 @@ matchRegex: propertySources`);
         </div>
 
         {selectedFinding && (
-          <div className="scan-traffic-detail" style={{ flexShrink: 0, padding: "10px 14px", borderTop: "1px solid var(--border)", background: "var(--bg-elev)" }}>
-            <div className="row wrap" style={{ gap: 8 }}>
+          <div className="scan-traffic-detail sh0 bt bg-e p10">
+            <div className="row wrap">
               <strong style={{ color: sevColor[selectedFinding.severity] }}>{selectedFinding.severity.toUpperCase()}</strong>
               <b>{selectedFinding.title}</b>
               <span className="mono dim">{selectedFinding.url || selectedFinding.host}</span>
               <span className="grow" />
               <button onClick={() => setSelectedFindingId(null)}>Close</button>
             </div>
-            <div className="dim" style={{ fontSize: 12, marginTop: 4 }}>{selectedFinding.detail}</div>
+            <div className="dim fs12 mt4">{selectedFinding.detail}</div>
             {selectedFinding.confidenceReason && (
-              <div className="mono dim" style={{ fontSize: 11, marginTop: 4 }}>Evidence: {selectedFinding.confidenceReason}</div>
+              <div className="mono dim fs11 mt4">Evidence: {selectedFinding.confidenceReason}</div>
             )}
           </div>
         )}
@@ -1606,11 +1518,11 @@ matchRegex: propertySources`);
       </div>
 
       {/* Keep-Alive Tab 3: Custom Rules & BChecks */}
-      <div className="pane pad" style={{ display: subTab === "rules" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column", gap: 14 }}>
+      <div className={subTab === "rules" ? "pane pad col-f1" : "tab-panel"} style={subTab === "rules" ? { gap: 14 } : undefined}>
         <section className="discovery-card">
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row row-bet">
             <b>Custom Passive Matching Rules ({customRules.length})</b>
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row g6">
               <button
                 onClick={() =>
                   setCustomRules((prev) => [
@@ -1637,21 +1549,16 @@ matchRegex: propertySources`);
             </div>
           </div>
           {customRules.length === 0 ? (
-            <div className="dim" style={{ fontSize: 12 }}>No custom passive regex rules defined yet. Click + Add Rule to match secrets or headers automatically.</div>
+            <div className="dim fs12">No custom passive regex rules defined yet. Click + Add Rule to match secrets or headers automatically.</div>
           ) : (
             <div className="rule-list">
-              {customRules.map((r, idx) => (
+              {customRules.map((r, idx) => {
+                const patchRule = (patch: Partial<CustomScanRule>) =>
+                  setCustomRules((prev) => prev.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+                return (
                 <div key={r.id} className={`rule-card ${!r.enabled ? "disabled-rule" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={r.enabled}
-                    onChange={(e) => setCustomRules((prev) => prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))}
-                  />
-                  <input
-                    value={r.name}
-                    placeholder="Rule title"
-                    onChange={(e) => setCustomRules((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))}
-                  />
+                  <input type="checkbox" checked={r.enabled} onChange={(e) => patchRule({ enabled: e.target.checked })} />
+                  <input value={r.name} placeholder="Rule title" onChange={(e) => patchRule({ name: e.target.value })} />
                   <SelectMenu
                     ariaLabel="Rule severity"
                     value={r.severity}
@@ -1661,34 +1568,24 @@ matchRegex: propertySources`);
                       { value: "medium", label: "Medium" },
                       { value: "high", label: "High" },
                     ]}
-                    onChange={(val) => setCustomRules((prev) => prev.map((x, i) => (i === idx ? { ...x, severity: val as Severity } : x)))}
+                    onChange={(val) => patchRule({ severity: val as Severity })}
                   />
-                  <input
-                    className="mono grow"
-                    value={r.bodyRegex}
-                    placeholder="Response body or header regex"
-                    onChange={(e) => setCustomRules((prev) => prev.map((x, i) => (i === idx ? { ...x, bodyRegex: e.target.value } : x)))}
-                  />
-                  <input
-                    className="mono"
-                    value={r.headerName || ""}
-                    placeholder="Header (blank = body)"
-                    style={{ width: 150 }}
-                    onChange={(e) => setCustomRules((prev) => prev.map((x, i) => (i === idx ? { ...x, headerName: e.target.value } : x)))}
-                  />
+                  <input className="mono grow" value={r.bodyRegex} placeholder="Response body or header regex" onChange={(e) => patchRule({ bodyRegex: e.target.value })} />
+                  <input className="mono w150" value={r.headerName || ""} placeholder="Header (blank = body)" onChange={(e) => patchRule({ headerName: e.target.value })} />
                   <button className="danger" onClick={() => setCustomRules((prev) => prev.filter((_, i) => i !== idx))}>
                     Remove
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
 
         <section className="discovery-card">
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row row-bet">
             <b>Active BChecks ({bchecks.length} installed · {bchecks.filter((b) => b.enabled).length} enabled)</b>
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row g6">
               <button
                 onClick={async () => {
                   try {
@@ -1751,7 +1648,7 @@ matchRegex: propertySources`);
             </div>
           )}
 
-          <div style={{ height: 165, display: "flex", border: "1px solid var(--border)", borderRadius: 4, overflow: "hidden" }}>
+          <div className="oh bdr br4 df" style={{ height: 165 }}>
             <LazyCodeEditor
               value={bcheckYaml}
               language="yaml"
@@ -1766,13 +1663,13 @@ matchRegex: propertySources`);
       </div>
 
       {/* Keep-Alive Tab 4: Scan Events */}
-      <div style={{ display: subTab === "events" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
-        <section className="scan-work-panel" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <div className={`tab-panel${subTab === "events" ? " active" : ""}`}>
+        <section className="scan-work-panel col-f1">
           <div className="row">
             <b>Scan Events</b>
             <span className="pill mono">{activity.length}</span>
           </div>
-          <div className="scan-activity-log" role="log" aria-live="polite" style={{ flex: 1, maxHeight: "none" }}>
+          <div className="scan-activity-log f1" role="log" aria-live="polite" style={{ maxHeight: "none" }}>
             {activity.length === 0 ? (
               <span className="dim">No scan events recorded yet.</span>
             ) : (

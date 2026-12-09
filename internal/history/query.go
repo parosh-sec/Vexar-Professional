@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -59,8 +60,9 @@ func tokenizeQuery(s string) ([]queryToken, error) {
 	var out []queryToken
 	i := 0
 	for i < len(s) {
-		if unicode.IsSpace(rune(s[i])) {
-			i++
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			i += size
 			continue
 		}
 		switch s[i] {
@@ -73,24 +75,22 @@ func tokenizeQuery(s string) ([]queryToken, error) {
 			i++
 			continue
 		case '!':
-			// Check for prefix negation when not immediately part of a field!=val operator
-			if len(out) == 0 || out[len(out)-1].kind != tokWord {
-				out = append(out, queryToken{kind: tokNot, text: "!"})
-				i++
-				continue
-			}
+			out = append(out, queryToken{kind: tokNot, text: "!"})
+			i++
+			continue
 		}
 
-		// Read one logical term (handling quoted segments inline so req.path:"foo bar" stays one token)
+		// Read one logical term (handling quoted segments and full UTF-8 runes inline).
 		var buf strings.Builder
 		inQuote := byte(0)
 		escaped := false
 		for i < len(s) {
+			r, size = utf8.DecodeRuneInString(s[i:])
 			ch := s[i]
 			if escaped {
-				buf.WriteByte(ch)
+				buf.WriteString(s[i : i+size])
 				escaped = false
-				i++
+				i += size
 				continue
 			}
 			if inQuote != 0 {
@@ -104,8 +104,8 @@ func tokenizeQuery(s string) ([]queryToken, error) {
 					i++
 					continue
 				}
-				buf.WriteByte(ch)
-				i++
+				buf.WriteString(s[i : i+size])
+				i += size
 				continue
 			}
 			if ch == '"' || ch == '\'' {
@@ -113,11 +113,11 @@ func tokenizeQuery(s string) ([]queryToken, error) {
 				i++
 				continue
 			}
-			if unicode.IsSpace(rune(ch)) || ch == '(' || ch == ')' {
+			if unicode.IsSpace(r) || ch == '(' || ch == ')' {
 				break
 			}
-			buf.WriteByte(ch)
-			i++
+			buf.WriteString(s[i : i+size])
+			i += size
 		}
 		if inQuote != 0 {
 			return nil, fmt.Errorf("unterminated quote in query")
@@ -327,6 +327,9 @@ func compileClause(clause string) (QueryPredicate, error) {
 }
 
 func splitClause(s string) (field, op, val string, ok bool) {
+	bestIdx := -1
+	bestSymLen := 0
+	bestOp := ""
 	for _, sep := range []struct {
 		sym string
 		op  string
@@ -342,15 +345,22 @@ func splitClause(s string) (field, op, val string, ok bool) {
 		{":", ""},
 	} {
 		if idx := strings.Index(s, sep.sym); idx > 0 {
-			f := s[:idx]
-			v := s[idx+len(sep.sym):]
-			if sep.op == "" {
-				return f, "default", v, true
+			if bestIdx == -1 || idx < bestIdx {
+				bestIdx = idx
+				bestSymLen = len(sep.sym)
+				bestOp = sep.op
 			}
-			return f, sep.op, v, true
 		}
 	}
-	return "", "", "", false
+	if bestIdx <= 0 {
+		return "", "", "", false
+	}
+	f := s[:bestIdx]
+	v := s[bestIdx+bestSymLen:]
+	if bestOp == "" {
+		return f, "default", v, true
+	}
+	return f, bestOp, v, true
 }
 
 func stringPred(extract func(*proxy.Flow) string, op, val string, exactDefault bool) (QueryPredicate, error) {

@@ -6,10 +6,60 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/vexar/vexar/internal/crawler"
+	"github.com/vexar/vexar/internal/sequencer"
 )
+
+func resolveAllowedWordlistPath(rootsFn func() []string, rawPath string, wantDir bool) (string, error) {
+	cleaned := strings.TrimSpace(rawPath)
+	if cleaned == "" {
+		return "", nil
+	}
+	if rootsFn == nil {
+		return "", fmt.Errorf("custom wordlist paths are disabled because no allowed wordlist roots are configured; use built-in preset names")
+	}
+	roots := rootsFn()
+	if len(roots) == 0 {
+		return "", fmt.Errorf("no local wordlist directories are configured/detected; add a SecLists folder in Desktop settings or use preset")
+	}
+	absTarget, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("invalid wordlist path: %w", err)
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return "", fmt.Errorf("wordlist path unavailable: %w", err)
+	}
+	info, err := os.Stat(resolvedTarget)
+	if err != nil {
+		return "", fmt.Errorf("wordlist path stat failed: %w", err)
+	}
+	if !wantDir && info.IsDir() {
+		return "", fmt.Errorf("wordlist_path must be a file, not a directory")
+	}
+	if wantDir && !info.IsDir() {
+		return "", fmt.Errorf("wordlist root must be a directory")
+	}
+	for _, root := range roots {
+		absRoot, err := filepath.Abs(strings.TrimSpace(root))
+		if err != nil {
+			continue
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+		if err != nil {
+			resolvedRoot = filepath.Clean(absRoot)
+		}
+		rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return resolvedTarget, nil
+		}
+	}
+	return "", fmt.Errorf("wordlist path %q is outside configured wordlist directories", rawPath)
+}
 
 func (s *Server) normalizeTargetOrigin(rawURL string) (scheme, hostPort, path string, err error) {
 	u, perr := url.Parse(strings.TrimSpace(rawURL))
@@ -252,15 +302,22 @@ func (s *Server) startDiscoveryTaskTool(ctx context.Context, args json.RawMessag
 	if a.MaxRequests <= 0 || a.MaxRequests > 5000 {
 		a.MaxRequests = 250
 	}
-	if msg, ok := s.reserveBudget(min(a.MaxRequests, 50)); !ok {
-		return errorResult("%s", msg)
-	}
 	taskID := strings.TrimSpace(wrapper.TaskID)
 	if taskID == "" {
 		taskID = "mcp-discovery"
 	}
 	if a.Preset == "" && a.WordlistPath == "" && len(a.CustomPaths) == 0 {
 		a.Preset = "common"
+	}
+	if strings.TrimSpace(a.WordlistPath) != "" {
+		safePath, err := resolveAllowedWordlistPath(s.deps.AllowedWordlistRoots, a.WordlistPath, false)
+		if err != nil {
+			return errorResult("%s", err.Error())
+		}
+		a.WordlistPath = safePath
+	}
+	if msg, ok := s.reserveBudget(min(a.MaxRequests, 50)); !ok {
+		return errorResult("%s", msg)
 	}
 	if !wrapper.Wait {
 		go func() {
@@ -442,7 +499,23 @@ func (s *Server) searchWordlistsTool(args json.RawMessage) toolResult {
 	if s.deps.SearchWordlists == nil {
 		return errorResult("SecLists/wordlists search is unavailable")
 	}
-	items, totalMatched, totalIndexed, err := s.deps.SearchWordlists(a.Root, a.Category, a.Query)
+	root := strings.TrimSpace(a.Root)
+	if root != "" {
+		safeRoot, err := resolveAllowedWordlistPath(s.deps.AllowedWordlistRoots, root, true)
+		if err != nil {
+			return errorResult("%s", err.Error())
+		}
+		root = safeRoot
+	} else if s.deps.AllowedWordlistRoots != nil {
+		roots := s.deps.AllowedWordlistRoots()
+		if len(roots) > 0 {
+			root = roots[0]
+		}
+	}
+	if root == "" {
+		return errorResult("no SecLists/wordlists directory available; pass presets=true for built-in presets")
+	}
+	items, totalMatched, totalIndexed, err := s.deps.SearchWordlists(root, a.Category, a.Query)
 	if err != nil {
 		return errorResult("wordlist search failed: %s", err.Error())
 	}
@@ -961,5 +1034,61 @@ func (s *Server) extractTargetDiscoveryTool(args json.RawMessage) toolResult {
 	return toolResult{
 		Content:           []map[string]string{{"type": "text", "text": b.String()}},
 		StructuredContent: map[string]any{"total": total, "artifacts": items},
+	}
+}
+
+func (s *Server) sequencerAnalyzeTool(args json.RawMessage) toolResult {
+	var a struct {
+		Samples       []string `json:"samples"`
+		FlowIDs       []int64  `json:"flow_ids"`
+		ExtractMode   string   `json:"extract_mode"`
+		ExtractParam  string   `json:"extract_param"`
+		ExtractTarget string   `json:"extract_target"`
+	}
+	_ = json.Unmarshal(args, &a)
+
+	samples := append([]string{}, a.Samples...)
+	var extractErrors int
+	if len(a.FlowIDs) > 0 {
+		if s.deps.Store == nil {
+			return errorResult("history store unavailable")
+		}
+		cfg := sequencer.ExtractConfig{
+			Mode:   a.ExtractMode,
+			Param:  a.ExtractParam,
+			Target: a.ExtractTarget,
+		}
+		for _, id := range a.FlowIDs {
+			f, ok := s.deps.Store.Get(id)
+			if !ok || f == nil {
+				extractErrors++
+				continue
+			}
+			tok, err := sequencer.ExtractFromResponse(string(f.Response.Raw), cfg)
+			if err != nil {
+				extractErrors++
+				continue
+			}
+			samples = append(samples, tok)
+		}
+	}
+	if len(samples) == 0 {
+		return errorResult("provide samples or flow_ids with extract_mode and extract_param")
+	}
+	rep := sequencer.Analyze(samples)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Sequencer Analysis (%d samples, confidence: %s)\n", rep.SampleCount, rep.Confidence)
+	fmt.Fprintf(&b, "- Unique: %d | Duplicates: %d | Charset: %s\n", rep.UniqueCount, rep.DuplicateCount, rep.Charset)
+	fmt.Fprintf(&b, "- Length: min=%d max=%d avg=%.2f\n", rep.MinLength, rep.MaxLength, rep.AvgLength)
+	fmt.Fprintf(&b, "- Shannon entropy: %.3f bits/char | Est. total: %.2f bits\n", rep.ShannonBitsPerChar, rep.EstimatedTotalEntropyBits)
+	fmt.Fprintf(&b, "- Monobit ratio: %.4f (pass=%v) | Runs ratio: %.4f (pass=%v) | Chi2: %.2f\n", rep.MonobitRatio, rep.MonobitPass, rep.RunsRatio, rep.RunsPass, rep.ByteChiSquared)
+	if extractErrors > 0 {
+		fmt.Fprintf(&b, "- Extraction errors: %d\n", extractErrors)
+	}
+	fmt.Fprintf(&b, "Summary: %s\nNote: %s", rep.Summary, rep.Limitations)
+
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": b.String()}},
+		StructuredContent: map[string]any{"report": rep, "extract_errors": extractErrors},
 	}
 }

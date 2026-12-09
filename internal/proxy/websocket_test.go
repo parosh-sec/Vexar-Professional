@@ -2,11 +2,13 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // required by RFC 6455's handshake, not for security
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"testing"
@@ -229,5 +231,47 @@ func TestWebSocketUpgradeNotBrokenByHopByHopStripping(t *testing.T) {
 	h.Set("Connection", "keep-alive, Upgrade")
 	if !isWebSocketUpgrade(h) {
 		t.Fatal("comma-separated Connection token list not handled")
+	}
+}
+
+func TestWebSocketInterleavedPingDoesNotCorruptFragmentedData(t *testing.T) {
+	var in bytes.Buffer
+	// Fragment 1: FIN=0, opcode=Text, "hel"
+	in.Write([]byte{0x01, 0x03})
+	in.WriteString("hel")
+	// Interleaved control frame: Ping "p"
+	_ = writeWSFrame(&in, WSOpPing, false, []byte("p"))
+	// Fragment 2: FIN=1, opcode=Continuation, "lo"
+	_ = writeWSFrame(&in, WSOpContinuation, false, []byte("lo"))
+
+	var out bytes.Buffer
+	var seen []string
+	pipeAndCaptureIntercept(
+		"server->client",
+		&in,
+		&out,
+		func(f WSFrame) (bool, bool, WSOpcode, []byte) {
+			if f.Opcode == WSOpText && string(f.Payload) == "hello" {
+				return true, true, WSOpText, []byte("EDITED")
+			}
+			return true, false, f.Opcode, f.Payload
+		},
+		func(f WSFrame) {
+			seen = append(seen, f.Opcode.String()+":"+string(f.Payload))
+		},
+	)
+
+	// Output must contain ONLY Ping("p") followed by single edited Text("EDITED") — never stray "hel"!
+	r := bytes.NewReader(out.Bytes())
+	_, f1, err := readWSFrame(r)
+	if err != nil || f1.Opcode != WSOpPing || string(f1.Payload) != "p" {
+		t.Fatalf("frame 1 = %+v err=%v, want ping(p)", f1, err)
+	}
+	_, f2, err := readWSFrame(r)
+	if err != nil || f2.Opcode != WSOpText || string(f2.Payload) != "EDITED" {
+		t.Fatalf("frame 2 = %+v err=%v, want single text(EDITED)", f2, err)
+	}
+	if _, _, err := readWSFrame(r); err != io.EOF {
+		t.Fatalf("expected clean EOF after 2 frames, got err=%v", err)
 	}
 }

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { api, on, TamperLogEntry, TamperScriptItem, copyText } from "../lib/api";
+import { api, on, TamperLogEntry, TamperScriptItem, TamperState, copyText } from "../lib/api";
 import { notify } from "../lib/toast";
 import { promptDialog } from "../lib/dialogs";
 import ResizableSplit from "./ResizableSplit";
@@ -7,35 +7,15 @@ import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
 import LazyCodeEditor, { CodeEditorHandle } from "./LazyCodeEditor";
 
-const DEFAULT_SCRIPT = `// VEXAR JavaScript Tamper Script
-// Programmatic request/response transformation engine for security testing
-
-function onRequest(req) {
-  // Available properties:
-  // req.method, req.url, req.path, req.host
-  // req.getHeader(name), req.setHeader(name, value), req.removeHeader(name)
-  // req.getBody(), req.setBody(str), req.drop()
-  //
-  // Cryptographic utilities:
-  // crypto.hmacSha256(secret, message)
-  // crypto.sha256(data) / crypto.md5(data) / crypto.sha1(data)
-  // crypto.hexEncode(data) / crypto.hexDecode(data)
-  // base64.encode(data) / base64.decode(data)
-  // uuid.v4()
-
-  if (req.path.startsWith("/api/")) {
-    console.log("Inspecting outbound API request:", req.method, req.path);
-  }
+const DEFAULT_SCRIPT = `function onRequest(req) {
+  // req: method, url, path, host, getHeader/setHeader/removeHeader, getBody/setBody, drop
+  // utils: crypto.{hmacSha256,sha256,md5,sha1,hexEncode,hexDecode}, base64.{encode,decode}, uuid.v4()
+  if (req.path.startsWith("/api/")) console.log("API:", req.method, req.path);
 }
 
 function onResponse(res) {
-  // Available properties:
-  // res.statusCode, res.getHeader(name), res.setHeader(name, val), res.removeHeader(name)
-  // res.getBody(), res.setBody(str), res.drop()
-
-  if (res.statusCode >= 400) {
-    console.warn("Received error status code:", res.statusCode);
-  }
+  // res: statusCode, getHeader/setHeader/removeHeader, getBody/setBody, drop
+  if (res.statusCode >= 400) console.warn("Status:", res.statusCode);
 }
 `;
 
@@ -48,19 +28,11 @@ const TEMPLATES = [
         name: "HMAC-SHA256 Request Signer",
         description: "Recalculates signature header over modified request body",
         code: `function onRequest(req) {
-  // Automatically recompute HMAC-SHA256 signature when body changes in Repeater/Intruder
-  var secret = "my_api_client_secret_key";
-  var body = req.getBody() || "";
-  var timestamp = String(Date.now());
-  
-  // Example: signature over timestamp + body
-  var signature = crypto.hmacSha256(secret, timestamp + ":" + body);
-  
-  req.setHeader("X-Signature", signature);
-  req.setHeader("X-Timestamp", timestamp);
-  console.log("Computed HMAC signature for", req.path, "->", signature.slice(0, 16) + "...");
+  var secret = "my_api_client_secret_key", body = req.getBody() || "", ts = String(Date.now());
+  var sig = crypto.hmacSha256(secret, ts + ":" + body);
+  req.setHeader("X-Signature", sig);
+  req.setHeader("X-Timestamp", ts);
 }
-
 function onResponse(res) {}`,
       },
       {
@@ -68,14 +40,9 @@ function onResponse(res) {}`,
         name: "Dynamic Bearer Token Injector",
         description: "Injects dynamic authentication bearer token into API requests",
         code: `var TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...";
-
 function onRequest(req) {
-  if (req.path.startsWith("/api/")) {
-    req.setHeader("Authorization", "Bearer " + TOKEN);
-    console.log("Injected Bearer token into", req.path);
-  }
+  if (req.path.startsWith("/api/")) req.setHeader("Authorization", "Bearer " + TOKEN);
 }
-
 function onResponse(res) {}`,
       },
     ],
@@ -88,30 +55,19 @@ function onResponse(res) {}`,
         name: "Admin IP Header Bypass",
         description: "Adds X-Forwarded-For and X-Real-IP to bypass reverse proxy ACLs",
         code: `function onRequest(req) {
-  // Spoof internal localhost headers to test for reverse-proxy authorization bypasses
-  req.setHeader("X-Forwarded-For", "127.0.0.1");
-  req.setHeader("X-Real-IP", "127.0.0.1");
-  req.setHeader("X-Custom-IP-Authorization", "127.0.0.1");
+  ["X-Forwarded-For", "X-Real-IP", "X-Custom-IP-Authorization"].forEach(function (h) { req.setHeader(h, "127.0.0.1"); });
   req.setHeader("X-Original-URL", req.path);
-  console.log("Injected IP spoofing headers into", req.path);
 }
-
 function onResponse(res) {}`,
       },
       {
         id: "cors_tester",
         name: "CORS Origin Reflection Probe",
         description: "Injects attacker Origin and null Origin to test CORS misconfigurations",
-        code: `function onRequest(req) {
-  // Inject malicious origin to test CORS reflection
-  req.setHeader("Origin", "https://attacker.evil.com");
-}
-
+        code: `function onRequest(req) { req.setHeader("Origin", "https://attacker.evil.com"); }
 function onResponse(res) {
-  var acao = res.getHeader("Access-Control-Allow-Origin");
-  var acac = res.getHeader("Access-Control-Allow-Credentials");
-  if (acao === "https://attacker.evil.com" && acac === "true") {
-    console.error("CRITICAL CORS VULNERABILITY DETECTED! Origin reflected with credentials on", res.statusCode);
+  if (res.getHeader("Access-Control-Allow-Origin") === "https://attacker.evil.com" && res.getHeader("Access-Control-Allow-Credentials") === "true") {
+    console.error("CORS reflection with credentials:", res.statusCode);
   }
 }`,
       },
@@ -125,15 +81,8 @@ function onResponse(res) {
         name: "Drop Analytics & Telemetry Noise",
         description: "Silently drops Sentry, Datadog, and Google Analytics pings",
         code: `function onRequest(req) {
-  var noisyHosts = ["google-analytics.com", "stats.g.doubleclick.net", "sentry.io", "datadoghq.com", "segment.io"];
-  for (var i = 0; i < noisyHosts.length; i++) {
-    if (req.host.indexOf(noisyHosts[i]) !== -1) {
-      console.log("Dropped telemetry noise request to:", req.host);
-      return null; // returning null or calling req.drop() cancels the request
-    }
-  }
+  if (/google-analytics\\.com|doubleclick\\.net|sentry\\.io|datadoghq\\.com|segment\\.io/.test(req.host)) return null;
 }
-
 function onResponse(res) {}`,
       },
       {
@@ -141,14 +90,11 @@ function onResponse(res) {}`,
         name: "Strip Security Headers (CSP / HSTS)",
         description: "Removes CSP, X-Frame-Options, and HSTS for local testing",
         code: `function onRequest(req) {}
-
 function onResponse(res) {
-  // Strip security headers to facilitate DOM XSS analysis and frame embedding
   res.removeHeader("Content-Security-Policy");
   res.removeHeader("X-Frame-Options");
   res.removeHeader("Strict-Transport-Security");
   res.setHeader("Access-Control-Allow-Origin", "*");
-  console.log("Stripped security headers from response status:", res.statusCode);
 }`,
       },
     ],
@@ -161,14 +107,10 @@ function onResponse(res) {
         name: "Rewrite JSON Response Body",
         description: "Modifies JSON fields (e.g. isAdmin, role) in API responses",
         code: `function onRequest(req) {}
-
 function onResponse(res) {
   var body = res.getBody();
   if (body && body.indexOf('"role":') !== -1) {
-    var modified = body.replace(/"role"\\s*:\\s*"user"/g, '"role":"admin"')
-                       .replace(/"isAdmin"\\s*:\\s*false/g, '"isAdmin":true');
-    res.setBody(modified);
-    console.log("Modified user role in response JSON");
+    res.setBody(body.replace(/"role"\\s*:\\s*"user"/g, '"role":"admin"').replace(/"isAdmin"\\s*:\\s*false/g, '"isAdmin":true'));
   }
 }`,
       },
@@ -177,13 +119,10 @@ function onResponse(res) {
         name: "Automated Header Injection Probe",
         description: "Injects blind injection canary into custom headers",
         code: `function onRequest(req) {
-  // Inject canary token into common proxy headers
-  var canary = "vexar-probe-" + uuid.v4().slice(0, 8);
-  req.setHeader("X-Request-ID", canary);
-  req.setHeader("X-Forwarded-Host", canary + ".target.local");
-  console.log("Attached injection canary:", canary);
+  var c = "vexar-probe-" + uuid.v4().slice(0, 8);
+  req.setHeader("X-Request-ID", c);
+  req.setHeader("X-Forwarded-Host", c + ".target.local");
 }
-
 function onResponse(res) {}`,
       },
     ],
@@ -237,8 +176,9 @@ export default function TamperView() {
   useEffect(() => {
     const draft = localStorage.getItem("vexar_tamper_draft");
     api.tamperGetScript()
-      .then((res: [string, boolean]) => {
-        const [code, isEnabled] = res;
+      .then((res: TamperState) => {
+        const code = res?.script ?? "";
+        const isEnabled = Boolean(res?.enabled);
         if (code) {
           setScript(code);
         } else if (draft) {
@@ -264,9 +204,10 @@ export default function TamperView() {
     });
     const unsubChanged = on("tamper:changed", () => {
       api.tamperGetScript()
-        .then(([code, isEnabled]) => {
+        .then((res: TamperState) => {
+          const code = res?.script ?? "";
           if (code) setScript(code);
-          setEnabled(isEnabled);
+          setEnabled(Boolean(res?.enabled));
         })
         .catch(() => {});
       api.tamperGetLibrary().then((items) => setLibrary(items || [])).catch(() => {});
@@ -482,8 +423,7 @@ export default function TamperView() {
         </button>
       </div>
 
-      {/* CodeMirror 6 JavaScript Editor */}
-      <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", position: "relative", background: "var(--bg)" }}>
+      <div className="f1 pr oh" style={{ display: "flex", background: "var(--bg)" }}>
         <LazyCodeEditor
           ref={editorRef}
           value={script}
@@ -499,7 +439,7 @@ export default function TamperView() {
       </div>
 
       {/* Editor Footer Status Bar */}
-      <div className="toolbar" style={{ borderTop: "1px solid var(--border)", borderBottom: 0, fontSize: 11, color: "var(--text-dim)" }}>
+      <div className="toolbar bt fs11 c-dim" style={{ borderBottom: 0 }}>
         <span>JavaScript (ES6+)</span>
         <span>UTF-8</span>
         <span>Spaces: 2</span>
@@ -579,16 +519,13 @@ export default function TamperView() {
                   color: isErr ? "var(--err)" : isWarn ? "var(--warn)" : "var(--text)",
                 }}
               >
-                <span className="dim" style={{ minWidth: 72, flexShrink: 0 }}>
+                <span className="dim sh0" style={{ minWidth: 72 }}>
                   {l.timestamp ? new Date(l.timestamp).toLocaleTimeString() : "—"}
                 </span>
-                <span
-                  className={isErr ? "err-text" : isWarn ? "dim" : "dim"}
-                  style={{ minWidth: 46, flexShrink: 0, fontWeight: 700 }}
-                >
+                <span className={`${isErr ? "err-text" : "dim"} sh0 fw7`} style={{ minWidth: 46 }}>
                   [{lvl}]
                 </span>
-                <span style={{ wordBreak: "break-word", whiteSpace: "pre-wrap", flex: 1, minWidth: 0 }}>{l.message}</span>
+                <span className="f1 pre-wrap" style={{ wordBreak: "break-word" }}>{l.message}</span>
               </div>
             );
           })
@@ -609,7 +546,7 @@ export default function TamperView() {
         <span className="grow" />
 
         {/* Security Templates Popover */}
-        <div style={{ position: "relative" }} ref={templatesMenuRef}>
+        <div className="pr" ref={templatesMenuRef}>
           <button
             type="button"
             aria-pressed={templatesMenuOpen}
@@ -622,48 +559,23 @@ export default function TamperView() {
           </button>
 
           {templatesMenuOpen && (
-            <div
-              className="col"
-              style={{
-                position: "absolute",
-                top: "calc(100% + 4px)",
-                right: 0,
-                width: 330,
-                maxHeight: 380,
-                overflowY: "auto",
-                zIndex: 100,
-                background: "var(--bg-elev-2)",
-                border: "1px solid var(--border-strong)",
-                boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
-                borderRadius: "var(--radius)",
-                padding: "8px 6px",
-                gap: 8,
-              }}
-            >
+            <div className="col tamper-pop">
               {TEMPLATES.map((cat, ci) => (
                 <div key={ci} className="col" style={{ gap: 2 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-dim)", padding: "2px 8px" }}>
-                    {cat.category}
-                  </div>
+                  <div className="fs11 fw6 c-dim" style={{ padding: "2px 8px" }}>{cat.category}</div>
                   {cat.items.map((it) => (
                     <button
                       key={it.id}
                       type="button"
-                      className="btn-subtle col"
-                      style={{
-                        alignItems: "flex-start",
-                        textAlign: "left",
-                        padding: "6px 8px",
-                        gap: 2,
-                        width: "100%",
-                      }}
+                      className="btn-subtle col w100 as-fs"
+                      style={{ textAlign: "left", padding: "6px 8px", gap: 2 }}
                       onClick={() => {
                         loadTemplate(it.id);
                         setTemplatesMenuOpen(false);
                       }}
                     >
-                      <span style={{ fontWeight: 600, color: "var(--text)" }}>{it.name}</span>
-                      <span className="dim" style={{ fontSize: 11, lineHeight: "1.3" }}>{it.description}</span>
+                      <span className="fw6" style={{ color: "var(--text)" }}>{it.name}</span>
+                      <span className="dim fs11" style={{ lineHeight: "1.3" }}>{it.description}</span>
                     </button>
                   ))}
                 </div>
@@ -709,41 +621,26 @@ export default function TamperView() {
         </button>
 
         <nav className="workbench-views" aria-label="Editor layout">
-          <button
-            type="button"
-            aria-pressed={layoutMode === "split"}
-            onClick={() => setLayoutMode("split")}
-            title="Split View (Editor on Left, Console on Right)"
-          >
-            <Icon name="columns" size={13} />
-          </button>
-          <button
-            type="button"
-            aria-pressed={layoutMode === "stacked"}
-            onClick={() => setLayoutMode("stacked")}
-            title="Stacked View (Editor on Top, Console on Bottom)"
-          >
-            <Icon name="layout" size={13} />
-          </button>
-          <button
-            type="button"
-            aria-pressed={layoutMode === "fullscreen"}
-            onClick={() => setLayoutMode("fullscreen")}
-            title="Full screen Editor (Console Minimized)"
-          >
-            <Icon name="maximize" size={13} />
-          </button>
+          {([
+            ["split", "columns", "Split View (Editor on Left, Console on Right)"],
+            ["stacked", "layout", "Stacked View (Editor on Top, Console on Bottom)"],
+            ["fullscreen", "maximize", "Full screen Editor (Console Minimized)"],
+          ] as const).map(([m, icon, title]) => (
+            <button key={m} type="button" aria-pressed={layoutMode === m} onClick={() => setLayoutMode(m)} title={title}>
+              <Icon name={icon} size={13} />
+            </button>
+          ))}
         </nav>
       </div>
 
       {/* Configuration Strip */}
       {configOpen && (
-        <div className="workbench-feedback col" style={{ gap: 8 }}>
-          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <div className="workbench-feedback col g8">
+          <div className="row row-bet">
             <b>Tamper Engine Runtime Settings</b>
             <button type="button" className="btn-subtle" onClick={() => setConfigOpen(false)}>Close</button>
           </div>
-          <div className="row wrap" style={{ gap: 12, alignItems: "flex-end" }}>
+          <div className="row wrap g12 ae">
             <label className="field" style={{ minWidth: 200 }}>
               <span>Execution Timeout (ms)</span>
               <input
@@ -767,8 +664,8 @@ export default function TamperView() {
           <div className="split-v">
             {renderEditor()}
             <div
-              className="toolbar"
-              style={{ borderTop: "1px solid var(--border)", borderBottom: 0, cursor: "pointer" }}
+              className="toolbar bt cp"
+              style={{ borderBottom: 0 }}
               onClick={() => setLayoutMode("split")}
               title="Click to restore split view with execution console"
             >

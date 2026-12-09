@@ -71,8 +71,8 @@ func TestMCPProAutomationToolsAndSecurityFixes(t *testing.T) {
 		RunPassiveAudit: func(seedOrHost string) (int, int, error) {
 			return 1, 2, nil
 		},
-		GetBChecks: func() []BCheckRule { return bchecks },
-		SetBChecks: func(in []BCheckRule) error { bchecks = in; return nil },
+		GetBChecks:       func() []BCheckRule { return bchecks },
+		SetBChecks:       func(in []BCheckRule) error { bchecks = in; return nil },
 		TamperSetEnabled: func(e bool) { tamperEnabled = e },
 		FilterIntruderRun: func(runID string, filter IntruderFilterRequest) ([]IntruderResultSummary, error) {
 			return []IntruderResultSummary{{Index: 7, StatusCode: 200, Length: 400, Matched: true, Payloads: []string{"secret=xyz"}, Extracted: "admin_tok"}}, nil
@@ -143,5 +143,64 @@ func TestMCPProAutomationToolsAndSecurityFixes(t *testing.T) {
 	}
 	if r, ok := s.callTool("extract_target_discovery", json.RawMessage(`{"kind":"secret"}`)); !ok || r.IsError || !strings.Contains(r.Content[0]["text"], "API Key") {
 		t.Fatalf("extract_target_discovery failed: %+v", r)
+	}
+}
+
+func TestMCPWordlistContainmentAndWhitespaceDeleteGuards(t *testing.T) {
+	dir := t.TempDir()
+	store := history.New(50)
+	s := NewServer(Deps{
+		Store: store,
+		GetScopeConfig: func() scope.Config {
+			return scope.NormalizeConfig(scope.Config{
+				Enabled: true,
+				Include: []scope.Rule{{Enabled: true, Protocol: "https", Host: "app.example.com"}},
+			})
+		},
+		AllowedWordlistRoots: func() []string { return []string{dir} },
+		RunDiscoveryTask: func(taskID string, cfg DiscoveryTaskRequest) ([]DiscoveryHitItem, error) {
+			return nil, nil
+		},
+	}, func() Options {
+		return Options{Level: LevelReadWrite, AllowDelete: false, AllowScopeMutation: true, Budget: 100}
+	})
+
+	// Arbitrary wordlist outside allowed root must be blocked.
+	if res, ok := s.callTool("start_discovery_task", json.RawMessage(`{"base_url":"https://app.example.com/","wordlist_path":"/etc/passwd"}`)); !ok || !res.IsError {
+		t.Fatalf("expected /etc/passwd wordlist_path to be blocked, got: %+v", res)
+	}
+	// Tab/newline whitespace DELETE bypass must be blocked when AllowDelete=false.
+	if res, ok := s.callTool("send_request", json.RawMessage(`{"scheme":"https","host":"app.example.com","raw":"DELETE\t/api/users/1 HTTP/1.1\r\nHost: app.example.com\r\n\r\n"}`)); !ok || !res.IsError {
+		t.Fatalf("expected DELETE+tab request to be blocked by AllowDelete=false, got: %+v", res)
+	}
+	// Shorthand/hex/DNS-loopback patterns must be rejected in add_scope_rule.
+	for _, pat := range []string{"127.1", "2130706433", "0x7f000001", "sub.localtest.me"} {
+		if res, ok := s.callTool("add_scope_rule", json.RawMessage(`{"exclude":false,"pattern":"`+pat+`"}`)); !ok || !res.IsError {
+			t.Fatalf("expected loopback alias %q to be rejected by add_scope_rule, got: %+v", pat, res)
+		}
+	}
+}
+
+func TestSequencerAnalyzeMCPTool(t *testing.T) {
+	st := history.New(100)
+	f1 := &proxy.Flow{
+		ID: 1, Method: "GET", Host: "app.example.com", Path: "/login", Scheme: "https",
+		Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\nSet-Cookie: sid=tokA11111111; Path=/\r\n\r\n")},
+	}
+	f2 := &proxy.Flow{
+		ID: 2, Method: "GET", Host: "app.example.com", Path: "/login", Scheme: "https",
+		Response: proxy.Message{Raw: []byte("HTTP/1.1 200 OK\r\nSet-Cookie: sid=tokB22222222; Path=/\r\n\r\n")},
+	}
+	st.Add(f1)
+	st.Add(f2)
+
+	s := NewServer(Deps{Store: st}, func() Options { return Options{Level: LevelReadWrite} })
+	res, ok := s.callTool("sequencer_analyze", json.RawMessage(`{"flow_ids":[1,2],"extract_mode":"cookie","extract_param":"sid"}`))
+	if !ok || res.IsError {
+		t.Fatalf("sequencer_analyze failed: %+v", res)
+	}
+	txt := res.Content[0]["text"]
+	if !strings.Contains(txt, "Sequencer Analysis (2 samples, confidence: Insufficient)") {
+		t.Fatalf("unexpected sequencer_analyze output: %s", txt)
 	}
 }

@@ -57,3 +57,40 @@ func TestExtractDiscoveryCustomRulesAndReportExport(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomRulesAreScopedPerScannerInstance(t *testing.T) {
+	s1 := New()
+	s2 := New()
+
+	if err := s1.SetCustomRules([]CustomRule{{
+		ID:        "s1-only",
+		Name:      "Project S1 Marker",
+		Enabled:   true,
+		Severity:  Medium,
+		BodyRegex: `SECRET_S1_MARKER`,
+	}}); err != nil {
+		t.Fatalf("SetCustomRules: %v", err)
+	}
+	if got := s2.CustomRules(); len(got) != 0 {
+		t.Fatalf("expected s2 CustomRules empty, leaked from s1: %+v", got)
+	}
+
+	flow := &proxy.Flow{
+		ID:         9,
+		Scheme:     "https",
+		Host:       "example.test",
+		Path:       "/cfg",
+		URL:        "https://example.test/cfg",
+		StatusCode: 200,
+		Response: proxy.Message{
+			Headers: http.Header{"Content-Type": []string{"text/plain"}},
+			Body:    []byte("token=SECRET_S1_MARKER"),
+		},
+	}
+	s2.Inspect(flow)
+	for _, f := range s2.Findings() {
+		if f.Title == "Project S1 Marker" {
+			t.Fatalf("s1 custom rule leaked into s2.Inspect: %+v", f)
+		}
+	}
+}

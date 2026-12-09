@@ -89,21 +89,25 @@ func (a *App) newMCPServer() *mcp.Server {
 			}
 			return out
 		},
-		Scope:               a.targetMatcher,
+		Scope: a.targetMatcher,
 		OASTGeneratePayload: func(flowID int64, ruleID string) (string, error) {
-			if a.oastClient == nil {
+			client := a.getOASTClient()
+			if client == nil {
 				return "", errors.New("oast client not initialized")
 			}
-			a.oastClient.Start()
-			payload := a.oastClient.GeneratePayload(flowID, ruleID)
+			_ = client.Start()
+			payload := client.GeneratePayload(flowID, ruleID)
+			a.mu.Lock()
 			a.oastActivePayload = payload
+			a.mu.Unlock()
 			return payload, nil
 		},
 		OASTGetInteractions: func(correlationID string) []oast.Interaction {
-			if a.oastClient == nil {
+			client := a.getOASTClient()
+			if client == nil {
 				return []oast.Interaction{}
 			}
-			all := a.oastClient.Store().List()
+			all := client.Store().List()
 			if correlationID == "" {
 				return all
 			}
@@ -116,8 +120,8 @@ func (a *App) newMCPServer() *mcp.Server {
 			return out
 		},
 		OASTClear: func() {
-			if a.oastClient != nil {
-				a.oastClient.Store().Clear()
+			if client := a.getOASTClient(); client != nil {
+				client.Store().Clear()
 			}
 		},
 		SendRaceGroup: func(ctx context.Context, targets []race.Target, mode string) ([]*proxy.Flow, error) {
@@ -170,6 +174,9 @@ func (a *App) newMCPServer() *mcp.Server {
 			if parsed.Host == "" && parsed.File == "" {
 				return errors.New("invalid or empty scope pattern")
 			}
+			if err := scope.ValidateRule(parsed); err != nil {
+				return err
+			}
 			a.AddScopeRule(exclude, pattern)
 			return nil
 		},
@@ -179,6 +186,9 @@ func (a *App) newMCPServer() *mcp.Server {
 				parsed := scope.ParseInputAdvanced(pattern, a.GetScope().Advanced)
 				if parsed.Host == "" && parsed.File == "" {
 					return errors.New("invalid or empty scope pattern")
+				}
+				if err := scope.ValidateRule(parsed); err != nil {
+					return err
 				}
 				a.AddScopeRule(exclude, pattern)
 			case "remove":
@@ -451,7 +461,7 @@ func (a *App) newMCPServer() *mcp.Server {
 			a.mcpMu.Unlock()
 			return a.sendWSFrameInternal(sessionID, opcode, dataBase64, !allowAll)
 		},
-		ListOrganizer:       a.OrganizerList,
+		ListOrganizer: a.OrganizerList,
 		AddOrganizer: func(flowID int64, title, priority, notes string) (organizer.Item, error) {
 			item, err := a.OrganizerAddFlow(flowID, title, priority)
 			if err != nil {
@@ -652,6 +662,7 @@ func (a *App) newMCPServer() *mcp.Server {
 		},
 		ClearDiscoveryTaskLog: a.ClearDiscoveryTaskLog,
 		GetDiscoveryPresets:   a.GetDiscoveryPresets,
+		AllowedWordlistRoots:  a.AllowedWordlistRoots,
 		SearchWordlists: func(root, category, query string) ([]mcp.WordlistEntry, int, int, error) {
 			res, err := a.SearchWordlists(root, category, query, false)
 			if err != nil {

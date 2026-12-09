@@ -7,11 +7,12 @@ import (
 
 // Store manages captured out-of-band interactions in a bounded thread-safe structure.
 type Store struct {
-	mu           sync.RWMutex
-	maxEntries   int
-	interactions []Interaction
-	byFlowID     map[int64][]Interaction
-	listeners    []func(Interaction)
+	mu             sync.RWMutex
+	maxEntries     int
+	interactions   []Interaction
+	byFlowID       map[int64][]Interaction
+	listeners      []func(Interaction)
+	keyedListeners map[string]func(Interaction)
 }
 
 // NewStore initializes a new Interaction store with a maximum capacity.
@@ -56,8 +57,11 @@ func (s *Store) Add(item Interaction) {
 		}
 	}
 
-	callbacks := make([]func(Interaction), len(s.listeners))
-	copy(callbacks, s.listeners)
+	callbacks := make([]func(Interaction), 0, len(s.listeners)+len(s.keyedListeners))
+	callbacks = append(callbacks, s.listeners...)
+	for _, fn := range s.keyedListeners {
+		callbacks = append(callbacks, fn)
+	}
 	s.mu.Unlock()
 
 	for _, fn := range callbacks {
@@ -105,6 +109,21 @@ func (s *Store) Subscribe(fn func(Interaction)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listeners = append(s.listeners, fn)
+}
+
+// SubscribeKey registers or replaces a named notification callback, preventing
+// duplicate listeners across reconfigurations.
+func (s *Store) SubscribeKey(key string, fn func(Interaction)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keyedListeners == nil {
+		s.keyedListeners = make(map[string]func(Interaction))
+	}
+	if fn == nil {
+		delete(s.keyedListeners, key)
+		return
+	}
+	s.keyedListeners[key] = fn
 }
 
 // Count returns the total number of retained interactions.

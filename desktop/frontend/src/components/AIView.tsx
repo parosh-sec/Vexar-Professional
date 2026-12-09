@@ -4,6 +4,7 @@ import { confirmDialog } from "../lib/dialogs";
 import { hideToken, resolveOpencodeExport, resolveOpencodeRemote } from "../lib/opencode";
 import Icon from "./Icon";
 import ToggleSwitch from "./ToggleSwitch";
+import CheckPill from "./CheckPill";
 import EmptyState from "./EmptyState";
 import SelectMenu from "./SelectMenu";
 
@@ -275,28 +276,12 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               }
             };
             return (
-              <div
-                className={canSendToTargets ? undefined : "ai-warn"}
-                style={{
-                  margin: "6px 0",
-                  padding: "10px 12px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                  ...(canSendToTargets
-                    ? {
-                        border: "1px solid var(--border)",
-                        borderRadius: 8,
-                        background: "var(--bg-elev)",
-                      }
-                    : undefined),
-                }}
-              >
-                <div className="row wrap" style={{ gap: 6, alignItems: "center" }}>
+              <div className={canSendToTargets ? "col g8 p10 bdr bg-e" : "ai-warn col g8 p10"} style={{ margin: "6px 0", borderRadius: 8 }}>
+                <div className="row wrap g6">
                   <b>Target scope</b>
                   {st.allowAllScope && <strong className="mcp-warning">Unrestricted scope</strong>}
                   {!canSendToTargets ? (
-                    <span className="grow" style={{ fontSize: 12 }}>
+                    <span className="grow fs12">
                       No target scope defined. Add target hosts below or open Target &gt; Scope before testing.
                     </span>
                   ) : scopeHosts.length > 0 ? (
@@ -313,15 +298,15 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                       </span>
                     ))
                   ) : activeIncludeRules.length > 0 ? (
-                    <span className="dim grow" style={{ fontSize: 12 }}>
+                    <span className="dim grow fs12">
                       {activeIncludeRules.length} custom Target &gt; Scope rule{activeIncludeRules.length === 1 ? "" : "s"} active
                     </span>
                   ) : (
-                    <span className="dim grow" style={{ fontSize: 12 }}>
+                    <span className="dim grow fs12">
                       Allow testing any host is enabled
                     </span>
                   )}
-                  <button type="button" className="btn-tertiary" style={{ marginLeft: "auto" }} onClick={onOpenTargets}>
+                  <button type="button" className="btn-tertiary mla" onClick={onOpenTargets}>
                     Manage target scope
                   </button>
                 </div>
@@ -398,91 +383,26 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
           </div>
           <section className="mcp-advanced">
             <h4><Icon name="alert" size={15} /> Advanced permissions</h4>
-          <label className="mcp-setting">
-            <ToggleSwitch
-              checked={st.allowDelete}
-              disabled={busy}
-              onChange={(e) =>
-                change(st.enabled, safeLevel, st.mask, e.target.checked)
-              }
-            />
-            <span>
-              <b>Allow HTTP DELETE requests</b>
-              <span className="dim">
-                {" "}
-                Off by default to prevent unintentional remote resource destruction during automated testing.
-              </span>
-            </span>
-          </label>
-          <label className="mcp-setting">
-            <ToggleSwitch
-              checked={Boolean(st.fullRaw)}
-              disabled={busy}
-              onChange={(e) => {
-                const enabled = e.target.checked;
-                void changeAutomation(
-                  enabled,
-                  st.budget || 500,
-                  Boolean(st.unlimitedBudget),
-                  enabled ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0),
-                  Boolean(st.allowAllScope)
-                );
-              }}
-            />
-            <span>
-              <b>Return full, unmasked captures</b>
-              <span className="dim">
-                {" "}
-                Expose unmasked HTTP, OAST, and WebSocket data with higher body limits and without the 500-character preview limit.
-              </span>
-            </span>
-          </label>
-          <label className="mcp-setting">
-            <ToggleSwitch
-              checked={Boolean(st.allowAllScope)}
-              disabled={busy}
-              onChange={(e) =>
-                void changeAutomation(Boolean(st.fullRaw), st.budget || 500, Boolean(st.unlimitedBudget), st.maxBodyBytes || 0, e.target.checked)
-              }
-            />
-            <span>
-              <b>Allow testing outside target scope</b>
-              <span className="dim">
-                {" "}
-                Removes the requirement for a host to match target scope before testing.
-              </span>
-            </span>
-          </label>
-          <label className="mcp-setting">
-            <ToggleSwitch
-              checked={Boolean(st.allowScopeMutation)}
-              disabled={busy}
-              onChange={async (e) => {
-                setBusy(true);
-                setMsg(null);
-                try {
-                  apply(await api.setMCPScopeMutation(e.target.checked));
-                } catch (err: any) {
-                  setMsg({ ok: false, text: String(err?.message ?? err) });
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            />
-            <span>
-              <b>Allow changes to scope and proxy settings</b>
-              <span className="dim">
-                {" "}
-                Clients with Read and test access can edit scope rules and change proxy or interception settings.
-              </span>
-            </span>
-          </label>
+          {([
+            [st.allowDelete, "Allow HTTP DELETE requests", "Off by default to prevent unintentional remote resource destruction during automated testing.", (v: boolean) => change(st.enabled, safeLevel, st.mask, v)],
+            [Boolean(st.fullRaw), "Return full, unmasked captures", "Expose unmasked HTTP, OAST, and WebSocket data with higher body limits and without the 500-character preview limit.", (v: boolean) => void changeAutomation(v, st.budget || 500, Boolean(st.unlimitedBudget), v ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0), Boolean(st.allowAllScope))],
+            [Boolean(st.allowAllScope), "Allow testing outside target scope", "Removes the requirement for a host to match target scope before testing.", (v: boolean) => void changeAutomation(Boolean(st.fullRaw), st.budget || 500, Boolean(st.unlimitedBudget), st.maxBodyBytes || 0, v)],
+            [Boolean(st.allowScopeMutation), "Allow changes to scope and proxy settings", "Clients with Read and test access can edit scope rules and change proxy or interception settings.", async (v: boolean) => {
+              setBusy(true); setMsg(null);
+              try { apply(await api.setMCPScopeMutation(v)); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
+            }],
+          ] as const).map(([checked, title, desc, onChg]) => (
+            <label key={title} className="mcp-setting">
+              <ToggleSwitch checked={checked} disabled={busy} onChange={(e) => onChg(e.target.checked)} />
+              <span><b>{title}</b><span className="dim"> {desc}</span></span>
+            </label>
+          ))}
           </section>
           <h4 style={{ margin: "12px 0 4px" }}>Client setup</h4>
           <div className="setup-grid">
             <div className="setup-card">
               <b>Codex CLI and IDE</b>
-              <p className="dim" style={{ fontSize: 11.5 }}>Run once in a terminal. Codex uses the local stdio bridge and keeps the token out of its config.</p>
+              <p className="dim fs115">Run once in a terminal. Codex uses the local stdio bridge and keeps the token out of its config.</p>
               <pre className="code-box">{st.codexCLI || "Update VEXAR to get the Codex command."}</pre>
               <button className="primary" disabled={!st.codexCLI} onClick={() => copy("codex", st.codexCLI || "")}>
                 <Icon name="copy" size={13} />{copied === "codex" ? "Copied!" : "Copy command"}
@@ -490,7 +410,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
             </div>
             <div className="setup-card">
               <b>Claude Code (CLI)</b>
-              <p className="dim" style={{ fontSize: 11.5 }}>Run once in terminal:</p>
+              <p className="dim fs115">Run once in terminal:</p>
               <pre className="code-box">{hideToken(st.claudeCode)}</pre>
               <div className="row">
                 <button className="primary" onClick={() => copy("code", st.claudeCode)}>
@@ -503,7 +423,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
 
             <div className="setup-card">
               <b>Claude Desktop (GUI)</b>
-              <p className="dim" style={{ fontSize: 11.5 }}>
+              <p className="dim fs115">
                 Writes VEXAR configuration into Claude Desktop settings automatically:
               </p>
               <div className="row">
@@ -526,10 +446,10 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
 
             <div className="setup-card">
               <b>OpenCode</b>
-              <p className="dim" style={{ fontSize: 11.5 }}>
+              <p className="dim fs115">
                 Add the local bridge to <span className="mono">opencode.json</span>. The remote option uses the MCP token.
               </p>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row g6">
                 <button className="primary" onClick={() => copy("op-local", st.opencodeLocal || "")} disabled={!st.opencodeLocal}>
                   <Icon name="copy" size={13} />
                   {copied === "op-local" ? "Copied!" : "Local config"}
@@ -546,7 +466,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
             </div>
             <div className="setup-card">
               <b>Cursor / Windsurf / Antigravity</b>
-              <p className="dim" style={{ fontSize: 11.5 }}>
+              <p className="dim fs115">
                 Paste into <span className="mono">mcpServers</span> (local stdio bridge) or copy VS Code Copilot <span className="mono">.vscode/mcp.json</span>:
               </p>
               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
@@ -579,7 +499,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
             </div>
             <div className="setup-card">
               <b>ChatGPT</b>
-              <p className="dim" style={{ fontSize: 11.5 }}>
+              <p className="dim fs115">
                 ChatGPT cannot connect to this local address directly. In a supported workspace, configure a Secure MCP Tunnel with this local stdio command, then add the tunnel as a custom MCP server in ChatGPT.
               </p>
               <pre className="code-box">{st.stdioCommand || ""}</pre>
@@ -593,7 +513,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
           </div>
           <div>
             <h4 style={{ margin: "0 0 6px" }}>Example tasks</h4>
-            <div className="col" style={{ gap: 6 }}>
+            <div className="col g6">
               {PROMPTS.map((p, i) => (
                 <div key={i} className="mcp-task row">
                   <span className="grow">{p}</span>
@@ -607,10 +527,10 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
           </div>
         </div></div>
       ) : (
-        <div className="split-v pad" style={{ width: "100%", height: "100%", gap: 10, overflowY: "auto" }}>
-          <div className="split-v" style={{ flex: 1, minHeight: 0, marginTop: 8 }}>
-            <div className="row wrap" style={{ marginBottom: 6 }}>
-              <h4 style={{ margin: 0 }}>Recent calls</h4>
+        <div className="split-v pad wh100 g10 ovy">
+          <div className="split-v f1 mt8">
+            <div className="row wrap mb6">
+              <h4 className="m0">Recent calls</h4>
               <span className="pill">{visibleCalls.length} shown</span>
               <button type="button" aria-pressed={pausedCalls !== null} onClick={() => setPausedCalls(pausedCalls ? null : activity)}>
                 Pause live view
@@ -625,8 +545,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               }}>Jump to newest</button>
               <input type="search" className="grow" aria-label="Filter MCP calls" placeholder="Filter by tool, action, or result"
                 value={query} onChange={event => setQuery(event.target.value)} />
-              <label className="check-pill"><input type="checkbox" checked={errorsOnly}
-                onChange={event => setErrorsOnly(event.target.checked)} /> Errors only</label>
+              <CheckPill label="Errors only" checked={errorsOnly} onChange={setErrorsOnly} />
             </div>
             <div className="mcp-stream-status dim" role="status">
               {pausedCalls ? "Paused · new calls continue arriving" : st.running ? "Live · listening for calls" : "Server offline"}
@@ -644,7 +563,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                   {[...visibleCalls].reverse().map((a, i) => (
                     <tr key={visibleCalls.length - i}>
                       <td className="dim mono">{new Date(a.at).toLocaleTimeString()}</td>
-                      <td className="ai-cell" style={{ fontWeight: 600 }}>{a.action}</td>
+                      <td className="ai-cell fw6">{a.action}</td>
                       <td className="ai-cell">
                         <details className="mcp-call-detail">
                           <summary className={a.error ? "err-text" : "dim"}>{a.error ? "Error" : "Details"}</summary>

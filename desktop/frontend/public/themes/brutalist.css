@@ -114,6 +114,7 @@
   background: var(--border);
 }
 
+[data-appearance="brutalist"] input.toggle-switch:checked { color: var(--action-ink); background: var(--action-fill); }
 [data-appearance="brutalist"] input[type="checkbox"]:checked::before {
   border-color: var(--action-ink);
 }

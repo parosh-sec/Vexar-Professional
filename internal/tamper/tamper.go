@@ -13,9 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -119,28 +122,46 @@ type ScriptItem struct {
 
 // Engine compiles and runs tamper scripts on proxy transactions.
 type Engine struct {
-	mu         sync.RWMutex
-	enabled    bool
-	source     string
-	program    *goja.Program
-	library    []ScriptItem
-	logs       []LogEntry
-	maxLogs    int
-	onLog      func(LogEntry)
-	logSubSeq  int64
-	logSubs    map[int64]func(LogEntry)
-	httpClient *http.Client
-	timeout    time.Duration
+	mu             sync.RWMutex
+	enabled        bool
+	source         string
+	program        *goja.Program
+	library        []ScriptItem
+	logs           []LogEntry
+	maxLogs        int
+	onLog          func(LogEntry)
+	logSubSeq      int64
+	logSubs        map[int64]func(LogEntry)
+	httpClient     *http.Client
+	allowLocalHTTP bool
+	scopeCheck     func(scheme, host, path string) bool
+	timeout        time.Duration
 }
 
 // NewEngine creates a new Tamper Engine.
 func NewEngine() *Engine {
-	return &Engine{
-		maxLogs:    500,
-		logSubs:    make(map[int64]func(LogEntry)),
-		httpClient: &http.Client{Timeout: 3 * time.Second},
-		timeout:    50 * time.Millisecond,
+	e := &Engine{
+		maxLogs: 500,
+		logSubs: make(map[int64]func(LogEntry)),
+		timeout: 50 * time.Millisecond,
 	}
+	e.httpClient = e.newGuardedHTTPClient()
+	return e
+}
+
+// SetScopeCheck sets an optional scope predicate allowing intentional in-scope local/private
+// lab endpoints in vexar.http while still keeping link-local cloud metadata blocked.
+func (e *Engine) SetScopeCheck(fn func(scheme, host, path string) bool) {
+	e.mu.Lock()
+	e.scopeCheck = fn
+	e.mu.Unlock()
+}
+
+// SetAllowLocalHTTP relaxes loopback/private SSRF restrictions on vexar.http (intended for tests).
+func (e *Engine) SetAllowLocalHTTP(allow bool) {
+	e.mu.Lock()
+	e.allowLocalHTTP = allow
+	e.mu.Unlock()
 }
 
 // SetOnLog sets the callback for streaming log entries to the UI.
@@ -386,8 +407,9 @@ func (e *Engine) addLog(level, msg string) {
 	}
 }
 
-func (e *Engine) newRuntime(ctx context.Context) *goja.Runtime {
+func (e *Engine) newRuntime(ctx context.Context, onNetStart, onNetDone func()) *goja.Runtime {
 	vm := goja.New()
+	vm.SetMaxCallStackSize(256)
 
 	// console utilities
 	console := vm.NewObject()
@@ -492,11 +514,22 @@ func (e *Engine) newRuntime(ctx context.Context) *goja.Runtime {
 	_ = vexarObj.Set("crypto", cryptoObj)
 	_ = vexarObj.Set("base64", b64Obj)
 	_ = vexarObj.Set("uuid", uuidObj)
+	var httpCalls atomic.Int32
 	_ = vexarObj.Set("http", func(call goja.FunctionCall) goja.Value {
+		if httpCalls.Add(1) > 4 {
+			return vm.ToValue(map[string]any{"statusCode": 0, "error": "tamper vexar.http call limit exceeded (max 4 per hook)"})
+		}
 		method := call.Argument(0).String()
 		targetURL := call.Argument(1).String()
 		if method == "" {
 			method = http.MethodGet
+		}
+		parsedURL, err := url.Parse(targetURL)
+		if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+			return vm.ToValue(map[string]any{"statusCode": 0, "error": "tamper vexar.http only supports absolute http:// or https:// URLs"})
+		}
+		if _, err := e.authorizeHTTPURL(parsedURL); err != nil {
+			return vm.ToValue(map[string]any{"statusCode": 0, "error": err.Error()})
 		}
 		var bodyReader io.Reader
 		if len(call.Arguments) >= 4 && !goja.IsUndefined(call.Argument(3)) && !goja.IsNull(call.Argument(3)) {
@@ -513,11 +546,19 @@ func (e *Engine) newRuntime(ctx context.Context) *goja.Runtime {
 				}
 			}
 		}
+		e.mu.RLock()
 		client := e.httpClient
+		e.mu.RUnlock()
 		if client == nil {
-			client = &http.Client{Timeout: 3 * time.Second}
+			client = e.newGuardedHTTPClient()
+		}
+		if onNetStart != nil {
+			onNetStart()
 		}
 		resp, err := client.Do(req)
+		if onNetDone != nil {
+			onNetDone()
+		}
 		if err != nil {
 			return vm.ToValue(map[string]any{"statusCode": 0, "error": err.Error()})
 		}
@@ -597,13 +638,8 @@ func (e *Engine) runRequestProg(prog *goja.Program, raw []byte, scheme, host str
 
 	rtCtx, rtCancel := context.WithTimeout(context.Background(), max(e.timeout, 3*time.Second))
 	defer rtCancel()
-	vm := e.newRuntime(rtCtx)
-
-	timer := time.AfterFunc(e.timeout, func() {
-		rtCancel()
-		vm.Interrupt(errTimeout)
-	})
-	defer timer.Stop()
+	vm, stopWatchdog := e.newWatchedRuntime(rtCtx)
+	defer stopWatchdog()
 
 	if _, err := vm.RunProgram(prog); err != nil {
 		e.addLog("ERROR", fmt.Sprintf("script init error: %v", err))
@@ -722,13 +758,8 @@ func (e *Engine) runResponseProg(prog *goja.Program, raw []byte, status int, hea
 
 	rtCtx, rtCancel := context.WithTimeout(context.Background(), max(e.timeout, 3*time.Second))
 	defer rtCancel()
-	vm := e.newRuntime(rtCtx)
-
-	timer := time.AfterFunc(e.timeout, func() {
-		rtCancel()
-		vm.Interrupt(errTimeout)
-	})
-	defer timer.Stop()
+	vm, stopWatchdog := e.newWatchedRuntime(rtCtx)
+	defer stopWatchdog()
 
 	if _, err := vm.RunProgram(prog); err != nil {
 		e.addLog("ERROR", fmt.Sprintf("script init error: %v", err))
@@ -839,4 +870,156 @@ func rebuildRawResponse(w *ResponseWrapper) []byte {
 	buf.WriteString("\r\n")
 	buf.Write(w.Body)
 	return buf.Bytes()
+}
+
+func (e *Engine) newWatchedRuntime(rtCtx context.Context) (*goja.Runtime, func()) {
+	var wdMu sync.Mutex
+	stopped := false
+	inNet := false
+	var vm *goja.Runtime
+	var timer *time.Timer
+	arm := func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		timer = time.AfterFunc(e.timeout, func() {
+			wdMu.Lock()
+			if stopped || inNet {
+				wdMu.Unlock()
+				return
+			}
+			wdMu.Unlock()
+			vm.Interrupt(errTimeout)
+		})
+	}
+	onNetStart := func() {
+		wdMu.Lock()
+		inNet = true
+		if timer != nil {
+			timer.Stop()
+		}
+		wdMu.Unlock()
+	}
+	onNetDone := func() {
+		wdMu.Lock()
+		inNet = false
+		if !stopped {
+			arm()
+		}
+		wdMu.Unlock()
+	}
+	stopAll := func() {
+		wdMu.Lock()
+		stopped = true
+		if timer != nil {
+			timer.Stop()
+		}
+		wdMu.Unlock()
+	}
+	vm = e.newRuntime(rtCtx, onNetStart, onNetDone)
+	arm()
+	return vm, stopAll
+}
+
+func (e *Engine) authorizeHTTPURL(u *url.URL) (bool, error) {
+	e.mu.RLock()
+	allowLocal := e.allowLocalHTTP
+	scopeCheck := e.scopeCheck
+	e.mu.RUnlock()
+	if allowLocal {
+		return true, nil
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false, errors.New("tamper vexar.http requires a hostname")
+	}
+	if host == "metadata.google.internal" || host == "metadata" {
+		return false, fmt.Errorf("tamper vexar.http blocked restricted metadata host %q", host)
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast()) {
+		return false, fmt.Errorf("tamper vexar.http blocked link-local/multicast address %q", host)
+	}
+	isLocalOrPriv := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() {
+			isLocalOrPriv = true
+		}
+	}
+	if isLocalOrPriv {
+		p := u.EscapedPath()
+		if p == "" {
+			p = "/"
+		}
+		if scopeCheck == nil || !scopeCheck(u.Scheme, u.Host, p) {
+			return false, fmt.Errorf("tamper vexar.http blocked local/private target %q (add it to Target Scope to permit)", u.Host)
+		}
+	}
+	return false, nil
+}
+
+func (e *Engine) newGuardedHTTPClient() *http.Client {
+	baseDialer := &net.Dialer{Timeout: 3 * time.Second}
+	checkIP := func(scopeCheck func(scheme, host, path string) bool, host, addr string, ip net.IP) error {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("tamper vexar.http refused restricted IP %s", ip)
+		}
+		if ip.IsLoopback() || ip.IsPrivate() {
+			inScope := scopeCheck != nil && (scopeCheck("https", addr, "/") || scopeCheck("http", addr, "/") ||
+				scopeCheck("https", host, "/") || scopeCheck("http", host, "/"))
+			if !inScope {
+				return fmt.Errorf("tamper vexar.http refused local/private resolved IP %s", ip)
+			}
+		}
+		return nil
+	}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			e.mu.RLock()
+			allowLocal := e.allowLocalHTTP
+			scopeCheck := e.scopeCheck
+			e.mu.RUnlock()
+			if allowLocal {
+				return baseDialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if err := checkIP(scopeCheck, host, addr, ip); err != nil {
+					return nil, err
+				}
+				return baseDialer.DialContext(ctx, network, addr)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				if err != nil {
+					return nil, err
+				}
+				return nil, fmt.Errorf("tamper vexar.http: DNS lookup returned no addresses for %s", host)
+			}
+			for _, candidate := range ips {
+				if err := checkIP(scopeCheck, host, addr, candidate.IP); err != nil {
+					return nil, err
+				}
+			}
+			return baseDialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("tamper vexar.http: too many redirects")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return fmt.Errorf("tamper vexar.http blocked redirect to scheme %q", req.URL.Scheme)
+			}
+			if _, err := e.authorizeHTTPURL(req.URL); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
 }

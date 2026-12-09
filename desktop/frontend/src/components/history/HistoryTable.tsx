@@ -1,19 +1,11 @@
 import { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Entry } from "../../lib/api";
+import { statusClass } from "../../lib/httpEditorUtils";
 import EmptyState from "../EmptyState";
 import SortableTh from "../SortableTh";
 
 const HIGHLIGHTS = new Set(["red", "orange", "yellow", "green", "blue", "purple"]);
-
-function statusClass(code: number): string {
-  if (code >= 500) return "status-5";
-  if (code >= 400) return "status-4";
-  if (code >= 300) return "status-3";
-  if (code >= 200) return "status-2";
-  if (code >= 100) return "status-1";
-  return "";
-}
 
 function highlightColor(h?: string): string | undefined {
   return h && HIGHLIGHTS.has(h) ? h : undefined;
@@ -91,20 +83,10 @@ export default function HistoryTable({
   return (
     <div className="table-scroll-container" ref={scrollParentRef}>
       <table className="hist-table">
-        <colgroup>
-          <col style={{ width: 36 }} />
-          <col style={{ width: 64 }} />
-          <col style={{ width: 102 }} />
-          <col style={{ width: 205 }} />
-          <col />
-          <col style={{ width: 82 }} />
-          <col style={{ width: 88 }} />
-          <col style={{ width: 80 }} />
-          {customColScript && <col style={{ width: 140 }} />}
-        </colgroup>
+        <colgroup>{[36, 64, 102, 205, 0, 82, 88, 80, ...(customColScript ? [140] : [])].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
         <thead>
           <tr>
-            <th style={{ textAlign: "center", padding: "7px 4px" }}>
+            <th className="tac" style={{ padding: "7px 4px" }}>
               <input
                 type="checkbox"
                 className="hist-checkbox"
@@ -143,7 +125,7 @@ export default function HistoryTable({
               if (!virtualMode) return null;
               return (
                 <tr key={`pending-${idx}`} data-index={idx} style={{ height: 28 }}>
-                  <td colSpan={colCount} className="dim mono" style={{ fontSize: 11 }}>
+                  <td colSpan={colCount} className="dim mono fs11">
                     Loading row #{idx + 1}…
                   </td>
                 </tr>

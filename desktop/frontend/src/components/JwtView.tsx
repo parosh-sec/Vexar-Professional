@@ -143,6 +143,9 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
     }
   };
 
+  const pushTab = (scheme: string, host: string, raw: string, name: string) =>
+    actions.sendToRepeater ? actions.sendToRepeater({ raw, scheme, host, name }) : api.repeaterNewTab(scheme, host, raw);
+
   const queueTestPair = async () => {
     setErr("");
     const id = Number(sourceFlowId);
@@ -152,13 +155,8 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
       const flow = await api.getFlow(id);
       if (!flow.requestRaw.includes(originalToken)) { setErr(`Flow #${id} does not contain the decoded original token.`); return; }
       const modRaw = flow.requestRaw.split(originalToken).join(output);
-      if (actions.sendToRepeater) {
-        actions.sendToRepeater({ raw: flow.requestRaw, scheme: flow.scheme, host: flow.host, name: "JWT Baseline" });
-        actions.sendToRepeater({ raw: modRaw, scheme: flow.scheme, host: flow.host, name: "JWT Modified" });
-      } else {
-        await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
-        await api.repeaterNewTab(flow.scheme, flow.host, modRaw);
-      }
+      await pushTab(flow.scheme, flow.host, flow.requestRaw, "JWT Baseline");
+      await pushTab(flow.scheme, flow.host, modRaw, "JWT Modified");
       notify("Created baseline and modified JWT requests in Repeater. Send both and compare authorization behavior.", "ok");
     } catch (e: any) { setErr(String(e?.message ?? e)); }
   };
@@ -195,21 +193,9 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
         setErr(`Flow #${id} does not contain the original token.`);
         return;
       }
-      if (actions.sendToRepeater) {
-        actions.sendToRepeater({ raw: flow.requestRaw, scheme: flow.scheme, host: flow.host, name: "JWT Baseline" });
-        for (const v of variants) {
-          actions.sendToRepeater({
-            raw: flow.requestRaw.split(originalToken).join(v.token),
-            scheme: flow.scheme,
-            host: flow.host,
-            name: `JWT ${v.name || v.alg || "Variant"}`,
-          });
-        }
-      } else {
-        await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw);
-        for (const v of variants) {
-          await api.repeaterNewTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(v.token));
-        }
+      await pushTab(flow.scheme, flow.host, flow.requestRaw, "JWT Baseline");
+      for (const v of variants) {
+        await pushTab(flow.scheme, flow.host, flow.requestRaw.split(originalToken).join(v.token), `JWT ${v.name || v.alg || "Variant"}`);
       }
       notify(`Created baseline + ${variants.length} variant tabs in Repeater.`, "ok");
     } catch (e: any) {
@@ -246,7 +232,7 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
 
   return (
     <div className="split-v">
-      <div className="toolbar" style={{ gap: 8 }}>
+      <div className="toolbar g8">
         <Icon name="key" size={14} />
         <b>JWT Workbench</b>
         <span className="dim">Decode, edit claims, re-sign, and verify signatures</span>
@@ -267,7 +253,7 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
         storageKey="jwt.main"
         initialSize={42}
         first={
-          <div className="split-v" style={{ width: "100%", height: "100%" }}>
+          <div className="split-v wh100">
             <div className="toolbar">
               <b>Encoded Token</b>
               <span className="grow" />
@@ -286,7 +272,7 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
                 Clear
               </button>
             </div>
-            <div style={{ flex: 1, minHeight: 120, display: "flex" }}>
+            <div className="f1 df mh120">
               <LazyCodeEditor
                 value={token}
                 editable
@@ -299,9 +285,9 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
               />
             </div>
 
-            <div className="toolbar" style={{ flexDirection: "column", alignItems: "stretch", gap: 8, padding: 10, background: "var(--bg-elev-2)", borderTop: "1px solid var(--border)" }}>
-              <div className="row" style={{ gap: 8 }}>
-                <label className="row" style={{ fontSize: 12, gap: 6 }}>
+            <div className="toolbar col g8 p10 bg-e2 bt" style={{ alignItems: "stretch" }}>
+              <div className="row">
+                <label className="row fs12 g6">
                   <span className="dim">Algorithm:</span>
                   <SelectMenu
                     ariaLabel="JWT signing algorithm"
@@ -317,15 +303,8 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
                 </label>
               </div>
 
-              <div className="row" style={{ gap: 6 }}>
-                <input
-                  className="grow"
-                  type="password"
-                  placeholder="HMAC Secret Key (e.g. secret123)"
-                  value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
-                  style={{ fontSize: 12 }}
-                />
+              <div className="row g6">
+                <input className="grow fs12" type="password" placeholder="HMAC Secret Key (e.g. secret123)" value={secret} onChange={(e) => setSecret(e.target.value)} />
                 <button
                   className="primary"
                   onClick={sign}
@@ -359,18 +338,18 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
                   <span>{verdict}</span>
                 </div>
               )}
-              <div className="row wrap" style={{ gap: 6 }}>
+              <div className="row wrap g6">
                 <input type="number" min="1" aria-label="Captured flow ID for JWT test" placeholder="History flow #" value={sourceFlowId} onChange={(e) => setSourceFlowId(e.target.value)} />
                 <button disabled={!output || !originalToken} onClick={queueTestPair}>Create Test Pair in Repeater</button>
-                <span className="dim" style={{ fontSize: 11 }}>Compare the original and modified token against the same endpoint.</span>
+                <span className="dim fs11">Compare the original and modified token against the same endpoint.</span>
               </div>
 
-              <details style={{ borderTop: "1px solid var(--border)", paddingTop: 6 }}>
-                <summary className="dim" style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+              <details className="bt" style={{ paddingTop: 6 }}>
+                <summary className="dim cp fs12 fw6">
                   Security Test Generator &amp; Weak Secret Audit
                 </summary>
-                <div className="split-v" style={{ gap: 6, marginTop: 8 }}>
-                  <div className="row wrap" style={{ gap: 6 }}>
+                <div className="split-v g6 mt8">
+                  <div className="row wrap g6">
                     <button onClick={generateAttackVariants} disabled={!token.trim() || !!busy}>
                       {busy === "variants" ? "Generating…" : "Generate Test Variants"}
                     </button>
@@ -402,22 +381,8 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
                       Matched HMAC secret: <code className="mono">{crackedSecret}</code>
                     </div>
                   )}
-                  <textarea
-                    className="pane mono"
-                    rows={3}
-                    placeholder="Optional RSA/ECDSA Public Key PEM or JWK/JWKS JSON (click 'JWK/JWKS to PEM' above)"
-                    value={publicPEM}
-                    onChange={(e) => setPublicPEM(e.target.value)}
-                    style={{ fontSize: 11, padding: 6 }}
-                  />
-                  <textarea
-                    className="pane mono"
-                    rows={3}
-                    placeholder="One candidate HMAC secret per line"
-                    value={secretListText}
-                    onChange={(e) => setSecretListText(e.target.value)}
-                    style={{ fontSize: 11, padding: 6 }}
-                  />
+                  <textarea className="pane mono fs11 p6" rows={3} placeholder="Optional RSA/ECDSA Public Key PEM or JWK/JWKS JSON (click 'JWK/JWKS to PEM' above)" value={publicPEM} onChange={(e) => setPublicPEM(e.target.value)} />
+                  <textarea className="pane mono fs11 p6" rows={3} placeholder="One candidate HMAC secret per line" value={secretListText} onChange={(e) => setSecretListText(e.target.value)} />
                 </div>
               </details>
             </div>
@@ -425,27 +390,24 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
         }
         second={
           decoded ? (
-            <div className="split-v" style={{ width: "100%", height: "100%", overflowY: "auto" }}>
-              <div className="toolbar" style={{ background: "var(--bg-elev-2)" }}>
+            <div className="split-v wh100 ovy">
+              <div className="toolbar bg-e2">
                 <b>Decoded Header</b>
-                <span className="pill" style={{ background: "var(--accent-subtle)", color: "var(--accent)" }}>
-                  {decoded.alg} {decoded.unsigned ? "(Unsigned)" : "(Signed)"}
-                </span>
+                <span className="pill acc-pill">{decoded.alg} {decoded.unsigned ? "(Unsigned)" : "(Signed)"}</span>
               </div>
-              <div className="msg" style={{ maxHeight: 110 }}>
-                <pre style={{ margin: 0, padding: 10, fontSize: 12 }}>{decoded.headerJson}</pre>
+              <div className="msg mh110">
+                <pre className="m0 p10 fs12">{decoded.headerJson}</pre>
               </div>
-
-              <div className="toolbar" style={{ background: "var(--bg-elev-2)", borderTop: "1px solid var(--border)" }}>
+              <div className="toolbar bg-e2 bt">
                 <b>Payload Claims (Editable)</b>
                 <span className="grow" />
                 {claims?.exp && (
-                  <span className={`pill ${claims.expired ? "err-text" : "ok-text"}`} style={{ fontSize: 10 }}>
+                  <span className={`pill fs10 ${claims.expired ? "err-text" : "ok-text"}`}>
                     {claims.expired ? "EXPIRED" : "VALID"} until {claims.exp}
                   </span>
                 )}
               </div>
-              <div style={{ flex: 1, minHeight: 180, display: "flex", border: "1px solid var(--border)", borderRadius: 4, overflow: "hidden" }}>
+              <div className="f1 mh180 editor-box">
                 <LazyCodeEditor
                   value={payloadText}
                   language="json"
@@ -458,36 +420,34 @@ export default function JwtView({ seed, clearSeed }: { seed?: JwtSeed | null; cl
               </div>
 
               {output && (
-                <div className="split-v msg" style={{ maxHeight: 120, borderTop: "1px solid var(--border)" }}>
+                <div className="split-v msg mh120 bt">
                   <EditorPaneHeader title="Generated token">
                     <button className="icon-btn" onClick={copyOut} title="Copy generated token">
                       <Icon name="copy" size={13} />
-                      <span style={{ fontSize: 11 }}>{copied ? "Copied!" : "Copy"}</span>
+                      <span className="fs11">{copied ? "Copied!" : "Copy"}</span>
                     </button>
                   </EditorPaneHeader>
-                  <pre style={{ margin: 0, padding: 8, fontSize: 11, wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
-                    {output}
-                  </pre>
+                  <pre className="m0 p8 fs11 wb-all pre-wrap">{output}</pre>
                 </div>
               )}
 
               {variants.length > 0 && (
-                <div className="split-v msg" style={{ borderTop: "1px solid var(--border)" }}>
+                <div className="split-v msg bt">
                   <div className="msg-head row">
                     <span>JWT Security Test Variants ({variants.length})</span>
                   </div>
-                  <div className="split-v" style={{ gap: 6, padding: 8 }}>
+                  <div className="split-v g6 p8">
                     {variants.map((v, i) => (
-                      <div key={i} className="pane" style={{ padding: 8, border: "1px solid var(--border)", borderRadius: 6 }}>
-                        <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                          <strong style={{ fontSize: 12 }}>{v.name}</strong>
-                          <span className="pill" style={{ fontSize: 10 }}>{v.alg}</span>
-                          <span className="dim" style={{ fontSize: 11 }}>{v.description}</span>
+                      <div key={i} className="pane p8 bdr" style={{ borderRadius: 6 }}>
+                        <div className="row g8 mb4">
+                          <strong className="fs12">{v.name}</strong>
+                          <span className="pill fs10">{v.alg}</span>
+                          <span className="dim fs11">{v.description}</span>
                           <span className="grow" />
                           <button onClick={() => { setOutput(v.token); setToken(v.token); }}>Use</button>
                           <button onClick={() => void copyText(v.token).then((ok) => ok && notify(`Copied ${v.name}`, "ok"))}>Copy</button>
                         </div>
-                        <div className="mono dim" style={{ fontSize: 10.5, wordBreak: "break-all" }}>{v.token}</div>
+                        <div className="mono dim fs105 wb-all">{v.token}</div>
                       </div>
                     ))}
                   </div>

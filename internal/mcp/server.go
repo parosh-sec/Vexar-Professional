@@ -140,6 +140,7 @@ type Deps struct {
 	GetDiscoveryEntry     func(taskID string, id int64) (TaskFlowDetail, error)
 	ClearDiscoveryTaskLog func(taskID string)
 	GetDiscoveryPresets   func() map[string][]string
+	AllowedWordlistRoots  func() []string
 	SearchWordlists       func(root, category, query string) ([]WordlistEntry, int, int, error)
 
 	// Active/Site Scan, Passive Audit, BChecks & Intruder/OAST/Tamper extensions

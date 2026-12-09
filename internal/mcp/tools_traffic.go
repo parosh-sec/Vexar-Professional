@@ -301,10 +301,8 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errorResult("Invalid arguments: %v", err)
 	}
-	if a.Kind == "" {
-		a.Kind = "issue"
-	}
-	if a.Kind != "issue" && a.Kind != "observation" && a.Kind != "lead" && a.Kind != "all" {
+	defaultKind := a.Kind == ""
+	if a.Kind != "" && a.Kind != "issue" && a.Kind != "observation" && a.Kind != "lead" && a.Kind != "all" {
 		return errorResult("Invalid kind: %s", a.Kind)
 	}
 	if a.Limit == 0 {
@@ -317,12 +315,26 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 		return errorResult("scanner is unavailable")
 	}
 	fs := make([]scanner.Finding, 0)
+	leadTotal := 0
+	obsTotal := 0
 	for _, f := range s.deps.Scanner.Findings() {
 		kind := f.Kind
 		if kind == "" {
 			kind = "issue"
 		}
-		if a.Kind != "all" && kind != a.Kind {
+		switch kind {
+		case "lead":
+			leadTotal++
+		case "observation":
+			obsTotal++
+		}
+		if defaultKind {
+			// Default view surfaces confirmed/tested issues and active scan leads
+			// (such as plus*, TimeSQLi, SSRF) while omitting passive hardening notes.
+			if kind == "observation" {
+				continue
+			}
+		} else if a.Kind != "all" && kind != a.Kind {
 			continue
 		}
 		if a.Severity != "" && string(f.Severity) != a.Severity {
@@ -347,7 +359,11 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d finding%s (showing %d from offset %d):\n", total, plural(total), len(fs), a.Offset)
+	fmt.Fprintf(&b, "%d finding%s (showing %d from offset %d)", total, plural(total), len(fs), a.Offset)
+	if a.Kind == "issue" && leadTotal > 0 {
+		fmt.Fprintf(&b, " [%d active lead%s suppressed; pass kind=\"lead\" or omit kind to view]", leadTotal, plural(leadTotal))
+	}
+	b.WriteString(":\n")
 	for i := range fs {
 		f := &fs[i]
 		if s.maskingEnabled() {
@@ -373,7 +389,13 @@ func (s *Server) listFindings(args json.RawMessage) toolResult {
 		fmt.Fprintf(&b, "#%d [%s, %s, %s, seen %d] %s on %s%s%s:\n%s\n", f.ID, strings.ToUpper(string(f.Severity)), status, kind, max(1, f.Occurrences), f.Title, f.Host, flow, src, wrapUntrustedBlock("FINDING_DETAIL", f.Detail))
 	}
 	result := textResult("%s", b.String())
-	result.StructuredContent = map[string]any{"total": total, "offset": a.Offset, "findings": fs}
+	result.StructuredContent = map[string]any{
+		"total":             total,
+		"offset":            a.Offset,
+		"findings":          fs,
+		"lead_count":        leadTotal,
+		"observation_count": obsTotal,
+	}
 	return result
 }
 
@@ -617,9 +639,9 @@ func (s *Server) sendRepeaterTab(ctx context.Context, args json.RawMessage) tool
 	if msg, ok := s.allowedURL(t.Scheme, t.Host, requestPath(effectiveRaw)); !ok {
 		return errorResult("%s", msg)
 	}
-	method, _, _ := strings.Cut(strings.TrimSpace(string(effectiveRaw)), " ")
+	method := rawRequestMethod(effectiveRaw)
 	o := s.opts()
-	if strings.EqualFold(method, "DELETE") && !o.AllowDelete {
+	if method == "DELETE" && !o.AllowDelete {
 		return errorResult("DELETE requests are disabled in MCP settings")
 	}
 	if msg, ok := s.reserveBudget(1); !ok {

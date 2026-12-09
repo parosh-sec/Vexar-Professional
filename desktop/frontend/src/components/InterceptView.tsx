@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, on, HeldView, ArmedIntercept, InterceptRule, ProxyStatus, FlowView, RepeaterTab } from "../lib/api";
 import RawMessage from "./RawMessage";
 import RequestInspector from "./RequestInspector";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
+import CheckPill from "./CheckPill";
 import SelectMenu from "./SelectMenu";
 import { notify } from "../lib/toast";
 
@@ -15,6 +16,7 @@ interface Props {
   onSendToRepeater?: (flowId: number) => void;
   onOpenRepeaterTab?: (tab: RepeaterTab) => void;
   onSendToIntruder?: (flow: FlowView) => void;
+  isVisible?: boolean;
 }
 
 export default function InterceptView({
@@ -24,7 +26,10 @@ export default function InterceptView({
   onSendToRepeater,
   onOpenRepeaterTab,
   onSendToIntruder,
+  isVisible = true,
 }: Props) {
+  const visibleRef = useRef(isVisible);
+  visibleRef.current = isVisible;
   const [queue, setQueue] = useState<HeldView[]>([]);
   const [interceptResponses, setInterceptResponses] = useState(false);
   const [draft, setDraft] = useState("");
@@ -149,59 +154,29 @@ export default function InterceptView({
     notify(`Intercepted request to ${current.host} sent to Intruder.`, "ok");
   };
 
-  // Global keyboard shortcuts in Intercept
+  // Global keyboard shortcuts (active Intercept tab only)
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
+      if (!visibleRef.current || e.defaultPrevented || !current || !(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
-
-      // Ctrl+Space: Forward held request
-      if (e.code === "Space" || e.key === " ") {
-        if (current) {
-          e.preventDefault();
-          void forward();
-          return;
-        }
-      }
-
-      // Ctrl+Shift+D or Alt+D: Drop held request
-      if ((key === "d" && e.shiftKey) || (e.altKey && key === "d")) {
-        if (current) {
-          e.preventDefault();
-          drop();
-          return;
-        }
-      }
-
-      // Ctrl+R: Send to Repeater
-      if (key === "r" && !e.shiftKey) {
-        if (current) {
-          e.preventDefault();
-          void sendHeldToRepeater();
-          return;
-        }
-      }
-
-      // Ctrl+I: Send to Intruder
-      if (key === "i" && !e.shiftKey) {
-        if (current) {
-          e.preventDefault();
-          sendHeldToIntruder();
-          return;
-        }
-      }
-
-      // Ctrl+T: Toggle intercept
-      if (key === "t" && !e.shiftKey) {
+      const act =
+        e.code === "Space" || e.key === " "
+          ? () => void forward()
+          : (key === "d" && e.shiftKey) || (e.altKey && key === "d")
+            ? drop
+            : key === "r" && !e.shiftKey
+              ? () => void sendHeldToRepeater()
+              : key === "i" && !e.shiftKey
+                ? sendHeldToIntruder
+                : null;
+      if (act) {
         e.preventDefault();
-        toggle(!intercepting);
-        return;
+        act();
       }
     };
 
     const handleInterceptForward = () => {
-      if (current) void forward();
+      if (visibleRef.current && current) void forward();
     };
 
     window.addEventListener("keydown", handleKey);
@@ -268,31 +243,19 @@ export default function InterceptView({
         </button>
 
         {current?.direction === "request" && (
-          <label className={`check-pill ${holdThisResponse ? "checked" : ""}`} title="Pause only this request's response after forwarding">
-            <input type="checkbox" checked={holdThisResponse} onChange={(e) => setHoldThisResponse(e.target.checked)} />
-            <span>Hold this response</span>
-          </label>
+          <CheckPill label="Hold this response" title="Pause only this request's response after forwarding" checked={holdThisResponse} onChange={setHoldThisResponse} />
         )}
 
-        {queue.length > 1 && (
-          <span className="pill" style={{ background: "var(--accent-subtle)", color: "var(--accent)" }}>
-            {queue.length - 1} more queued
-          </span>
-        )}
+        {queue.length > 1 && <span className="pill acc-pill">{queue.length - 1} more queued</span>}
 
         <span className="spacer grow" />
 
-        <label className={`check-pill ${interceptResponses ? "checked" : ""}`} title="Pause responses globally matching rules">
-          <input
-            type="checkbox"
-            checked={interceptResponses}
-            onChange={(e) => {
-              setInterceptResponses(e.target.checked);
-              api.setInterceptResponses(e.target.checked);
-            }}
-          />
-          <span>Intercept responses</span>
-        </label>
+        <CheckPill
+          label="Intercept responses"
+          title="Pause responses globally matching rules"
+          checked={interceptResponses}
+          onChange={(v) => { setInterceptResponses(v); api.setInterceptResponses(v); }}
+        />
       </div>
 
       {rulesOpen && (
@@ -302,7 +265,7 @@ export default function InterceptView({
               <strong style={{ fontSize: 12.5 }}>Conditional Interception Rules</strong>
               <span className="pill" style={{ fontSize: 11, color: "var(--text-dim)" }}>Bypass rules take priority</span>
             </div>
-            <div className="row wrap" style={{ gap: 6 }}>
+            <div className="row wrap g6">
               <button
                 onClick={async () => {
                   const next: InterceptRule[] = [

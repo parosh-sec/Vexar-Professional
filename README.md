@@ -197,8 +197,8 @@ Choose the file for your operating system and how you want to use VEXAR. Publish
 | I want to… | File | What to do |
 |---|---|---|
 | Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. The current build was cross-compiled and still needs a native Windows smoke test. |
-| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.5.2_amd64.deb` | Run `sudo apt install ./vexar_2.5.2_amd64.deb` in the download directory, then open VEXAR from the app menu. |
-| Run the desktop app on Linux x64 without a system package | `vexar-v2.5.2-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
+| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.6.0_amd64.deb` | Run `sudo apt install ./vexar_2.6.0_amd64.deb` in the download directory, then open VEXAR from the app menu. |
+| Run the desktop app on Linux x64 without a system package | `vexar-v2.6.0-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
 | Run VEXAR without a desktop window on Linux x64 | `vexar-cli-linux-amd64` | Run `chmod +x vexar-cli-linux-amd64`, then use `./vexar-cli-linux-amd64 -help`. |
 
 ### Windows first run
@@ -241,8 +241,8 @@ cd ..
 go build -o vexar-cli ./cmd/vexar
 ./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
 
-# 3. Package and verify v2.5.2 artifacts
-./scripts/package-release.sh v2.5.2
+# 3. Package and verify v2.6.0 artifacts
+./scripts/package-release.sh v2.6.0
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```

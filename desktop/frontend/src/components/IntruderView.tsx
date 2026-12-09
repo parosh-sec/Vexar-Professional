@@ -3,6 +3,7 @@ import ResizableSplit from "./ResizableSplit";
 import RawMessage from "./RawMessage";
 import Icon from "./Icon";
 import { ContextMenuItem } from "./ContextMenu";
+import CheckPill from "./CheckPill";
 import SelectMenu from "./SelectMenu";
 import NumberStepper from "./NumberStepper";
 import SecListsPicker from "./SecListsPicker";
@@ -60,6 +61,18 @@ interface AttackRunState {
   rect: { x: number; y: number; w: number; h: number };
 }
 
+const PROC_OP_OPTIONS = [
+  { value: "prefix", label: "Add Prefix" },
+  { value: "suffix", label: "Add Suffix" },
+  { value: "replace", label: "Match & Replace" },
+  { value: "regex_replace", label: "Regex Replace" },
+  { value: "hmac_sha256", label: "HMAC-SHA256" },
+  { value: "skip_regex", label: "Skip if Regex Matches" },
+  { value: "url_key", label: "URL Encode Key Chars" },
+  { value: "url_all", label: "URL Encode All Bytes" },
+  { value: "base64", label: "Base64 Encode" },
+  { value: "sha256", label: "SHA-256" },
+];
 const ALL_PROCESSORS: Processor[] = [
   "url",
   "urldecode",
@@ -83,36 +96,36 @@ const ATTACKS: { value: AttackType; label: string; hint: string }[] = [
 ];
 
 const PAYLOAD_MODE_OPTIONS = [
-  { value: "list", label: "Text List (Custom & Presets)" },
-  { value: "numbers", label: "Number Range" },
-  { value: "null_payloads", label: "Null Payloads (Repeat)" },
-  { value: "char_blocks", label: "Character Blocks (Overflow)" },
-  { value: "bruteforce", label: "Brute Forcer (Permutations)" },
-  { value: "dates", label: "Dates Sequence" },
-  { value: "custom_iterator", label: "Custom Iterator" },
-  { value: "char_frobber", label: "Character Frobber" },
-  { value: "username_gen", label: "Username Generator" },
-];
+  ["list", "Text List (Custom & Presets)"],
+  ["numbers", "Number Range"],
+  ["null_payloads", "Null Payloads (Repeat)"],
+  ["char_blocks", "Character Blocks (Overflow)"],
+  ["bruteforce", "Brute Forcer (Permutations)"],
+  ["dates", "Dates Sequence"],
+  ["custom_iterator", "Custom Iterator"],
+  ["char_frobber", "Character Frobber"],
+  ["username_gen", "Username Generator"],
+].map(([value, label]) => ({ value, label }));
 
 const PRESET_OPTIONS = [
-  { value: "sqli_auth_bypass", label: "SQL Injection — Auth Bypass" },
-  { value: "sqli_polyglots", label: "SQLi — Polyglots & Time/Union" },
-  { value: "xss_basic", label: "XSS — Basic Probes" },
-  { value: "xss_polyglots", label: "XSS — Polyglots & Breakouts" },
-  { value: "ssti_polyglots", label: "SSTI — Jinja2/Twig/SpEL" },
-  { value: "cmd_injection", label: "Command Injection" },
-  { value: "nosqli_payloads", label: "NoSQL Injection (Mongo Operators)" },
-  { value: "path_traversal", label: "Path Traversal (Linux & Win)" },
-  { value: "lfi_wrapper_traversal", label: "LFI — Wrappers & /proc" },
-  { value: "ssrf_internal", label: "SSRF — Localhost & Internal" },
-  { value: "ssrf_cloud_metadata", label: "SSRF — Cloud Metadata Bypasses" },
-  { value: "open_redirect_bypasses", label: "Open Redirect Bypasses" },
-  { value: "crlf_header_injection", label: "CRLF / Header Injection" },
-  { value: "common_usernames", label: "Top Usernames" },
-  { value: "common_passwords", label: "Top Passwords" },
-  { value: "api_fuzz_params", label: "API / IDOR Parameter Names" },
-  { value: "json_fuzz", label: "JSON Boundary & Type Fuzz" },
-];
+  ["sqli_auth_bypass", "SQL Injection — Auth Bypass"],
+  ["sqli_polyglots", "SQLi — Polyglots & Time/Union"],
+  ["xss_basic", "XSS — Basic Probes"],
+  ["xss_polyglots", "XSS — Polyglots & Breakouts"],
+  ["ssti_polyglots", "SSTI — Jinja2/Twig/SpEL"],
+  ["cmd_injection", "Command Injection"],
+  ["nosqli_payloads", "NoSQL Injection (Mongo Operators)"],
+  ["path_traversal", "Path Traversal (Linux & Win)"],
+  ["lfi_wrapper_traversal", "LFI — Wrappers & /proc"],
+  ["ssrf_internal", "SSRF — Localhost & Internal"],
+  ["ssrf_cloud_metadata", "SSRF — Cloud Metadata Bypasses"],
+  ["open_redirect_bypasses", "Open Redirect Bypasses"],
+  ["crlf_header_injection", "CRLF / Header Injection"],
+  ["common_usernames", "Top Usernames"],
+  ["common_passwords", "Top Passwords"],
+  ["api_fuzz_params", "API / IDOR Parameter Names"],
+  ["json_fuzz", "JSON Boundary & Type Fuzz"],
+].map(([value, label]) => ({ value, label }));
 
 function toSpec(p: PSet): PayloadSpec {
   const processors = p.processors.length ? p.processors : undefined;
@@ -170,10 +183,23 @@ function toSpec(p: PSet): PayloadSpec {
   return { list: p.list.split("\n").filter(Boolean), processors, processorSteps };
 }
 
+function countNonEmptyLines(text: string): number {
+  if (!text) return 0;
+  let count = 0;
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    if (i === text.length || text.charCodeAt(i) === 10) {
+      if (i > start) count++;
+      start = i + 1;
+    }
+  }
+  return count;
+}
+
 function estimatePayloadCount(p: PSet): string {
   switch (p.mode) {
     case "list":
-      return `${p.list.split("\n").filter(Boolean).length} items`;
+      return `${countNonEmptyLines(p.list)} items`;
     case "numbers": {
       const step = Math.max(1, Math.abs(p.step) || 1);
       const count = p.to >= p.from ? Math.floor((p.to - p.from) / step) + 1 : 0;
@@ -188,7 +214,7 @@ function estimatePayloadCount(p: PSet): string {
     case "bruteforce":
       return `len ${p.bruteMin}–${p.bruteMax}`;
     case "custom_iterator":
-      return `${p.iterSet1.split("\n").filter(Boolean).length * p.iterSet2.split("\n").filter(Boolean).length} pairs`;
+      return `${countNonEmptyLines(p.iterSet1) * countNonEmptyLines(p.iterSet2)} pairs`;
     default:
       return "generated";
   }
@@ -341,6 +367,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   // Hydrate runs and saved session from backend
   useEffect(() => {
     let live = true;
+    const makeRun = (meta: IntruderRunMeta, results: IntruderResult[], persistedTotal: number, viewMode: "docked" | "popout", idx: number): AttackRunState => ({
+      meta, results, persistedTotal, loadingMore: false, viewMode, maximized: false, z: nextZ(), rect: getDefaultFloatingRect(idx),
+    });
     const hydrate = async (restoreTabs: boolean) => {
       try {
         const [session, backendRuns] = await Promise.all([
@@ -360,16 +389,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 }));
                 loaded = page.results || [];
               }
-              return {
-                meta,
-                results: loaded,
-                persistedTotal: meta.total || loaded.length,
-                loadingMore: false,
-                viewMode: "docked",
-                maximized: false,
-                z: nextZ(),
-                rect: getDefaultFloatingRect(idx),
-              };
+              return makeRun(meta, loaded, meta.total || loaded.length, "docked", idx);
             })
           );
           if (!live) return;
@@ -400,18 +420,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             };
             restored.runId = 0;
             restored.subView = "results";
-            setRuns([
-              {
-                meta: legacyMeta,
-                results: page.results || [],
-                persistedTotal: session.total,
-                loadingMore: false,
-                viewMode: "docked",
-                maximized: false,
-                z: nextZ(),
-                rect: getDefaultFloatingRect(0),
-              },
-            ]);
+            setRuns([makeRun(legacyMeta, page.results || [], session.total, "docked", 0)]);
           }
         } else if (restoreTabs) {
           setRuns([]);
@@ -437,19 +446,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         if (!latest) return;
         setRuns((prev) => {
           if (prev.some((r) => r.meta.id === latest.id)) return prev;
-          return [
-            ...prev,
-            {
-              meta: latest,
-              results: [],
-              persistedTotal: 0,
-              loadingMore: false,
-              viewMode: "popout",
-              maximized: false,
-              z: nextZ(),
-              rect: getDefaultFloatingRect(prev.length),
-            },
-          ];
+          return [...prev, makeRun(latest, [], 0, "popout", prev.length)];
         });
         const nextSeq = seqRef.current++;
         const tab = sessionFromConfig(nextSeq, latest.config, latest.id);
@@ -482,8 +479,47 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         prev.map((run) => {
           const batch = snapshot.get(run.meta.id);
           if (!batch || batch.length === 0) return run;
-          const byIndex = new Map([...run.results, ...batch].map((item) => [item.index, item]));
-          const merged = [...byIndex.values()].sort((a, b) => a.index - b.index);
+          const orderedBatch = batch.length === 1 ? batch : [...batch].sort((a, b) => a.index - b.index);
+          const cur = run.results;
+          const deduped: typeof cur = [];
+          for (const item of orderedBatch) {
+            if (deduped.length > 0 && deduped[deduped.length - 1].index === item.index) {
+              deduped[deduped.length - 1] = item;
+            } else {
+              deduped.push(item);
+            }
+          }
+          let merged: typeof cur;
+          if (cur.length === 0) {
+            merged = deduped;
+          } else if (deduped[0].index > cur[cur.length - 1].index) {
+            merged = [...cur, ...deduped];
+          } else {
+            const next = cur.slice();
+            let needsSort = false;
+            for (const item of deduped) {
+              let lo = 0;
+              let hi = next.length - 1;
+              let found = -1;
+              while (lo <= hi) {
+                const mid = (lo + hi) >>> 1;
+                const idx = next[mid].index;
+                if (idx === item.index) {
+                  found = mid;
+                  break;
+                }
+                if (idx < item.index) lo = mid + 1;
+                else hi = mid - 1;
+              }
+              if (found >= 0) {
+                next[found] = item;
+              } else {
+                if (next.length > 0 && item.index < next[next.length - 1].index) needsSort = true;
+                next.push(item);
+              }
+            }
+            merged = needsSort ? next.sort((a, b) => a.index - b.index) : next;
+          }
           return {
             ...run,
             results: merged,
@@ -980,17 +1016,25 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   );
 
   const samplePayloads = useMemo(() => {
-    if (activeSet.mode !== "list") return [];
-    return activeSet.list
-      .split("\n")
-      .filter(Boolean)
-      .slice(0, 5);
+    if (activeSet.mode !== "list" || !activeSet.list) return [];
+    const samples: string[] = [];
+    let start = 0;
+    const text = activeSet.list;
+    while (samples.length < 5 && start < text.length) {
+      const nl = text.indexOf("\n", start);
+      const end = nl === -1 ? text.length : nl;
+      if (end > start) samples.push(text.slice(start, end));
+      start = end + 1;
+    }
+    return samples;
   }, [activeSet.mode, activeSet.list]);
+
+  const estimatedPayloads = useMemo(() => estimatePayloadCount(activeSet), [activeSet]);
 
   const payloadsContent = (
     <div className="pane intruder-configuration intruder-setup-panel" tabIndex={0}>
       <section className="intruder-section col" aria-label="Payload sets">
-        <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+        <div className="row wrap">
           <h3>Payload sets</h3>
           {multiSet && (
             <div className="seg-control" role="tablist" aria-label="Payload set index">
@@ -1008,7 +1052,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             </div>
           )}
           <span className="grow" />
-          <span className="pill mono">{estimatePayloadCount(activeSet)}</span>
+          <span className="pill mono">{estimatedPayloads}</span>
           {multiSet && (
             <button
               type="button"
@@ -1064,8 +1108,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         </div>
 
         {activeSet.mode === "list" ? (
-          <div className="col" style={{ gap: 8 }}>
-            <div className="row wrap" style={{ gap: 6, alignItems: "center" }}>
+          <div className="col">
+            <div className="row wrap g6">
               <button type="button" onClick={handleLoadFile} title="Import local .txt/.lst/.dic/.csv file">
                 Load File…
               </button>
@@ -1080,7 +1124,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               <input
                 type="file"
                 ref={fileInputRef}
-                style={{ display: "none" }}
+                hidden
                 accept=".txt,.lst,.dic,.csv"
                 onChange={onFileInputChange}
               />
@@ -1137,72 +1181,81 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             />
 
             {samplePayloads.length > 0 && (
-              <div className="row wrap dim" style={{ gap: 6, fontSize: 11 }}>
+              <div className="row wrap dim g6 fs11">
                 <span>Preview:</span>
                 {samplePayloads.map((val, i) => (
-                  <span key={i} className="pill mono" style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {val}
-                  </span>
+                  <span key={i} className="pill mono trunc" style={{ maxWidth: 180 }}>{val}</span>
                 ))}
               </div>
             )}
           </div>
         ) : activeSet.mode === "numbers" ? (
-          <div className="row wrap" style={{ gap: 10 }}>
-            <label className="field">From <NumberStepper ariaLabel="Range from" value={activeSet.from} onChange={(v) => patchSet(activeSetIndex, { from: v })} /></label>
-            <label className="field">To <NumberStepper ariaLabel="Range to" value={activeSet.to} onChange={(v) => patchSet(activeSetIndex, { to: v })} /></label>
-            <label className="field">Step <NumberStepper ariaLabel="Range step" min={1} value={activeSet.step} onChange={(v) => patchSet(activeSetIndex, { step: v })} /></label>
-            <label className="field">Pad <NumberStepper ariaLabel="Zero pad width" min={0} max={20} value={activeSet.pad} onChange={(v) => patchSet(activeSetIndex, { pad: v })} /></label>
+          <div className="row wrap g10">
+            {([
+              ["From", "Range from", "from"],
+              ["To", "Range to", "to"],
+              ["Step", "Range step", "step", 1],
+              ["Pad", "Zero pad width", "pad", 0, 20],
+            ] as [string, string, "from" | "to" | "step" | "pad", number?, number?][]).map(([label, aria, key, min, max]) => (
+              <label key={key} className="field">{label} <NumberStepper ariaLabel={aria} min={min} max={max} value={activeSet[key]} onChange={(v) => patchSet(activeSetIndex, { [key]: v })} /></label>
+            ))}
           </div>
         ) : activeSet.mode === "null_payloads" ? (
-          <div className="row wrap" style={{ gap: 12 }}>
+          <div className="row wrap g12">
             <label className="field">
               Repeat Count
               <NumberStepper ariaLabel="Null payloads count" min={1} max={10000} value={activeSet.nullCount} onChange={(v) => patchSet(activeSetIndex, { nullCount: v })} />
             </label>
           </div>
         ) : activeSet.mode === "char_blocks" ? (
-          <div className="row wrap" style={{ gap: 10 }}>
+          <div className="row wrap g10">
             <label className="field" style={{ width: 95 }}>Base Char<input type="text" value={activeSet.charBase} onChange={(e) => patchSet(activeSetIndex, { charBase: e.target.value })} /></label>
-            <label className="field">From Len <NumberStepper ariaLabel="Block min length" min={1} value={activeSet.charFrom} onChange={(v) => patchSet(activeSetIndex, { charFrom: v })} /></label>
-            <label className="field">To Len <NumberStepper ariaLabel="Block max length" min={1} value={activeSet.charTo} onChange={(v) => patchSet(activeSetIndex, { charTo: v })} /></label>
-            <label className="field">Step <NumberStepper ariaLabel="Block step" min={1} value={activeSet.charStep} onChange={(v) => patchSet(activeSetIndex, { charStep: v })} /></label>
+            {([
+              ["From Len", "Block min length", "charFrom"],
+              ["To Len", "Block max length", "charTo"],
+              ["Step", "Block step", "charStep"],
+            ] as const).map(([label, aria, key]) => (
+              <label key={key} className="field">{label} <NumberStepper ariaLabel={aria} min={1} value={activeSet[key]} onChange={(v) => patchSet(activeSetIndex, { [key]: v })} /></label>
+            ))}
           </div>
         ) : activeSet.mode === "bruteforce" ? (
-          <div className="row wrap" style={{ gap: 10 }}>
+          <div className="row wrap g10">
             <label className="field grow">Charset<input type="text" className="mono" value={activeSet.bruteCharset} onChange={(e) => patchSet(activeSetIndex, { bruteCharset: e.target.value })} /></label>
-            <label className="field">Min <NumberStepper ariaLabel="Min length" min={1} max={5} value={activeSet.bruteMin} onChange={(v) => patchSet(activeSetIndex, { bruteMin: v })} /></label>
-            <label className="field">Max <NumberStepper ariaLabel="Max length" min={1} max={5} value={activeSet.bruteMax} onChange={(v) => patchSet(activeSetIndex, { bruteMax: v })} /></label>
+            {([
+              ["Min", "Min length", "bruteMin"],
+              ["Max", "Max length", "bruteMax"],
+            ] as const).map(([l, a, k]) => (
+              <label key={k} className="field">{l} <NumberStepper ariaLabel={a} min={1} max={5} value={activeSet[k]} onChange={(v) => patchSet(activeSetIndex, { [k]: v })} /></label>
+            ))}
           </div>
         ) : activeSet.mode === "custom_iterator" ? (
-          <div className="split-v" style={{ gap: 8 }}>
+          <div className="split-v g8">
             <label className="field" style={{ width: 120 }}>Separator<input className="mono" value={activeSet.iterSeparator} onChange={(e) => patchSet(activeSetIndex, { iterSeparator: e.target.value })} /></label>
             <div className="intruder-form-grid">
-              <label className="field">Position A<textarea rows={3} className="mono pane" value={activeSet.iterSet1} onChange={(e) => patchSet(activeSetIndex, { iterSet1: e.target.value })} /></label>
-              <label className="field">Position B<textarea rows={3} className="mono pane" value={activeSet.iterSet2} onChange={(e) => patchSet(activeSetIndex, { iterSet2: e.target.value })} /></label>
+              {([["Position A", "iterSet1"], ["Position B", "iterSet2"]] as const).map(([l, k]) => (
+                <label key={k} className="field">{l}<textarea rows={3} className="mono pane" value={activeSet[k]} onChange={(e) => patchSet(activeSetIndex, { [k]: e.target.value })} /></label>
+              ))}
             </div>
           </div>
         ) : activeSet.mode === "char_frobber" ? (
           <label className="field">Base Value<input className="mono" value={activeSet.frobberSource} onChange={(e) => patchSet(activeSetIndex, { frobberSource: e.target.value })} /></label>
         ) : activeSet.mode === "username_gen" ? (
           <div className="intruder-form-grid">
-            <label className="field">First Name<input value={activeSet.userFirst} onChange={(e) => patchSet(activeSetIndex, { userFirst: e.target.value })} /></label>
-            <label className="field">Last Name<input value={activeSet.userLast} onChange={(e) => patchSet(activeSetIndex, { userLast: e.target.value })} /></label>
+            {([["First Name", "userFirst"], ["Last Name", "userLast"]] as const).map(([l, k]) => (
+              <label key={k} className="field">{l}<input value={activeSet[k]} onChange={(e) => patchSet(activeSetIndex, { [k]: e.target.value })} /></label>
+            ))}
           </div>
         ) : (
           <div className="intruder-form-grid">
-            <label className="field">From Date<input type="date" value={activeSet.dateFrom} onChange={(e) => patchSet(activeSetIndex, { dateFrom: e.target.value })} /></label>
-            <label className="field">To Date<input type="date" value={activeSet.dateTo} onChange={(e) => patchSet(activeSetIndex, { dateTo: e.target.value })} /></label>
+            {([["From Date", "dateFrom"], ["To Date", "dateTo"]] as const).map(([l, k]) => (
+              <label key={k} className="field">{l}<input type="date" value={activeSet[k]} onChange={(e) => patchSet(activeSetIndex, { [k]: e.target.value })} /></label>
+            ))}
             <label className="field">
               Format
               <SelectMenu
                 ariaLabel="Date format"
                 value={activeSet.dateFormat}
-                options={[
-                  { value: "YYYY-MM-DD", label: "YYYY-MM-DD" },
-                  { value: "DD/MM/YYYY", label: "DD/MM/YYYY" },
-                  { value: "MM/DD/YYYY", label: "MM/DD/YYYY" },
-                ]}
+                options={["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY"].map((v) => ({ value: v, label: v }))}
                 onChange={(val) => patchSet(activeSetIndex, { dateFormat: val })}
               />
             </label>
@@ -1212,19 +1265,21 @@ export default function IntruderView({ seed, clearSeed }: Props) {
 
         <details className="compact-options">
           <summary>Quick Encoders / Hashes <span className="dim">({activeSet.processors.length} selected)</span></summary>
-          <div className="row wrap" style={{ gap: 6 }}>
+          <div className="row wrap g6">
             {ALL_PROCESSORS.map((proc) => (
-              <label key={proc} className={`check-pill ${activeSet.processors.includes(proc) ? "checked" : ""}`} style={{ minHeight: "var(--ui-compact-control-h)", padding: "0 8px" }}>
-                <input type="checkbox" checked={activeSet.processors.includes(proc)} onChange={() => toggleProc(activeSetIndex, proc)} />
-                <span>{proc}</span>
-              </label>
+              <CheckPill
+                key={proc}
+                label={proc}
+                checked={activeSet.processors.includes(proc)}
+                onChange={() => toggleProc(activeSetIndex, proc)}
+              />
             ))}
           </div>
         </details>
 
-        <div className="col" style={{ gap: 6, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-          <div className="row wrap" style={{ justifyContent: "space-between" }}>
-            <span className="dim" style={{ fontSize: 11.5 }}>Ordered Processing Rules ({activeSet.processorSteps.length})</span>
+        <div className="col g6 pt8 bt">
+          <div className="row wrap row-bet">
+            <span className="dim fs115">Ordered Processing Rules ({activeSet.processorSteps.length})</span>
             <button
               type="button"
               onClick={() =>
@@ -1236,85 +1291,43 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               + Add Rule
             </button>
           </div>
-          {activeSet.processorSteps.map((st, sIdx) => (
-            <div key={sIdx} className="row wrap" style={{ gap: 6, alignItems: "center" }}>
-              <SelectMenu
-                ariaLabel="Processing rule operation"
-                value={st.op}
-                options={[
-                  { value: "prefix", label: "Add Prefix" },
-                  { value: "suffix", label: "Add Suffix" },
-                  { value: "replace", label: "Match & Replace" },
-                  { value: "regex_replace", label: "Regex Replace" },
-                  { value: "hmac_sha256", label: "HMAC-SHA256" },
-                  { value: "skip_regex", label: "Skip if Regex Matches" },
-                  { value: "url_key", label: "URL Encode Key Chars" },
-                  { value: "url_all", label: "URL Encode All Bytes" },
-                  { value: "base64", label: "Base64 Encode" },
-                  { value: "sha256", label: "SHA-256" },
-                ]}
-                onChange={(val) => {
-                  const next = activeSet.processorSteps.map((x, i) =>
-                    i === sIdx ? { ...x, op: val as ProcessorStep["op"] } : x
-                  );
-                  patchSet(activeSetIndex, { processorSteps: next });
-                }}
-              />
-              {["prefix", "suffix", "replace", "regex_replace", "hmac_sha256", "skip_regex"].includes(st.op) && (
-                <input
-                  className="mono grow"
-                  style={{ minWidth: 120 }}
-                  placeholder={st.op === "hmac_sha256" ? "HMAC secret" : st.op === "skip_regex" ? "Regex" : "Pattern / text"}
-                  value={st.arg1 || ""}
-                  onChange={(e) => {
-                    const next = activeSet.processorSteps.map((x, i) => (i === sIdx ? { ...x, arg1: e.target.value } : x));
-                    patchSet(activeSetIndex, { processorSteps: next });
-                  }}
-                />
-              )}
-              {["replace", "regex_replace"].includes(st.op) && (
-                <input
-                  className="mono grow"
-                  style={{ minWidth: 110 }}
-                  placeholder="Replacement"
-                  value={st.arg2 || ""}
-                  onChange={(e) => {
-                    const next = activeSet.processorSteps.map((x, i) => (i === sIdx ? { ...x, arg2: e.target.value } : x));
-                    patchSet(activeSetIndex, { processorSteps: next });
-                  }}
-                />
-              )}
-              <button
-                type="button"
-                disabled={sIdx === 0}
-                onClick={() => {
-                  const cp = [...activeSet.processorSteps];
-                  [cp[sIdx - 1], cp[sIdx]] = [cp[sIdx], cp[sIdx - 1]];
-                  patchSet(activeSetIndex, { processorSteps: cp });
-                }}
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                disabled={sIdx === activeSet.processorSteps.length - 1}
-                onClick={() => {
-                  const cp = [...activeSet.processorSteps];
-                  [cp[sIdx + 1], cp[sIdx]] = [cp[sIdx], cp[sIdx + 1]];
-                  patchSet(activeSetIndex, { processorSteps: cp });
-                }}
-              >
-                ↓
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => patchSet(activeSetIndex, { processorSteps: activeSet.processorSteps.filter((_, i) => i !== sIdx) })}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+          {activeSet.processorSteps.map((st, sIdx) => {
+            const patchStep = (patch: Partial<ProcessorStep>) =>
+              patchSet(activeSetIndex, {
+                processorSteps: activeSet.processorSteps.map((x, i) => (i === sIdx ? { ...x, ...patch } : x)),
+              });
+            const moveStep = (delta: -1 | 1) => {
+              const cp = [...activeSet.processorSteps];
+              [cp[sIdx + delta], cp[sIdx]] = [cp[sIdx], cp[sIdx + delta]];
+              patchSet(activeSetIndex, { processorSteps: cp });
+            };
+            return (
+              <div key={sIdx} className="row wrap g6">
+                <SelectMenu ariaLabel="Processing rule operation" value={st.op} options={PROC_OP_OPTIONS} onChange={(val) => patchStep({ op: val as ProcessorStep["op"] })} />
+                {["prefix", "suffix", "replace", "regex_replace", "hmac_sha256", "skip_regex"].includes(st.op) && (
+                  <input
+                    className="mono grow"
+                    style={{ minWidth: 120 }}
+                    placeholder={st.op === "hmac_sha256" ? "HMAC secret" : st.op === "skip_regex" ? "Regex" : "Pattern / text"}
+                    value={st.arg1 || ""}
+                    onChange={(e) => patchStep({ arg1: e.target.value })}
+                  />
+                )}
+                {["replace", "regex_replace"].includes(st.op) && (
+                  <input
+                    className="mono grow"
+                    style={{ minWidth: 110 }}
+                    placeholder="Replacement"
+                    value={st.arg2 || ""}
+                    onChange={(e) => patchStep({ arg2: e.target.value })}
+                  />
+                )}
+                <button type="button" disabled={sIdx === 0} onClick={() => moveStep(-1)}>↑</button>
+                <button type="button" disabled={sIdx === activeSet.processorSteps.length - 1} onClick={() => moveStep(1)}>↓</button>
+                <button type="button" className="danger" onClick={() => patchSet(activeSetIndex, { processorSteps: activeSet.processorSteps.filter((_, i) => i !== sIdx) })}>×</button>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>
@@ -1360,20 +1373,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             />
           </label>
         </div>
-        <div className="row wrap" style={{ gap: 8 }}>
-          <label className={`check-pill ${activeSession.includeBaseline ? "checked" : ""}`} title="Include un-payloaded baseline request #0 for byte delta comparison">
-            <input
-              type="checkbox"
-              checked={activeSession.includeBaseline}
-              onChange={(e) => patchActive({ includeBaseline: e.target.checked })}
-            />
-            <span>Baseline #0 Delta</span>
-          </label>
+        <div className="row wrap">
+          <CheckPill label="Baseline #0 Delta" title="Include un-payloaded baseline request #0 for byte delta comparison" checked={activeSession.includeBaseline} onChange={(v) => patchActive({ includeBaseline: v })} />
         </div>
       </section>
 
       <section className="intruder-section col" aria-label="Resource Management and Traffic Control">
-        <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
+        <div className="row wrap row-bet">
           <h3>Resource limits</h3>
           <div className="seg-control" role="group" aria-label="Resource management profile">
             {([
@@ -1397,7 +1403,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         </div>
 
         {activeSession.resourceMode === "pool" ? (
-          <div className="col" style={{ gap: 10 }}>
+          <div className="col g10">
             <div className="intruder-form-grid">
               <label className="field">
                 Assigned Resource Pool
@@ -1412,12 +1418,12 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   onChange={(val) => patchActive({ poolId: val })}
                 />
               </label>
-              <div className="row" style={{ alignItems: "flex-end" }}>
+              <div className="row ae">
                 <button type="button" onClick={() => void createCustomResourcePool()}>+ New Resource Pool</button>
               </div>
             </div>
             {activePool && (
-              <div className="row wrap" style={{ gap: 12 }}>
+              <div className="row wrap g12">
                 <label className="field">
                   Pool Concurrency
                   <NumberStepper
@@ -1443,28 +1449,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             )}
           </div>
         ) : (
-          <div className="row wrap" style={{ gap: 12, alignItems: "flex-end" }}>
-            <label className="field">
-              Threads
-              <NumberStepper
-                ariaLabel="Threads"
-                min={1}
-                max={100}
-                value={activeSession.threads}
-                onChange={(v) => patchActive({ threads: v, resourceMode: "manual" })}
-              />
-            </label>
-            <label className="field" title="Milliseconds pause between dispatches">
-              Delay (ms)
-              <NumberStepper
-                ariaLabel="Delay ms"
-                min={0}
-                max={60000}
-                step={25}
-                value={activeSession.delayMs}
-                onChange={(v) => patchActive({ delayMs: v, resourceMode: "manual" })}
-              />
-            </label>
+          <div className="row wrap g12 ae">
+            {([
+              ["Threads", "Threads", 1, 100, 1, activeSession.threads, (v: number) => patchActive({ threads: v, resourceMode: "manual" }), undefined],
+              ["Delay (ms)", "Delay ms", 0, 60000, 25, activeSession.delayMs, (v: number) => patchActive({ delayMs: v, resourceMode: "manual" }), "Milliseconds pause between dispatches"],
+            ] as const).map(([label, aria, min, max, step, val, onChg, title]) => (
+              <label key={label} className="field" title={title}>{label} <NumberStepper ariaLabel={aria} min={min} max={max} step={step} value={val} onChange={onChg} /></label>
+            ))}
           </div>
         )}
 
@@ -1517,15 +1508,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           )}
         </div>
 
-        <div className="row wrap" style={{ gap: 8 }}>
-          <label className={`check-pill ${activeSession.retryRateLimit ? "checked" : ""}`} title="Automatically back off and retry HTTP 429 / 503 responses">
-            <input
-              type="checkbox"
-              checked={activeSession.retryRateLimit}
-              onChange={(e) => patchActive({ retryRateLimit: e.target.checked })}
-            />
-            <span>Retry on 429 / 503</span>
-          </label>
+        <div className="row wrap">
+          <CheckPill
+            label="Retry on 429 / 503"
+            title="Automatically back off and retry HTTP 429 / 503 responses"
+            checked={activeSession.retryRateLimit}
+            onChange={(v) => patchActive({ retryRateLimit: v })}
+          />
         </div>
       </section>
 
@@ -1544,18 +1533,19 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             placeholder="Regex: csrf=([A-Za-z0-9]+) or Delimiter: delim:token=||&"
           />
         </label>
-        <label className={`check-pill ${activeSession.chainEnabled ? "checked" : ""}`} style={{ alignSelf: "flex-start" }}>
-          <input
-            type="checkbox"
-            checked={activeSession.chainEnabled}
-            onChange={(e) => patchActive({ chainEnabled: e.target.checked })}
-          />
-          <span>Recursive payload chaining (feeds extracted token from N into N+1)</span>
-        </label>
+        <CheckPill
+          label="Recursive payload chaining (feeds extracted token from N into N+1)"
+          checked={activeSession.chainEnabled}
+          onChange={(v) => patchActive({ chainEnabled: v })}
+        />
         {activeSession.chainEnabled && (
-          <div className="row wrap" style={{ gap: 10 }}>
-            <label className="field">Target Pos (0-based)<NumberStepper ariaLabel="Target position" min={0} value={activeSession.chainTargetPos} onChange={(v) => patchActive({ chainTargetPos: v })} /></label>
-            <label className="field">Extract Rule (0-based)<NumberStepper ariaLabel="Extract rule index" min={0} value={activeSession.chainExtractIdx} onChange={(v) => patchActive({ chainExtractIdx: v })} /></label>
+          <div className="row wrap g10">
+            {([
+              ["Target Pos (0-based)", "Target position", "chainTargetPos"],
+              ["Extract Rule (0-based)", "Extract rule index", "chainExtractIdx"],
+            ] as const).map(([l, a, k]) => (
+              <label key={k} className="field">{l}<NumberStepper ariaLabel={a} min={0} value={activeSession[k]} onChange={(v) => patchActive({ [k]: v })} /></label>
+            ))}
             <label className="field grow">Initial Seed Token<input type="text" placeholder="Optional initial token" value={activeSession.chainInitialVal} onChange={(e) => patchActive({ chainInitialVal: e.target.value })} /></label>
           </div>
         )}
@@ -1565,7 +1555,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
 
   const rightConfigPane = (
     <section className="split-v intruder-right-panel" aria-label="Payload sets and settings">
-      <div className="msg-head row" style={{ gap: 8 }}>
+      <div className="msg-head row g8">
         <div className="workbench-views" role="tablist" aria-label="Attack configuration">
           <button type="button" role="tab" aria-selected={rightTab === "payloads"} onClick={() => setRightTab("payloads")}>
             Payload sets
@@ -1575,17 +1565,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           </button>
         </div>
         <span className="grow" />
-        <span className="dim mono" style={{ fontSize: 11 }}>
+        <span className="dim mono fs11">
           {markerCount} pos · {activeSession.threads}T
         </span>
       </div>
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        <div style={{ display: rightTab === "payloads" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
-          {payloadsContent}
-        </div>
-        <div style={{ display: rightTab === "settings" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
-          {settingsContent}
-        </div>
+      <div className="col-f1">
+        <div className={`tab-panel${rightTab === "payloads" ? " active" : ""}`}>{payloadsContent}</div>
+        <div className={`tab-panel${rightTab === "settings" ? " active" : ""}`}>{settingsContent}</div>
       </div>
     </section>
   );
@@ -1670,14 +1656,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
 
       {error && <div className="workbench-feedback err-text" role="alert">{error}</div>}
 
-      <div
-        style={{
-          display: activeSession.subView === "setup" || !activeLinkedRun || activeLinkedRun.viewMode === "popout" ? "flex" : "none",
-          flex: 1,
-          minHeight: 0,
-          flexDirection: "column",
-        }}
-      >
+      <div className={`tab-panel${activeSession.subView === "setup" || !activeLinkedRun || activeLinkedRun.viewMode === "popout" ? " active" : ""}`}>
         <ResizableSplit
           direction={sideBySide ? "horizontal" : "vertical"}
           storageKey={sideBySide ? "intruder.setup.columns" : "intruder.setup.rows"}
@@ -1690,109 +1669,84 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         />
       </div>
 
-      {runs
-        .filter((r) => r.viewMode === "docked")
-        .map((run) => {
-          const isVisibleHere = activeSession.runId === run.meta.id && activeSession.subView === "results";
-          return (
-            <div
-              key={run.meta.id}
-              style={{
-                display: isVisibleHere ? "flex" : "none",
-                flex: 1,
-                minHeight: 0,
-                flexDirection: "column",
-              }}
-            >
-              <IntruderResultsView
-                run={run.meta}
-                results={run.results}
-                persistedTotal={run.persistedTotal}
-                loadingMore={run.loadingMore}
-                storageKeyPrefix={`intruder.run.${run.meta.id}`}
-                onPauseToggle={(p) => void pauseRun(run.meta.id, p)}
-                onStop={() => void stopRun(run.meta.id)}
-                onRerun={() => patchActive({ subView: "setup" })}
-                onClearResults={() =>
-                  setRuns((prev) =>
-                    prev.map((r) => (r.meta.id === run.meta.id ? { ...r, results: [], persistedTotal: 0 } : r))
-                  )
-                }
-                onLoadMore={() => loadMoreRunResults(run.meta.id)}
-                onPopoutToggle={() => {
-                  const z = nextZ();
-                  setRuns((prev) =>
-                    prev.map((r) => (r.meta.id === run.meta.id ? { ...r, viewMode: "popout", z } : r))
-                  );
-                  updateSession(activeSession.id, (cur) => ({ ...cur, subView: "setup" }));
-                }}
-              />
-            </div>
-          );
-        })}
-
-      {popoutRuns.map((run) => {
-        const isRun = run.meta.status === "running" || run.meta.status === "paused";
-        const paused = run.meta.status === "paused";
-        const ownerTab = sessions.find((s) => s.runId === run.meta.id);
-        return (
-          <FloatingToolWindow
-            key={run.meta.id}
-            title={ownerTab ? `${ownerTab.name} — ${run.meta.name}` : run.meta.name}
-            icon="crosshair"
-            ariaLabel={run.meta.name}
-            zIndex={run.z}
-            rect={run.rect}
-            onRectChange={(rect) => setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, rect } : r)))}
-            maximized={run.maximized}
-            onMaximizedChange={(maximized) => setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, maximized } : r)))}
-            onFocus={() => bringRunToFront(run.meta.id)}
-            subtitle={
-              <span className="dim mono" style={{ fontSize: 11 }}>
-                {run.meta.config.type} · {run.meta.config.threads}T
-                {run.meta.config.delayMs > 0 ? ` · ${run.meta.config.delayMs}ms` : ""}
-              </span>
+      {(() => {
+        const renderResults = (run: AttackRunState, isPopout: boolean) => (
+          <IntruderResultsView
+            run={run.meta}
+            results={run.results}
+            persistedTotal={run.persistedTotal}
+            loadingMore={run.loadingMore}
+            isPopout={isPopout}
+            storageKeyPrefix={`intruder.${isPopout ? "pop" : "run"}.${run.meta.id}`}
+            onPauseToggle={(p) => void pauseRun(run.meta.id, p)}
+            onStop={() => void stopRun(run.meta.id)}
+            onRerun={isPopout ? undefined : () => patchActive({ subView: "setup" })}
+            onClearResults={() =>
+              setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, results: [], persistedTotal: 0 } : r)))
             }
-            headerActions={
-              isRun ? (
-                <>
-                  <button type="button" onClick={() => void pauseRun(run.meta.id, !paused)}>
-                    {paused ? "Resume" : "Pause"}
-                  </button>
-                  <button type="button" className="danger" onClick={() => void stopRun(run.meta.id)}>
-                    Stop
-                  </button>
-                </>
-              ) : null
-            }
-            onDock={() => {
-              setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, viewMode: "docked" } : r)));
-              if (ownerTab) {
-                setActiveSessionId(ownerTab.id);
-                updateSession(ownerTab.id, (cur) => ({ ...cur, subView: "results" }));
-              }
+            onLoadMore={() => loadMoreRunResults(run.meta.id)}
+            onPopoutToggle={isPopout ? undefined : () => {
+              const z = nextZ();
+              setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, viewMode: "popout", z } : r)));
+              updateSession(activeSession.id, (cur) => ({ ...cur, subView: "setup" }));
             }}
-            onClose={() => void closeRun(run.meta.id)}
-          >
-            <IntruderResultsView
-              run={run.meta}
-              results={run.results}
-              persistedTotal={run.persistedTotal}
-              loadingMore={run.loadingMore}
-              isPopout
-              storageKeyPrefix={`intruder.pop.${run.meta.id}`}
-              onPauseToggle={(p) => void pauseRun(run.meta.id, p)}
-              onStop={() => void stopRun(run.meta.id)}
-              onClearResults={() =>
-                setRuns((prev) =>
-                  prev.map((r) => (r.meta.id === run.meta.id ? { ...r, results: [], persistedTotal: 0 } : r))
-                )
-              }
-              onLoadMore={() => loadMoreRunResults(run.meta.id)}
-            />
-          </FloatingToolWindow>
+          />
         );
-      })}
+        return (
+          <>
+            {runs.filter((r) => r.viewMode === "docked").map((run) => (
+              <div key={run.meta.id} className={`tab-panel${activeSession.runId === run.meta.id && activeSession.subView === "results" ? " active" : ""}`}>
+                {renderResults(run, false)}
+              </div>
+            ))}
+            {popoutRuns.map((run) => {
+              const isRun = run.meta.status === "running" || run.meta.status === "paused";
+              const paused = run.meta.status === "paused";
+              const ownerTab = sessions.find((s) => s.runId === run.meta.id);
+              return (
+                <FloatingToolWindow
+                  key={run.meta.id}
+                  title={ownerTab ? `${ownerTab.name} — ${run.meta.name}` : run.meta.name}
+                  icon="crosshair"
+                  ariaLabel={run.meta.name}
+                  zIndex={run.z}
+                  rect={run.rect}
+                  onRectChange={(rect) => setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, rect } : r)))}
+                  maximized={run.maximized}
+                  onMaximizedChange={(maximized) => setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, maximized } : r)))}
+                  onFocus={() => bringRunToFront(run.meta.id)}
+                  subtitle={
+                    <span className="dim mono fs11">
+                      {run.meta.config.type} · {run.meta.config.threads}T
+                      {run.meta.config.delayMs > 0 ? ` · ${run.meta.config.delayMs}ms` : ""}
+                    </span>
+                  }
+                  headerActions={
+                    isRun ? (
+                      <>
+                        <button type="button" onClick={() => void pauseRun(run.meta.id, !paused)}>
+                          {paused ? "Resume" : "Pause"}
+                        </button>
+                        <button type="button" className="danger" onClick={() => void stopRun(run.meta.id)}>Stop</button>
+                      </>
+                    ) : null
+                  }
+                  onDock={() => {
+                    setRuns((prev) => prev.map((r) => (r.meta.id === run.meta.id ? { ...r, viewMode: "docked" } : r)));
+                    if (ownerTab) {
+                      setActiveSessionId(ownerTab.id);
+                      updateSession(ownerTab.id, (cur) => ({ ...cur, subView: "results" }));
+                    }
+                  }}
+                  onClose={() => void closeRun(run.meta.id)}
+                >
+                  {renderResults(run, true)}
+                </FloatingToolWindow>
+              );
+            })}
+          </>
+        );
+      })()}
     </div>
   );
 }

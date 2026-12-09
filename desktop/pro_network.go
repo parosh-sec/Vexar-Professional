@@ -108,7 +108,12 @@ func (a *App) StartExtraListener(addr string, invisible, enableHTTP2 bool) error
 		a.mu.Unlock()
 		return err
 	}
-	p.OnFlow(func(f *proxy.Flow) { a.store.Add(f) })
+	p.OnFlow(func(f *proxy.Flow) {
+		if a.sessionEngine != nil && len(f.Response.Headers) > 0 {
+			a.sessionEngine.Jar().CaptureFromResponse(f.Scheme, f.Host, f.Response.Headers)
+		}
+		a.store.Add(f)
+	})
 	p.OnHold(func(h *proxy.Held) {
 		if a.ctx != nil {
 			wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))

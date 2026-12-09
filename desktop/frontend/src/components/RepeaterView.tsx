@@ -161,7 +161,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   // Race condition testing state
   const [raceResults, setRaceResults] = useState<RaceResultItem[] | null>(null);
-  const [groupResultMode, setGroupResultMode] = useState<"parallel" | "sequence" | "single_packet">("parallel");
+  const [groupResultMode, setGroupResultMode] = useState<"parallel" | "sequence" | "single_packet" | "last_byte_h1">("parallel");
   const [raceBusy, setRaceBusy] = useState(false);
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const sendMenuRef = useRef<HTMLDivElement>(null);
@@ -177,22 +177,17 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const [groupCtx, setGroupCtx] = useState<{ x: number; y: number; group: string } | null>(null);
 
   // Position portals safely within viewport bounds
+  const posMenu = (btn: HTMLButtonElement | null, w: number) => {
+    const r = btn?.getBoundingClientRect();
+    return r ? { x: Math.max(8, Math.min(r.left, window.innerWidth - w)), y: Math.min(r.bottom + 4, window.innerHeight - 280) } : null;
+  };
   useLayoutEffect(() => {
-    if (!sendMenuOpen || !sendBtnRef.current) return;
-    const rect = sendBtnRef.current.getBoundingClientRect();
-    setSendMenuPos({
-      x: Math.max(8, Math.min(rect.left, window.innerWidth - 332)),
-      y: Math.min(rect.bottom + 4, window.innerHeight - 280),
-    });
+    const p = sendMenuOpen ? posMenu(sendBtnRef.current, 332) : null;
+    if (p) setSendMenuPos(p);
   }, [sendMenuOpen]);
-
   useLayoutEffect(() => {
-    if (!actionsMenuOpen || !actionsBtnRef.current) return;
-    const rect = actionsBtnRef.current.getBoundingClientRect();
-    setActionsMenuPos({
-      x: Math.max(8, Math.min(rect.left, window.innerWidth - 260)),
-      y: Math.min(rect.bottom + 4, window.innerHeight - 260),
-    });
+    const p = actionsMenuOpen ? posMenu(actionsBtnRef.current, 260) : null;
+    if (p) setActionsMenuPos(p);
   }, [actionsMenuOpen]);
 
   useEffect(() => {
@@ -252,6 +247,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     );
   }, [tabs, onWorkspaceChange]);
 
+  const saveTabConfig = (t: LocalTab) =>
+    api.repeaterUpdateConfig(t.id, t.name, t.group, t.notes, t.protocol || "auto", t.redirectPolicy, t.maxRedirects, t.preserveCL).catch(() => {});
+
   useEffect(() => {
     const activeTab = tabs.find((t) => t.id === active);
     if (!activeTab || activeTab.sending) return;
@@ -259,16 +257,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       if (!activeTab.isBinary) {
         void api.repeaterUpdate(activeTab.id, activeTab.scheme, activeTab.host, activeTab.raw).catch(() => {});
       }
-      void api.repeaterUpdateConfig(
-        activeTab.id,
-        activeTab.name,
-        activeTab.group,
-        activeTab.notes,
-        activeTab.protocol || "auto",
-        activeTab.redirectPolicy,
-        activeTab.maxRedirects,
-        activeTab.preserveCL
-      ).catch(() => {});
+      void saveTabConfig(activeTab);
     }, 450);
     return () => window.clearTimeout(timer);
   }, [active, tabs]);
@@ -419,27 +408,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     if (!last) return;
     setClosedTabs((prev) => prev.slice(0, -1));
     const createdRaw = await api.repeaterNewTab(last.scheme, last.host, last.raw);
-    const restored = toLocalTab(createdRaw, last.group);
-    restored.name = last.name;
-    restored.group = last.group;
-    restored.notes = last.notes;
-    restored.protocol = last.protocol;
-    restored.followRedirects = last.followRedirects;
-    restored.redirectPolicy = last.redirectPolicy;
-    restored.maxRedirects = last.maxRedirects;
-    restored.preserveCL = last.preserveCL;
-    restored.response = last.response;
-    restored.prevResponse = last.prevResponse;
-    await api.repeaterUpdateConfig(
-      restored.id,
-      restored.name,
-      restored.group,
-      restored.notes,
-      restored.protocol,
-      restored.redirectPolicy,
-      restored.maxRedirects,
-      restored.preserveCL
-    ).catch(() => {});
+    const { name, group, notes, protocol, followRedirects, redirectPolicy, maxRedirects, preserveCL, response, prevResponse } = last;
+    const restored: LocalTab = { ...toLocalTab(createdRaw, group), name, group, notes, protocol, followRedirects, redirectPolicy, maxRedirects, preserveCL, response, prevResponse };
+    await saveTabConfig(restored);
     setTabs((prev) => [...prev, restored]);
     setActive(restored.id);
     notify(`Reopened tab "${restored.name}".`, "ok");
@@ -457,16 +428,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     patch(t.id, { sending: true });
     try {
       await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
-      await api.repeaterUpdateConfig(
-        t.id,
-        t.name,
-        t.group,
-        t.notes,
-        t.protocol || "auto",
-        t.redirectPolicy,
-        t.maxRedirects,
-        t.preserveCL
-      );
+      await saveTabConfig(t);
       const resp = await api.repeaterSendConfigured(
         t.id,
         t.protocol || "auto",
@@ -500,16 +462,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     patch(t.id, { sending: true });
     try {
       await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
-      await api.repeaterUpdateConfig(
-        t.id,
-        t.name,
-        t.group,
-        t.notes,
-        t.protocol || "auto",
-        t.redirectPolicy,
-        t.maxRedirects,
-        t.preserveCL
-      );
+      await saveTabConfig(t);
       const res = await api.repeaterFollowRedirect(t.id);
       const protoMode = t.protocol || "auto";
       let nextTabRaw = res.tab.raw;
@@ -541,7 +494,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   // Group execution: concurrent or sequential requests.
   const sendGroupMode = async (
-    mode: "parallel" | "sequence" | "single_packet",
+    mode: "parallel" | "sequence" | "single_packet" | "last_byte_h1",
     targetGroupName?: string,
     forceAll = false
   ) => {
@@ -568,6 +521,8 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       ? `Parallel Across All Tabs (${groupTabs.length})`
       : mode === "single_packet"
       ? `Single-Packet HTTP/2 Attack [${targetGroup}]`
+      : mode === "last_byte_h1"
+      ? `HTTP/1.1 Last-Byte Sync [${targetGroup}]`
       : mode === "parallel"
       ? `Parallel Threads [${targetGroup}]`
       : `Sequential Execution [${targetGroup}]`;
@@ -615,20 +570,17 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     }
   };
 
+  const cloneTabConfig = async (t: LocalTab, grp: string, name: string, notes: string) => {
+    const item = toLocalTab(await api.repeaterNewTab(t.scheme, t.host, t.raw), grp);
+    Object.assign(item, { name, group: grp, notes, protocol: t.protocol, followRedirects: t.followRedirects, redirectPolicy: t.redirectPolicy, maxRedirects: t.maxRedirects, preserveCL: t.preserveCL });
+    void api.repeaterUpdateConfig(item.id, item.name, item.group, item.notes, item.protocol, item.redirectPolicy, item.maxRedirects, item.preserveCL).catch(() => {});
+    return item;
+  };
+
   const duplicateTab = async (t: LocalTab, targetGroup?: string, count = 1) => {
     const grp = targetGroup || t.group;
     if (count <= 1) {
-      const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
-      const created = toLocalTab(newT, grp);
-      created.name = `${t.name} (copy)`;
-      created.group = grp;
-      created.notes = t.notes;
-      created.protocol = t.protocol;
-      created.followRedirects = t.followRedirects;
-      created.redirectPolicy = t.redirectPolicy;
-      created.maxRedirects = t.maxRedirects;
-      created.preserveCL = t.preserveCL;
-      void api.repeaterUpdateConfig(created.id, created.name, created.group, created.notes, created.protocol, created.redirectPolicy, created.maxRedirects, created.preserveCL).catch(() => {});
+      const created = await cloneTabConfig(t, grp, `${t.name} (copy)`, t.notes);
       setTabs((prev) => [...prev, created]);
       setActive(created.id);
       notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
@@ -647,26 +599,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   const batchDuplicateForRace = async (t: LocalTab, count: number) => {
     const raceGroup = t.group === "Default" ? "Race Test" : t.group;
-    if (!groups.includes(raceGroup)) {
-      saveGroups([...groups, raceGroup]);
-    }
-    if (t.group === "Default") {
-      patch(t.id, { group: raceGroup });
-    }
+    if (!groups.includes(raceGroup)) saveGroups([...groups, raceGroup]);
+    if (t.group === "Default") patch(t.id, { group: raceGroup });
     const created: LocalTab[] = [];
-    for (let i = 1; i <= count; i++) {
-      const newT = await api.repeaterNewTab(t.scheme, t.host, t.raw);
-      const item = toLocalTab(newT, raceGroup);
-      item.name = `${t.name} #${i + 1}`;
-      item.group = raceGroup;
-      item.protocol = t.protocol;
-      item.followRedirects = t.followRedirects;
-      item.redirectPolicy = t.redirectPolicy;
-      item.maxRedirects = t.maxRedirects;
-      item.preserveCL = t.preserveCL;
-      void api.repeaterUpdateConfig(item.id, item.name, item.group, item.notes, item.protocol, item.redirectPolicy, item.maxRedirects, item.preserveCL).catch(() => {});
-      created.push(item);
-    }
+    for (let i = 1; i <= count; i++) created.push(await cloneTabConfig(t, raceGroup, `${t.name} #${i + 1}`, ""));
     setTabs((prev) => [...prev, ...created]);
     notify(`Created ${count} duplicate tabs in group "${raceGroup}".`, "ok");
   };
@@ -925,9 +861,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       <div className="repeater-redirect-bar">
         {redirectChain.length > 0 && (
           <>
-            <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>
-              Redirect Chain:
-            </span>
+            <span className="dim fs11 fw6">Redirect Chain:</span>
             {redirectChain.map((hop, idx) => {
               const isFinal = idx === redirectChain.length - 1;
               const activeChip = inspectedHop ? selectedHopIdx === idx : isFinal;
@@ -960,9 +894,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         )}
         {redirectTargetUrl && !viewingHistory && (
           <>
-            <span className="dim" style={{ fontSize: 11, fontWeight: 600 }}>
-              {displayedResponse?.statusCode} →
-            </span>
+            <span className="dim fs11 fw6">{displayedResponse?.statusCode} →</span>
             <span className="mono repeater-redirect-loc" title={redirectTargetUrl}>
               {redirectTargetUrl}
             </span>
@@ -1339,9 +1271,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                       send(cur);
                     }}
                   >
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ fontWeight: 600 }}>Send current request</span>
-                      <span className="dim" style={{ fontSize: 10.5 }}>Replay only the active tab</span>
+                    <div className="col-g2">
+                      <span className="fw6">Send current request</span>
+                      <span className="dim fs105">Replay only the active tab</span>
                     </div>
                     <span className="ext">Ctrl+Enter</span>
                   </button>
@@ -1354,63 +1286,47 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                         void followRedirect(cur);
                       }}
                     >
-                      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                        <span style={{ fontWeight: 600 }}>Follow {displayedResponse?.statusCode} redirect</span>
-                        <span className="dim" style={{ fontSize: 10.5 }}>{redirectTargetUrl}</span>
+                      <div className="col-g2">
+                        <span className="fw6">Follow {displayedResponse?.statusCode} redirect</span>
+                        <span className="dim fs105">{redirectTargetUrl}</span>
                       </div>
                       <span className="ext">Hop</span>
                     </button>
                   )}
 
-                  <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
+                  <div className="sep" />
 
                   <div className="send-menu-group-info">
                     <span>Group: <b>{cur?.group || "Default"}</b></span>
                     <span className="badge">{tabs.filter((t) => t.group === (cur?.group || "Default")).length} tabs</span>
                   </div>
 
-                  <button className="export-menu-item" onClick={() => sendGroupMode("single_packet")}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ fontWeight: 600 }}>Send group (Single-Packet Attack)</span>
-                      <span className="dim" style={{ fontSize: 10.5 }}>HTTP/2 multiplexed single packet for race condition testing</span>
-                    </div>
-                    <span className="ext">HTTP/2 Race</span>
-                  </button>
-
-                  <button className="export-menu-item" onClick={() => sendGroupMode("parallel")}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ fontWeight: 600 }}>Send group in parallel</span>
-                      <span className="dim" style={{ fontSize: 10.5 }}>Concurrent requests on separate connections</span>
-                    </div>
-                    <span className="ext">Parallel</span>
-                  </button>
-
-                  <button className="export-menu-item" onClick={() => sendGroupMode("sequence")}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ fontWeight: 600 }}>Send group in sequence</span>
-                      <span className="dim" style={{ fontSize: 10.5 }}>Sequential execution one-by-one</span>
-                    </div>
-                    <span className="ext">Sequence</span>
-                  </button>
-
-                  {tabs.length > 1 && (
-                    <button className="export-menu-item" onClick={() => sendGroupMode("parallel", undefined, true)}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                        <span style={{ fontWeight: 600 }}>Send all tabs in parallel</span>
-                        <span className="dim" style={{ fontSize: 10.5 }}>Broadcast across all {tabs.length} tabs regardless of group</span>
+                  {([
+                    ["single_packet", "Send group (Single-Packet Attack)", "HTTP/2 multiplexed single packet for race condition testing", "HTTP/2 Race", false],
+                    ["last_byte_h1", "Send group (HTTP/1.1 Last-Byte Sync)", "Pre-send headers/body minus last byte, flush simultaneously", "H1 Last-Byte", false],
+                    ["parallel", "Send group in parallel", "Concurrent requests on separate connections", "Parallel", false],
+                    ["sequence", "Send group in sequence", "Sequential execution one-by-one", "Sequence", false],
+                    ...(tabs.length > 1
+                      ? [["parallel", "Send all tabs in parallel", `Broadcast across all ${tabs.length} tabs regardless of group`, `All (${tabs.length})`, true] as const]
+                      : []),
+                  ] as const).map(([mode, title, desc, ext, all]) => (
+                    <button key={ext} className="export-menu-item" onClick={() => sendGroupMode(mode, undefined, all || undefined)}>
+                      <div className="col-g2">
+                        <span className="fw6">{title}</span>
+                        <span className="dim fs105">{desc}</span>
                       </div>
-                      <span className="ext">All ({tabs.length})</span>
+                      <span className="ext">{ext}</span>
                     </button>
-                  )}
+                  ))}
 
-                  <div style={{ height: 1, background: "var(--border)", margin: "4px 0" }} />
+                  <div className="sep" />
 
-                  <div style={{ padding: "8px 14px", display: "flex", flexDirection: "column", gap: 6, background: "var(--bg-elev-2)" }}>
-                    <span className="dim" style={{ fontSize: 10.5, fontWeight: 600 }}>Quick batch duplicate:</span>
-                    <div className="row" style={{ gap: 6 }}>
-                      <button style={{ fontSize: 10.5, padding: "3px 8px" }} onClick={() => { setSendMenuOpen(false); batchDuplicateForRace(cur, 2); }}>+2 Tabs</button>
-                      <button style={{ fontSize: 10.5, padding: "3px 8px" }} onClick={() => { setSendMenuOpen(false); batchDuplicateForRace(cur, 5); }}>+5 Tabs</button>
-                      <button style={{ fontSize: 10.5, padding: "3px 8px" }} onClick={() => { setSendMenuOpen(false); batchDuplicateForRace(cur, 10); }}>+10 Tabs</button>
+                  <div className="col g6 bg-e2" style={{ padding: "8px 14px" }}>
+                    <span className="dim fs105 fw6">Quick batch duplicate:</span>
+                    <div className="row g6">
+                      {[2, 5, 10].map((n) => (
+                        <button key={n} className="fs105" style={{ padding: "3px 8px" }} onClick={() => { setSendMenuOpen(false); batchDuplicateForRace(cur, n); }}>+{n} Tabs</button>
+                      ))}
                     </div>
                   </div>
                 </div>,
@@ -1565,20 +1481,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     label: "Convert Body Encoding",
                     icon: "code",
                     disabled: viewingHistory,
-                    submenu: [
-                      {
-                        label: "URL-encoded (form)",
-                        onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "urlencoded"), rawBase64: undefined, isBinary: false }),
-                      },
-                      {
-                        label: "Multipart (form-data)",
-                        onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "multipart"), rawBase64: undefined, isBinary: false }),
-                      },
-                      {
-                        label: "JSON (application/json)",
-                        onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, "json"), rawBase64: undefined, isBinary: false }),
-                      },
-                    ],
+                    submenu: ([
+                      ["URL-encoded (form)", "urlencoded"],
+                      ["Multipart (form-data)", "multipart"],
+                      ["JSON (application/json)", "json"],
+                    ] as const).map(([label, fmt]) => ({
+                      label,
+                      onClick: () => patch(cur.id, { raw: convertBodyFormat(cur.raw, fmt), rawBase64: undefined, isBinary: false }),
+                    })),
                   },
                   {
                     label: "Auto-Update Content-Length",
@@ -1624,20 +1534,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   {
                     label: "Copy as Code",
                     icon: "code",
-                    submenu: [
-                      {
-                        label: "Python (requests)",
-                        onClick: () => void copyText(requestToPython(cur.raw, reqUrl)).then((ok) => ok && notify("Copied Python snippet.", "ok")),
-                      },
-                      {
-                        label: "JavaScript (fetch)",
-                        onClick: () => void copyText(requestToFetch(cur.raw, reqUrl)).then((ok) => ok && notify("Copied fetch snippet.", "ok")),
-                      },
-                      {
-                        label: "Go (net/http)",
-                        onClick: () => void copyText(requestToGo(cur.raw, reqUrl)).then((ok) => ok && notify("Copied Go snippet.", "ok")),
-                      },
-                    ],
+                    submenu: ([
+                      ["Python (requests)", requestToPython, "Python"],
+                      ["JavaScript (fetch)", requestToFetch, "fetch"],
+                      ["Go (net/http)", requestToGo, "Go"],
+                    ] as const).map(([label, gen, tag]) => ({
+                      label,
+                      onClick: () => void copyText(gen(cur.raw, reqUrl)).then((ok) => ok && notify(`Copied ${tag} snippet.`, "ok")),
+                    })),
                   },
                   { separator: true },
                   {
@@ -1731,7 +1635,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   >
                     ‹
                   </button>
-                  <span className="dim mono" style={{ fontSize: 11 }}>{sendShownOffset + 1}–{Math.min(sendShownOffset + 50, sendTotal)} / {sendTotal}</span>
+                  <span className="dim mono fs11">{sendShownOffset + 1}–{Math.min(sendShownOffset + 50, sendTotal)} / {sendTotal}</span>
                   <button
                     type="button"
                     title="Later history page"
@@ -1854,12 +1758,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     onNotesChange={(notes) => patch(cur.id, { notes })}
                     urlHint={`${cur.scheme}://${cur.host}`}
                     onChange={(nextRaw) => {
-                      const nextHost = requestHost(nextRaw);
+                      const oldHost = requestHost(cur.raw);
+                      const bodyChanged = splitRawBody(nextRaw) !== splitRawBody(cur.raw);
+                      const finalRaw = !cur.preserveCL && bodyChanged ? applyAutoContentLength(nextRaw) : nextRaw;
+                      const nextHost = requestHost(finalRaw);
                       patch(cur.id, {
-                        raw: nextRaw,
+                        raw: finalRaw,
                         rawBase64: undefined,
                         isBinary: false,
-                        host: nextHost || cur.host,
+                        host: (!oldHost || cur.host === oldHost) && nextHost ? nextHost : cur.host,
                       });
                     }}
                   />
@@ -1974,18 +1881,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
           x={groupCtx.x}
           y={groupCtx.y}
           items={[
-            {
-              label: `Send group (Single-Packet Attack) [${groupCtx.group}]`,
-              onClick: () => sendGroupMode("single_packet", groupCtx.group),
-            },
-            {
-              label: `Send group in parallel [${groupCtx.group}]`,
-              onClick: () => sendGroupMode("parallel", groupCtx.group),
-            },
-            {
-              label: `Send group in sequence [${groupCtx.group}]`,
-              onClick: () => sendGroupMode("sequence", groupCtx.group),
-            },
+            ...([
+              ["Send group (Single-Packet Attack)", "single_packet"],
+              ["Send group (HTTP/1.1 Last-Byte Sync)", "last_byte_h1"],
+              ["Send group in parallel", "parallel"],
+              ["Send group in sequence", "sequence"],
+            ] as const).map(([lbl, m]) => ({
+              label: `${lbl} [${groupCtx.group}]`,
+              onClick: () => sendGroupMode(m, groupCtx.group),
+            })),
             { separator: true },
             {
               label: `Close Group "${groupCtx.group}" (${tabs.filter((t) => t.group === groupCtx.group).length} tabs)`,

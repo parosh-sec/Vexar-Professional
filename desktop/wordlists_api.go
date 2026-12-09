@@ -37,8 +37,55 @@ type indexedWordlist struct {
 }
 
 var wordlistIndex struct {
-	mu     sync.Mutex
-	byRoot map[string][]indexedWordlist
+	mu          sync.Mutex
+	byRoot      map[string][]indexedWordlist
+	customRoots map[string]bool
+}
+
+func registerWordlistRoot(root string) {
+	clean := filepath.Clean(strings.TrimSpace(root))
+	if clean == "" {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = resolved
+	}
+	wordlistIndex.mu.Lock()
+	if wordlistIndex.customRoots == nil {
+		wordlistIndex.customRoots = make(map[string]bool)
+	}
+	wordlistIndex.customRoots[clean] = true
+	wordlistIndex.mu.Unlock()
+}
+
+// AllowedWordlistRoots returns deduplicated canonical directories permitted for
+// wordlist browsing and content discovery (auto-detected SecLists folders plus
+// user-selected wordlist directories).
+func (a *App) AllowedWordlistRoots() []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(dir string) {
+		clean := filepath.Clean(strings.TrimSpace(dir))
+		if clean == "" {
+			return
+		}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = resolved
+		}
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	for _, d := range a.DetectWordlistsFolders() {
+		add(d)
+	}
+	wordlistIndex.mu.Lock()
+	for d := range wordlistIndex.customRoots {
+		add(d)
+	}
+	wordlistIndex.mu.Unlock()
+	return out
 }
 
 // DetectWordlistsFolders checks standard local locations for SecLists or user wordlist packs.
@@ -83,9 +130,13 @@ func (a *App) ChooseWordlistsFolder() (string, error) {
 	if a.ctx == nil {
 		return "", nil
 	}
-	return wruntime.OpenDirectoryDialog(a.ctx, wruntime.OpenDialogOptions{
+	dir, err := wruntime.OpenDirectoryDialog(a.ctx, wruntime.OpenDialogOptions{
 		Title: "Select SecLists or Wordlists Folder",
 	})
+	if err == nil && strings.TrimSpace(dir) != "" {
+		registerWordlistRoot(dir)
+	}
+	return dir, err
 }
 
 func indexWordlistsRoot(root string, refresh bool) ([]indexedWordlist, error) {

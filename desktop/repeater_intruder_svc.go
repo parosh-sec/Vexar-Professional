@@ -211,6 +211,9 @@ func (a *App) RepeaterSendWithOptions(id int64, protocol string, followRedirects
 func (a *App) RepeaterSendConfigured(id int64, protocol, redirectPolicy string, maxRedirects int, preserveCL bool) (*FlowView, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.repCancelMu.Lock()
+	if a.repCancels == nil {
+		a.repCancels = make(map[int64]context.CancelFunc)
+	}
 	a.repCancels[id] = cancel
 	a.repCancelMu.Unlock()
 	defer func() {
@@ -238,6 +241,9 @@ func (a *App) RepeaterSendConfigured(id int64, protocol, redirectPolicy string, 
 func (a *App) RepeaterFollowRedirect(id int64) (*RepeaterFollowResult, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.repCancelMu.Lock()
+	if a.repCancels == nil {
+		a.repCancels = make(map[int64]context.CancelFunc)
+	}
 	a.repCancels[id] = cancel
 	a.repCancelMu.Unlock()
 	defer func() {
@@ -295,37 +301,123 @@ func (a *App) RepeaterSendGroupMode(ids []int64, mode string) ([]*FlowView, erro
 				results[i] = f
 			}
 		}
-	case "single_packet", "single_packet_h2":
-		targets := make([]race.Target, len(ids))
+	case "single_packet", "single_packet_h2", "last_byte_h1", "last_byte":
+		baseCtx := context.Background()
+		if a.ctx != nil {
+			baseCtx = a.ctx
+		}
+		raceCtx, cancel := context.WithCancel(baseCtx)
+		a.repCancelMu.Lock()
+		if a.repCancels == nil {
+			a.repCancels = make(map[int64]context.CancelFunc)
+		}
+		for _, id := range ids {
+			if id != 0 {
+				a.repCancels[id] = cancel
+			}
+		}
+		a.repCancelMu.Unlock()
+		defer func() {
+			cancel()
+			a.repCancelMu.Lock()
+			for _, id := range ids {
+				if id != 0 {
+					delete(a.repCancels, id)
+				}
+			}
+			a.repCancelMu.Unlock()
+		}()
+
+		mw := a.outboundMiddleware()
 		tabs := a.rep.Tabs()
 		tabMap := make(map[int64]*repeater.Tab, len(tabs))
 		for _, t := range tabs {
 			tabMap[t.ID] = t
 		}
+		var targets []race.Target
+		slotToTarget := make([]int, len(ids))
+		slotTabs := make([]*repeater.Tab, len(ids))
+		slotRaw := make([][]byte, len(ids))
 		for i, id := range ids {
-			if t, ok := tabMap[id]; ok {
-				policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
-				targets[i] = race.Target{
-					ID:              id,
-					Scheme:          t.Scheme,
-					Host:            t.Host,
-					Raw:             append([]byte(nil), t.Raw...),
-					Protocol:        t.Protocol,
-					PreserveCL:      t.PreserveCL,
-					FollowRedirects: policy != proxy.RedirectPolicyNever,
-					RedirectPolicy:  policy,
-					MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
-					ScopeCheck:      a.inScopeRedirectCheck(),
+			slotToTarget[i] = -1
+			t, ok := tabMap[id]
+			if !ok {
+				continue
+			}
+			slotTabs[i] = t
+			raw := append([]byte(nil), t.Raw...)
+			if !t.PreserveCL {
+				raw = proxy.SyncRawContentLength(raw)
+			}
+			if mw != nil {
+				var drop bool
+				var prepErr error
+				if mw.PrepareRequestCtx != nil {
+					raw, drop, prepErr = mw.PrepareRequestCtx(raceCtx, "repeater", t.Scheme, t.Host, raw, false)
+				} else if mw.PrepareRequest != nil {
+					raw, drop, prepErr = mw.PrepareRequest("repeater", t.Scheme, t.Host, raw)
+				}
+				if drop || prepErr != nil {
+					msg := "request dropped by middleware"
+					if prepErr != nil {
+						msg = prepErr.Error()
+					}
+					fl := &proxy.Flow{Scheme: t.Scheme, Host: t.Host, Error: msg}
+					a.rep.AddHistory(id, fl)
+					results[i] = toFlowView(fl)
+					continue
 				}
 			}
+			slotRaw[i] = raw
+			policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
+			slotToTarget[i] = len(targets)
+			targets = append(targets, race.Target{
+				ID:              id,
+				Scheme:          t.Scheme,
+				Host:            t.Host,
+				Raw:             raw,
+				Protocol:        t.Protocol,
+				PreserveCL:      t.PreserveCL,
+				FollowRedirects: policy != proxy.RedirectPolicyNever,
+				RedirectPolicy:  policy,
+				MaxRedirects:    proxy.EffectiveMaxRedirects(t.MaxRedirects),
+				ScopeCheck:      a.inScopeRedirectCheck(),
+			})
 		}
-		flows, err := a.raceEngine.SendRace(a.ctx, targets, "single_packet")
+		if len(targets) == 0 {
+			return results, nil
+		}
+		flows, err := a.raceEngine.SendRace(raceCtx, targets, mode)
 		if err != nil {
 			return nil, err
 		}
-		for i, f := range flows {
+		for i, id := range ids {
+			ti := slotToTarget[i]
+			if ti < 0 || ti >= len(flows) {
+				continue
+			}
+			f := flows[ti]
+			if f == nil {
+				continue
+			}
+			if t := slotTabs[i]; t != nil && mw != nil {
+				retryFn := func(nextRaw []byte) *proxy.Flow {
+					fv, _ := a.rep.SendWithOptions(raceCtx, id, proxy.SendOptions{
+						Protocol:        t.Protocol,
+						FollowRedirects: f != nil && len(f.RedirectChain) > 0,
+						PreserveCL:      t.PreserveCL,
+						ScopeCheck:      a.inScopeRedirectCheck(),
+					})
+					return fv
+				}
+				if mw.OnResponseCtx != nil {
+					f = mw.OnResponseCtx(raceCtx, "repeater", t.Scheme, t.Host, slotRaw[i], f, retryFn, false)
+				} else if mw.OnResponse != nil {
+					f = mw.OnResponse("repeater", t.Scheme, t.Host, slotRaw[i], f, retryFn)
+				}
+			}
 			if f != nil {
-				a.rep.AddHistory(targets[i].ID, f)
+				a.rep.AddHistory(id, f)
 				results[i] = toFlowView(f)
 			}
 		}
@@ -746,6 +838,14 @@ func (a *App) GetIntruderRunFlow(runID int64, index int) (*FlowView, error) {
 	if f != nil {
 		return f, nil
 	}
+	if summary == nil && runID != 0 {
+		if db := a.getWorkspaceDB(); db != nil {
+			if row, ok, err := db.GetIntruderResult(runID, index); err == nil && ok {
+				cp := toIntruderResult(row)
+				summary = &cp
+			}
+		}
+	}
 	if summary != nil {
 		reqRaw := ""
 		if cfg.Template != "" {
@@ -875,16 +975,25 @@ func (a *App) FilterIntruderRun(runID int64, filter IntruderSearchFilter) ([]int
 	a.intruderResultMu.Lock()
 	var resultsCopy []intruder.Result
 	var flowsCopy map[int]*FlowView
+	var cfg IntruderConfig
+	var runTotal int
 	if run, ok := a.intruderRuns[runID]; ok {
 		resultsCopy = make([]intruder.Result, len(run.results))
 		copy(resultsCopy, run.results)
+		cfg = run.config
+		runTotal = max(run.total, len(run.results))
 		flowsCopy = make(map[int]*FlowView, len(run.flows))
 		for k, v := range run.flows {
 			flowsCopy[k] = v
 		}
 	} else if runID == a.intruderRunID || runID == 0 {
+		if runID == 0 {
+			runID = a.intruderRunID
+		}
 		resultsCopy = make([]intruder.Result, len(a.intruderResults))
 		copy(resultsCopy, a.intruderResults)
+		cfg = a.intruderConfig
+		runTotal = max(a.intruderTotal, len(a.intruderResults))
 		flowsCopy = make(map[int]*FlowView, len(a.intruderFlows))
 		for k, v := range a.intruderFlows {
 			flowsCopy[k] = v
@@ -907,19 +1016,31 @@ func (a *App) FilterIntruderRun(runID int64, filter IntruderSearchFilter) ([]int
 	if scope == "" {
 		scope = "all"
 	}
-	for _, r := range resultsCopy {
+	var reqTmpl *intruder.Template
+	if query != "" && (scope == "request" || scope == "all") && cfg.Template != "" {
+		if t, err := intruder.Parse([]byte(cfg.Template), cfg.Marker); err == nil {
+			reqTmpl = t
+		}
+	}
+
+	seenIdx := make(map[int]struct{}, len(resultsCopy))
+	checkAndAppend := func(r intruder.Result) {
+		if _, dup := seenIdx[r.Index]; dup {
+			return
+		}
+		seenIdx[r.Index] = struct{}{}
 		if filter.MatchOnly && !r.Matched {
-			continue
+			return
 		}
 		extractedCombined := r.Extracted
 		if len(r.ExtractedValues) > 0 {
 			extractedCombined = strings.TrimSpace(strings.Join(r.ExtractedValues, " "))
 		}
 		if filter.HasExtract && extractedCombined == "" {
-			continue
+			return
 		}
 		if !matchIntruderStatusExpr(filter.StatusExpr, r.StatusCode, r.Error) {
-			continue
+			return
 		}
 		if query != "" {
 			f := flowsCopy[r.Index]
@@ -929,6 +1050,8 @@ func (a *App) FilterIntruderRun(runID int64, filter IntruderSearchFilter) ([]int
 			if f != nil {
 				reqRaw = f.RequestRaw
 				respRaw = f.ResponseRaw
+			} else if reqTmpl != nil {
+				reqRaw = string(reqTmpl.Render(r.Payloads))
 			}
 			var hit bool
 			switch scope {
@@ -944,10 +1067,35 @@ func (a *App) FilterIntruderRun(runID int64, filter IntruderSearchFilter) ([]int
 				hit = matchText(payloadStr) || matchText(extractedCombined) || matchText(r.Error) || matchText(reqRaw) || matchText(respRaw)
 			}
 			if !hit {
-				continue
+				return
 			}
 		}
 		out = append(out, r.Index)
+	}
+
+	for _, r := range resultsCopy {
+		checkAndAppend(r)
+	}
+	// Stream persisted SQLite rows whenever results exceeded the in-memory cap or only live in DB.
+	if db := a.getWorkspaceDB(); db != nil && runID != 0 && (runTotal > len(resultsCopy) || len(resultsCopy) == 0) {
+		afterIdx := -1
+		if len(resultsCopy) > 0 && resultsCopy[len(resultsCopy)-1].Index == len(resultsCopy)-1 {
+			afterIdx = resultsCopy[len(resultsCopy)-1].Index
+		}
+		const batchSize = 2000
+		for {
+			rows, err := db.ListIntruderResultsAfter(runID, afterIdx, batchSize)
+			if err != nil || len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				checkAndAppend(toIntruderResult(row))
+				afterIdx = row.Idx
+			}
+			if len(rows) < batchSize {
+				break
+			}
+		}
 	}
 	return out, nil
 }
@@ -1076,9 +1224,12 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 	}
 	netCfg := a.GetNetworkSettings()
 	var poolSpec *pool.Spec
+	var poolLim *pool.Limiter
 	if cfg.PoolID != "" {
-		s := a.ensurePools().Get(cfg.PoolID)
+		mgr := a.ensurePools()
+		s := mgr.Get(cfg.PoolID)
 		poolSpec = &s
+		poolLim = mgr.Limiter(cfg.PoolID)
 	}
 	policy := proxy.NormalizeRedirectPolicy(cfg.RedirectPolicy, cfg.FollowRedirects)
 	att, err := intruder.NewAttack(tmpl, intruder.Config{
@@ -1088,6 +1239,7 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		Payloads:         cfg.resolvePayloads(),
 		Concurrency:      cfg.Threads,
 		Pool:             poolSpec,
+		PoolLimiter:      poolLim,
 		GrepMatch:        cfg.GrepMatch,
 		ExtractGrep:      cfg.ExtractGrep,
 		ExtractGreps:     cfg.ExtractGreps,

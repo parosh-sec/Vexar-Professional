@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, CrawlProgress, DiscoveryHit, DiscoveryProgress, on, TaskFlowSummary } from "../../lib/api";
 import { confirmDialog } from "../../lib/dialogs";
 import { notify } from "../../lib/toast";
+import CheckPill from "../CheckPill";
 import EmptyState from "../EmptyState";
 import FloatingToolWindow from "../FloatingToolWindow";
 import NumberStepper from "../NumberStepper";
@@ -338,11 +339,8 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
   const discHitsTotal = tasks.filter((t) => t.kind === "discovery").reduce((sum, t) => sum + t.discHits.length, 0);
 
   return (
-    <div className="split-v" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-      <div
-        className="toolbar workbench-bar"
-        style={{ gap: 8, padding: "6px 14px", borderBottom: "1px solid var(--border)", flexShrink: 0 }}
-      >
+    <div className="split-v f1 oh">
+      <div className="toolbar workbench-bar g8 p6-14 bb sh0">
         <div className="seg-control" role="tablist" aria-label="Discovery module">
           <button
             type="button"
@@ -386,10 +384,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
         )}
       </div>
 
-      <div
-        className="toolbar workbench-bar"
-        style={{ padding: "6px 14px", borderBottom: "1px solid var(--border)", gap: 8, flexShrink: 0 }}
-      >
+      <div className="toolbar workbench-bar p6-14 bb g8 sh0">
         <WorkspaceTabStrip
           tabs={tabItems}
           activeId={activeTask?.id || ""}
@@ -433,24 +428,11 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
         const active = isTaskActive(task);
         const paused = isTaskPaused(task);
         return (
-          <div
-            key={task.id}
-            style={{
-              display: isVisible ? "flex" : "none",
-              flex: 1,
-              minHeight: 0,
-              flexDirection: "column",
-              overflow: "hidden",
-            }}
-          >
-            {/* Configure Pane */}
-            <div
-              className="discovery-scroll-view"
-              style={{ display: task.pane === "setup" ? "flex" : "none" }}
-            >
+          <div key={task.id} className={isVisible ? "col-f1 oh" : "tab-panel"}>
+            <div className={task.pane === "setup" ? "discovery-scroll-view" : "tab-panel"}>
               {task.kind === "crawler" ? (
                 <section className="discovery-card">
-                  <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                  <div className="row wrap">
                     <b>Target Spider &amp; Passive Route Extractor</b>
                     <span className="grow" />
                     {task.crawlProg?.status && (
@@ -461,7 +443,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                     )}
                   </div>
 
-                  <div className="row wrap" style={{ gap: 8 }}>
+                  <div className="row wrap">
                     <input
                       className="mono grow"
                       value={task.crawlSeedUrl}
@@ -477,27 +459,20 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                       </button>
                     )}
                     <div className="seg-control" role="group" aria-label="Crawl mode">
-                      <button
-                        type="button"
-                        className={task.crawlMode === "http" ? "active" : ""}
-                        onClick={() => updateTask(task.id, (c) => ({ ...c, crawlMode: "http" }))}
-                      >
-                        HTTP Spider
-                      </button>
-                      <button
-                        type="button"
-                        className={task.crawlMode === "browser" ? "active" : ""}
-                        onClick={() => updateTask(task.id, (c) => ({ ...c, crawlMode: "browser" }))}
-                      >
-                        Browser (CDP)
-                      </button>
-                      <button
-                        type="button"
-                        className={task.crawlMode === "passive" ? "active" : ""}
-                        onClick={() => updateTask(task.id, (c) => ({ ...c, crawlMode: "passive" }))}
-                      >
-                        Passive Only (0 req)
-                      </button>
+                      {([
+                        ["http", "HTTP Spider"],
+                        ["browser", "Browser (CDP)"],
+                        ["passive", "Passive Only (0 req)"],
+                      ] as const).map(([m, label]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={task.crawlMode === m ? "active" : ""}
+                          onClick={() => updateTask(task.id, (c) => ({ ...c, crawlMode: m }))}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
                     <TaskControlBar
                       active={active}
@@ -512,7 +487,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
 
                   {task.crawlMode !== "passive" && (
                     <>
-                      <div className="row wrap" style={{ gap: 10 }}>
+                      <div className="row wrap g10">
                         <label className="field">
                           Max Depth{" "}
                           <NumberStepper
@@ -555,32 +530,23 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                             onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlRateLimitMs: v }))}
                           />
                         </label>
-                        <label className={`check-pill ${task.crawlAutoThrottle ? "checked" : ""}`}>
-                          <input
-                            type="checkbox"
-                            checked={task.crawlAutoThrottle}
-                            onChange={(e) => updateTask(task.id, (c) => ({ ...c, crawlAutoThrottle: e.target.checked }))}
-                          />
-                          <span>Auto-backoff on 429</span>
-                        </label>
-                        <label className={`check-pill ${task.crawlSkipStatic ? "checked" : ""}`}>
-                          <input
-                            type="checkbox"
-                            checked={task.crawlSkipStatic}
-                            onChange={(e) => updateTask(task.id, (c) => ({ ...c, crawlSkipStatic: e.target.checked }))}
-                          />
-                          <span>Skip media/fonts</span>
-                        </label>
-                        <label className={`check-pill ${task.crawlParseRobots ? "checked" : ""}`}>
-                          <input
-                            type="checkbox"
-                            checked={task.crawlParseRobots}
-                            onChange={(e) => updateTask(task.id, (c) => ({ ...c, crawlParseRobots: e.target.checked }))}
-                          />
-                          <span>Parse robots/sitemap</span>
-                        </label>
+                        <CheckPill
+                          label="Auto-backoff on 429"
+                          checked={task.crawlAutoThrottle}
+                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlAutoThrottle: v }))}
+                        />
+                        <CheckPill
+                          label="Skip media/fonts"
+                          checked={task.crawlSkipStatic}
+                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlSkipStatic: v }))}
+                        />
+                        <CheckPill
+                          label="Parse robots/sitemap"
+                          checked={task.crawlParseRobots}
+                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlParseRobots: v }))}
+                        />
                       </div>
-                      <label className="field" style={{ width: "100%" }}>
+                      <label className="field w100">
                         <span>Exclude URL Substrings</span>
                         <input
                           className="mono"
@@ -594,7 +560,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                 </section>
               ) : (
                 <section className="discovery-card">
-                  <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                  <div className="row wrap">
                     <b>Soft-404 Calibrated Content Discovery</b>
                     <span className="grow" />
                     {task.discProg && (active || task.discProg.total > 0) && (
@@ -606,7 +572,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                     )}
                   </div>
 
-                  <div className="row wrap" style={{ gap: 8 }}>
+                  <div className="row wrap">
                     <input
                       className="mono grow"
                       value={task.discBaseUrl}
@@ -662,7 +628,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                       ref={discFileRef}
                       type="file"
                       accept=".txt,.lst,.dic"
-                      style={{ display: "none" }}
+                      hidden
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
@@ -705,7 +671,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                   </div>
 
                   {(task.discWordlistPath || task.discLoadedFileName) && (
-                    <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                    <div className="row wrap">
                       <span className="pill mono">Wordlist: {task.discWordlistPath || task.discLoadedFileName}</span>
                       <button
                         type="button"
@@ -762,7 +728,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                     />
                   )}
 
-                  <div className="row wrap" style={{ gap: 10 }}>
+                  <div className="row wrap g10">
                     <label className="field">
                       Concurrency{" "}
                       <NumberStepper
@@ -795,25 +761,17 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                         onChange={(v) => updateTask(task.id, (c) => ({ ...c, discMaxRequests: v }))}
                       />
                     </label>
-                    <label className={`check-pill ${task.discAutoThrottle ? "checked" : ""}`}>
-                      <input
-                        type="checkbox"
-                        checked={task.discAutoThrottle}
-                        onChange={(e) => updateTask(task.id, (c) => ({ ...c, discAutoThrottle: e.target.checked }))}
-                      />
-                      <span>Auto-backoff on 429</span>
-                    </label>
-                    <label
-                      className={`check-pill ${task.discFollowRedirects ? "checked" : ""}`}
+                    <CheckPill
+                      label="Auto-backoff on 429"
+                      checked={task.discAutoThrottle}
+                      onChange={(v) => updateTask(task.id, (c) => ({ ...c, discAutoThrottle: v }))}
+                    />
+                    <CheckPill
+                      label="Follow same-site redirects"
                       title="Resolve canonical apex <-> www redirects before probing"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={task.discFollowRedirects}
-                        onChange={(e) => updateTask(task.id, (c) => ({ ...c, discFollowRedirects: e.target.checked }))}
-                      />
-                      <span>Follow same-site redirects</span>
-                    </label>
+                      checked={task.discFollowRedirects}
+                      onChange={(v) => updateTask(task.id, (c) => ({ ...c, discFollowRedirects: v }))}
+                    />
                     <input
                       className="mono"
                       style={{ width: 170 }}
@@ -842,19 +800,8 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
               )}
             </div>
 
-            {/* Results Pane — single non-duplicated control bar */}
-            <div
-              className="split-v"
-              style={{
-                flex: 1,
-                minHeight: 0,
-                padding: 10,
-                gap: 8,
-                overflow: "hidden",
-                display: task.pane === "results" ? "flex" : "none",
-              }}
-            >
-              <div className="row wrap" style={{ gap: 8, alignItems: "center", flexShrink: 0 }}>
+            <div className={task.pane === "results" ? "col-f1 g8 oh p10" : "tab-panel"}>
+              <div className="row wrap g8 sh0">
                 {task.kind === "crawler" ? (
                   <>
                     <span className="pill mono">{task.crawlSeedUrl}</span>
@@ -899,118 +846,78 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                 )}
               </div>
 
-              {!task.popout ? (
-                <TaskResultsViewer
-                  title={`${task.name} — ${task.kind === "crawler" ? "Requests & Extracted Links" : "Probes & Responses"}`}
-                  mode={task.kind}
-                  entries={task.entries}
-                  loadDetail={(id) =>
-                    task.kind === "crawler"
-                      ? api.getCrawlTaskEntry(task.id, id)
-                      : api.getDiscoveryTaskEntry(task.id, id)
-                  }
-                  viewState={task.viewer}
-                  onViewStateChange={(viewer) => updateTask(task.id, (c) => ({ ...c, viewer }))}
-                  onPopoutToggle={() => updateTask(task.id, (c) => ({ ...c, popout: true }))}
-                  onClear={() => {
-                    updateTask(task.id, (c) => ({
-                      ...c,
-                      entries: [],
-                      discHits: [],
-                      viewer: { ...c.viewer, selectedId: null },
-                    }));
-                    if (task.kind === "crawler") void api.clearCrawlTaskLog(task.id);
-                    else void api.clearDiscoveryTaskLog(task.id);
-                  }}
-                />
-              ) : (
-                <EmptyState icon="external-link" title={`${task.name} is undocked`}>
-                  Results &amp; Request/Response inspector are displayed in the floating window.
-                  <div className="row" style={{ marginTop: 10 }}>
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() => updateTask(task.id, (c) => ({ ...c, popout: false }))}
-                    >
-                      Dock Back Here ↙
-                    </button>
-                  </div>
-                </EmptyState>
-              )}
-            </div>
-
-            {task.popout && (
-              <FloatingToolWindow
-                title={`${task.name} — ${task.kind === "crawler" ? "Crawler Results" : "Content Discovery Results"}`}
-                icon="search"
-                ariaLabel={`${task.name} Window`}
-                maximized={task.maximized}
-                onMaximizedChange={(maximized) => updateTask(task.id, (c) => ({ ...c, maximized }))}
-                subtitle={
-                  task.kind === "crawler" ? (
-                    <>
-                      <span className="pill mono">{task.crawlSeedUrl}</span>
-                      {task.crawlProg?.status && (
-                        <span className="pill">
-                          {task.crawlProg.status} · {task.crawlProg.visited} visited
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <span className="pill mono">{task.discBaseUrl}</span>
-                      {task.discProg && (active || task.discProg.total > 0) && (
-                        <span className="pill mono">
-                          {paused ? "paused · " : ""}
-                          {task.discProg.done}/{task.discProg.total} probed · {task.discProg.found} hits
-                        </span>
-                      )}
-                    </>
-                  )
-                }
-                headerActions={
-                  <TaskControlBar
-                    active={active}
-                    paused={paused}
-                    hideStart
-                    onPauseToggle={() =>
-                      void (task.kind === "crawler" ? toggleCrawlPause(task) : toggleDiscoveryPause(task))
-                    }
-                    onStop={() =>
-                      void (task.kind === "crawler"
-                        ? api.stopCrawlTask(task.id)
-                        : api.stopContentDiscoveryTask(task.id))
-                    }
+              {(() => {
+                const renderViewer = (isPopout: boolean) => (
+                  <TaskResultsViewer
+                    title={isPopout ? `${task.name} — Live Requests` : `${task.name} — ${task.kind === "crawler" ? "Requests & Extracted Links" : "Probes & Responses"}`}
+                    mode={task.kind}
+                    entries={task.entries}
+                    loadDetail={(id) => (task.kind === "crawler" ? api.getCrawlTaskEntry : api.getDiscoveryTaskEntry)(task.id, id)}
+                    viewState={task.viewer}
+                    onViewStateChange={(viewer) => updateTask(task.id, (c) => ({ ...c, viewer }))}
+                    isPopout={isPopout}
+                    onPopoutToggle={isPopout ? undefined : () => updateTask(task.id, (c) => ({ ...c, popout: true }))}
+                    onClear={() => {
+                      updateTask(task.id, (c) => ({ ...c, entries: [], discHits: [], viewer: { ...c.viewer, selectedId: null } }));
+                      void (task.kind === "crawler" ? api.clearCrawlTaskLog : api.clearDiscoveryTaskLog)(task.id);
+                    }}
                   />
-                }
-                onDock={() => updateTask(task.id, (c) => ({ ...c, popout: false, pane: "results" }))}
-                onClose={() => updateTask(task.id, (c) => ({ ...c, popout: false }))}
-              >
-                <TaskResultsViewer
-                  title={`${task.name} — Live Requests`}
-                  mode={task.kind}
-                  entries={task.entries}
-                  loadDetail={(id) =>
-                    task.kind === "crawler"
-                      ? api.getCrawlTaskEntry(task.id, id)
-                      : api.getDiscoveryTaskEntry(task.id, id)
-                  }
-                  viewState={task.viewer}
-                  onViewStateChange={(viewer) => updateTask(task.id, (c) => ({ ...c, viewer }))}
-                  isPopout
-                  onClear={() => {
-                    updateTask(task.id, (c) => ({
-                      ...c,
-                      entries: [],
-                      discHits: [],
-                      viewer: { ...c.viewer, selectedId: null },
-                    }));
-                    if (task.kind === "crawler") void api.clearCrawlTaskLog(task.id);
-                    else void api.clearDiscoveryTaskLog(task.id);
-                  }}
-                />
-              </FloatingToolWindow>
-            )}
+                );
+                return (
+                  <>
+                    {!task.popout ? renderViewer(false) : (
+                      <EmptyState icon="external-link" title={`${task.name} is undocked`}>
+                        Results &amp; Request/Response inspector are displayed in the floating window.
+                        <div className="row mt10">
+                          <button type="button" className="primary" onClick={() => updateTask(task.id, (c) => ({ ...c, popout: false }))}>
+                            Dock Back Here ↙
+                          </button>
+                        </div>
+                      </EmptyState>
+                    )}
+                    {task.popout && (
+                      <FloatingToolWindow
+                        title={`${task.name} — ${task.kind === "crawler" ? "Crawler Results" : "Content Discovery Results"}`}
+                        icon="search"
+                        ariaLabel={`${task.name} Window`}
+                        maximized={task.maximized}
+                        onMaximizedChange={(maximized) => updateTask(task.id, (c) => ({ ...c, maximized }))}
+                        subtitle={
+                          task.kind === "crawler" ? (
+                            <>
+                              <span className="pill mono">{task.crawlSeedUrl}</span>
+                              {task.crawlProg?.status && <span className="pill">{task.crawlProg.status} · {task.crawlProg.visited} visited</span>}
+                            </>
+                          ) : (
+                            <>
+                              <span className="pill mono">{task.discBaseUrl}</span>
+                              {task.discProg && (active || task.discProg.total > 0) && (
+                                <span className="pill mono">
+                                  {paused ? "paused · " : ""}{task.discProg.done}/{task.discProg.total} probed · {task.discProg.found} hits
+                                </span>
+                              )}
+                            </>
+                          )
+                        }
+                        headerActions={
+                          <TaskControlBar
+                            active={active}
+                            paused={paused}
+                            hideStart
+                            onPauseToggle={() => void (task.kind === "crawler" ? toggleCrawlPause : toggleDiscoveryPause)(task)}
+                            onStop={() => void (task.kind === "crawler" ? api.stopCrawlTask : api.stopContentDiscoveryTask)(task.id)}
+                          />
+                        }
+                        onDock={() => updateTask(task.id, (c) => ({ ...c, popout: false, pane: "results" }))}
+                        onClose={() => updateTask(task.id, (c) => ({ ...c, popout: false }))}
+                      >
+                        {renderViewer(true)}
+                      </FloatingToolWindow>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
           </div>
         );
       })}

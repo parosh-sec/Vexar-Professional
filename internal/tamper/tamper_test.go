@@ -178,3 +178,46 @@ function onRequest(req) {
 		t.Fatalf("unexpected error message: %v", err)
 	}
 }
+
+func TestTamperVexarHTTPBlocksSSRFAndStackOverflow(t *testing.T) {
+	eng := NewEngine()
+	script := `
+function onRequest(req) {
+	var r1 = vexar.http("GET", "http://169.254.169.254/latest/meta-data/", {}, "");
+	var r2 = vexar.http("GET", "http://127.0.0.1:8765/mcp", {}, "");
+	var r3 = vexar.http("GET", "file:///etc/passwd", {}, "");
+	console.log("R1:" + r1.error);
+	console.log("R2:" + r2.error);
+	console.log("R3:" + r3.error);
+}
+`
+	if err := eng.SetScript(script); err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	eng.SetEnabled(true)
+	_, _, err := eng.ProcessRequest([]byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), "https", "example.com")
+	if err != nil {
+		t.Fatalf("process error: %v", err)
+	}
+	logs := eng.GetLogs()
+	var combined strings.Builder
+	for _, l := range logs {
+		combined.WriteString(l.Message)
+		combined.WriteByte('\n')
+	}
+	out := combined.String()
+	for _, want := range []string{"R1:tamper vexar.http blocked", "R2:tamper vexar.http blocked", "R3:tamper vexar.http only supports"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected SSRF error %q in logs:\n%s", want, out)
+		}
+	}
+
+	// Verify call stack bound aborts deep recursion quickly instead of exhausting memory.
+	stackScript := `function recurse(){ return recurse(); } function onRequest(req){ recurse(); }`
+	if err := eng.SetScript(stackScript); err != nil {
+		t.Fatalf("compile stack script: %v", err)
+	}
+	if _, _, err := eng.ProcessRequest([]byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), "https", "example.com"); err == nil {
+		t.Fatal("expected stack overflow error on unbounded recursion")
+	}
+}

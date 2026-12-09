@@ -43,13 +43,13 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "2.5.2"
+const appVersion = "2.6.0"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
 type App struct {
 	snapshots snapshotServer
-	ctx context.Context
+	ctx       context.Context
 
 	ca      *cert.Authority
 	store   *history.Store
@@ -103,12 +103,14 @@ type App struct {
 	siteScanCancel context.CancelFunc
 	siteScanLast   *SiteScanProgress
 	siteScanGate   *scanGate
-	siteScanJob    *SiteScanJob
-	siteScanItems  []SiteAuditItem
-	siteScanSkipped map[int64]bool
-	crawlAuditState CrawlAuditState
+
+	seq                   sequencerSession
+	siteScanJob           *SiteScanJob
+	siteScanItems         []SiteAuditItem
+	siteScanSkipped       map[int64]bool
+	crawlAuditState       CrawlAuditState
 	crawlAuditCrawlCancel context.CancelFunc
-	crawlAuditCancel context.CancelFunc
+	crawlAuditCancel      context.CancelFunc
 	// siteScanStopped is set by StopSiteScan so the done event can tell an
 	// explicit stop apart from a clean finish.
 	siteScanStopped bool
@@ -228,17 +230,85 @@ func NewApp() (*App, error) {
 			re.UpstreamProxy = network.UpstreamProxy
 			return re
 		}(),
-		tamperEngine:  tamper.NewEngine(),
+		tamperEngine: func() *tamper.Engine {
+			te := tamper.NewEngine()
+			return te
+		}(),
 		sessionEngine: session.NewEngine(network.InsecureUpstream, network.UpstreamProxy),
 	}
 	app.applyPerformanceSettings(perf)
 	app.rep.SetMiddleware(app.outboundMiddleware())
+	if app.tamperEngine != nil {
+		app.tamperEngine.SetScopeCheck(app.inScopeRedirectCheck())
+	}
 	app.loadMCPConfig()
 	return app, nil
 }
 
-// shutdown cleans up temporary disk spool resources when the app exits.
+// shutdown stops active proxies, scanners, crawlers, OAST listeners, and storage on exit.
 func (a *App) shutdown(ctx context.Context) {
+	a.StopCrawlAudit()
+
+	a.crawlMu.Lock()
+	crawlIDs := make([]string, 0, len(a.crawlTasks))
+	for id := range a.crawlTasks {
+		crawlIDs = append(crawlIDs, id)
+	}
+	defaultCrawlCancel := a.crawlCancel
+	a.crawlCancel = nil
+	a.crawlMu.Unlock()
+	for _, id := range crawlIDs {
+		a.StopCrawlTask(id)
+	}
+	if defaultCrawlCancel != nil {
+		defaultCrawlCancel()
+	}
+
+	a.discMu.Lock()
+	discIDs := make([]string, 0, len(a.discTasks))
+	for id := range a.discTasks {
+		discIDs = append(discIDs, id)
+	}
+	defaultDiscCancel := a.discCancel
+	a.discCancel = nil
+	a.discMu.Unlock()
+	for _, id := range discIDs {
+		a.StopContentDiscoveryTask(id)
+	}
+	if defaultDiscCancel != nil {
+		defaultDiscCancel()
+	}
+
+	a.activeScanMu.Lock()
+	for flowID, h := range a.activeScanCancel {
+		if h != nil && h.cancel != nil {
+			h.cancel()
+		}
+		delete(a.activeScanCancel, flowID)
+	}
+	a.activeScanMu.Unlock()
+
+	if a.rep != nil {
+		a.RepeaterAbortAll()
+	}
+	a.StopIntruder()
+	a.SequencerStop()
+	a.StopOASTLocal()
+	if client := a.getOASTClient(); client != nil {
+		client.Stop()
+	}
+
+	_ = a.StopProxy()
+	a.mu.Lock()
+	extraAddrs := make([]string, 0, len(a.extraListeners))
+	for addr := range a.extraListeners {
+		extraAddrs = append(extraAddrs, addr)
+	}
+	a.mu.Unlock()
+	for _, addr := range extraAddrs {
+		_ = a.StopExtraListener(addr)
+	}
+
 	a.snapshots.close()
 	a.stopMCP()
 	if a.store != nil {
@@ -270,11 +340,11 @@ func (a *App) startup(ctx context.Context) {
 	a.ws.onEvent = func(kind string, session *WSSession, frame *WSFrameView) {
 		wruntime.EventsEmit(a.ctx, "ws:"+kind, session)
 	}
-	if a.oastClient != nil {
-		a.oastClient.Store().Subscribe(func(interaction oast.Interaction) {
+	if client := a.getOASTClient(); client != nil {
+		client.Store().SubscribeKey("desktop-app", func(interaction oast.Interaction) {
 			a.handleOASTInteraction(interaction)
 		})
-		_ = a.oastClient.Start()
+		_ = client.Start()
 	}
 	if a.tamperEngine != nil {
 		a.tamperEngine.SetOnLog(func(entry tamper.LogEntry) {
@@ -326,7 +396,12 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	if err != nil {
 		return ProxyStatus{}, err
 	}
-	p.OnFlow(func(f *proxy.Flow) { a.store.Add(f) })
+	p.OnFlow(func(f *proxy.Flow) {
+		if a.sessionEngine != nil && len(f.Response.Headers) > 0 {
+			a.sessionEngine.Jar().CaptureFromResponse(f.Scheme, f.Host, f.Response.Headers)
+		}
+		a.store.Add(f)
+	})
 	p.OnHold(func(h *proxy.Held) {
 		if a.ctx != nil {
 			wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))
@@ -884,8 +959,8 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		SkipJSON:         opts.SkipJSON,
 		EnabledChecks:    opts.EnabledChecks,
 		OASTGenerator: func(id int64, ruleID string) string {
-			if a.oastClient != nil {
-				return a.oastClient.GeneratePayload(id, ruleID)
+			if client := a.getOASTClient(); client != nil {
+				return client.GeneratePayload(id, ruleID)
 			}
 			return ""
 		},
@@ -1645,31 +1720,42 @@ type OASTStatusView struct {
 	Count         int    `json:"count"`
 }
 
+func (a *App) getOASTClient() *oast.Client {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.oastClient
+}
+
 // OASTGetStatus returns the operational status and active payload of the OAST subsystem.
 func (a *App) OASTGetStatus() OASTStatusView {
+	a.mu.Lock()
+	client := a.oastClient
+	activePayload := a.oastActivePayload
+	a.mu.Unlock()
 	status := OASTStatusView{
-		ActivePayload: a.oastActivePayload,
+		ActivePayload: activePayload,
 	}
-	if a.oastClient != nil {
-		msg, running, host := a.oastClient.Status()
+	if client != nil {
+		msg, running, host := client.Status()
 		status.Running = running
 		status.ServerURL = host
 		status.StatusMessage = msg
-		status.Count = a.oastClient.Store().Count()
+		status.Count = client.Store().Count()
 	}
 	return status
 }
 
 // OASTPoll triggers an immediate poll against the OAST server and returns the count of interactions.
 func (a *App) OASTPoll() (int, error) {
-	if a.oastClient == nil {
+	client := a.getOASTClient()
+	if client == nil {
 		return 0, errors.New("oast client not initialized")
 	}
-	if !a.oastClient.Running() {
-		_ = a.oastClient.Start()
+	if !client.Running() {
+		_ = client.Start()
 	}
-	err := a.oastClient.PollOnce()
-	count := a.oastClient.Store().Count()
+	err := client.PollOnce()
+	count := client.Store().Count()
 	if err != nil {
 		return count, err
 	}
@@ -1681,12 +1767,13 @@ func (a *App) OASTConfigure(serverURL, token string, autoPoll bool) error {
 	if serverURL == "" {
 		serverURL = "oast.live"
 	}
-	if a.oastClient != nil {
-		a.oastClient.Stop()
+	prev := a.getOASTClient()
+	if prev != nil {
+		prev.Stop()
 	}
 	store := oast.NewStore(1000)
-	if a.oastClient != nil {
-		store = a.oastClient.Store()
+	if prev != nil {
+		store = prev.Store()
 	}
 	client, err := oast.NewClient(oast.Config{
 		ServerURL:  serverURL,
@@ -1697,13 +1784,16 @@ func (a *App) OASTConfigure(serverURL, token string, autoPoll bool) error {
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
 	a.oastClient = client
-	if a.ctx != nil {
-		a.oastClient.Store().Subscribe(func(interaction oast.Interaction) {
+	hasCtx := a.ctx != nil
+	a.mu.Unlock()
+	if hasCtx {
+		client.Store().SubscribeKey("desktop-app", func(interaction oast.Interaction) {
 			a.handleOASTInteraction(interaction)
 		})
 	}
-	_ = a.oastClient.Start()
+	_ = client.Start()
 	return nil
 }
 
@@ -1736,23 +1826,27 @@ func (a *App) handleOASTInteraction(interaction oast.Interaction) {
 
 // OASTGetInteractions returns all recorded out-of-band interactions.
 func (a *App) OASTGetInteractions() []oast.Interaction {
-	if a.oastClient == nil {
+	client := a.getOASTClient()
+	if client == nil {
 		return []oast.Interaction{}
 	}
-	return a.oastClient.Store().List()
+	return client.Store().List()
 }
 
 // OASTGeneratePayload creates a unique correlated DNS/HTTP callback domain.
 func (a *App) OASTGeneratePayload(ruleID string) (OASTPayloadView, error) {
-	if a.oastClient == nil {
+	client := a.getOASTClient()
+	if client == nil {
 		return OASTPayloadView{}, errors.New("oast client not initialized")
 	}
-	if !a.oastClient.Running() {
-		_ = a.oastClient.Start()
+	if !client.Running() {
+		_ = client.Start()
 	}
-	domain := a.oastClient.GeneratePayload(0, ruleID)
+	domain := client.GeneratePayload(0, ruleID)
+	a.mu.Lock()
 	a.oastActivePayload = domain
 	a.oastActiveCorrelation = ruleID
+	a.mu.Unlock()
 	return OASTPayloadView{
 		Domain:      domain,
 		Correlation: ruleID,
@@ -1761,8 +1855,8 @@ func (a *App) OASTGeneratePayload(ruleID string) (OASTPayloadView, error) {
 
 // OASTClear removes all recorded interactions.
 func (a *App) OASTClear() {
-	if a.oastClient != nil {
-		a.oastClient.Store().Clear()
+	if client := a.getOASTClient(); client != nil {
+		client.Store().Clear()
 	}
 }
 
@@ -1774,12 +1868,20 @@ func (a *App) TamperSetScript(code string) error {
 	return a.tamperEngine.SetScript(code)
 }
 
+// TamperState returns both the active JS tamper script and enabled toggle in a single struct
+// so Wails v2 serializes both fields cleanly to TypeScript.
+type TamperState struct {
+	Script  string `json:"script"`
+	Enabled bool   `json:"enabled"`
+}
+
 // TamperGetScript returns the current script code and enabled status.
-func (a *App) TamperGetScript() (string, bool) {
+func (a *App) TamperGetScript() TamperState {
 	if a.tamperEngine == nil {
-		return "", false
+		return TamperState{}
 	}
-	return a.tamperEngine.GetScript()
+	code, enabled := a.tamperEngine.GetScript()
+	return TamperState{Script: code, Enabled: enabled}
 }
 
 // TamperSetEnabled toggles the tamper engine on or off.
@@ -1830,10 +1932,11 @@ func (a *App) TamperSetLibrary(items []tamper.ScriptItem) error {
 
 // OASTGetPayloads returns recently generated OAST callback domains.
 func (a *App) OASTGetPayloads() []oast.PayloadRecord {
-	if a.oastClient == nil {
+	client := a.getOASTClient()
+	if client == nil {
 		return []oast.PayloadRecord{}
 	}
-	return a.oastClient.Payloads()
+	return client.Payloads()
 }
 
 // ExtractTargetDiscovery mines endpoints, tokens, and comments across captured flows.

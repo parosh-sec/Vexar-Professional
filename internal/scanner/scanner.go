@@ -75,6 +75,7 @@ type Scanner struct {
 	onFind      func(Finding)
 	canaries    map[string]trackedCanary
 	canaryOrder []string
+	customRules []CustomRule
 }
 
 const maxTrackedCanaries = 4096
@@ -132,7 +133,14 @@ func (s *Scanner) Inspect(f *proxy.Flow) {
 	cands := runChecks(f)
 	s.mu.Lock()
 	hasCanaries := len(s.canaries) > 0
+	var custom []CustomRule
+	if len(s.customRules) > 0 {
+		custom = append([]CustomRule(nil), s.customRules...)
+	}
 	s.mu.Unlock()
+	if len(custom) > 0 {
+		cands = append(cands, evaluateCustomRules(f, custom)...)
+	}
 	if hasCanaries && f.Response.Body != nil {
 		ct := strings.ToLower(f.Response.Headers.Get("Content-Type"))
 		if strings.Contains(ct, "html") || strings.Contains(ct, "javascript") || strings.Contains(ct, "xml") {
@@ -386,8 +394,8 @@ func (s *Scanner) Restore(saved []Finding) {
 }
 
 var (
-	versionRe   = regexp.MustCompile(`\d+(\.\d+)+`)
-	urlTokenRe  = regexp.MustCompile(`(?i)(?:^|[?&])(?:jwt|token|access_token|id_token|refresh_token|api_key|apikey|secret|session_id)=([^&#\s]+)`)
+	versionRe  = regexp.MustCompile(`\d+(\.\d+)+`)
+	urlTokenRe = regexp.MustCompile(`(?i)(?:^|[?&])(?:jwt|token|access_token|id_token|refresh_token|api_key|apikey|secret|session_id)=([^&#\s]+)`)
 )
 
 func shannonEntropy(s string) float64 {
@@ -477,7 +485,6 @@ func runChecks(f *proxy.Flow) []candidate {
 	}
 	out = append(out, domXSS(f)...)
 	out = append(out, checkCSRF(f)...)
-	out = append(out, evaluateCustomRules(f)...)
 	return out
 }
 

@@ -229,6 +229,24 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
   if (typeof document !== "undefined") {
     const root = document.documentElement;
     const isLight = root.getAttribute("data-theme") === "light";
+    const styleSheetId = "vexar-theme-css";
+    const existingLink = document.getElementById(styleSheetId) as HTMLLinkElement | null;
+    if (settings.interfaceStyle === "solid") {
+      existingLink?.remove();
+    } else {
+      const href = `/themes/${settings.interfaceStyle}.css`;
+      if (existingLink) {
+        if (!existingLink.getAttribute("href")?.endsWith(href)) {
+          existingLink.setAttribute("href", href);
+        }
+      } else {
+        const link = document.createElement("link");
+        link.id = styleSheetId;
+        link.rel = "stylesheet";
+        link.href = href;
+        document.head.appendChild(link);
+      }
+    }
     const brutalist = settings.interfaceStyle === "brutalist";
     root.dataset.appearance = settings.interfaceStyle;
     const catppuccin = settings.interfaceStyle === "catppuccin";

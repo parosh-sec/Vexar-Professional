@@ -413,6 +413,21 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 
 // handleHTTP proxies a plain (non-tunnelled) HTTP request.
 func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.InvisibleProxy {
+		if r.URL.Scheme == "" {
+			if r.TLS != nil {
+				r.URL.Scheme = "https"
+			} else {
+				r.URL.Scheme = "http"
+			}
+		}
+		if r.URL.Host == "" {
+			if r.Host == "" && r.TLS != nil && r.TLS.ServerName != "" {
+				r.Host = r.TLS.ServerName
+			}
+			r.URL.Host = r.Host
+		}
+	}
 	if p.serveBuiltinIfTargeted(w, r) {
 		return
 	}
@@ -436,7 +451,11 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		p.handleWebSocketPlain(w, r)
 		return
 	}
-	f := p.roundTrip("http", r.Host, r)
+	scheme := r.URL.Scheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	f := p.roundTrip(scheme, r.Host, r)
 	if f == nil {
 		http.Error(w, "dropped by interceptor", http.StatusForbidden)
 		return
@@ -587,6 +606,7 @@ func (p *Proxy) serveTunnel(conn net.Conn, authority, scheme string) {
 // the transaction was dropped by the interceptor.
 func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 	start := time.Now()
+	inboundProto := req.Proto
 	host := hostOnly(authority)
 	reqPath := "/"
 	if req.URL != nil && req.URL.RequestURI() != "" {
@@ -647,12 +667,13 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 		recording = true
 	}
 	if res.EditedRaw != nil && !reqTruncated {
-		edited, err := rawToRequest(res.EditedRaw, scheme, authority)
+		editedRaw := syncRawContentLength(res.EditedRaw)
+		edited, err := rawToRequest(editedRaw, scheme, authority)
 		if err == nil {
 			req = edited
 			reqBody, reqBodyErr = captureBody(&req.Body)
 			reqTruncated = errors.Is(reqBodyErr, errBodyTooLarge)
-			rawReq = res.EditedRaw
+			rawReq = editedRaw
 			editedExchange = true
 		}
 	}
@@ -721,8 +742,11 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 
 	// Guard against destructive raw replacement when body exceeded capture limit.
 	if !respTruncated {
-		// Match-and-replace on the inbound response.
-		if rewritten := p.applyRewrite("response", host, rawResp); !bytes.Equal(rewritten, rawResp) {
+		workRespRaw, workRespHdr, workRespBody, decodedComp := DecodeHTTPResponseRaw(rawResp, resp.Header, respBody)
+		editedInResp := false
+
+		// Match-and-replace on the inbound response (over decoded payload if gzip/deflate).
+		if rewritten := p.applyRewrite("response", host, workRespRaw); !bytes.Equal(rewritten, workRespRaw) {
 			if edited, perr := rawToResponse(rewritten, outReq); perr == nil {
 				eb, cerr := captureBody(&edited.Body)
 				respTruncated = errors.Is(cerr, errBodyTooLarge)
@@ -730,11 +754,13 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 					_ = resp.Body.Close()
 				}
 				resp, respBody = edited, eb
+				workRespRaw, workRespHdr, workRespBody = rewritten, edited.Header, eb
 				if cerr != nil && !respTruncated && f.Error == "" {
 					f.Error = "response body: " + cerr.Error()
 				}
 				rawResp = rewritten
 				f.Edited = true
+				editedInResp = true
 			}
 		}
 
@@ -743,29 +769,62 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 		respTamper := p.responseTamperer
 		p.tamperMu.RUnlock()
 		if respTamper != nil {
-			newRaw, _, _, _, drop, err := respTamper(rawResp, resp.StatusCode, resp.Header, respBody)
+			newRaw, newStatus, newHdr, newBody, drop, err := respTamper(workRespRaw, resp.StatusCode, workRespHdr, workRespBody)
 			if drop {
 				if resp.Body != nil {
 					_ = resp.Body.Close()
 				}
 				return nil
 			}
-			if err == nil && !bytes.Equal(newRaw, rawResp) {
-				if edited, perr := rawToResponse(newRaw, outReq); perr == nil {
-					eb, cerr := captureBody(&edited.Body)
-					respTruncated = errors.Is(cerr, errBodyTooLarge)
-					if resp.Body != nil {
-						_ = resp.Body.Close()
+			if err == nil {
+				hdrChanged := len(newHdr) > 0 && !headersMapEqual(newHdr, workRespHdr)
+				statusChanged := newStatus > 0 && newStatus != resp.StatusCode
+				bodyChanged := !bytes.Equal(newBody, workRespBody)
+				rawChanged := len(newRaw) > 0 && !bytes.Equal(newRaw, workRespRaw)
+				if rawChanged || statusChanged || bodyChanged || hdrChanged || (len(newRaw) > 0 && editedInResp) {
+					candidateRaw := newRaw
+					if len(newRaw) == 0 || (bytes.Equal(newRaw, workRespRaw) && (statusChanged || bodyChanged || hdrChanged)) {
+						effStatus := resp.StatusCode
+						if newStatus > 0 {
+							effStatus = newStatus
+						}
+						effHdr := workRespHdr
+						if newHdr != nil {
+							effHdr = newHdr
+						}
+						effBody := newBody
+						if effBody == nil {
+							effBody = workRespBody
+						}
+						synth := &http.Response{
+							StatusCode: effStatus,
+							Status:     fmt.Sprintf("%d %s", effStatus, http.StatusText(effStatus)),
+							Proto:      resp.Proto,
+							Header:     effHdr,
+						}
+						candidateRaw = responseToRaw(synth, effBody)
 					}
-					resp, respBody = edited, eb
-					if cerr != nil && !respTruncated && f.Error == "" {
-						f.Error = "response body: " + cerr.Error()
+					candidateRaw = syncRawContentLength(candidateRaw)
+					if !bytes.Equal(candidateRaw, workRespRaw) {
+						if edited, perr := rawToResponse(candidateRaw, outReq); perr == nil {
+							eb, cerr := captureBody(&edited.Body)
+							respTruncated = errors.Is(cerr, errBodyTooLarge)
+							if resp.Body != nil {
+								_ = resp.Body.Close()
+							}
+							resp, respBody = edited, eb
+							if cerr != nil && !respTruncated && f.Error == "" {
+								f.Error = "response body: " + cerr.Error()
+							}
+							rawResp = candidateRaw
+							f.Edited = true
+							editedInResp = true
+						}
 					}
-					rawResp = newRaw
-					f.Edited = true
 				}
 			}
 		}
+		_ = decodedComp
 	}
 
 	// Response-side interception.
@@ -780,7 +839,8 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 		recording = true
 	}
 	if res.EditedRaw != nil && !respTruncated {
-		if edited, perr := rawToResponse(res.EditedRaw, outReq); perr == nil {
+		editedRespRaw := syncRawContentLength(res.EditedRaw)
+		if edited, perr := rawToResponse(editedRespRaw, outReq); perr == nil {
 			eb, cerr := captureBody(&edited.Body)
 			respTruncated = errors.Is(cerr, errBodyTooLarge)
 			if resp.Body != nil {
@@ -790,20 +850,24 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 			if cerr != nil && !respTruncated && f.Error == "" {
 				f.Error = "response body: " + cerr.Error()
 			}
-			rawResp = res.EditedRaw
+			rawResp = editedRespRaw
 			f.Edited = true
 		}
 	}
 
+	protoLabel := resp.Proto
+	if inboundProto == "HTTP/2.0" {
+		protoLabel = "HTTP/2.0"
+	}
 	f.StatusCode = resp.StatusCode
-	f.Proto = resp.Proto
+	f.Proto = protoLabel
 	f.responseClose = resp.Close
 	f.responseStream = resp.Body
 	f.responseProto = resp.Proto
 	f.responseStatus = resp.Status
 	f.Response = Message{
 		Raw: rawResp, Headers: resp.Header.Clone(), Body: respBody,
-		ContentLength: resp.ContentLength, Truncated: respTruncated, Proto: resp.Proto,
+		ContentLength: resp.ContentLength, Truncated: respTruncated, Proto: protoLabel,
 	}
 	f.Duration = time.Since(start).Milliseconds()
 
@@ -831,5 +895,23 @@ func hostOnly(authority string) string {
 	if h, _, err := net.SplitHostPort(authority); err == nil {
 		return h
 	}
-	return authority
+	return strings.Trim(authority, "[]")
+}
+
+func headersMapEqual(a, b http.Header) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if va[i] != vb[i] {
+				return false
+			}
+		}
+	}
+	return true
 }

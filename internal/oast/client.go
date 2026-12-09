@@ -44,12 +44,12 @@ type Interaction struct {
 	Timestamp     time.Time `json:"timestamp"`
 	QueryType     string    `json:"queryType,omitempty"`
 	QType         string    `json:"qType,omitempty"`
-	RawQuery    string    `json:"rawQuery,omitempty"`
-	QName       string    `json:"qName,omitempty"`
-	DecodedData string    `json:"decodedData,omitempty"`
-	RawRequest  string    `json:"rawRequest,omitempty"`
-	RawResponse string    `json:"rawResponse,omitempty"`
-	SMTPFrom    string    `json:"smtpFrom,omitempty"`
+	RawQuery      string    `json:"rawQuery,omitempty"`
+	QName         string    `json:"qName,omitempty"`
+	DecodedData   string    `json:"decodedData,omitempty"`
+	RawRequest    string    `json:"rawRequest,omitempty"`
+	RawResponse   string    `json:"rawResponse,omitempty"`
+	SMTPFrom      string    `json:"smtpFrom,omitempty"`
 }
 
 // PayloadRecord remembers a generated OAST callback domain for operator reuse.
