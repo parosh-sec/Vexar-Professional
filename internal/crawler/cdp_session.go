@@ -629,6 +629,42 @@ func isWAFChallengeHTML(body string) bool {
 	return false
 }
 
+func (c *cdpBrowser) setCookieHeader(ctx context.Context, targetURL, cookieHdr string) {
+	if c == nil || strings.TrimSpace(cookieHdr) == "" {
+		return
+	}
+	u, err := url.Parse(targetURL)
+	if err != nil || u.Host == "" {
+		return
+	}
+	var cookies []map[string]any
+	for _, part := range strings.Split(cookieHdr, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		k = strings.TrimSpace(k)
+		if !ok || k == "" {
+			continue
+		}
+		cookies = append(cookies, map[string]any{
+			"name":   k,
+			"value":  strings.TrimSpace(v),
+			"domain": u.Hostname(),
+			"path":   "/",
+			"secure": u.Scheme == "https",
+		})
+	}
+	if len(cookies) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ws == nil {
+		return
+	}
+	if id, err := c.sendCommand("Network.setCookies", map[string]any{"cookies": cookies}); err == nil {
+		_, _ = c.waitCommand(ctx, id, 2*time.Second)
+	}
+}
+
 func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()

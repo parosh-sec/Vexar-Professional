@@ -78,12 +78,30 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 			}
 		}
 		points := filterPoints(collectPoints(req, readBody(req), 50), opts.SkipQuery, opts.SkipBody, opts.SkipJSON)
-		if len(points) == 0 && !opts.Plus {
+		// Headers, cookies and path segments exist on every request, so they
+		// never qualify a flow for scanning on their own - otherwise a site
+		// scan would hit every asset and every authenticated page
+		// indiscriminately. Once a flow is planned, all of its points
+		// (headers, cookies and path included) are still tested.
+		qualifying := 0
+		for _, p := range points {
+			switch p.where {
+			case "query", "body", "json", "multipart":
+				qualifying++
+			}
+		}
+		if qualifying == 0 && !opts.Plus && f.StatusCode != 401 && f.StatusCode != 403 {
 			continue
 		}
+		// Shape key: only real parameters distinguish endpoints. Header,
+		// cookie and path labels mirror the concrete request (a slug, an id)
+		// and would defeat the slug/id collapsing done by normalizeSitePath.
 		names := make([]string, 0, len(points))
 		for _, p := range points {
-			names = append(names, p.where+":"+p.label)
+			switch p.where {
+			case "query", "body", "json", "multipart":
+				names = append(names, p.where+":"+p.label)
+			}
 		}
 		sort.Strings(names)
 		key := strings.ToLower(f.Host) + " " + method + " " + normalizeSitePath(req.URL.Path) + " " + strings.Join(names, ",")

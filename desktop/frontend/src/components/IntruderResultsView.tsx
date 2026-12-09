@@ -51,7 +51,7 @@ export default function IntruderResultsView({
   const inspection = useRef(0);
   const actions = useWorkbenchActions();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
-  const [resultFilter, setResultFilter] = useState<"all" | "matched" | "extracted" | "errors" | "changed">("all");
+  const [resultFilter, setResultFilter] = useState<"all" | "matched" | "extracted" | "errors" | "changed" | "confirmed">("all");
   const [resultFiltersOpen, setResultFiltersOpen] = useState(false);
   const [payloadQuery, setPayloadQuery] = useState("");
   const [searchScope, setSearchScope] = useState<SearchScope>("all");
@@ -117,6 +117,10 @@ export default function IntruderResultsView({
   );
 
   const grepMatchCount = useMemo(() => results.filter((r) => r.matched).length, [results]);
+  const confirmedCount = useMemo(
+    () => results.filter((r) => r.confirmed || r.confidence === "high" || r.confidence === "confirmed").length,
+    [results]
+  );
   const extractCount = useMemo(
     () => results.filter((r) => Boolean(r.extracted || r.extractedValues?.some(Boolean))).length,
     [results]
@@ -167,6 +171,7 @@ export default function IntruderResultsView({
       const extCombined = (r.extractedValues || []).filter(Boolean).join(" ") || r.extracted || "";
       if (resultFilter === "matched" && !r.matched) return false;
       if (resultFilter === "extracted" && !extCombined) return false;
+      if (resultFilter === "confirmed" && !(r.confirmed || r.confidence === "high" || r.confidence === "confirmed")) return false;
       if (resultFilter === "errors" && !r.error && r.statusCode < 400) return false;
       if (
         resultFilter === "changed" &&
@@ -300,13 +305,15 @@ export default function IntruderResultsView({
     downloadFile(
       `vexar-intruder-${run.seq || 1}-${Date.now()}.csv`,
       toCsv(
-        ["index", "payloads", "status", "length", "durationMs", "matched", "extracted", "error"],
+        ["index", "payloads", "status", "length", "durationMs", "confidence", "signals", "matched", "extracted", "error"],
         shownResults.map((r) => [
           r.index,
           r.payloads.join(" | "),
           r.statusCode,
           r.length,
           r.durationMs,
+          r.confidence ?? "",
+          (r.signals || []).map((s) => s.kind).join(" | "),
           r.matched,
           r.extractedValues?.join(" | ") || r.extracted || "",
           r.error ?? "",
@@ -435,6 +442,7 @@ export default function IntruderResultsView({
               options={[
                 { value: "all", label: "All Results" },
                 { value: "matched", label: `Grep Matches Only (${grepMatchCount})` },
+                { value: "confirmed", label: `High Confidence / Confirmed (${confirmedCount})` },
                 { value: "extracted", label: `Has Extracted Value (${extractCount})` },
                 { value: "errors", label: "Errors and 4xx/5xx" },
                 { value: "changed", label: "Different from First Result" },
@@ -520,7 +528,7 @@ export default function IntruderResultsView({
           first={
             <div className="table-scroll-container">
               <table className="hist-table intruder-results-table">
-                <colgroup>{[58, 0, 112, 92, ...(includeBaseline ? [84] : []), 94, 78, ...(hasExtract ? [150] : [])].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
+                <colgroup>{[58, 0, 112, 92, ...(includeBaseline ? [84] : []), 94, 86, 78, ...(hasExtract ? [150] : [])].map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
                 <thead>
                   <tr>
                     {sortHeader("index", "#")}
@@ -529,6 +537,7 @@ export default function IntruderResultsView({
                     {sortHeader("length", "Bytes")}
                     {includeBaseline && <th scope="col">Delta</th>}
                     {sortHeader("durationMs", "Time (ms)")}
+                    <th scope="col">Conf</th>
                     {sortHeader("matched", "Match")}
                     {hasExtract && <th scope="col">Extract</th>}
                   </tr>
@@ -595,6 +604,33 @@ export default function IntruderResultsView({
                         </td>
                       )}
                       <td className="dim">{r.durationMs.toLocaleString()}</td>
+                      <td
+                        title={(r.signals || []).map((s) => `${s.kind}: ${s.detail ?? ""}`).join("\n") || undefined}
+                      >
+                        {r.confidence ? (
+                          <span
+                            className="pill fs10"
+                            style={{
+                              color:
+                                r.confidence === "confirmed" || r.confidence === "high"
+                                  ? "var(--ok)"
+                                  : r.confidence === "medium"
+                                    ? "var(--acc)"
+                                    : "var(--dim)",
+                              borderColor:
+                                r.confidence === "confirmed" || r.confidence === "high"
+                                  ? "var(--ok)"
+                                  : r.confidence === "medium"
+                                    ? "var(--acc)"
+                                    : undefined,
+                            }}
+                          >
+                            {r.confidence.toUpperCase()}
+                          </span>
+                        ) : (
+                          <span className="dim">—</span>
+                        )}
+                      </td>
                       <td className={r.matched ? "matched" : "dim"}>
                         {r.matched ? <span className="pill fs10" style={{ color: "var(--ok)", borderColor: "var(--ok)" }}>MATCH</span> : "—"}
                       </td>

@@ -715,6 +715,37 @@ func (s *Server) listWebSocketSessions() toolResult {
 	return textResult("%s", b.String())
 }
 
+// getWebSocketHandshake returns the upgrade request/response of a session.
+func (s *Server) getWebSocketHandshake(args json.RawMessage) toolResult {
+	if s.deps.WebSockets == nil {
+		return errorResult("WebSocket capture is unavailable")
+	}
+	var a struct {
+		SessionID int64 `json:"session_id"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.SessionID <= 0 {
+		return errorResult("valid session_id is required")
+	}
+	for _, session := range s.deps.WebSockets() {
+		if session.ID != a.SessionID {
+			continue
+		}
+		if session.HandshakeRequest == "" && session.HandshakeResponse == "" {
+			return errorResult("no handshake recorded for session %d (it was captured before handshake logging)", a.SessionID)
+		}
+		reqText, respText := session.HandshakeRequest, session.HandshakeResponse
+		if s.maskingEnabled() {
+			reqText = s.secrets.maskPayload(reqText)
+			respText = s.secrets.maskPayload(respText)
+		}
+		limit := s.maxBody(nil)
+		reqText = wrapUntrustedBlock("WS_HANDSHAKE_REQUEST", clip(reqText, limit))
+		respText = wrapUntrustedBlock("WS_HANDSHAKE_RESPONSE", clip(respText, limit))
+		return textResult("Session #%d handshake:\n%s\n%s", session.ID, reqText, respText)
+	}
+	return errorResult("WebSocket session #%d not found", a.SessionID)
+}
+
 func (s *Server) getWebSocketFrames(args json.RawMessage) toolResult {
 	if s.deps.WebSockets == nil {
 		return errorResult("WebSocket capture is unavailable")

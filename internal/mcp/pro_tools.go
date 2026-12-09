@@ -368,9 +368,66 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 			effective = append(effective, spec.Generate())
 		}
 	}
-	if len(effective) == 0 {
-		return errorResult("provide non-empty payloads or specs for Intruder")
+	var (
+		refWarnings []string
+		refSkipped  int
+	)
+	if len(a.PayloadRefs) > 0 {
+		refSets, refFlags, warnings, skipped := expandPayloadRefs(a.PayloadRefs, a.Vars, a.Scheme, a.Host, a.SafetyMax, a.AllowDestructive, a.AllowDOS)
+		refWarnings = warnings
+		refSkipped = skipped
+		if len(refSets) > 0 {
+			effective = append(append([][]string{}, refSets...), effective...)
+			a.PayloadFlags = append(append([]intruder.PayloadFlag{}, refFlags...), a.PayloadFlags...)
+			// Refs are already concrete payload sets. Drop generator specs so
+			// the engine cannot regenerate them and discard the ref sets.
+			a.Specs = nil
+		}
+		if strings.TrimSpace(a.Encoder) == "" {
+			a.Encoder = intruder.EncoderAuto
+		}
 	}
+	if len(effective) == 0 {
+		return errorResult("provide non-empty payloads, specs, or payload_refs for Intruder")
+	}
+	if len(a.PayloadRefs) == 0 {
+		// Also resolve {{OAST}} / {{CANARY}} / {{RANDOM:n}} placeholders in literal payloads/specs.
+		var oastDomain string
+		needsResolve := false
+		for _, set := range effective {
+			for _, p := range set {
+				if strings.Contains(p, "{{") {
+					needsResolve = true
+					break
+				}
+			}
+			if needsResolve {
+				break
+			}
+		}
+		if needsResolve {
+			if s.deps.OASTGeneratePayload != nil {
+				if dom, err := s.deps.OASTGeneratePayload(0, "intruder"); err == nil {
+					oastDomain = dom
+				}
+			}
+			rv := intruder.ResolveVars{
+				TargetScheme: a.Scheme,
+				TargetHost:   a.Host,
+				OASTDomain:   oastDomain,
+				AttackerHost: oastDomain,
+			}
+			for i, set := range effective {
+				res := intruder.ResolveList(set, rv)
+				if len(res.Payloads) > 0 {
+					effective[i] = res.Payloads
+				}
+			}
+		}
+	}
+	// Hand the fully expanded sets to the engine. Without this a request that
+	// supplied only payload_refs or specs reached the engine with no payloads.
+	a.Payloads = effective
 
 	if !s.opts().AllowAllScope {
 		policy := proxy.NormalizeRedirectPolicy(a.RedirectPolicy, a.FollowRedirects)
@@ -422,6 +479,9 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if runID != "" {
 		msgText = fmt.Sprintf("Started %s Intruder attack (run_id=%s) against %s (%d position(s), %d planned requests). Poll get_intruder_results / get_intruder_flow with run_id=%q.", a.Type, runID, a.Host, tmpl.Positions(), total, runID)
 	}
+	if len(refWarnings) > 0 {
+		msgText += " Warnings: " + strings.Join(refWarnings, "; ")
+	}
 	return toolResult{
 		Content: []map[string]string{{"type": "text", "text": msgText}},
 		StructuredContent: map[string]any{
@@ -432,6 +492,9 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 			"positions":        tmpl.Positions(),
 			"planned_requests": total,
 			"marker":           a.Marker,
+			"payload_sets":     len(effective),
+			"skipped_payloads": refSkipped,
+			"warnings":         refWarnings,
 		},
 	}
 }
@@ -461,13 +524,16 @@ func (s *Server) stopIntruderTool(args json.RawMessage) toolResult {
 
 func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 	var a struct {
-		RunID       string `json:"run_id"`
-		ListRuns    bool   `json:"list_runs"`
-		OnlyMatched bool   `json:"only_matched"`
-		OnlyChanged bool   `json:"only_changed"`
-		StatusCodes []int  `json:"status"`
-		Offset      int    `json:"offset"`
-		Limit       int    `json:"limit"`
+		RunID         string `json:"run_id"`
+		ListRuns      bool   `json:"list_runs"`
+		OnlyMatched   bool   `json:"only_matched"`
+		OnlyChanged   bool   `json:"only_changed"`
+		OnlyConfirmed bool   `json:"only_confirmed"`
+		MinConfidence string `json:"min_confidence"`
+		SignalKind    string `json:"signal_kind"`
+		StatusCodes   []int  `json:"status"`
+		Offset        int    `json:"offset"`
+		Limit         int    `json:"limit"`
 	}
 	_ = json.Unmarshal(args, &a)
 	if a.ListRuns {
@@ -505,7 +571,7 @@ func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 	for _, code := range a.StatusCodes {
 		statusFilter[code] = true
 	}
-	filtering := a.OnlyMatched || a.OnlyChanged || len(statusFilter) > 0
+	filtering := a.OnlyMatched || a.OnlyChanged || len(statusFilter) > 0 || a.OnlyConfirmed || a.MinConfidence != "" || a.SignalKind != ""
 
 	var (
 		status       string
@@ -532,6 +598,15 @@ func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 					continue
 				}
 				if len(statusFilter) > 0 && !statusFilter[it.StatusCode] {
+					continue
+				}
+				if a.OnlyConfirmed && !it.Confirmed {
+					continue
+				}
+				if a.MinConfidence != "" && confidenceRank(it.Confidence) < confidenceRank(a.MinConfidence) {
+					continue
+				}
+				if a.SignalKind != "" && !hasSignalKind(it.Signals, a.SignalKind) {
 					continue
 				}
 				if matchedTotal >= a.Offset && len(collected) < a.Limit {
@@ -563,6 +638,12 @@ func (s *Server) getIntruderResults(args json.RawMessage) toolResult {
 		}
 		if r.Extracted != "" {
 			extra += fmt.Sprintf(" extracted=%q", clip(r.Extracted, 120))
+		}
+		if r.Confidence != "" {
+			extra += fmt.Sprintf(" confidence=%s", r.Confidence)
+		}
+		if len(r.Signals) > 0 {
+			extra += " signals=" + signalKinds(r.Signals)
 		}
 		fmt.Fprintf(&b, "#%d payloads=%v -> status=%d len=%dB time=%dms matched=%v%s err=%q\n",
 			r.Index, r.Payloads, r.StatusCode, r.Length, r.DurationMs, r.Matched, extra, r.Error)
@@ -1168,12 +1249,35 @@ func (s *Server) setCookieJarTool(args json.RawMessage) toolResult {
 		return errorResult("Cookie Jar unavailable in this session")
 	}
 	var a struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool                  `json:"enabled"`
+		Cookies []session.StoredCookie `json:"cookies"`
+		Clear   bool                   `json:"clear"`
 	}
-	if err := json.Unmarshal(args, &a); err != nil || a.Enabled == nil {
-		return errorResult("enabled boolean is required")
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
 	}
-	s.deps.SetCookieJarEnabled(*a.Enabled)
+	if a.Enabled == nil && a.Cookies == nil && !a.Clear {
+		return errorResult("provide enabled, cookies, or clear")
+	}
+	if a.Enabled != nil {
+		s.deps.SetCookieJarEnabled(*a.Enabled)
+	}
+	if a.Clear {
+		if s.deps.SetCookieJar == nil {
+			return errorResult("Cookie Jar write access is unavailable in this session")
+		}
+		s.deps.SetCookieJar(nil)
+		return textResult("Cookie Jar cleared.")
+	}
+	if a.Cookies != nil {
+		if s.deps.GetCookieJar == nil || s.deps.SetCookieJar == nil {
+			return errorResult("Cookie Jar write access is unavailable in this session")
+		}
+		merged := mergeCookies(s.deps.GetCookieJar(), a.Cookies)
+		s.deps.SetCookieJar(merged)
+		s.deps.SetCookieJarEnabled(true)
+		return textResult("Cookie Jar updated: %d cookie(s) stored, enabled.", len(merged))
+	}
 	return textResult("Cookie Jar enabled: %v.", *a.Enabled)
 }
 

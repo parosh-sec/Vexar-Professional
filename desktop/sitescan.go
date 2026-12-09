@@ -76,7 +76,7 @@ type SiteAuditItem struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
-// CrawlAuditConfig configures a coordinated Phase-1 Crawl followed by Phase-2 Audit.
+// CrawlAuditConfig configures a coordinated crawl followed by active audit.
 type CrawlAuditConfig struct {
 	TaskID          string          `json:"taskId"`
 	SeedURL         string          `json:"seedUrl"`
@@ -92,10 +92,10 @@ type CrawlAuditConfig struct {
 	SiteOpts        SiteScanOptions `json:"siteOpts"`
 }
 
-// CrawlAuditState reports the active phase of a backend Crawl & Audit workflow.
+// CrawlAuditState reports the active stage of a backend Crawl & Audit workflow.
 type CrawlAuditState struct {
 	TaskID  string `json:"taskId"`
-	Phase   string `json:"phase"` // "idle", "crawling", "paused", "auditing", "completed", "stopped", "error"
+	Stage   string `json:"stage"` // "idle", "crawling", "paused", "auditing", "completed", "stopped", "error"
 	SeedURL string `json:"seedUrl"`
 	Host    string `json:"host"`
 	Message string `json:"message,omitempty"`
@@ -148,12 +148,12 @@ func (a *App) SkipSiteScanItem(flowID int64) bool {
 	return changed
 }
 
-// GetCrawlAuditState returns the current coordinated Crawl & Audit phase state.
+// GetCrawlAuditState returns the current coordinated Crawl & Audit stage state.
 func (a *App) GetCrawlAuditState() CrawlAuditState {
 	a.siteScanMu.Lock()
 	defer a.siteScanMu.Unlock()
-	if a.crawlAuditState.Phase == "" {
-		return CrawlAuditState{Phase: "idle"}
+	if a.crawlAuditState.Stage == "" {
+		return CrawlAuditState{Stage: "idle"}
 	}
 	return a.crawlAuditState
 }
@@ -661,12 +661,12 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			}
 			job := *a.siteScanJob
 			var caDone *CrawlAuditState
-			if a.crawlAuditState.Phase == "auditing" {
+			if a.crawlAuditState.Stage == "auditing" {
 				if stopped {
-					a.crawlAuditState.Phase = "stopped"
+					a.crawlAuditState.Stage = "stopped"
 					a.crawlAuditState.Message = "Audit stopped."
 				} else {
-					a.crawlAuditState.Phase = "completed"
+					a.crawlAuditState.Stage = "completed"
 					a.crawlAuditState.Message = fmt.Sprintf("Crawl & Audit finished: %d endpoint(s), %d finding(s).", scanned, found)
 				}
 				stCopy := a.crawlAuditState
@@ -696,9 +696,10 @@ func (a *App) emitCrawlAuditState(st CrawlAuditState) {
 	a.emit("scanner:crawl-audit", st)
 }
 
-// StartCrawlAudit executes a deterministic two-phase workflow in Go:
-// Phase 1 crawls SeedURL into a dedicated captured flow list (respecting pause/proceed),
-// then Phase 2 automatically audits only the discovered live endpoints in scope.
+// StartCrawlAudit executes a deterministic two-stage workflow in Go:
+// the crawl stage discovers endpoints from SeedURL into a dedicated captured flow list
+// (respecting pause/proceed), then the audit stage automatically audits only the
+// discovered live endpoints in scope.
 func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 	seed, err := url.Parse(strings.TrimSpace(cfg.SeedURL))
 	if err != nil || seed.Host == "" || (seed.Scheme != "http" && seed.Scheme != "https") {
@@ -791,10 +792,10 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 
 	a.emitCrawlAuditState(CrawlAuditState{
 		TaskID:  taskID,
-		Phase:   "crawling",
+		Stage:   "crawling",
 		SeedURL: cfg.SeedURL,
 		Host:    host,
-		Message: "Phase 1: Crawling target to discover live endpoints...",
+		Message: "Crawl: discovering live endpoints on target...",
 	})
 	a.logScan("site", 0, "Crawl & Audit started on "+cfg.SeedURL)
 
@@ -875,21 +876,21 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 			}
 		}
 
-		// If the entire Crawl & Audit workflow was cancelled, do not enter Phase 2.
+		// If the entire Crawl & Audit workflow was cancelled, do not enter the audit stage.
 		if workflowCtx.Err() != nil {
 			a.emitCrawlAuditState(CrawlAuditState{
 				TaskID:  taskID,
-				Phase:   "stopped",
+				Stage:   "stopped",
 				SeedURL: cfg.SeedURL,
 				Host:    host,
-				Message: "Crawl & Audit stopped during Phase 1.",
+				Message: "Crawl & Audit stopped during crawl.",
 			})
 			return
 		}
 		if crawlErr != nil && !errors.Is(crawlErr, context.Canceled) {
 			a.emitCrawlAuditState(CrawlAuditState{
 				TaskID:  taskID,
-				Phase:   "error",
+				Stage:   "error",
 				SeedURL: cfg.SeedURL,
 				Host:    host,
 				Message: "Crawl failed: " + crawlErr.Error(),
@@ -898,7 +899,7 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 		}
 
 		capMu.Lock()
-		phaseFlows := append([]*proxy.Flow(nil), captured...)
+		crawlFlows := append([]*proxy.Flow(nil), captured...)
 		capMu.Unlock()
 
 		// Merge any recently captured flows for the same host if crawl only returned redirects/links.
@@ -906,27 +907,27 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 		if include == nil {
 			include = func(auth string) bool { return sameScanHost(auth, seed.Host) }
 		}
-		if len(phaseFlows) == 0 && a.store != nil {
+		if len(crawlFlows) == 0 && a.store != nil {
 			if storeFlows, _, serr := a.siteFlows(seed.Host, cfg.ExcludePatterns); serr == nil {
-				phaseFlows = storeFlows
+				crawlFlows = storeFlows
 			}
 		}
 		// Filter excludePaths on crawled flows too.
 		if len(cfg.ExcludePatterns) > 0 {
-			filtered := make([]*proxy.Flow, 0, len(phaseFlows))
-			for _, fl := range phaseFlows {
+			filtered := make([]*proxy.Flow, 0, len(crawlFlows))
+			for _, fl := range crawlFlows {
 				if !matchesExcludePath(fl, cfg.ExcludePatterns) {
 					filtered = append(filtered, fl)
 				}
 			}
-			phaseFlows = filtered
+			crawlFlows = filtered
 		}
 
 		auditOpts := cfg.SiteOpts
 		if len(auditOpts.ExcludePaths) == 0 {
 			auditOpts.ExcludePaths = cfg.ExcludePatterns
 		}
-		plan := activescan.PlanSite(phaseFlows, include, activescan.SiteOptions{
+		plan := activescan.PlanSite(crawlFlows, include, activescan.SiteOptions{
 			IncludeDelete: auditOpts.IncludeDelete,
 			Plus:          auditOpts.Plus,
 			SkipQuery:     auditOpts.SkipQuery,
@@ -938,10 +939,10 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 		if auditOpts.IncludeUnsafe {
 			auditFlows = append(auditFlows, plan.Unsafe...)
 		}
-		if len(auditFlows) == 0 && len(phaseFlows) > 0 && !auditOpts.Plus {
+		if len(auditFlows) == 0 && len(crawlFlows) > 0 && !auditOpts.Plus {
 			// Fallback to Plus checks on live crawled pages without query params so endpoints are still audited.
 			auditOpts.Plus = true
-			plan = activescan.PlanSite(phaseFlows, include, activescan.SiteOptions{
+			plan = activescan.PlanSite(crawlFlows, include, activescan.SiteOptions{
 				IncludeDelete: auditOpts.IncludeDelete,
 				Plus:          true,
 				SkipQuery:     auditOpts.SkipQuery,
@@ -954,11 +955,11 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 			}
 		}
 		if len(auditFlows) == 0 {
-			msg := fmt.Sprintf("Phase 1 crawled %d URLs (%d non-blocked flows), but no auditable live endpoints remained.", res.Visited, len(phaseFlows))
+			msg := fmt.Sprintf("Crawl visited %d URLs (%d non-blocked flows), but no auditable live endpoints remained.", res.Visited, len(crawlFlows))
 			a.logScan("site", 0, msg)
 			a.emitCrawlAuditState(CrawlAuditState{
 				TaskID:  taskID,
-				Phase:   "completed",
+				Stage:   "completed",
 				SeedURL: cfg.SeedURL,
 				Host:    host,
 				Message: msg,
@@ -968,15 +969,15 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 
 		a.emitCrawlAuditState(CrawlAuditState{
 			TaskID:  taskID,
-			Phase:   "auditing",
+			Stage:   "auditing",
 			SeedURL: cfg.SeedURL,
 			Host:    host,
-			Message: fmt.Sprintf("Phase 2: Auditing %d live endpoint(s) discovered from crawl...", len(auditFlows)),
+			Message: fmt.Sprintf("Audit: probing %d live endpoint(s) discovered from crawl...", len(auditFlows)),
 		})
 		if err := a.runSiteAuditFlows(seed.Host, auditFlows, auditOpts); err != nil {
 			a.emitCrawlAuditState(CrawlAuditState{
 				TaskID:  taskID,
-				Phase:   "error",
+				Stage:   "error",
 				SeedURL: cfg.SeedURL,
 				Host:    host,
 				Message: err.Error(),
@@ -986,21 +987,21 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 	return nil
 }
 
-// ProceedCrawlToAudit ends Phase 1 crawling cleanly and immediately enters Phase 2 active auditing.
+// ProceedCrawlToAudit ends crawling cleanly and immediately enters active auditing.
 func (a *App) ProceedCrawlToAudit() bool {
 	a.siteScanMu.Lock()
 	cancelCrawl := a.crawlAuditCrawlCancel
-	phase := a.crawlAuditState.Phase
+	stage := a.crawlAuditState.Stage
 	a.siteScanMu.Unlock()
-	if cancelCrawl != nil && (phase == "crawling" || phase == "paused") {
-		a.logScan("site", 0, "Finishing crawl early and advancing to Phase 2 active audit")
+	if cancelCrawl != nil && (stage == "crawling" || stage == "paused") {
+		a.logScan("site", 0, "Finishing crawl early and advancing to active audit")
 		cancelCrawl()
 		return true
 	}
 	return false
 }
 
-// StopCrawlAudit cancels both Phase 1 crawl and Phase 2 audit cleanly.
+// StopCrawlAudit cancels both the crawl and audit stages cleanly.
 func (a *App) StopCrawlAudit() {
 	a.siteScanMu.Lock()
 	cancelWF := a.crawlAuditCancel
@@ -1015,22 +1016,22 @@ func (a *App) StopCrawlAudit() {
 	a.StopSiteScan()
 }
 
-// PauseCrawlAudit pauses or resumes whichever phase of Crawl & Audit is currently active.
+// PauseCrawlAudit pauses or resumes whichever stage of Crawl & Audit is currently active.
 func (a *App) PauseCrawlAudit(paused bool) CrawlAuditState {
 	a.siteScanMu.Lock()
 	st := a.crawlAuditState
 	a.siteScanMu.Unlock()
-	if st.Phase == "crawling" || st.Phase == "paused" {
+	if st.Stage == "crawling" || st.Stage == "paused" {
 		taskID := st.TaskID
 		if taskID == "" {
 			taskID = "scanner-crawl"
 		}
 		a.PauseCrawlTask(taskID, paused)
-		st.Phase = map[bool]string{true: "paused", false: "crawling"}[paused]
+		st.Stage = map[bool]string{true: "paused", false: "crawling"}[paused]
 		a.emitCrawlAuditState(st)
 		return st
 	}
-	if st.Phase == "auditing" {
+	if st.Stage == "auditing" {
 		a.PauseSiteScan(paused)
 	}
 	return st

@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -241,7 +244,7 @@ func (p *Proxy) handleWebSocketPlain(w http.ResponseWriter, r *http.Request) {
 	// parsed request line/headers; it transparently continues from clientConn
 	// once exhausted, so it is the correct reader for anything the client
 	// sends after the handshake.
-	p.bridgeWebSocket(bufrw.Reader, clientConn, func() { _ = clientConn.Close() }, upstream, r, host, "ws")
+	p.bridgeWebSocket(bufrw.Reader, clientConn, func() { _ = clientConn.Close() }, upstream, r, host, "ws", nil)
 }
 
 // handleWebSocketTunnel proxies a WebSocket upgrade found inside a CONNECT
@@ -281,7 +284,7 @@ func (p *Proxy) handleWebSocketTunnel(conn net.Conn, br *bufio.Reader, req *http
 	}
 	defer upstream.Close()
 
-	p.bridgeWebSocket(br, conn, func() { _ = conn.Close() }, upstream, req, authority, wsScheme)
+	p.bridgeWebSocket(br, conn, func() { _ = conn.Close() }, upstream, req, authority, wsScheme, nil)
 }
 
 // bridgeWebSocket performs the upstream handshake, relays the response back
@@ -291,8 +294,13 @@ func (p *Proxy) handleWebSocketTunnel(conn net.Conn, br *bufio.Reader, req *http
 // upstream) as soon as either direction ends, so a peer closing its side
 // promptly unblocks the other side's blocked Read instead of leaking a
 // goroutine that waits forever for a peer that already left.
-func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, closeClient func(), upstream io.ReadWriteCloser, req *http.Request, authority, scheme string) {
-	if _, err := upstream.Write(websocketHandshakeRequest(req)); err != nil {
+func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, closeClient func(), upstream io.ReadWriteCloser, req *http.Request, authority, scheme string, onOpen func(id int64)) {
+	// Apply Match & Replace rules to the handshake exactly like a normal
+	// outbound request. Without this, header manipulations on the upgrade
+	// request (X-Forwarded-For, Origin, custom auth headers) never reach the
+	// server, even though they work on every other proxied request.
+	handshake := p.applyRewrite("request", authority, websocketHandshakeRequest(req))
+	if _, err := upstream.Write(handshake); err != nil {
 		return
 	}
 
@@ -335,6 +343,10 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 	p.wsMu.Unlock()
 	defer func() { p.wsMu.Lock(); delete(p.wsWriters, id); p.wsMu.Unlock() }()
 	p.emitWSOpen(id, host, url)
+	p.emitWSHandshake(id, handshake, websocketHandshakeResponse(resp))
+	if onOpen != nil {
+		onOpen(id)
+	}
 	onFrame := func(f WSFrame) { p.emitWSFrame(id, host, url, f) }
 	interceptFrame := func(f WSFrame) (bool, bool, WSOpcode, []byte) {
 		modified := false
@@ -372,5 +384,109 @@ func (p *Proxy) bridgeWebSocket(clientReader io.Reader, clientWriter io.Writer, 
 		closeBoth() // server is gone (or errored): unblock the client->server reader too
 	}()
 	wg.Wait()
+	if p.wsInterceptor != nil {
+		p.wsInterceptor.CancelSession(id)
+	}
 	p.emitWSClose(id, host, url)
+}
+
+// ConnectWebSocket dials an arbitrary WebSocket endpoint directly on VEXAR's
+// behalf. The connection is bridged and captured like any proxied WebSocket, so
+// frames can be inspected, replayed and fuzzed. It returns the captured session
+// id once the upgrade succeeds.
+func (p *Proxy) ConnectWebSocket(ctx context.Context, rawURL string, headers http.Header) (int64, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return 0, errors.New("invalid WebSocket URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	secure := scheme == "wss" || scheme == "https"
+	wsScheme := "ws"
+	if secure {
+		wsScheme = "wss"
+	}
+	switch scheme {
+	case "ws", "wss", "http", "https":
+	default:
+		return 0, errors.New("URL must be ws(s):// or http(s)://")
+	}
+	authority := u.Host
+	if _, _, splitErr := net.SplitHostPort(authority); splitErr != nil {
+		if secure {
+			authority = net.JoinHostPort(u.Hostname(), "443")
+		} else {
+			authority = net.JoinHostPort(u.Hostname(), "80")
+		}
+	}
+
+	upstream, err := DialUpstreamContext(ctx, authority, p.cfg.UpstreamProxy, 15*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	if secure {
+		tlsConn := tls.Client(upstream, &tls.Config{
+			ServerName:         hostOnly(authority),
+			InsecureSkipVerify: p.cfg.InsecureUpstream, //nolint:gosec // deliberate for interception
+			MinVersion:         tls.VersionTLS10,
+			Certificates:       certificatesForHost(p.certEntries, authority),
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = upstream.Close()
+			return 0, err
+		}
+		upstream = tlsConn
+	}
+
+	key := make([]byte, 16)
+	_, _ = rand.Read(key)
+	req := &http.Request{Method: http.MethodGet, URL: u, Host: u.Host, Header: http.Header{}}
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(key))
+	for k, vv := range headers {
+		for _, v := range vv {
+			req.Header.Add(k, v)
+		}
+	}
+
+	bridgeSide, ourSide := net.Pipe()
+	ready := make(chan int64, 1)
+	go func() {
+		defer close(ready)
+		p.bridgeWebSocket(bridgeSide, bridgeSide, func() { _ = bridgeSide.Close() }, upstream, req, authority, wsScheme, func(id int64) { ready <- id })
+	}()
+	// The bridge writes the handshake response and inbound frames into our
+	// side of the pipe; drain it so the bridge never blocks.
+	go func() { _, _ = io.Copy(io.Discard, ourSide) }()
+
+	select {
+	case id, ok := <-ready:
+		if !ok {
+			_ = ourSide.Close()
+			return 0, errors.New("WebSocket upgrade was declined")
+		}
+		p.wsMu.Lock()
+		if p.wsClients == nil {
+			p.wsClients = make(map[int64]net.Conn)
+		}
+		p.wsClients[id] = bridgeSide
+		p.wsMu.Unlock()
+		return id, nil
+	case <-ctx.Done():
+		_ = bridgeSide.Close()
+		_ = ourSide.Close()
+		return 0, ctx.Err()
+	}
+}
+
+// DisconnectWebSocket closes a connection opened with ConnectWebSocket.
+func (p *Proxy) DisconnectWebSocket(id int64) {
+	p.wsMu.Lock()
+	c := p.wsClients[id]
+	delete(p.wsClients, id)
+	p.wsMu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
 }

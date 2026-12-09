@@ -224,7 +224,7 @@ func (e *Engine) sendBarrierParallel(ctx context.Context, targets []Target) ([]*
 					_ = preConn.Close()
 				}
 				flows[idx] = &proxy.Flow{
-					ID:      time.Now().UnixNano(),
+					ID:      proxy.AllocateFlowID(),
 					Scheme:  target.Scheme,
 					Host:    target.Host,
 					Error:   ctx.Err().Error(),
@@ -240,7 +240,7 @@ func (e *Engine) sendBarrierParallel(ctx context.Context, targets []Target) ([]*
 					_ = preConn.Close()
 				}
 				flows[idx] = &proxy.Flow{
-					ID:      time.Now().UnixNano(),
+					ID:      proxy.AllocateFlowID(),
 					Scheme:  target.Scheme,
 					Host:    target.Host,
 					Error:   ctx.Err().Error(),
@@ -255,7 +255,7 @@ func (e *Engine) sendBarrierParallel(ctx context.Context, targets []Target) ([]*
 			}
 			if dialErr != nil {
 				flows[idx] = &proxy.Flow{
-					ID:      time.Now().UnixNano() + int64(idx),
+					ID:      proxy.AllocateFlowID(),
 					Scheme:  target.Scheme,
 					Host:    target.Host,
 					Started: time.Now(),
@@ -307,7 +307,7 @@ func finishH1LastByteSync(ctx context.Context, conn net.Conn, req *http.Request,
 	}
 	start := time.Now()
 	f := &proxy.Flow{
-		ID:      start.UnixNano() + target.ID,
+		ID:      proxy.AllocateFlowID(),
 		Scheme:  target.Scheme,
 		Host:    target.Host,
 		Method:  req.Method,
@@ -854,7 +854,7 @@ func (e *Engine) sendSinglePacketH2(ctx context.Context, targets []Target) ([]*p
 		}
 
 		f := &proxy.Flow{
-			ID:       time.Now().UnixNano() + int64(p.targetIdx),
+			ID:       proxy.AllocateFlowID(),
 			Scheme:   target.Scheme,
 			Host:     target.Host,
 			Method:   p.req.Method,

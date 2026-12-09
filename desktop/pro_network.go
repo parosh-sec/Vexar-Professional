@@ -142,6 +142,7 @@ func (a *App) StartExtraListener(addr string, invisible, enableHTTP2 bool) error
 	}
 	if a.ws != nil {
 		p.OnWSOpen(a.ws.onOpen)
+		p.OnWSHandshake(a.ws.onHandshake)
 		p.OnWSFrame(a.ws.onFrame)
 		p.OnWSClose(a.ws.onClose)
 	}

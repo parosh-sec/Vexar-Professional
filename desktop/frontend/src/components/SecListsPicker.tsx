@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, WordlistFileInfo } from "../lib/api";
+import { api, IntruderPayloadMeta, WordlistFileInfo } from "../lib/api";
 import { notify } from "../lib/toast";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
@@ -46,6 +46,9 @@ export default function SecListsPicker({
   const [sourceTab, setSourceTab] = useState<"builtin" | "local">("builtin");
   const [builtinDiscovery, setBuiltinDiscovery] = useState<Record<string, string[]>>({});
   const [builtinIntruder, setBuiltinIntruder] = useState<Record<string, string[]>>({});
+  const [intruderCatalog, setIntruderCatalog] = useState<IntruderPayloadMeta[]>([]);
+  const [builtinCategory, setBuiltinCategory] = useState<string>("All");
+  const [builtinSubcategory, setBuiltinSubcategory] = useState<string>("All");
   const [selectedBuiltin, setSelectedBuiltin] = useState<{ kind: "discovery" | "intruder"; key: string } | null>(null);
 
   const [folders, setFolders] = useState<string[]>([]);
@@ -71,6 +74,7 @@ export default function SecListsPicker({
   useEffect(() => {
     api.getDiscoveryPresets().then(setBuiltinDiscovery).catch(() => {});
     api.getIntruderWordlistPresets().then(setBuiltinIntruder).catch(() => {});
+    api.getIntruderPayloadCatalog().then(setIntruderCatalog).catch(() => {});
     api.detectWordlistsFolders()
       .then((detected) => {
         setFolders(detected);
@@ -117,37 +121,69 @@ export default function SecListsPicker({
     };
   }, [root, category, query, refreshNonce]);
 
+  const catalogById = useMemo(() => {
+    const map = new Map<string, IntruderPayloadMeta>();
+    for (const m of intruderCatalog) map.set(m.id, m);
+    return map;
+  }, [intruderCatalog]);
+
+  const builtinCategories = useMemo(() => {
+    const cats = new Set<string>(["All"]);
+    if (Object.keys(builtinDiscovery).length > 0) cats.add("Discovery / Content");
+    for (const m of intruderCatalog) {
+      if (m.category) cats.add(m.category);
+    }
+    return Array.from(cats);
+  }, [builtinDiscovery, intruderCatalog]);
+
+  const builtinSubcategories = useMemo(() => {
+    const subs = new Set<string>(["All"]);
+    for (const m of intruderCatalog) {
+      if (builtinCategory !== "All" && m.category !== builtinCategory) continue;
+      if (m.subcategory) subs.add(m.subcategory);
+    }
+    return Array.from(subs).map((s) => ({ value: s, label: s === "All" ? "All subcategories" : s }));
+  }, [intruderCatalog, builtinCategory]);
+
   const builtinEntries = useMemo(() => {
-    const out: { kind: "discovery" | "intruder"; key: string; label: string; group: string; lines: string[] }[] = [];
+    const out: { kind: "discovery" | "intruder"; key: string; label: string; group: string; cat: string; sub: string; safety?: string; lines: string[] }[] = [];
     for (const [key, lines] of Object.entries(builtinDiscovery)) {
       out.push({
         kind: "discovery",
         key,
         label: key.replace(/_/g, " "),
         group: "Discovery / Content",
+        cat: "Discovery / Content",
+        sub: "Content",
         lines,
       });
     }
     for (const [key, lines] of Object.entries(builtinIntruder)) {
+      const meta = catalogById.get(key);
+      const cat = meta?.category || "Fuzzing / Intruder";
+      const sub = meta?.subcategory || meta?.vulnClass || "General";
       out.push({
         kind: "intruder",
         key,
-        label: key.replace(/_/g, " "),
-        group: "Fuzzing / Intruder",
+        label: meta?.label || key.replace(/_/g, " "),
+        group: `${cat} / ${sub}`,
+        cat,
+        sub,
+        safety: meta?.safety,
         lines,
       });
     }
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return out
       .filter((e) => {
-        if (category === "Discovery/Web-Content" && e.kind !== "discovery") return false;
-        if ((category === "Fuzzing" || category === "vulns") && e.kind !== "intruder") return false;
+        if (builtinCategory !== "All" && e.cat !== builtinCategory) return false;
+        if (builtinSubcategory !== "All" && e.sub !== builtinSubcategory) return false;
         if (!tokens.length) return true;
         const hay = `${e.key} ${e.label} ${e.group}`.toLowerCase();
         return tokens.every((tok) => hay.includes(tok));
       })
       .sort((a, b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
-  }, [builtinDiscovery, builtinIntruder, query, category]);
+  }, [builtinDiscovery, builtinIntruder, catalogById, query, builtinCategory, builtinSubcategory]);
 
   const activeBuiltin = useMemo(
     () => builtinEntries.find((e) => selectedBuiltin && e.kind === selectedBuiltin.kind && e.key === selectedBuiltin.key) || builtinEntries[0] || null,
@@ -242,16 +278,43 @@ export default function SecListsPicker({
       </div>
 
       <div className="row wrap g5">
-        {CATEGORY_FILTERS.map((cat) => (
-          <button
-            key={cat.id || "all"}
-            type="button"
-            className={category === cat.id ? "primary" : ""}
-            onClick={() => setCategory(cat.id)}
-          >
-            {cat.label}
-          </button>
-        ))}
+        {sourceTab === "builtin" ? (
+          <>
+            {builtinCategories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={builtinCategory === cat ? "primary" : ""}
+                onClick={() => {
+                  setBuiltinCategory(cat);
+                  setBuiltinSubcategory("All");
+                }}
+              >
+                {cat}
+              </button>
+            ))}
+            {builtinSubcategories.length > 2 && (
+              <SelectMenu
+                ariaLabel="Filter by subcategory"
+                value={builtinSubcategory}
+                options={builtinSubcategories}
+                onChange={setBuiltinSubcategory}
+                style={{ minWidth: 170 }}
+              />
+            )}
+          </>
+        ) : (
+          CATEGORY_FILTERS.map((cat) => (
+            <button
+              key={cat.id || "all"}
+              type="button"
+              className={category === cat.id ? "primary" : ""}
+              onClick={() => setCategory(cat.id)}
+            >
+              {cat.label}
+            </button>
+          ))
+        )}
         <span className="grow" />
         {sourceTab === "local" && root && (
           <span className="dim mono fs11">

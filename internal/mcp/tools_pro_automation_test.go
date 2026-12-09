@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -202,5 +203,56 @@ func TestSequencerAnalyzeMCPTool(t *testing.T) {
 	txt := res.Content[0]["text"]
 	if !strings.Contains(txt, "Sequencer Analysis (2 samples, confidence: Insufficient)") {
 		t.Fatalf("unexpected sequencer_analyze output: %s", txt)
+	}
+}
+
+func TestStage1MCPSecurityHardening(t *testing.T) {
+	st := history.New(20)
+	sRead := NewServer(Deps{
+		Store:              st,
+		SaveProjectToPath:  func(string) error { t.Fatal("SaveProjectToPath must not run in LevelRead"); return nil },
+		ForwardHeldWSFrame: func(int64, string, string) error { t.Fatal("ForwardHeldWSFrame must not run in LevelRead"); return nil },
+	}, func() Options { return Options{Level: LevelRead} })
+
+	for _, tc := range []struct {
+		tool string
+		args string
+	}{
+		{"save_project", `{"path":"/tmp/x.vexar.db"}`},
+		{"resolve_ws_intercept", `{"id":1,"action":"forward"}`},
+		{"disconnect_websocket", `{"session_id":1}`},
+	} {
+		if res, ok := sRead.callTool(tc.tool, json.RawMessage(tc.args)); !ok || !res.IsError {
+			t.Fatalf("expected %s to be blocked in LevelRead / outside root, got: %+v", tc.tool, res)
+		}
+	}
+
+	sWrite := NewServer(Deps{
+		Store: st,
+		GetScopeConfig: func() scope.Config {
+			return scope.NormalizeConfig(scope.Config{
+				Enabled: true,
+				Include: []scope.Rule{{Enabled: true, Protocol: "https", Host: "app.example.com"}},
+			})
+		},
+		SaveProjectToPath: func(string) error { t.Fatal("SaveProjectToPath must block /etc"); return nil },
+		ConnectWebSocket: func(string, map[string]string) (int64, error) {
+			t.Fatal("ConnectWebSocket must block metadata")
+			return 0, nil
+		},
+		SendWithOptionsCtx: func(ctx context.Context, raw []byte, scheme, host string, opts proxy.SendOptions) *proxy.Flow {
+			t.Fatalf("unexpected outbound request to %s://%s", scheme, host)
+			return nil
+		},
+	}, func() Options { return Options{Level: LevelReadWrite, Budget: 100} })
+
+	if res, ok := sWrite.callTool("save_project", json.RawMessage(`{"path":"/etc/cron.d/pwn"}`)); !ok || !res.IsError {
+		t.Fatalf("expected save_project to /etc to be blocked: %+v", res)
+	}
+	if res, ok := sWrite.callTool("connect_websocket", json.RawMessage(`{"url":"ws://169.254.169.254/latest"}`)); !ok || !res.IsError {
+		t.Fatalf("expected metadata connect_websocket to be blocked: %+v", res)
+	}
+	if res, ok := sWrite.callTool("record_login", json.RawMessage(`{"url":"http://169.254.169.254/login","username":"a","password":"b"}`)); !ok || !res.IsError {
+		t.Fatalf("expected metadata record_login to be blocked: %+v", res)
 	}
 }

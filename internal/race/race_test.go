@@ -437,3 +437,38 @@ func TestRaceLastByteH1SyncAndScopeCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestRaceFlowIDsAreUniqueAndJSSafe(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	engine := NewEngine(true)
+	targets := make([]Target, 8)
+	for i := range 8 {
+		raw := fmt.Sprintf("GET /?id=%d HTTP/1.1\r\nHost: %s\r\n\r\n", i, u.Host)
+		targets[i] = Target{Scheme: "http", Host: u.Host, Raw: []byte(raw)}
+	}
+
+	for _, mode := range []string{"parallel", "last_byte_h1"} {
+		flows, err := engine.SendRace(context.Background(), targets, mode)
+		if err != nil {
+			t.Fatalf("%s: SendRace failed: %v", mode, err)
+		}
+		seen := map[int64]bool{}
+		for _, f := range flows {
+			if f.ID <= 0 {
+				t.Errorf("%s: flow ID %d is not positive", mode, f.ID)
+			}
+			if f.ID > proxy.MaxSafeFlowID {
+				t.Errorf("%s: flow ID %d exceeds the JS-safe range", mode, f.ID)
+			}
+			if seen[f.ID] {
+				t.Errorf("%s: duplicate flow ID %d", mode, f.ID)
+			}
+			seen[f.ID] = true
+		}
+	}
+}

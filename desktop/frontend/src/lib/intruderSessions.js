@@ -56,6 +56,7 @@ export function createIntruderSession(seq, overrides = {}) {
     poolId: overrides.poolId ?? "",
     retryRateLimit: overrides.retryRateLimit ?? false,
     protocol: overrides.protocol || "auto",
+    encoder: overrides.encoder || "none",
     redirectPolicy: overrides.redirectPolicy || "never",
     maxRedirects: overrides.maxRedirects ?? 10,
     includeBaseline: overrides.includeBaseline ?? true,

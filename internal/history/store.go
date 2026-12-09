@@ -364,7 +364,11 @@ func (s *Store) Add(f *proxy.Flow) {
 	var maxCap int
 	var snap *proxy.Flow
 	s.mu.Lock()
-	if f.ID <= 0 {
+	// IDs must stay positive and JS-safe: the desktop UI receives them as
+	// JSON numbers and silently fails to select a row whose ID was rounded.
+	// Reassigning here protects the store from any producer that mints its
+	// own IDs (race bursts used to use nanosecond timestamps).
+	if f.ID <= 0 || f.ID > proxy.MaxSafeFlowID {
 		id := proxy.AllocateFlowID()
 		for _, exists := s.byID[id]; exists; _, exists = s.byID[id] {
 			id = proxy.AllocateFlowID()

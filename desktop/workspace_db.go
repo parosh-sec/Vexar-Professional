@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/project"
+	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/storage"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -181,13 +184,23 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 		a.siteMap.Clear()
 	}
 	a.scanner.Clear()
+	// IDs above the JS-safe range (legacy race-burst flows) cannot be selected
+	// in the Wails frontend, so they are left on disk but not loaded.
+	skippedUnsafe := 0
 	for _, fl := range flows {
+		if fl.ID <= 0 || fl.ID > proxy.MaxSafeFlowID {
+			skippedUnsafe++
+			continue
+		}
 		a.store.AddBacked(fl)
 		if a.siteMap != nil {
 			a.siteMap.Add(fl)
 		}
 	}
 	a.suppressEvents.Store(false)
+	if skippedUnsafe > 0 {
+		log.Printf("workspace: skipped %d flow(s) with IDs outside the JS-safe range", skippedUnsafe)
+	}
 
 	if hasMeta {
 		if err := a.applyProjectMetadata(metaProj); err != nil {
@@ -223,15 +236,23 @@ func (a *App) MigrateLegacyProjectToSQLite(legacyPath string) (string, error) {
 }
 
 func toIntruderResult(r storage.IntruderResultRow) intruder.Result {
+	var sigs []intruder.Signal
+	if r.SignalsJSON != "" && r.SignalsJSON != "[]" {
+		_ = json.Unmarshal([]byte(r.SignalsJSON), &sigs)
+	}
 	return intruder.Result{
 		Index:           r.Idx,
 		Payloads:        r.Payloads,
+		SentPayloads:    r.SentPayloads,
 		StatusCode:      r.StatusCode,
 		Length:          r.Length,
 		DurationMs:      r.DurationMs,
 		Matched:         r.Matched,
 		Extracted:       r.Extracted,
 		ExtractedValues: r.ExtractedM,
+		Signals:         sigs,
+		Confidence:      r.Confidence,
+		Confirmed:       r.Confirmed,
 		Error:           r.Error,
 	}
 }

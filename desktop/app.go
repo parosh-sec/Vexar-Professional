@@ -43,7 +43,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "2.6.0"
+const appVersion = "2.6.1"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -237,6 +237,7 @@ func NewApp() (*App, error) {
 		sessionEngine: session.NewEngine(network.InsecureUpstream, network.UpstreamProxy),
 	}
 	app.applyPerformanceSettings(perf)
+	app.restorePersistedState()
 	app.rep.SetMiddleware(app.outboundMiddleware())
 	if app.tamperEngine != nil {
 		app.tamperEngine.SetScopeCheck(app.inScopeRedirectCheck())
@@ -424,6 +425,7 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	a.interceptRulesMu.RUnlock()
 	_ = p.Interceptor().SetRules(rulesSnapshot)
 	p.OnWSOpen(a.ws.onOpen)
+	p.OnWSHandshake(a.ws.onHandshake)
 	p.OnWSFrame(a.ws.onFrame)
 	p.OnWSClose(a.ws.onClose)
 	if err := p.Start(); err != nil {
@@ -651,6 +653,7 @@ func (a *App) SetScope(cfg ScopeConfig) {
 		p.SetScope(a.recordMatcher())
 		p.SetURLScope(a.recordURLMatcher())
 	})
+	a.saveScopeState()
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "scope:changed", a.GetScope())
 	}
@@ -839,7 +842,13 @@ func (a *App) checkTargetFlow(scheme, authority, path string) error {
 func (a *App) GetRules() []rules.Rule { return a.rules.List() }
 
 // SetRules replaces the rule set. Invalid regexps are rejected as a whole.
-func (a *App) SetRules(in []rules.Rule) error { return a.rules.Replace(in) }
+func (a *App) SetRules(in []rules.Rule) error {
+	if err := a.rules.Replace(in); err != nil {
+		return err
+	}
+	a.saveRulesState()
+	return nil
+}
 
 // rulesRewriter adapts the rule set to the proxy's rewrite hook.
 func (a *App) rulesRewriter() func(phase, host string, raw []byte) []byte {
@@ -1129,7 +1138,7 @@ func (a *App) SendWSFrame(sessionID int64, opcode, dataBase64 string) error {
 func (a *App) sendWSFrameInternal(sessionID int64, opcode, dataBase64 string, checkScope bool) error {
 	host, open, found := a.ws.Info(sessionID)
 	if !found || !open {
-		return errors.New("WebSocket session is no longer open")
+		return fmt.Errorf("WebSocket session %d is no longer open (the page was closed or reloaded); reopen the page to create a new session, then retry", sessionID)
 	}
 	if checkScope {
 		if err := a.checkTarget(host); err != nil {
@@ -1238,7 +1247,7 @@ func (a *App) DropHeldWSFrame(id int64) {
 func (a *App) SendWSBatch(sessionID int64, opcode string, payloads []string, delayMs int) (int, error) {
 	host, open, found := a.ws.Info(sessionID)
 	if !found || !open {
-		return 0, errors.New("WebSocket session is no longer open")
+		return 0, fmt.Errorf("WebSocket session %d is no longer open (the page was closed or reloaded); reopen the page to create a new session, then retry", sessionID)
 	}
 	if err := a.checkTarget(host); err != nil {
 		return 0, err
@@ -1286,6 +1295,13 @@ func (a *App) SendWSBatchFuzz(sessionID int64, opcode, template string, payloads
 	if template == "" {
 		return a.SendWSBatch(sessionID, opcode, payloads, delayMs)
 	}
+	return a.SendWSBatch(sessionID, opcode, expandWSFuzzTemplate(template, payloads), delayMs)
+}
+
+// expandWSFuzzTemplate substitutes each payload into a WebSocket message
+// template. It accepts the MCP token {{PAYLOAD}}, the Intruder-style §...§
+// marker, a bare §, or no marker at all (payload appended).
+func expandWSFuzzTemplate(template string, payloads []string) []string {
 	expanded := make([]string, 0, len(payloads))
 	start := strings.Index(template, "§")
 	end := -1
@@ -1296,6 +1312,8 @@ func (a *App) SendWSBatchFuzz(sessionID int64, opcode, template string, payloads
 	}
 	for _, p := range payloads {
 		switch {
+		case strings.Contains(template, "{{PAYLOAD}}"):
+			expanded = append(expanded, strings.ReplaceAll(template, "{{PAYLOAD}}", p))
 		case start >= 0 && end > start:
 			expanded = append(expanded, template[:start]+p+template[end:])
 		case start >= 0:
@@ -1304,7 +1322,7 @@ func (a *App) SendWSBatchFuzz(sessionID int64, opcode, template string, payloads
 			expanded = append(expanded, template+p)
 		}
 	}
-	return a.SendWSBatch(sessionID, opcode, expanded, delayMs)
+	return expanded
 }
 
 // ---- Site map ---------------------------------------------------------------
@@ -1701,6 +1719,65 @@ func (a *App) LoadIntruderWordlistFile() ([]string, error) {
 // GetIntruderWordlistPresets returns the map of curated security wordlists.
 func (a *App) GetIntruderWordlistPresets() map[string][]string {
 	return intruder.GetPresetWordlists()
+}
+
+// IntruderPayloadMetaView is the catalog shape exposed to the desktop UI.
+type IntruderPayloadMetaView struct {
+	ID             string   `json:"id"`
+	Label          string   `json:"label"`
+	Category       string   `json:"category"`
+	Subcategory    string   `json:"subcategory"`
+	VulnClass      string   `json:"vulnClass"`
+	Description    string   `json:"description"`
+	Contexts       []string `json:"contexts"`
+	Safety         string   `json:"safety"`
+	Flags          uint32   `json:"flags"`
+	Placeholders   []string `json:"placeholders,omitempty"`
+	DefaultEnabled bool     `json:"defaultEnabled"`
+	Count          int      `json:"count"`
+}
+
+// GetIntruderPayloadCatalog returns every payload list with metadata so the UI
+// can render the full catalog instead of a hardcoded subset.
+func (a *App) GetIntruderPayloadCatalog() []IntruderPayloadMetaView {
+	lists := intruder.GetPresetWordlists()
+	catalog := intruder.GetWordlistCatalog()
+	out := make([]IntruderPayloadMetaView, 0, len(catalog))
+	for id, m := range catalog {
+		ctxs := make([]string, 0, len(m.Contexts))
+		for _, c := range m.Contexts {
+			ctxs = append(ctxs, string(c))
+		}
+		out = append(out, IntruderPayloadMetaView{
+			ID:             id,
+			Label:          m.Label,
+			Category:       m.Category,
+			Subcategory:    m.Subcategory,
+			VulnClass:      m.VulnClass,
+			Description:    m.Description,
+			Contexts:       ctxs,
+			Safety:         m.Safety.String(),
+			Flags:          uint32(m.Flags),
+			Placeholders:   m.Placeholders,
+			DefaultEnabled: m.DefaultEnable,
+			Count:          len(lists[id]),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Category != out[j].Category {
+			return out[i].Category < out[j].Category
+		}
+		if out[i].Subcategory != out[j].Subcategory {
+			return out[i].Subcategory < out[j].Subcategory
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// GetIntruderPayloadList returns one preset list by id.
+func (a *App) GetIntruderPayloadList(id string) []string {
+	return intruder.GetPresetWordlist(id)
 }
 
 // ---- Enterprise OAST and Tampering -----------------------------------------

@@ -165,9 +165,40 @@ type Deps struct {
 	OASTPoll             func() (int, error)
 	OASTGetStatus        func() map[string]any
 	OASTGetPayloads      func() []oast.PayloadRecord
-	TamperIsEnabled      func() bool
 	TamperSetEnabled     func(enabled bool)
 	ExtractTargetSecrets func() []scanner.DiscoveryItem
+
+	// Desktop parity: crawl+audit, IDOR, JWT, CA/project, profiles, OAST local,
+	// sequencer live, WebSocket batches and intercept arming.
+	StartCrawlAudit     func(req CrawlAuditRequest) error
+	PauseCrawlAudit     func(paused bool) CrawlAuditState
+	StopCrawlAudit      func()
+	GetCrawlAuditState  func() CrawlAuditState
+	ProceedCrawlToAudit func() bool
+	RunIDORProbe        func(flowIDs []int64) (int, error)
+	JWTCrackHMAC        func(token string, candidates []string) (JWTCrackResult, error)
+	ParseJWKSToPEM      func(input string) ([]string, error)
+	SendWSBatch         func(sessionID int64, opcode string, payloads []string, delayMs int) (int, error)
+	ConnectWebSocket    func(url string, headers map[string]string) (int64, error)
+	DisconnectWebSocket func(id int64)
+	SendWSBatchFuzz     func(sessionID int64, opcode, template string, payloads []string, delayMs int) (int, error)
+	SiteScanFromSchema  func(schemaJSON string, isGraphQL bool, endpointURL string, opts json.RawMessage) (int, error)
+
+	// File-backed workspace operations (HAR and project files).
+	ExportHARToPath     func(path string) error
+	ExportHARData       func() ([]byte, error)
+	ImportHARFromPath   func(path string) error
+	ImportHARData       func(data []byte) error
+	SaveProjectToPath   func(path string) error
+	LoadProjectFromPath func(path string) error
+
+	// Settings, intercept, tamper and remaining workspace controls.
+	GetCookieJar       func() []session.StoredCookie
+	SetCookieJar       func(cookies []session.StoredCookie)
+	GetWSFrame         func(sessionID int64, index int) (WebSocketFrame, bool)
+	GetPendingWSFrames func() []HeldWSFrameView
+	ForwardHeldWSFrame func(id int64, opcode, dataBase64 string) error
+	DropHeldWSFrame    func(id int64)
 }
 
 type IntruderRunSummary struct {
@@ -357,6 +388,22 @@ type ProxyConfigUpdate struct {
 	InterceptResponses *bool   `json:"intercept_responses,omitempty"`
 }
 
+// PayloadRef selects a catalog wordlist for an Intruder attack.
+type PayloadRef struct {
+	ID    string `json:"id"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// IntruderVars supplies runtime values for {{TOKEN}} placeholder resolution.
+type IntruderVars struct {
+	OASTDomain   string            `json:"oast_domain,omitempty"`
+	OASTURL      string            `json:"oast_url,omitempty"`
+	AttackerHost string            `json:"attacker_host,omitempty"`
+	TargetOrg    string            `json:"target_org,omitempty"`
+	TargetEmail  string            `json:"target_email,omitempty"`
+	Extra        map[string]string `json:"extra,omitempty"`
+}
+
 type IntruderAttackRequest struct {
 	FromFlowID       int64                  `json:"from_flow_id,omitempty"`
 	Selections       []string               `json:"selections,omitempty"`
@@ -367,6 +414,12 @@ type IntruderAttackRequest struct {
 	Marker           string                 `json:"marker,omitempty"`
 	Payloads         [][]string             `json:"payloads,omitempty"`
 	Specs            []intruder.PayloadSpec `json:"specs,omitempty"`
+	PayloadRefs      []PayloadRef           `json:"payload_refs,omitempty"`
+	PayloadFlags     []intruder.PayloadFlag `json:"payload_flags,omitempty"`
+	Vars             *IntruderVars          `json:"vars,omitempty"`
+	SafetyMax        string                 `json:"safety_max,omitempty"`
+	AllowDestructive bool                   `json:"allow_destructive,omitempty"`
+	AllowDOS         bool                   `json:"allow_dos,omitempty"`
 	GrepMatch        string                 `json:"grep_match,omitempty"`
 	ExtractGrep      string                 `json:"extract_grep,omitempty"`
 	ExtractGreps     []string               `json:"extract_greps,omitempty"`
@@ -379,20 +432,26 @@ type IntruderAttackRequest struct {
 	MaxRequests      int                    `json:"max_requests,omitempty"`
 	Threads          int                    `json:"threads,omitempty"`
 	DelayMs          int                    `json:"delay_ms,omitempty"`
+	Encoder          string                 `json:"encoder,omitempty"`
+	InsertionContext string                 `json:"insertion_context,omitempty"`
 }
 
 type IntruderResultSummary struct {
-	Index         int      `json:"index"`
-	Payloads      []string `json:"payloads"`
-	StatusCode    int      `json:"statusCode"`
-	Length        int      `json:"length"`
-	DurationMs    int64    `json:"durationMs"`
-	Matched       bool     `json:"matched"`
-	Extracted     string   `json:"extracted,omitempty"`
-	ExtractedVals []string `json:"extractedValues,omitempty"`
-	LengthDelta   int      `json:"lengthDelta,omitempty"`
-	StatusChanged bool     `json:"statusChanged,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	Index         int               `json:"index"`
+	Payloads      []string          `json:"payloads"`
+	StatusCode    int               `json:"statusCode"`
+	Length        int               `json:"length"`
+	DurationMs    int64             `json:"durationMs"`
+	Matched       bool              `json:"matched"`
+	Extracted     string            `json:"extracted,omitempty"`
+	ExtractedVals []string          `json:"extractedValues,omitempty"`
+	LengthDelta   int               `json:"lengthDelta,omitempty"`
+	StatusChanged bool              `json:"statusChanged,omitempty"`
+	Error         string            `json:"error,omitempty"`
+	Signals       []intruder.Signal `json:"signals,omitempty"`
+	Confidence    string            `json:"confidence,omitempty"`
+	Confirmed     bool              `json:"confirmed,omitempty"`
+	SentPayloads  []string          `json:"sentPayloads,omitempty"`
 }
 
 // WebSocketSession is the captured frame data exposed to read-only MCP tools.
@@ -402,6 +461,21 @@ type WebSocketSession struct {
 	URL    string
 	Open   bool
 	Frames []WebSocketFrame
+	// HandshakeRequest/Response are the upgrade exchange, if captured.
+	HandshakeRequest  string
+	HandshakeResponse string
+}
+
+// HeldWSFrameView mirrors one frame held by WebSocket Intercept.
+type HeldWSFrameView struct {
+	ID         int64  `json:"id"`
+	SessionID  int64  `json:"sessionId"`
+	Direction  string `json:"direction"`
+	Host       string `json:"host"`
+	URL        string `json:"url"`
+	Opcode     string `json:"opcode"`
+	Text       string `json:"text"`
+	DataBase64 string `json:"dataBase64"`
 }
 
 type WebSocketFrame struct {
@@ -411,6 +485,7 @@ type WebSocketFrame struct {
 	Length     int
 	DataBase64 string
 	Truncated  bool
+	Compressed bool
 }
 
 // Activity records one tool call.

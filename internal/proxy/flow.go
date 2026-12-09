@@ -134,6 +134,12 @@ func (m Message) DecodedBodyString() string { return string(m.DecodedBody()) }
 
 var flowSeq atomic.Int64
 
+// MaxSafeFlowID is the largest flow ID that survives a JSON round-trip through
+// JavaScript without precision loss (2^53 - 1). The Wails frontend receives IDs
+// as JS numbers, so any ID above this becomes unselectable in the UI. Producers
+// that mint flow IDs must stay within this range.
+const MaxSafeFlowID = 1<<53 - 1
+
 // nextFlowID hands out process-unique, monotonically increasing flow IDs.
 func nextFlowID() int64 { return flowSeq.Add(1) }
 

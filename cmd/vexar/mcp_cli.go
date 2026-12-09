@@ -495,7 +495,6 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 		TamperSetScript: func(code string) error {
 			return in.TamperEng.SetScript(code)
 		},
-		TamperIsEnabled:  in.TamperEng.IsEnabled,
 		TamperSetEnabled: in.TamperEng.SetEnabled,
 		GetScopeConfig: func() scope.Config {
 			if in.ScopeMu == nil || in.ScopeCfg == nil {

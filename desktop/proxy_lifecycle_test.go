@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,13 +57,30 @@ func TestStartProxyDoesNotDeadlock(t *testing.T) {
 	}
 
 	// Simulate clicking "Open Browser" (StartProxy("")).
+	// The probe in reserveNonEphemeralAddr closes its listener before
+	// StartProxy binds, so another process (including a parallel test run or
+	// a second checkout of this repo) can steal the port in between. Retry
+	// on that specific error with a fresh reservation instead of flaking.
 	runWithTimeout("StartProxy(\"\")", func() error {
-		st, err := app.StartProxy("")
+		var st ProxyStatus
+		var err error
+		for attempt := 0; attempt < 5; attempt++ {
+			st, err = app.StartProxy("")
+			if err == nil {
+				break
+			}
+			if !strings.Contains(err.Error(), "address already in use") {
+				return err
+			}
+			addr = reserveNonEphemeralAddr(t)
+			app.addr = addr
+		}
 		if err != nil {
 			return err
 		}
-		if !st.Running || st.Addr != addr {
-			t.Fatalf("unexpected proxy status: %+v (want addr %q)", st, addr)
+		addr = st.Addr
+		if !st.Running || st.Addr == "" {
+			t.Fatalf("unexpected proxy status: %+v", st)
 		}
 		return nil
 	})
@@ -88,9 +106,22 @@ func TestStartProxyDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("expected proxy stopped, got %+v", st)
 	}
 
-	// Simulate clicking "Proxy off -> Proxy on" with explicit address.
+	// Simulate clicking "Proxy off -> Proxy on" with explicit address. Same
+	// probe-to-bind race as above, so retry on a fresh reservation.
 	runWithTimeout("StartProxy(explicit)", func() error {
-		st, err := app.StartProxy(addr)
+		var st ProxyStatus
+		var err error
+		for attempt := 0; attempt < 5; attempt++ {
+			st, err = app.StartProxy(addr)
+			if err == nil {
+				break
+			}
+			if !strings.Contains(err.Error(), "address already in use") {
+				return err
+			}
+			addr = reserveNonEphemeralAddr(t)
+			app.addr = addr
+		}
 		if err != nil {
 			return err
 		}

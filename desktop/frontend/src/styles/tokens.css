@@ -1520,6 +1520,15 @@ input[type="checkbox"]:disabled {
 }
 
 /* ---- Split Panes & Draggable Resizers ---- */
+.split-pane {
+  contain: layout style;
+}
+
+body.is-resizing .split-pane {
+  pointer-events: none !important;
+  transition: none !important;
+}
+
 .split-v {
   display: flex;
   flex-direction: column;

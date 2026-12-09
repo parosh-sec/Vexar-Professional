@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/vexar/vexar/internal/crawler"
+	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/sequencer"
 )
 
@@ -626,6 +627,17 @@ func (s *Server) startSiteScanTool(args json.RawMessage) toolResult {
 	if a.Host != "" {
 		if msg, ok := s.allowed(a.Host); !ok {
 			return errorResult("%s", msg)
+		}
+	} else if !a.PlanOnly && !s.opts().AllowAllScope {
+		hasTargets := false
+		if s.deps.GetScopeConfig != nil {
+			cfg := scope.NormalizeConfig(s.deps.GetScopeConfig())
+			hasTargets = len(cfg.Include) > 0 || len(cfg.Hosts) > 0
+		} else if s.deps.ScopeHosts != nil && len(s.deps.ScopeHosts()) > 0 {
+			hasTargets = true
+		}
+		if !hasTargets {
+			return errorResult("No targets are set. Add a target in Scope or pass an explicit in-scope host.")
 		}
 	}
 	req := SiteScanRequest{

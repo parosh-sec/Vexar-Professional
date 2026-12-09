@@ -195,7 +195,7 @@ matchRegex: propertySources`);
     api.getActiveScanJobs().then(setJobs).catch(() => {});
     api.getSiteScanJob().then(setSiteJob).catch(() => {});
     api.getSiteScanItems().then(setAuditItems).catch(() => {});
-    api.getCrawlAuditState().then((st) => { if (st && st.phase !== "idle") setCrawlAuditState(st); }).catch(() => {});
+    api.getCrawlAuditState().then((st) => { if (st && st.stage !== "idle") setCrawlAuditState(st); }).catch(() => {});
     api.getScanActivity().then(setActivity).catch(() => {});
     api.getScanTraffic().then(setTraffic).catch(() => {});
     setTrafficDetail(null);
@@ -221,7 +221,7 @@ matchRegex: propertySources`);
     ).catch(() => {});
     api.getSiteScanJob().then(setSiteJob).catch(() => {});
     api.getSiteScanItems().then(setAuditItems).catch(() => {});
-    api.getCrawlAuditState().then((st) => { if (st && st.phase !== "idle") setCrawlAuditState(st); }).catch(() => {});
+    api.getCrawlAuditState().then((st) => { if (st && st.stage !== "idle") setCrawlAuditState(st); }).catch(() => {});
     api.getScanActivity().then((loaded) =>
       setActivity((current) => {
         const byID = new Map([...loaded, ...current].map((entry) => [entry.id, entry]));
@@ -263,11 +263,11 @@ matchRegex: propertySources`);
       }),
       on("scanner:crawl-audit", (st: CrawlAuditState) => {
         setCrawlAuditState(st);
-        if (st.phase === "auditing") {
+        if (st.stage === "auditing") {
           setWafAlert("");
           setWorkbenchFeed("queue");
-        } else if (st.phase === "completed" || st.phase === "error") {
-          notify(st.message || `Crawl & Audit ${st.phase}.`, st.phase === "error" ? "error" : "ok");
+        } else if (st.stage === "completed" || st.stage === "error") {
+          notify(st.message || `Crawl & Audit ${st.stage}.`, st.stage === "error" ? "error" : "ok");
         }
       }),
       on("sitescan:items", (items: SiteAuditItem[]) => {
@@ -427,7 +427,7 @@ matchRegex: propertySources`);
             excludePaths: excludePatterns,
           },
         });
-        notify(`Crawl & Audit started on ${targetHost}. Phase 1 discovering endpoints...`, "ok");
+        notify(`Crawl & Audit started on ${targetHost}. Discovering endpoints...`, "ok");
       } else {
         setCrawlAuditState(null);
         await api.startCrawlTask("scanner", {
@@ -640,9 +640,9 @@ matchRegex: propertySources`);
     crawlProg?.status === "paused" ||
     siteJob?.status === "running" ||
     siteJob?.status === "paused" ||
-    crawlAuditState?.phase === "crawling" ||
-    crawlAuditState?.phase === "paused" ||
-    crawlAuditState?.phase === "auditing";
+    crawlAuditState?.stage === "crawling" ||
+    crawlAuditState?.stage === "paused" ||
+    crawlAuditState?.stage === "auditing";
 
   return (
     <div className="split-v scanner-view">
@@ -944,10 +944,10 @@ matchRegex: propertySources`);
           <section className="scan-work-panel" style={{ padding: "8px 12px", gap: 6, flexShrink: 0 }}>
             <div className="row wrap">
               <b>
-                {crawlAuditState?.phase === "crawling" || crawlAuditState?.phase === "paused"
-                  ? "Crawl & Audit · Phase 1 Crawl"
-                  : crawlAuditState?.phase === "auditing"
-                  ? "Crawl & Audit · Phase 2 Active Audit"
+                {crawlAuditState?.stage === "crawling" || crawlAuditState?.stage === "paused"
+                  ? "Crawl & Audit · Crawl"
+                  : crawlAuditState?.stage === "auditing"
+                  ? "Crawl & Audit · Active Audit"
                   : workflowTaskId === "scanner-passive"
                   ? "Passive Audit"
                   : siteJob && (!crawlProg || siteJob.startedAt >= (crawlProg.status === "running" ? Date.now() : 0))
@@ -966,11 +966,11 @@ matchRegex: propertySources`);
                 </span>
               )}
               <span className="grow" />
-              {(crawlAuditState?.phase === "crawling" || crawlAuditState?.phase === "paused") && (
+              {(crawlAuditState?.stage === "crawling" || crawlAuditState?.stage === "paused") && (
                 <button
                   type="button"
                   onClick={() => void api.proceedCrawlToAudit()}
-                  title="Stop crawling here and begin Phase 2 active auditing immediately on discovered URLs"
+                  title="Stop crawling here and begin active auditing immediately on discovered URLs"
                 >
                   Finish Crawl &amp; Start Audit
                 </button>
@@ -978,11 +978,11 @@ matchRegex: propertySources`);
               {isWorkflowActive && (
                 <TaskControlBar
                   active
-                  paused={crawlProg?.status === "paused" || siteJob?.status === "paused" || crawlAuditState?.phase === "paused"}
+                  paused={crawlProg?.status === "paused" || siteJob?.status === "paused" || crawlAuditState?.stage === "paused"}
                   hideStart
                   onPauseToggle={() => {
-                    const isPaused = crawlProg?.status === "paused" || siteJob?.status === "paused" || crawlAuditState?.phase === "paused";
-                    if (crawlAuditState && (crawlAuditState.phase === "crawling" || crawlAuditState.phase === "paused" || crawlAuditState.phase === "auditing")) {
+                    const isPaused = crawlProg?.status === "paused" || siteJob?.status === "paused" || crawlAuditState?.stage === "paused";
+                    if (crawlAuditState && (crawlAuditState.stage === "crawling" || crawlAuditState.stage === "paused" || crawlAuditState.stage === "auditing")) {
                       void api.pauseCrawlAudit(!isPaused);
                     } else if (crawlProg?.status === "running" || crawlProg?.status === "paused") {
                       void api.pauseCrawlTask("scanner", !isPaused);
@@ -991,7 +991,7 @@ matchRegex: propertySources`);
                     }
                   }}
                   onStop={() => {
-                    if (crawlAuditState && (crawlAuditState.phase === "crawling" || crawlAuditState.phase === "paused" || crawlAuditState.phase === "auditing")) {
+                    if (crawlAuditState && (crawlAuditState.stage === "crawling" || crawlAuditState.stage === "paused" || crawlAuditState.stage === "auditing")) {
                       void api.stopCrawlAudit();
                     } else {
                       if (crawlProg?.status === "running" || crawlProg?.status === "paused") {

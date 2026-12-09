@@ -36,6 +36,7 @@ import {
   ExtractRule,
   FlowView,
   IntruderConfig,
+  IntruderPayloadMeta,
   IntruderResult,
   IntruderRunMeta,
   RedirectPolicy,
@@ -260,6 +261,7 @@ function sessionFromConfig(seq: number, saved: IntruderConfig, runId?: number): 
     poolId: saved.poolId || "",
     retryRateLimit: Boolean(saved.retryOnRateLimit),
     protocol: saved.protocol || "auto",
+    encoder: saved.encoder || "none",
     redirectPolicy,
     maxRedirects: saved.maxRedirects || 10,
     includeBaseline: saved.includeBaseline !== false,
@@ -292,6 +294,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const [sessions, setSessions] = useState<IntruderTabSession[]>(() => [createIntruderSession(1)]);
   const [activeSessionId, setActiveSessionId] = useState<string>(() => sessions[0]?.id || "");
   const [runs, setRuns] = useState<AttackRunState[]>([]);
+  const [presetOptions, setPresetOptions] = useState<{ value: string; label: string }[]>(PRESET_OPTIONS);
+  const [presetCatalog, setPresetCatalog] = useState<IntruderPayloadMeta[]>([]);
+  const [presetCategory, setPresetCategory] = useState("All");
+  const [presetSubcategory, setPresetSubcategory] = useState("All");
   const topZRef = useRef(120);
   const runBufRef = useRef<Map<number, IntruderResult[]>>(new Map());
   const templateRef = useRef<HTMLTextAreaElement | null>(null);
@@ -320,6 +326,95 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     update();
     return () => query.removeEventListener("change", update);
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .getIntruderPayloadCatalog()
+      .then((catalog) => {
+        if (!alive || !catalog || catalog.length === 0) return;
+        setPresetCatalog(catalog);
+        setPresetOptions(
+          catalog.map((m) => ({
+            value: m.id,
+            label: `${m.label} · ${m.count}${m.safety && m.safety !== "safe" ? ` · ${m.safety}` : ""}`,
+          }))
+        );
+      })
+      .catch(() => {
+        /* keep the static fallback list */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const presetCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [{ value: "All", label: "All categories" }];
+    for (const m of presetCatalog) {
+      if (!seen.has(m.category)) {
+        seen.add(m.category);
+        out.push({ value: m.category, label: m.category });
+      }
+    }
+    return out;
+  }, [presetCatalog]);
+
+  const presetSubcategories = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [{ value: "All", label: "All subcategories" }];
+    for (const m of presetCatalog) {
+      if (presetCategory !== "All" && m.category !== presetCategory) continue;
+      const sub = m.subcategory || m.vulnClass;
+      if (sub && !seen.has(sub)) {
+        seen.add(sub);
+        out.push({ value: sub, label: sub });
+      }
+    }
+    return out;
+  }, [presetCatalog, presetCategory]);
+
+  const filteredPresetOptions = useMemo(() => {
+    if (presetCatalog.length === 0) return presetOptions;
+    return presetCatalog
+      .filter((m) => {
+        if (presetCategory !== "All" && m.category !== presetCategory) return false;
+        const sub = m.subcategory || m.vulnClass;
+        if (presetSubcategory !== "All" && sub !== presetSubcategory) return false;
+        return true;
+      })
+      .map((m) => ({
+        value: m.id,
+        label: `${m.label} · ${m.count}${m.safety && m.safety !== "safe" ? ` · ${m.safety}` : ""}`,
+      }));
+  }, [presetCategory, presetSubcategory, presetCatalog, presetOptions]);
+
+  const sortActiveList = (mode: string) => {
+    const lines = activeSet.list.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return;
+    switch (mode) {
+      case "az":
+        lines.sort((a, b) => a.localeCompare(b));
+        break;
+      case "za":
+        lines.sort((a, b) => b.localeCompare(a));
+        break;
+      case "len_asc":
+        lines.sort((a, b) => a.length - b.length || a.localeCompare(b));
+        break;
+      case "len_desc":
+        lines.sort((a, b) => b.length - a.length || a.localeCompare(b));
+        break;
+      case "shuffle":
+        for (let i = lines.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [lines[i], lines[j]] = [lines[j], lines[i]];
+        }
+        break;
+    }
+    patchSet(activeSetIndex, { list: lines.join("\n") });
+  };
 
   const chooseLayout = (next: Layout) => {
     setLayout(next);
@@ -706,6 +801,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       threads: s.chainEnabled ? 1 : s.threads,
       delayMs: s.delayMs,
       protocol: s.protocol,
+      encoder: s.encoder,
       followRedirects: s.redirectPolicy !== "never",
       redirectPolicy: s.redirectPolicy,
       maxRedirects: s.maxRedirects,
@@ -715,6 +811,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       poolId: s.resourceMode === "pool" && s.poolId ? s.poolId : undefined,
       payloads: [],
       specs: sets.map(toSpec),
+      payloadFlags: sets.map((ps) => ps.flags ?? 0),
     };
   };
 
@@ -858,10 +955,13 @@ export default function IntruderView({ seed, clearSeed }: Props) {
   const handlePresetSelect = async (presetKey: string) => {
     if (!presetKey) return;
     try {
-      const presets = await api.getIntruderWordlistPresets();
-      if (presets[presetKey]) {
-        patchSet(activeSetIndex, { list: presets[presetKey].join("\n") });
-        notify(`Loaded ${presets[presetKey].length} ${presetKey.replace(/_/g, " ")} payloads`, "ok");
+      const list = await api.getIntruderPayloadList(presetKey);
+      if (list && list.length) {
+        const meta = presetCatalog.find((c) => c.id === presetKey);
+        patchSet(activeSetIndex, { list: list.join("\n"), flags: meta?.flags ?? 0 });
+        notify(`Loaded ${list.length} ${presetKey.replace(/_/g, " ")} payloads`, "ok");
+      } else {
+        notify(`Preset ${presetKey} has no payloads`, "error");
       }
     } catch (e: any) {
       notify("Failed to load preset: " + String(e?.message ?? e), "error");
@@ -1094,16 +1194,39 @@ export default function IntruderView({ seed, clearSeed }: Props) {
             />
           </label>
           {activeSet.mode === "list" && (
-            <label className="field">
-              Quick Built-in Preset
-              <SelectMenu
-                ariaLabel="Load wordlist preset"
-                value=""
-                placeholder="Choose built-in payload list…"
-                options={PRESET_OPTIONS}
-                onChange={(val) => void handlePresetSelect(val)}
-              />
-            </label>
+            <>
+              <label className="field">
+                Category
+                <SelectMenu
+                  ariaLabel="Filter presets by category"
+                  value={presetCategory}
+                  options={presetCategories}
+                  onChange={(val) => {
+                    setPresetCategory(val);
+                    setPresetSubcategory("All");
+                  }}
+                />
+              </label>
+              <label className="field">
+                Subcategory
+                <SelectMenu
+                  ariaLabel="Filter presets by subcategory"
+                  value={presetSubcategory}
+                  options={presetSubcategories}
+                  onChange={(val) => setPresetSubcategory(val)}
+                />
+              </label>
+              <label className="field">
+                Payload List ({filteredPresetOptions.length})
+                <SelectMenu
+                  ariaLabel="Load wordlist preset"
+                  value=""
+                  placeholder="Choose payload list…"
+                  options={filteredPresetOptions}
+                  onChange={(val) => void handlePresetSelect(val)}
+                />
+              </label>
+            </>
           )}
         </div>
 
@@ -1119,7 +1242,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 onClick={() => setSecListsOpen((v) => !v)}
                 title="Browse local SecLists & built-in attack packs"
               >
-                SecLists Library…
+                {secListsOpen ? "Hide SecLists" : "SecLists"}
               </button>
               <input
                 type="file"
@@ -1139,14 +1262,20 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               >
                 Dedupe
               </button>
-              <button
-                type="button"
+              <SelectMenu
+                ariaLabel="Sort payload lines"
+                value=""
+                placeholder="Sort…"
                 disabled={!activeSet.list}
-                onClick={() => patchSet(activeSetIndex, { list: cleanPayloadLines(activeSet.list, { trim: true, dedupe: true, sort: true }) })}
-                title="Sort and deduplicate lines alphabetically"
-              >
-                Sort
-              </button>
+                options={[
+                  { value: "az", label: "Sort A → Z" },
+                  { value: "za", label: "Sort Z → A" },
+                  { value: "len_asc", label: "Length ↑ (Shortest)" },
+                  { value: "len_desc", label: "Length ↓ (Longest)" },
+                  { value: "shuffle", label: "Shuffle (Random)" },
+                ]}
+                onChange={sortActiveList}
+              />
               <span className="grow" />
               <button
                 type="button"
@@ -1492,6 +1621,27 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 { value: "always", label: "Always" },
               ]}
               onChange={(val) => patchActive({ redirectPolicy: val as RedirectPolicy })}
+            />
+          </label>
+          <label className="field">
+            Payload Encoding
+            <SelectMenu
+              ariaLabel="Payload encoding"
+              value={activeSession.encoder}
+              options={[
+                { value: "none", label: "None (raw)" },
+                { value: "auto", label: "Auto (context-aware)" },
+                { value: "url", label: "URL / form" },
+                { value: "json", label: "JSON string" },
+                { value: "xml", label: "XML" },
+                { value: "html", label: "HTML entity" },
+                { value: "header", label: "Header (strip CRLF)" },
+                { value: "cookie", label: "Cookie" },
+                { value: "path", label: "Path" },
+                { value: "base64", label: "Base64" },
+                { value: "hex", label: "Hex" },
+              ]}
+              onChange={(val) => patchActive({ encoder: val })}
             />
           </label>
           {activeSession.redirectPolicy !== "never" && (

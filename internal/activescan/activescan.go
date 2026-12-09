@@ -15,11 +15,14 @@
 package activescan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -97,7 +100,7 @@ type Config struct {
 }
 
 var checkModes = map[string]string{
-	"reflection": "standard", "sql_error": "standard", "nosqli": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "cache_deception": "standard", "graphql": "standard", "oauth": "standard", "xxe": "standard", "ws_cswsh": "standard", "sspp": "standard",
+	"reflection": "standard", "sql_error": "standard", "nosqli": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "cache_deception": "standard", "graphql": "standard", "oauth": "standard", "xxe": "standard", "bypass_403": "standard", "mass_assign": "standard", "ldap_xpath": "standard", "deserialize": "standard", "takeover": "standard", "client_side": "standard", "upload": "standard", "param_miner": "plus", "ws_cswsh": "standard", "sspp": "standard",
 	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive", "oast_blind": "aggressive", "smuggling": "aggressive",
 	"plus_host": "plus", "plus_request": "plus", "plus_param": "plus",
 }
@@ -413,6 +416,21 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if enabled("oauth") {
 		enqueue("Checking OAuth / OIDC parameters", func(sub *runner) { sub.checkOAuth() })
 	}
+	if enabled("bypass_403") {
+		enqueue("Checking access-control bypasses (401/403)", func(sub *runner) { sub.checkBypass403() })
+	}
+	if enabled("mass_assign") {
+		enqueue("Checking mass assignment on privilege fields", func(sub *runner) { sub.checkMassAssignment() })
+	}
+	if enabled("takeover") {
+		enqueue("Checking subdomain-takeover fingerprints", func(sub *runner) { sub.checkTakeover() })
+	}
+	if enabled("client_side") {
+		enqueue("Checking CSP and DOM-XSS sink patterns", func(sub *runner) { sub.checkClientSide() })
+	}
+	if enabled("upload") {
+		enqueue("Checking file-upload handling", func(sub *runner) { sub.checkUpload() })
+	}
 	if cfg.Aggressive && enabled("smuggling") {
 		enqueue("Checking HTTP request smuggling desync behavior", func(sub *runner) { sub.checkSmuggling() })
 	}
@@ -423,28 +441,38 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.Plus && enabled("plus_request") {
 		enqueue("Checking request-level ActiveScan++ rules", func(sub *runner) { sub.plusRequest() })
 	}
+	if cfg.Plus && enabled("param_miner") {
+		enqueue("Mining hidden parameters", func(sub *runner) { sub.checkParamMiner() })
+	}
 	for _, point := range points {
 		ip := point
+		isCookie := ip.where == "cookie"
 		if enabled("reflection") {
-			enqueue("Checking reflection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkReflection(ip) })
+			enqueue("Checking reflection: "+ip.where+" "+ip.label, func(sub *runner) { sub.skipSession = isCookie; sub.checkReflection(ip) })
 		}
 		if enabled("sql_error") {
-			enqueue("Checking SQL errors: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkSQLError(ip) })
+			enqueue("Checking SQL errors: "+ip.where+" "+ip.label, func(sub *runner) { sub.skipSession = isCookie; sub.checkSQLError(ip) })
 		}
 		if enabled("nosqli") {
-			enqueue("Checking NoSQL injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkNoSQLi(ip) })
+			enqueue("Checking NoSQL injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.skipSession = isCookie; sub.checkNoSQLi(ip) })
 		}
 		if enabled("traversal") {
-			enqueue("Checking path traversal: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkTraversal(ip) })
+			enqueue("Checking path traversal: "+ip.where+" "+ip.label, func(sub *runner) { sub.skipSession = isCookie; sub.checkTraversal(ip) })
 		}
 		if enabled("redirect") {
-			enqueue("Checking redirects: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkOpenRedirect(ip) })
+			enqueue("Checking redirects: "+ip.where+" "+ip.label, func(sub *runner) { sub.skipSession = isCookie; sub.checkOpenRedirect(ip) })
 		}
 		if enabled("ssti") {
-			enqueue("Checking template injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkSSTI(ip) })
+			enqueue("Checking template injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.skipSession = isCookie; sub.checkSSTI(ip) })
 		}
 		if enabled("crlf") {
 			enqueue("Checking header injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkCRLF(ip) })
+		}
+		if enabled("ldap_xpath") {
+			enqueue("Checking LDAP/XPath injection: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkLDAPXPath(ip) })
+		}
+		if enabled("deserialize") {
+			enqueue("Checking deserialization markers: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkDeserialization(ip) })
 		}
 		if cfg.Aggressive {
 			if enabled("boolean_sql") {
@@ -495,7 +523,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 			r.findings = append(r.findings, f)
 		}
 	}
-	return r.findings, nil
+	return dedupeFindings(r.findings), nil
 }
 
 func isWAFBlockedBaseline(f *proxy.Flow) bool {
@@ -571,8 +599,26 @@ type runner struct {
 	baseDur    int64 // baseline round-trip in milliseconds
 	baselineID int64
 
-	seq      int64
-	findings []scanner.Finding
+	seq         int64
+	skipSession bool
+	findings    []scanner.Finding
+}
+
+// dedupeFindings collapses identical findings (same severity, title, URL and
+// kind) that several probes can raise more than once, keeping the first - and
+// therefore the confirmed one, because confirmation upgrades in place.
+func dedupeFindings(in []scanner.Finding) []scanner.Finding {
+	seen := make(map[string]bool, len(in))
+	out := make([]scanner.Finding, 0, len(in))
+	for _, f := range in {
+		key := fmt.Sprintf("%s|%s|%s|%s", f.Severity, f.Title, f.URL, f.Kind)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, f)
+	}
+	return out
 }
 
 func (r *runner) add(sev scanner.Severity, title, detail string) {
@@ -622,6 +668,8 @@ func (r *runner) dispatch(raw []byte, pinned bool) *proxy.Flow {
 	var f *proxy.Flow
 	if pinned {
 		f = r.sender.SendTo(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
+	} else if r.skipSession {
+		f = r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{SkipSession: true})
 	} else {
 		f = r.sender.Send(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
 	}
@@ -1002,10 +1050,55 @@ func (r *runner) confirmDelay(ip insertionPoint, probes []string, thresholdMs in
 // already-encoded value verbatim, for probes that must carry literal metacharacters.
 type insertionPoint struct {
 	label    string // bare parameter name / JSON path, used in finding titles
-	where    string // "query" | "body" | "json", used in finding detail
+	where    string // "query" | "body" | "json" | "header" | "cookie" | "path" | "multipart"
 	orig     string // original value
 	build    func(value string) []byte
 	buildRaw func(encoded string) []byte
+}
+
+// skipHeader reports headers that must never be fuzzed: they control framing,
+// routing or the WebSocket handshake, so mutating them breaks the request
+// instead of testing the application.
+func skipHeader(name string) bool {
+	switch name {
+	case "host", "content-length", "connection", "transfer-encoding", "upgrade",
+		"keep-alive", "proxy-connection", "te", "trailer",
+		"authorization", "content-type", "user-agent", "origin", "referer", "accept-encoding":
+		return true
+	}
+	return strings.HasPrefix(name, "sec-websocket-")
+}
+
+// cookiePairs splits a Cookie header into ordered name=value pairs.
+func cookiePairs(header string) [][2]string {
+	var out [][2]string
+	for _, part := range strings.Split(header, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.TrimSpace(k) != "" {
+			out = append(out, [2]string{strings.TrimSpace(k), strings.TrimSpace(v)})
+		}
+	}
+	return out
+}
+
+// setCookiePair rewrites one cookie in a Cookie header, preserving order and
+// the other cookies.
+func setCookiePair(header, name, value string) string {
+	pairs := cookiePairs(header)
+	parts := make([]string, 0, len(pairs))
+	replaced := false
+	for _, p := range pairs {
+		if p[0] == name {
+			parts = append(parts, p[0]+"="+value)
+			replaced = true
+			continue
+		}
+		parts = append(parts, p[0]+"="+p[1])
+	}
+	if !replaced {
+		parts = append(parts, name+"="+value)
+	}
+	return strings.Join(parts, "; ")
 }
 
 // collectPoints builds insertion points from the query string and, when the
@@ -1033,6 +1126,8 @@ func collectPoints(baseReq *http.Request, baseBody []byte, max int) []insertionP
 		})
 	}
 
+	// Body insertion points (urlencoded, multipart, JSON) come before path, cookie, and header points
+	// so MaxParams truncation never drops real request body parameters.
 	ct := strings.ToLower(baseReq.Header.Get("Content-Type"))
 	switch {
 	case strings.HasPrefix(ct, "application/x-www-form-urlencoded") && len(baseBody) > 0:
@@ -1048,6 +1143,60 @@ func collectPoints(baseReq *http.Request, baseBody []byte, max int) []insertionP
 					},
 					buildRaw: func(encoded string) []byte {
 						return proxy.SerializeRequest(baseReq.Clone(context.Background()), []byte(rawQuery(form, name, encoded)))
+					},
+				})
+			}
+		}
+	case strings.HasPrefix(ct, "multipart/form-data") && len(baseBody) > 0:
+		if mediaType, params, err := mime.ParseMediaType(baseReq.Header.Get("Content-Type")); err == nil && strings.HasPrefix(mediaType, "multipart/form-data") && params["boundary"] != "" {
+			type mpFile struct {
+				field, filename, ct string
+				data                []byte
+			}
+			var fields [][2]string
+			var files []mpFile
+			r := multipart.NewReader(bytes.NewReader(baseBody), params["boundary"])
+			for {
+				part, perr := r.NextPart()
+				if perr != nil {
+					break
+				}
+				data, _ := io.ReadAll(part)
+				if part.FileName() == "" {
+					fields = append(fields, [2]string{part.FormName(), string(data)})
+				} else {
+					files = append(files, mpFile{
+						field:    part.FormName(),
+						filename: part.FileName(),
+						ct:       part.Header.Get("Content-Type"),
+						data:     data,
+					})
+				}
+				_ = part.Close()
+			}
+			for i := range fields {
+				idx := i
+				pts = append(pts, insertionPoint{
+					label: fields[idx][0], where: "multipart", orig: fields[idx][1],
+					build: func(value string) []byte {
+						var buf bytes.Buffer
+						w := multipart.NewWriter(&buf)
+						for j, f := range fields {
+							v := f[1]
+							if j == idx {
+								v = value
+							}
+							_ = w.WriteField(f[0], v)
+						}
+						for _, fp := range files {
+							if fw, ferr := w.CreateFormFile(fp.field, fp.filename); ferr == nil {
+								_, _ = fw.Write(fp.data)
+							}
+						}
+						_ = w.Close()
+						c := baseReq.Clone(context.Background())
+						c.Header.Set("Content-Type", w.FormDataContentType())
+						return proxy.SerializeRequest(c, buf.Bytes())
 					},
 				})
 			}
@@ -1071,6 +1220,68 @@ func collectPoints(baseReq *http.Request, baseBody []byte, max int) []insertionP
 				})
 			}
 		}
+	}
+
+	// Path segments.
+	segs := strings.Split(strings.TrimPrefix(baseReq.URL.Path, "/"), "/")
+	for i, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		idx, segOrig := i, seg
+		pts = append(pts, insertionPoint{
+			label: segOrig, where: "path", orig: segOrig,
+			build: func(value string) []byte {
+				parts := append([]string(nil), segs...)
+				parts[idx] = value
+				c := baseReq.Clone(context.Background())
+				c.URL.Path = "/" + strings.Join(parts, "/")
+				c.URL.RawPath = ""
+				return proxy.SerializeRequest(c, baseBody)
+			},
+		})
+	}
+
+	// Cookies & Headers last.
+	headerNames := make([]string, 0, len(baseReq.Header))
+	for name := range baseReq.Header {
+		headerNames = append(headerNames, name)
+	}
+	sort.Strings(headerNames)
+	for _, name := range headerNames {
+		lower := strings.ToLower(name)
+		if skipHeader(lower) {
+			continue
+		}
+		if lower == "cookie" {
+			header := baseReq.Header.Get(name)
+			for _, pair := range cookiePairs(header) {
+				cname, corig := pair[0], pair[1]
+				pts = append(pts, insertionPoint{
+					label: cname, where: "cookie", orig: corig,
+					build: func(value string) []byte {
+						c := baseReq.Clone(context.Background())
+						c.Header.Set("Cookie", setCookiePair(header, cname, value))
+						return proxy.SerializeRequest(c, baseBody)
+					},
+				})
+			}
+			continue
+		}
+		values := baseReq.Header.Values(name)
+		orig := ""
+		if len(values) > 0 {
+			orig = values[0]
+		}
+		hname := name
+		pts = append(pts, insertionPoint{
+			label: hname, where: "header", orig: orig,
+			build: func(value string) []byte {
+				c := baseReq.Clone(context.Background())
+				c.Header.Set(hname, value)
+				return proxy.SerializeRequest(c, baseBody)
+			},
+		})
 	}
 
 	if len(pts) > max {

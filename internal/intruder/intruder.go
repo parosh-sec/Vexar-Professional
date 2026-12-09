@@ -118,6 +118,19 @@ type Config struct {
 
 	// Middleware intercepts outbound Intruder requests and responses.
 	Middleware *proxy.SenderMiddleware
+
+	// Encoder selects payload encoding: "" / "none" (default), "auto", "url",
+	// "json", "xml", "html", "header", "cookie", "path", "base64", "hex".
+	// "auto" derives the encoder from each position's insertion context.
+	Encoder string
+
+	// InsertionContext overrides automatic context detection for every
+	// position when set to a concrete context (query, form, json, ...).
+	InsertionContext PayloadContext
+
+	// PayloadFlags aligns with Payloads and describes each set. The CRLF flag
+	// disables CR/LF stripping in header and cookie encoders.
+	PayloadFlags []PayloadFlag
 }
 
 // MaxPlannedRequests caps how many requests one attack may plan. Cluster-bomb
@@ -145,6 +158,14 @@ type Result struct {
 	StatusChanged   bool              `json:"statusChanged,omitempty"`
 	IsBaseline      bool              `json:"isBaseline,omitempty"`
 	Error           string            `json:"error,omitempty"`
+	// Signals are response-derived observations that support or confirm a
+	// finding. They are produced without sending extra traffic.
+	Signals    []Signal `json:"signals,omitempty"`
+	Confidence string   `json:"confidence,omitempty"`
+	Confirmed  bool     `json:"confirmed,omitempty"`
+	// SentPayloads holds the wire form of Payloads after context encoding.
+	// It is only set when an encoder changed the value.
+	SentPayloads []string `json:"sentPayloads,omitempty"`
 }
 
 // maxExtractLen caps Result.Extracted so a greedy regexp cannot balloon a result.
@@ -165,6 +186,9 @@ type Attack struct {
 	sender       *proxy.Sender
 	grep         *regexp.Regexp
 	extractRules []compiledExtractRule
+	// encoders holds one encoder per payload position. Nil means values are
+	// sent exactly as supplied.
+	encoders []*PayloadEncoder
 	// mu guards truncated: plan() runs on the dispatch goroutine while
 	// Count/Truncated may be read from the UI thread.
 	mu sync.Mutex
@@ -252,6 +276,23 @@ func NewAttack(tmpl *Template, cfg Config) (*Attack, error) {
 			cRule.regex = re
 		}
 		a.extractRules = append(a.extractRules, cRule)
+	}
+
+	if mode := strings.TrimSpace(cfg.Encoder); mode != "" && !strings.EqualFold(mode, EncoderNone) {
+		a.encoders = make([]*PayloadEncoder, tmpl.Positions())
+		for i := range a.encoders {
+			ctx := cfg.InsertionContext
+			if ctx == "" || ctx == CtxAny {
+				ctx = tmpl.PositionContext(i)
+			}
+			var flag PayloadFlag
+			if i < len(cfg.PayloadFlags) {
+				flag = cfg.PayloadFlags[i]
+			} else if len(cfg.PayloadFlags) == 1 {
+				flag = cfg.PayloadFlags[0]
+			}
+			a.encoders[i] = NewPayloadEncoder(mode, ctx, flag)
+		}
 	}
 
 	return a, nil
@@ -533,7 +574,8 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 				reqRaws := make([][]byte, len(batch))
 
 				for i, bj := range batch {
-					raw := a.tmpl.Render(bj.values)
+					sent := a.sentValues(bj.values)
+					raw := a.tmpl.Render(sent)
 					if !a.cfg.PreserveCL {
 						raw = proxy.SyncRawContentLength(raw)
 					}
@@ -582,7 +624,7 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 				for i, bj := range batch {
 					if droppedIdx[i] {
 						fl := &proxy.Flow{Scheme: a.cfg.Scheme, Host: a.cfg.Host, Error: "request dropped by middleware"}
-						res := a.resultFromFlow(bj, fl)
+						res := a.resultFromFlow(bj, a.sentValues(bj.values), fl)
 						annotateBaseline(&res)
 						select {
 						case out <- res:
@@ -617,7 +659,7 @@ func (a *Attack) Run(ctx context.Context) <-chan Result {
 							fl = mw.OnResponse("intruder", a.cfg.Scheme, a.cfg.Host, reqRaws[i], fl, retryFn)
 						}
 					}
-					res := a.resultFromFlow(bj, fl)
+					res := a.resultFromFlow(bj, a.sentValues(bj.values), fl)
 					annotateBaseline(&res)
 					select {
 					case out <- res:
@@ -790,7 +832,8 @@ func (a *Attack) Truncated() bool {
 }
 
 func (a *Attack) dispatch(ctx context.Context, j job, lim *pool.Limiter) Result {
-	raw := a.tmpl.Render(j.values)
+	sent := a.sentValues(j.values)
+	raw := a.tmpl.Render(sent)
 	policy := proxy.NormalizeRedirectPolicy(a.cfg.RedirectPolicy, a.cfg.FollowRedirects)
 	opts := proxy.SendOptions{
 		Protocol:        a.cfg.Protocol,
@@ -818,10 +861,28 @@ retryLoop:
 			break retryLoop
 		}
 	}
-	return a.resultFromFlow(j, f)
+	return a.resultFromFlow(j, sent, f)
 }
 
-func (a *Attack) resultFromFlow(j job, f *proxy.Flow) Result {
+// sentValues applies per-position encoders to the raw payload values. It
+// returns the input slice unchanged when no encoder is configured, so the hot
+// path avoids an allocation.
+func (a *Attack) sentValues(values []string) []string {
+	if len(a.encoders) == 0 {
+		return values
+	}
+	sent := make([]string, len(values))
+	for i, v := range values {
+		if i < len(a.encoders) && a.encoders[i] != nil {
+			sent[i] = a.encoders[i].Encode(v)
+			continue
+		}
+		sent[i] = v
+	}
+	return sent
+}
+
+func (a *Attack) resultFromFlow(j job, sent []string, f *proxy.Flow) Result {
 	res := Result{
 		Index:      j.index,
 		Payloads:   j.values,
@@ -830,6 +891,9 @@ func (a *Attack) resultFromFlow(j job, f *proxy.Flow) Result {
 		Length:     len(f.Response.Body),
 		DurationMs: f.Duration,
 		Error:      f.Error,
+	}
+	if !sameStrings(sent, j.values) {
+		res.SentPayloads = sent
 	}
 	if a.grep != nil && f.Error == "" {
 		res.Matched = a.grep.Match(f.Response.DecodedBody())
@@ -853,7 +917,28 @@ func (a *Attack) resultFromFlow(j job, f *proxy.Flow) Result {
 			res.Extracted = res.ExtractedValues[0]
 		}
 	}
+	if f.Error == "" {
+		candidates := j.values
+		if len(res.SentPayloads) > 0 {
+			candidates = append(append([]string(nil), j.values...), res.SentPayloads...)
+		}
+		res.Signals = analyzeSignals(candidates, f)
+		res.Confidence, res.Confirmed = summarizeConfidence(res.Signals)
+	}
 	return res
+}
+
+// sameStrings reports whether two payload slices are byte-identical.
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // extractDelim extracts the substring between startDelim and endDelim from body,

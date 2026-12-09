@@ -45,6 +45,7 @@ type WSFrame struct {
 	Direction string   `json:"direction"` // "client->server" or "server->client"
 	Opcode    WSOpcode `json:"opcode"`
 	Final     bool     `json:"final"`
+	RSV1      bool     `json:"rsv1,omitempty"`
 	Masked    bool     `json:"masked"`
 	Edited    bool     `json:"edited,omitempty"`
 	Payload   []byte   `json:"-"`
@@ -122,6 +123,7 @@ func readWSFrame(r io.Reader) (raw []byte, frame WSFrame, err error) {
 	}
 
 	fin := header[0]&0x80 != 0
+	rsv1 := header[0]&0x40 != 0
 	opcode := WSOpcode(header[0] & 0x0F)
 	masked := header[1]&0x80 != 0
 	plen := uint64(header[1] & 0x7F)
@@ -166,7 +168,7 @@ func readWSFrame(r io.Reader) (raw []byte, frame WSFrame, err error) {
 		}
 	}
 
-	return buf.Bytes(), WSFrame{Opcode: opcode, Final: fin, Masked: masked, Payload: payload}, nil
+	return buf.Bytes(), WSFrame{Opcode: opcode, Final: fin, RSV1: rsv1, Masked: masked, Payload: payload}, nil
 }
 
 // readFullInto reads exactly len(dst) bytes from r into dst, appending

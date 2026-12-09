@@ -245,6 +245,20 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 
 	if cfg.UseBrowser {
 		if b, bErr := startHeadlessCDP(cfg.CA, cfg.ProxyAddr, !cfg.DisableDOMTaint); bErr == nil {
+			if cfg.Middleware != nil && cfg.Middleware.PrepareRequest != nil {
+				probeReq := []byte("GET " + seed.RequestURI() + " HTTP/1.1\r\nHost: " + seed.Host + "\r\n\r\n")
+				if prepared, _, _ := cfg.Middleware.PrepareRequest("crawler", seed.Scheme, seed.Host, probeReq); len(prepared) > 0 {
+					for _, ln := range strings.Split(string(prepared), "\n") {
+						ln = strings.TrimRight(ln, "\r")
+						if ln == "" {
+							break
+						}
+						if k, v, ok := strings.Cut(ln, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Cookie") {
+							b.setCookieHeader(ctx, seed.String(), strings.TrimSpace(v))
+						}
+					}
+				}
+			}
 			cdpSession = b
 			mode = "browser-cdp"
 		}

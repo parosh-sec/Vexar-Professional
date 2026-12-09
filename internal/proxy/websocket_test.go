@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,5 +274,138 @@ func TestWebSocketInterleavedPingDoesNotCorruptFragmentedData(t *testing.T) {
 	}
 	if _, _, err := readWSFrame(r); err != io.EOF {
 		t.Fatalf("expected clean EOF after 2 frames, got err=%v", err)
+	}
+}
+
+func TestWebSocketHandshakeGoesThroughRewriter(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	got := make(chan string, 1)
+	go func() {
+		conn, aerr := ln.Accept()
+		if aerr != nil {
+			return
+		}
+		defer conn.Close()
+		br := bufio.NewReader(conn)
+		req, rerr := http.ReadRequest(br)
+		if rerr != nil {
+			return
+		}
+		got <- req.Header.Get("X-Injected")
+		accept := wsAcceptKey(req.Header.Get("Sec-WebSocket-Key"))
+		fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+		time.Sleep(200 * time.Millisecond)
+	}()
+
+	ca, err := cert.NewEphemeralAuthority()
+	if err != nil {
+		t.Fatalf("ca: %v", err)
+	}
+	p, err := New(Config{Addr: "127.0.0.1:0", CA: ca, InsecureUpstream: true})
+	if err != nil {
+		t.Fatalf("new proxy: %v", err)
+	}
+	p.SetRewriter(func(phase, host string, raw []byte) []byte {
+		if phase != "request" {
+			return raw
+		}
+		return []byte(strings.Replace(string(raw), "\r\n\r\n", "\r\nX-Injected: yes\r\n\r\n", 1))
+	})
+	handshakeSeen := make(chan string, 1)
+	p.OnWSHandshake(func(id int64, reqRaw, respRaw []byte) {
+		handshakeSeen <- string(reqRaw)
+	})
+	if err := p.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = p.Stop(ctx)
+	}()
+
+	clientConn, err := net.Dial("tcp", p.Addr())
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer clientConn.Close()
+	target := ln.Addr().String()
+	fmt.Fprintf(clientConn, "GET http://%s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		target, target, randomWSKey(t))
+	br := bufio.NewReader(clientConn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("read handshake response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+	select {
+	case v := <-got:
+		if v != "yes" {
+			t.Fatalf("upstream saw X-Injected=%q, want %q", v, "yes")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream never received the handshake")
+	}
+	// The handshake hook must expose the request exactly as rewritten.
+	select {
+	case hs := <-handshakeSeen:
+		if !strings.Contains(hs, "X-Injected: yes") {
+			t.Fatalf("handshake hook saw an un-rewritten request: %q", hs)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnWSHandshake never fired")
+	}
+}
+
+func TestConnectWebSocketClient(t *testing.T) {
+	backend := wsEchoServer(t)
+	defer backend.Close()
+
+	ca, err := cert.NewEphemeralAuthority()
+	if err != nil {
+		t.Fatalf("ca: %v", err)
+	}
+	p, err := New(Config{Addr: "127.0.0.1:0", CA: ca, InsecureUpstream: true})
+	if err != nil {
+		t.Fatalf("new proxy: %v", err)
+	}
+	frames := make(chan WSFrame, 16)
+	p.OnWSFrame(func(id int64, host, url string, f WSFrame) { frames <- f })
+	if err := p.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = p.Stop(ctx)
+	}()
+
+	id, err := p.ConnectWebSocket(context.Background(), "ws://"+backend.Addr().String()+"/ws", http.Header{"Origin": {"https://app.target.com"}})
+	if err != nil {
+		t.Fatalf("ConnectWebSocket: %v", err)
+	}
+	if id <= 0 {
+		t.Fatalf("session id = %d", id)
+	}
+	if err := p.SendWebSocketFrame(id, WSOpText, []byte("hello-connect")); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case f := <-frames:
+			if f.Direction == "server->client" && string(f.Payload) == "hello-connect" {
+				p.DisconnectWebSocket(id)
+				return
+			}
+		case <-deadline:
+			t.Fatal("no echoed frame from the connected session")
+		}
 	}
 }

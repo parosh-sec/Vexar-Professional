@@ -87,12 +87,34 @@ const TABS: NavItem<TabKey>[] = [
   { key: "ai", label: "AI Agent (MCP)", icon: "bot", group: "system" },
 ];
 
+const SECONDARY_TOOL_KEYS = new Set<TabKey>(["organizer", "tamper", "rules", "decoder", "comparer", "sequencer", "jwt"]);
+
 export default function App() {
-  const [tab, setTabState] = useState<TabKey>("history");
-  const [mountedTabs, setMountedTabs] = useState<Set<TabKey>>(() => new Set(["history"]));
+  const [tab, setTabState] = useState<TabKey>(() => {
+    try {
+      const saved = localStorage.getItem("vexar.activeTab") as TabKey | null;
+      if (saved && TABS.some((t) => t.key === saved)) return saved;
+    } catch {}
+    return "history";
+  });
+  const [lastTool, setLastTool] = useState<TabKey | "">(() => {
+    try {
+      const saved = localStorage.getItem("vexar.lastTool") as TabKey | null;
+      if (saved && SECONDARY_TOOL_KEYS.has(saved)) return saved;
+    } catch {}
+    return "";
+  });
+  const [mountedTabs, setMountedTabs] = useState<Set<TabKey>>(() => new Set(["history", tab]));
   const setTab = useCallback((next: TabKey) => {
     setTabState(next);
     setMountedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+    try {
+      localStorage.setItem("vexar.activeTab", next);
+      if (SECONDARY_TOOL_KEYS.has(next)) {
+        setLastTool(next);
+        localStorage.setItem("vexar.lastTool", next);
+      }
+    } catch {}
   }, []);
   const [scanSeed, setScanSeed] = useState<number | null>(null);
   const [targetScopeTrigger, setTargetScopeTrigger] = useState(0);
@@ -717,9 +739,9 @@ export default function App() {
               <SelectMenu
                 ariaLabel="Security utilities and extensions"
                 placeholder="Tools"
-                value={!PRIMARY_NAV.some((p) => p.key === tab) && tab !== "ai" ? tab : ""}
+                value={SECONDARY_TOOL_KEYS.has(tab) ? tab : lastTool}
                 onChange={(val) => setTab(val as TabKey)}
-                className={`workspace-tools-select${!PRIMARY_NAV.some((p) => p.key === tab) && tab !== "ai" ? " active" : ""}`}
+                className={`workspace-tools-select${SECONDARY_TOOL_KEYS.has(tab) ? " active" : ""}`}
                 options={TABS.filter((t) => !PRIMARY_NAV.some((p) => p.key === t.key) && t.key !== "ai").map((t) => ({
                   value: t.key,
                   label: t.label,

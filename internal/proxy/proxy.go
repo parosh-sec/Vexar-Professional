@@ -93,6 +93,8 @@ type Proxy struct {
 	// wsMu guards the optional WebSocket observability hooks.
 	wsMu          sync.RWMutex
 	onWSOpen      func(id int64, host, url string)
+	wsClients     map[int64]net.Conn
+	onWSHandshake func(id int64, reqRaw, respRaw []byte)
 	onWSFrame     func(id int64, host, url string, f WSFrame)
 	onWSClose     func(id int64, host, url string)
 	wsWriters     map[int64]*wsLiveWriter
@@ -233,6 +235,24 @@ func (p *Proxy) OnWSOpen(fn func(id int64, host, url string)) {
 	p.wsMu.Lock()
 	p.onWSOpen = fn
 	p.wsMu.Unlock()
+}
+
+// OnWSHandshake registers a callback invoked once a WebSocket upgrade
+// completes, with the handshake request exactly as sent upstream (after any
+// Match & Replace rewrites) and the server's handshake response.
+func (p *Proxy) OnWSHandshake(fn func(id int64, reqRaw, respRaw []byte)) {
+	p.wsMu.Lock()
+	p.onWSHandshake = fn
+	p.wsMu.Unlock()
+}
+
+func (p *Proxy) emitWSHandshake(id int64, reqRaw, respRaw []byte) {
+	p.wsMu.RLock()
+	fn := p.onWSHandshake
+	p.wsMu.RUnlock()
+	if fn != nil {
+		fn(id, append([]byte(nil), reqRaw...), append([]byte(nil), respRaw...))
+	}
 }
 
 // OnWSFrame registers a callback invoked for each successfully decoded

@@ -1,6 +1,30 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.6.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.6.1**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.6.1
+
+This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension).
+
+### Release Artifacts (`v2.6.1`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.6.1_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.6.1_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.6.1-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.6.1-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.6.1.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
+
+### What's New in v2.6.1
+
+- **Intruder Payload Intelligence**: Added 123 categorized payload lists (13,901+ payloads) with `Category -> Subcategory` taxonomy, placeholder resolution (`{{OAST}}`, `{{CANARY}}`, `{{RANDOM:n}}`), insertion-context encoders, response signal analysis, and OAST correlation.
+- **AI-First Desktop MCP (`101` tools)**: Removed dead MCP handlers/stubs, verified every tool end-to-end against live `NewApp()`, and added `get_engagement_summary` (with `session_health` expiry detection), `replay_with_role` (cross-role auth/IDOR diffing), and `fuzz_parameter`.
+- **Authenticated Crawl & Scanner Depth**: Added `record_login` + Cookie Jar write access, 403 bypasses, mass assignment, LDAP/XPath/deserialization/takeover/client-side/SVG upload checks, and finding deduplication.
+- **WebSocket, JWT & Persistence Improvements**: Added `permessage-deflate` decompression, handshake capture, frame replay/bursting, JWT Workbench layout/variants refinements, atomic persistence for scope & Match/Replace rules, and fixed `Tools` dropdown state persistence.
+
+---
 
 ## Version 2.6.0
 
@@ -20,7 +44,7 @@ This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and
 ### What's New in v2.6.0
 
 #### 1. Token Entropy & Randomness Analyzer (`Sequencer`)
-- Added `internal/sequencer`, Desktop Wails bindings, lazy-loaded `SequencerView`, and the `sequencer_analyze` MCP tool (bringing Desktop MCP to **73 tools**).
+- Added `internal/sequencer`, Desktop Wails bindings, lazy-loaded `SequencerView`, and the `sequencer_analyze` MCP tool.
 - Supports live token capture, Proxy History extraction (`Set-Cookie`, HTTP header, JSON dot-path, regex), manual sample import, Shannon entropy, monobit/runs/chi-squared uniformity checks, duplicate detection, JSON/CSV export, and explicit sample-size confidence & statistical limitations.
 
 #### 2. Expanded OpenAPI / Swagger / GraphQL Schema & Scan Integration
@@ -32,14 +56,18 @@ This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and
 - Added Client Certificate (mTLS) management in Desktop **Settings → Network** with PEM keypair validation (`proxy.ValidateClientCert`).
 - Exposed explicit HTTP/1.1 Last-Byte Synchronization (`last_byte_h1`) in `internal/race`, Desktop Repeater, and MCP `send_race_group`, while enforcing `ScopeCheck` before pre-dialing and preserving HTTP/2 Single-Packet Attack.
 
-#### 4. Security Hardening & Pre-Phase-4 Fixes
+#### 4. Security Hardening & Pre-release Fixes
 - Wired `RunIDORProbe` into Auth Compare UI, fixed OAST DNS interaction detail rendering, implemented asymmetric JWT signing/verification (`RS256`, `ES256`, `PS256`, `EdDSA`) with EC curve validation, and hardened MCP scope/wordlist/delete guards.
 
 #### 5. Repository Cleanup
 - Removed unused `@codemirror/{commands,language,search}` npm packages, stale `v2.5.2` / Windows build artifacts, and unused CSS selectors (`.brand`, `.brand-badge`), and tidied `go.mod`/`go.sum`.
 
+#### 6. Expanded MCP Completeness (170 Tools) & Settings Persistence
+- Expanded the MCP catalog to **170 tools** with desktop parity for Crawl & Audit control, IDOR probing, JWT cracking and JWKS conversion, root-CA management, HAR/project import-export, browser opening, scan profiles and resource pools, embedded OAST, live Sequencer sessions, WebSocket connect/handshake/batch operations, intercept arming, CSRF proof-of-concept generation, and capability reporting.
+- Match & Replace rules and Target Scope are now persisted in the config directory and restored on startup instead of being lost on every restart.
+
 ### Known Limitations
-- **Frontend Bundle Gate**: Raw JS+CSS assets total `1060.7 KiB` (`323.3 KiB` gzipped, `max_js_chunk = 257.0 KiB`), exceeding the pre-Phase-4 `1050.0 KiB` gate in `scripts/bench-regression.sh` by `10.7 KiB` due to the new Sequencer, mTLS, and Schema Preview UIs.
+- **Frontend Bundle Gate**: Raw JS+CSS assets total `1060.7 KiB` (`323.3 KiB` gzipped, `max_js_chunk = 257.0 KiB`), exceeding the pre-release `1050.0 KiB` gate in `scripts/bench-regression.sh` by `10.7 KiB` due to the new Sequencer, mTLS, and Schema Preview UIs.
 - **JS Sandbox Memory**: Goja Tamper/Bambda scripts enforce execution interrupts/timeouts, but lack a hard per-runtime heap-allocation cap.
 - **Linux Only**: Prebuilt v2.6.0 artifacts target Linux x64 only.
 
@@ -97,7 +125,7 @@ VEXAR Professional v2.4.0 delivers an enterprise-grade Scanner & Crawler engine 
 
 #### 1. Autonomous Crawler, Coordinated Crawl & Audit, and WAF Protections
 - **Autonomous Challenge & SPA Escalation (`internal/crawler`)**: Added `Auto (HTTP+CDP)` engine mode (`AutoBrowser`), Cloudflare/WAF interstitial challenge detection and retry without taint query strings (`isWAFChallengeHTML`), CDP cookie & User-Agent harvesting (`Network.getCookies`), synthetic `200 OK` DOM flow capture (`buildCDPSyntheticFlow`), apex ↔ `www.` redirect equivalence under active `ScopeInclude` rules, `<form>` GET parameter extraction, `/robots.txt` / `/sitemap.xml` redirect following (suppressing `403`/`404` noise from the audit store), and dynamic route template capping (`crawlTemplateKey`).
-- **Coordinated `StartCrawlAudit` & Live Audit Queue (`desktop/sitescan.go`, `internal/activescan`)**: Moved Phase 1 (Crawl) → Phase 2 (Audit) orchestration into Go (`StartCrawlAudit`, `ProceedCrawlToAudit`, `PauseCrawlAudit`, `StopCrawlAudit`) with `Plus` fallback for REST endpoints, per-endpoint `SiteAuditItem` queue (`SkipSiteScanItem`), `PlanSite` filtering of blocked `401/403/404/429/502/503` responses + path template deduplication (`normalizeSitePath`), baseline WAF fast-skip (`isWAFBlockedBaseline`), and sustained WAF block auto-pause (`sitescan:waf-paused`).
+- **Coordinated `StartCrawlAudit` & Live Audit Queue (`desktop/sitescan.go`, `internal/activescan`)**: Moved Crawl → Audit orchestration into Go (`StartCrawlAudit`, `ProceedCrawlToAudit`, `PauseCrawlAudit`, `StopCrawlAudit`) with `Plus` fallback for REST endpoints, per-endpoint `SiteAuditItem` queue (`SkipSiteScanItem`), `PlanSite` filtering of blocked `401/403/404/429/502/503` responses + path template deduplication (`normalizeSitePath`), baseline WAF fast-skip (`isWAFBlockedBaseline`), and sustained WAF block auto-pause (`sitescan:waf-paused`).
 
 #### 2. Hardened 72-Tool MCP Server & Real-Time UI Sync
 - **18 New Pro Automation Tools (72 Total)**: Added full MCP coverage across Crawler (`start_crawl_task`, `control_crawl_task`, `get_crawl_entries`), Content Discovery (`start_discovery_task`, `control_discovery_task`, `get_discovery_entries`), SecLists Wordlists (`search_wordlists`), Scanner (`run_passive_audit`, `start_active_scan`, `start_site_scan`, `control_scan`, `get_scan_traffic`, `manage_bchecks`), Intruder (`control_intruder_run`, `filter_intruder_results`), OAST (`oast_poll`), Tamper (`set_tamper_enabled`), and Target Discovery (`extract_target_discovery`).

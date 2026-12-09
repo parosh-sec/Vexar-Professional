@@ -668,6 +668,9 @@ export default function HistoryView({
       setHighlight(row?.highlight && row.highlight !== "ai" ? row.highlight : "");
     } catch {
       setSelected(null);
+      // Never fail silently: an unselectable row is usually an ID that lost
+      // precision in the JSON bridge (legacy race flows).
+      notify(`Flow #${id} could not be loaded (missing or out-of-range ID).`, "error");
     }
   };
 

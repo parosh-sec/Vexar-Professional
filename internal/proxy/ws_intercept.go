@@ -45,6 +45,28 @@ func (w *WSInterceptor) SetEnabled(enabled bool) {
 	w.mu.Lock()
 	w.enabled = enabled
 	w.mu.Unlock()
+	if !enabled {
+		w.ForwardAll()
+	}
+}
+
+// CancelSession drops any held frames belonging to a closing WebSocket session
+// so pipeAndCaptureIntercept goroutines never deadlock waiting on Hold.
+func (w *WSInterceptor) CancelSession(sessionID int64) {
+	w.mu.RLock()
+	var targets []*HeldWSFrame
+	for _, h := range w.pending {
+		if h.SessionID == sessionID {
+			targets = append(targets, h)
+		}
+	}
+	w.mu.RUnlock()
+	for _, h := range targets {
+		select {
+		case h.resolve <- wsResolution{forward: false}:
+		default:
+		}
+	}
 }
 
 func (w *WSInterceptor) Enabled() bool {

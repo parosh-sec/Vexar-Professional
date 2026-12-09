@@ -1,13 +1,33 @@
 package main
 
 import (
+	"bytes"
+	"compress/flate"
 	"encoding/base64"
+	"io"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
+
+// inflateWS tries permessage-deflate decompression (RFC 7692) on a text or
+// binary payload. The sender strips the trailing 00 00 FF FF sync flush, so
+// it is re-appended before inflating.
+func inflateWS(payload []byte) ([]byte, bool) {
+	if len(payload) == 0 {
+		return payload, false
+	}
+	buf := append(append([]byte(nil), payload...), 0, 0, 0xff, 0xff)
+	r := flate.NewReader(bytes.NewReader(buf))
+	out, err := io.ReadAll(io.LimitReader(r, 1<<20))
+	_ = r.Close()
+	if err != nil {
+		return payload, false
+	}
+	return out, true
+}
 
 // maxWSFramesPerSession bounds how many frames a single connection's log
 // retains in memory by default; older frames are dropped once the cap is hit.
@@ -19,6 +39,7 @@ const (
 
 // WSFrameView is the JSON-friendly projection of a captured WebSocket frame.
 type WSFrameView struct {
+	ID         int64     `json:"id"`
 	Direction  string    `json:"direction"`
 	Opcode     string    `json:"opcode"`
 	Final      bool      `json:"final"`
@@ -26,8 +47,11 @@ type WSFrameView struct {
 	Length     int       `json:"length"`
 	Text       string    `json:"text"`
 	IsText     bool      `json:"isText"`
+	Compressed bool      `json:"compressed,omitempty"`
 	DataBase64 string    `json:"dataBase64,omitempty"`
 	Truncated  bool      `json:"truncated,omitempty"`
+	Note       string    `json:"note,omitempty"`
+	Highlight  string    `json:"highlight,omitempty"`
 	At         time.Time `json:"at"`
 }
 
@@ -40,16 +64,58 @@ type WSSession struct {
 	OpenedAt time.Time     `json:"openedAt"`
 	ClosedAt time.Time     `json:"closedAt,omitzero"`
 	Frames   []WSFrameView `json:"frames"`
+	// Handshake is the upgrade request as sent upstream (after Match &
+	// Replace) and the server's response, capped for display.
+	HandshakeRequest  string `json:"handshakeRequest,omitempty"`
+	HandshakeResponse string `json:"handshakeResponse,omitempty"`
+}
+
+// maxWSHandshakeBytes bounds the stored handshake text.
+const maxWSHandshakeBytes = 32 << 10
+
+// onHandshake records the upgrade exchange for a session.
+func (s *wsStore) onHandshake(id int64, reqRaw, respRaw []byte) {
+	capBytes := func(b []byte) string {
+		if len(b) > maxWSHandshakeBytes {
+			b = b[:maxWSHandshakeBytes]
+		}
+		return string(b)
+	}
+	s.mu.Lock()
+	sess := s.sessions[id]
+	if sess != nil {
+		sess.HandshakeRequest = capBytes(reqRaw)
+		sess.HandshakeResponse = capBytes(respRaw)
+	}
+	s.mu.Unlock()
 }
 
 // wsStore is an in-memory, bounded log of WebSocket sessions and their
 // frames, fed by the proxy's OnWSOpen/OnWSFrame/OnWSClose hooks.
 type wsStore struct {
-	mu        sync.Mutex
-	maxFrames int
-	order     []int64
-	sessions  map[int64]*WSSession
-	onEvent   func(kind string, session *WSSession, frame *WSFrameView)
+	mu          sync.Mutex
+	maxFrames   int
+	nextFrameID int64
+	order       []int64
+	sessions    map[int64]*WSSession
+	onEvent     func(kind string, session *WSSession, frame *WSFrameView)
+}
+
+func (s *wsStore) AnnotateFrame(sessionID, frameID int64, note, highlight string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return false
+	}
+	for i := range sess.Frames {
+		if sess.Frames[i].ID == frameID {
+			sess.Frames[i].Note = note
+			sess.Frames[i].Highlight = highlight
+			return true
+		}
+	}
+	return false
 }
 
 func newWSStore() *wsStore {
@@ -131,9 +197,18 @@ func (s *wsStore) onFrame(id int64, host, url string, f proxy.WSFrame) {
 		Length:    len(f.Payload),
 		At:        time.Now(),
 	}
-	if f.Opcode == proxy.WSOpText && utf8.Valid(f.Payload) {
-		view.IsText = true
-		view.Text = string(f.Payload[:min(len(f.Payload), maxWSFrameCaptureBytes)])
+	// Permessage-deflate: only inflate when RSV1 is set (RFC 7692).
+	if f.Opcode == proxy.WSOpText || f.Opcode == proxy.WSOpBinary {
+		if f.RSV1 {
+			if plain, ok := inflateWS(f.Payload); ok && len(plain) > 0 && utf8.Valid(plain) {
+				view.Compressed = true
+				view.IsText = true
+				view.Text = string(plain[:min(len(plain), maxWSFrameCaptureBytes)])
+			}
+		} else if f.Opcode == proxy.WSOpText && utf8.Valid(f.Payload) {
+			view.IsText = true
+			view.Text = string(f.Payload[:min(len(f.Payload), maxWSFrameCaptureBytes)])
+		}
 	}
 	capture := f.Payload
 	if len(capture) > maxWSFrameCaptureBytes {
@@ -143,6 +218,8 @@ func (s *wsStore) onFrame(id int64, host, url string, f proxy.WSFrame) {
 	view.DataBase64 = base64.StdEncoding.EncodeToString(capture)
 
 	s.mu.Lock()
+	s.nextFrameID++
+	view.ID = s.nextFrameID
 	sess, ok := s.sessions[id]
 	if !ok {
 		// Frame arrived before/without an open event; synthesize the session
@@ -205,6 +282,17 @@ func (s *wsStore) List() []WSSession {
 		}
 	}
 	return out
+}
+
+// Frame returns a copy of one captured frame by index, if it exists.
+func (s *wsStore) Frame(id int64, index int) (WSFrameView, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[id]
+	if sess == nil || index < 0 || index >= len(sess.Frames) {
+		return WSFrameView{}, false
+	}
+	return sess.Frames[index], true
 }
 
 func (s *wsStore) Info(id int64) (host string, open bool, found bool) {

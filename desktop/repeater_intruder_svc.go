@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -469,8 +470,10 @@ type IntruderConfig struct {
 	Payloads [][]string `json:"payloads"`
 	// Specs, when non-empty, is expanded (numeric ranges + processors) into
 	// the payload sets and takes precedence over Payloads.
-	Specs     []intruder.PayloadSpec `json:"specs,omitempty"`
-	GrepMatch string                 `json:"grepMatch"`
+	Specs []intruder.PayloadSpec `json:"specs,omitempty"`
+	// PayloadFlags aligns with the resolved payload sets for encoder decisions.
+	PayloadFlags []intruder.PayloadFlag `json:"payloadFlags,omitempty"`
+	GrepMatch    string                 `json:"grepMatch"`
 	// ExtractGrep harvests the first match (or capture group) per response.
 	ExtractGrep  string                   `json:"extractGrep"`
 	ExtractGreps []string                 `json:"extractGreps"`
@@ -487,6 +490,11 @@ type IntruderConfig struct {
 	IncludeBaseline  bool   `json:"includeBaseline,omitempty"`
 	MaxRequests      int    `json:"maxRequests,omitempty"`
 	PoolID           string `json:"poolId,omitempty"`
+	// Encoder selects payload encoding: "", "auto", "url", "json", "xml",
+	// "html", "header", "cookie", "path", "base64", "hex".
+	Encoder string `json:"encoder,omitempty"`
+	// InsertionContext overrides automatic context detection for a position.
+	InsertionContext string `json:"insertionContext,omitempty"`
 }
 
 // resolvePayloads expands Specs when present, otherwise returns the literal
@@ -723,17 +731,22 @@ func (a *App) StartIntruderAttack(cfg IntruderConfig) (IntruderRunMeta, error) {
 				}
 			}
 			if db != nil {
+				sigJSON, _ := json.Marshal(res.Signals)
 				pendingRows = append(pendingRows, storage.IntruderResultRow{
-					RunID:      runID,
-					Idx:        res.Index,
-					Payloads:   res.Payloads,
-					StatusCode: res.StatusCode,
-					Length:     res.Length,
-					DurationMs: res.DurationMs,
-					Matched:    res.Matched,
-					Extracted:  res.Extracted,
-					ExtractedM: res.ExtractedValues,
-					Error:      res.Error,
+					RunID:        runID,
+					Idx:          res.Index,
+					Payloads:     res.Payloads,
+					SentPayloads: res.SentPayloads,
+					StatusCode:   res.StatusCode,
+					Length:       res.Length,
+					DurationMs:   res.DurationMs,
+					Matched:      res.Matched,
+					Extracted:    res.Extracted,
+					ExtractedM:   res.ExtractedValues,
+					SignalsJSON:  string(sigJSON),
+					Confidence:   res.Confidence,
+					Confirmed:    res.Confirmed,
+					Error:        res.Error,
 				})
 			}
 			a.intruderResultMu.Unlock()
@@ -850,7 +863,11 @@ func (a *App) GetIntruderRunFlow(runID int64, index int) (*FlowView, error) {
 		reqRaw := ""
 		if cfg.Template != "" {
 			if tmpl, err := intruder.Parse([]byte(cfg.Template), cfg.Marker); err == nil {
-				reqRaw = string(tmpl.Render(summary.Payloads))
+				renderPayloads := summary.SentPayloads
+				if len(renderPayloads) == 0 {
+					renderPayloads = summary.Payloads
+				}
+				reqRaw = string(tmpl.Render(renderPayloads))
 			}
 		}
 		notice := fmt.Sprintf("[Full response body was evicted beyond Intruder raw flow cache limit (%d flows). Raise Settings -> Performance -> Intruder raw cache to retain more exchanges.]", flowCap)
@@ -1232,11 +1249,44 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		poolLim = mgr.Limiter(cfg.PoolID)
 	}
 	policy := proxy.NormalizeRedirectPolicy(cfg.RedirectPolicy, cfg.FollowRedirects)
+	resolvedSets := cfg.resolvePayloads()
+	var rv *intruder.ResolveVars
+	for _, set := range resolvedSets {
+		for _, p := range set {
+			if strings.Contains(p, "{{") {
+				if rv == nil {
+					oastDomain := ""
+					if client := a.getOASTClient(); client != nil {
+						_ = client.Start()
+						oastDomain = client.GeneratePayload(0, "intruder")
+					}
+					rv = &intruder.ResolveVars{
+						TargetScheme: cfg.Scheme,
+						TargetHost:   cfg.Host,
+						OASTDomain:   oastDomain,
+						AttackerHost: oastDomain,
+					}
+				}
+				break
+			}
+		}
+		if rv != nil {
+			break
+		}
+	}
+	if rv != nil {
+		for i, set := range resolvedSets {
+			res := intruder.ResolveList(set, *rv)
+			if len(res.Payloads) > 0 {
+				resolvedSets[i] = res.Payloads
+			}
+		}
+	}
 	att, err := intruder.NewAttack(tmpl, intruder.Config{
 		Type:             intruder.AttackType(cfg.Type),
 		Scheme:           cfg.Scheme,
 		Host:             cfg.Host,
-		Payloads:         cfg.resolvePayloads(),
+		Payloads:         resolvedSets,
 		Concurrency:      cfg.Threads,
 		Pool:             poolSpec,
 		PoolLimiter:      poolLim,
@@ -1257,6 +1307,9 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		IncludeBaseline:  cfg.IncludeBaseline,
 		MaxRequests:      cfg.MaxRequests,
 		Middleware:       a.outboundMiddleware(),
+		Encoder:          cfg.Encoder,
+		InsertionContext: intruder.PayloadContext(cfg.InsertionContext),
+		PayloadFlags:     cfg.PayloadFlags,
 	})
 	if err != nil {
 		return nil, nil, err

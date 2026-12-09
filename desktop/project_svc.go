@@ -358,6 +358,12 @@ func (a *App) importHARFrom(path string) error {
 	if err != nil {
 		return err
 	}
+	return a.importHARData(data)
+}
+
+// importHARData merges HAR entries into the workspace. It backs both the file
+// dialog path and the MCP import tool.
+func (a *App) importHARData(data []byte) error {
 	flows, err := har.Unmarshal(data)
 	if err != nil {
 		return err

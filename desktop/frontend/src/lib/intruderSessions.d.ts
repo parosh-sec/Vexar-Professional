@@ -40,6 +40,7 @@ export interface PSet {
   userLast: string;
   processors: Processor[];
   processorSteps: ProcessorStep[];
+  flags?: number;
 }
 
 export interface IntruderTabSession {
@@ -56,6 +57,7 @@ export interface IntruderTabSession {
   poolId: string;
   retryRateLimit: boolean;
   protocol: string;
+  encoder: string;
   redirectPolicy: RedirectPolicy;
   maxRedirects: number;
   includeBaseline: boolean;

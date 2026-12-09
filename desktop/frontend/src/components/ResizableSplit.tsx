@@ -41,60 +41,105 @@ export default function ResizableSplit({
 
   const [isDragging, setIsDragging] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const resize = useCallback((value: number) => {
-    const percent = Math.max(minSize, Math.min(maxSize, value));
-    setSize(percent);
-    if (storageKey) {
-      try {
-        localStorage.setItem(`vexar.split.${storageKey}`, String(percent));
-      } catch {}
-    }
-  }, [minSize, maxSize, storageKey]);
+  const firstPaneRef = useRef<HTMLDivElement>(null);
+  const secondPaneRef = useRef<HTMLDivElement>(null);
+  const dividerRef = useRef<HTMLDivElement>(null);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
 
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      setIsDragging(true);
+  const applyDOMSize = useCallback(
+    (percent: number) => {
+      if (firstPaneRef.current && !hideSecond) {
+        firstPaneRef.current.style.flex = `0 0 ${percent}%`;
+      }
+      if (secondPaneRef.current && !hideSecond) {
+        secondPaneRef.current.style.flex = `1 1 calc(${100 - percent}% - 5px)`;
+      }
+      if (dividerRef.current) {
+        dividerRef.current.setAttribute("aria-valuenow", String(Math.round(percent)));
+      }
     },
-    []
+    [hideSecond]
   );
 
-  useEffect(() => {
-    if (!isDragging || hideSecond) return;
+  const resize = useCallback(
+    (value: number) => {
+      const percent = Math.max(minSize, Math.min(maxSize, value));
+      sizeRef.current = percent;
+      setSize(percent);
+      if (storageKey) {
+        try {
+          localStorage.setItem(`vexar.split.${storageKey}`, String(percent));
+        } catch {}
+      }
+    },
+    [minSize, maxSize, storageKey]
+  );
 
-    const onMouseMove = (e: MouseEvent) => {
-      if (!containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
+  const onMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsDragging(true);
+  }, []);
+
+  useEffect(() => {
+    if (!isDragging || hideSecond || !containerRef.current) return;
+
+    const rect = containerRef.current.getBoundingClientRect();
+    let rafId = 0;
+    let latestClientX = 0;
+    let latestClientY = 0;
+    let pending = false;
+
+    const flush = () => {
+      pending = false;
+      rafId = 0;
       let percent: number;
       if (direction === "horizontal") {
-        const offset = e.clientX - rect.left;
-        percent = (offset / rect.width) * 100;
+        percent = ((latestClientX - rect.left) / rect.width) * 100;
       } else {
-        const offset = e.clientY - rect.top;
-        percent = (offset / rect.height) * 100;
+        percent = ((latestClientY - rect.top) / rect.height) * 100;
       }
+      if (Number.isFinite(percent)) {
+        const clamped = Math.max(minSize, Math.min(maxSize, percent));
+        sizeRef.current = clamped;
+        applyDOMSize(clamped);
+      }
+    };
 
-      if (Number.isFinite(percent)) resize(percent);
+    const onMouseMove = (e: MouseEvent) => {
+      latestClientX = e.clientX;
+      latestClientY = e.clientY;
+      if (!pending) {
+        pending = true;
+        rafId = window.requestAnimationFrame(flush);
+      }
     };
 
     const onMouseUp = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        flush();
+      }
+      resize(sizeRef.current);
       setIsDragging(false);
     };
 
-    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
     window.addEventListener("mouseup", onMouseUp);
 
-    // Prevent text selection during drag
+    document.body.classList.add("is-resizing");
     document.body.style.userSelect = "none";
     document.body.style.cursor = direction === "horizontal" ? "col-resize" : "row-resize";
 
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
+      document.body.classList.remove("is-resizing");
       document.body.style.userSelect = "";
       document.body.style.cursor = "";
     };
-  }, [isDragging, direction, resize, hideSecond]);
+  }, [isDragging, direction, minSize, maxSize, resize, applyDOMSize, hideSecond]);
 
   const isH = direction === "horizontal";
 
@@ -113,6 +158,7 @@ export default function ResizableSplit({
       }}
     >
       <div
+        ref={firstPaneRef}
         className="split-pane first-pane"
         style={{
           flex: hideSecond ? "1" : `0 0 ${size}%`,
@@ -127,6 +173,7 @@ export default function ResizableSplit({
       </div>
 
       <div
+        ref={dividerRef}
         className={`split-divider ${isH ? "divider-h" : "divider-v"} ${
           isDragging ? "dragging" : ""
         }`}
@@ -151,6 +198,7 @@ export default function ResizableSplit({
       />
 
       <div
+        ref={secondPaneRef}
         className="split-pane second-pane"
         style={{
           flex: `1 1 calc(${100 - size}% - 5px)`,

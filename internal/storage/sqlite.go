@@ -38,16 +38,20 @@ type flushReq struct {
 
 // IntruderResultRow mirrors a lightweight Intruder summary persisted in SQLite.
 type IntruderResultRow struct {
-	RunID      int64    `json:"runId"`
-	Idx        int      `json:"index"`
-	Payloads   []string `json:"payloads"`
-	StatusCode int      `json:"statusCode"`
-	Length     int      `json:"length"`
-	DurationMs int64    `json:"durationMs"`
-	Matched    bool     `json:"matched"`
-	Extracted  string   `json:"extracted,omitempty"`
-	ExtractedM []string `json:"extractedValues,omitempty"`
-	Error      string   `json:"error,omitempty"`
+	RunID        int64    `json:"runId"`
+	Idx          int      `json:"index"`
+	Payloads     []string `json:"payloads"`
+	SentPayloads []string `json:"sentPayloads,omitempty"`
+	StatusCode   int      `json:"statusCode"`
+	Length       int      `json:"length"`
+	DurationMs   int64    `json:"durationMs"`
+	Matched      bool     `json:"matched"`
+	Extracted    string   `json:"extracted,omitempty"`
+	ExtractedM   []string `json:"extractedValues,omitempty"`
+	SignalsJSON  string   `json:"signalsJson,omitempty"`
+	Confidence   string   `json:"confidence,omitempty"`
+	Confirmed    bool     `json:"confirmed,omitempty"`
+	Error        string   `json:"error,omitempty"`
 }
 
 // DB manages one SQLite WAL workspace file.
@@ -201,6 +205,10 @@ CREATE TABLE IF NOT EXISTS intruder_results (
   matched INTEGER NOT NULL DEFAULT 0,
   extracted TEXT NOT NULL DEFAULT '',
   extracted_json TEXT NOT NULL DEFAULT '[]',
+  signals_json TEXT NOT NULL DEFAULT '[]',
+  confidence TEXT NOT NULL DEFAULT '',
+  confirmed INTEGER NOT NULL DEFAULT 0,
+  sent_payloads_json TEXT NOT NULL DEFAULT '[]',
   error TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (run_id, idx)
 );
@@ -217,6 +225,10 @@ CREATE TABLE IF NOT EXISTS workspace_blobs (
 	// Migrate older workspaces cleanly (ignore error when column already exists).
 	_, _ = d.sql.Exec(`ALTER TABLE flows ADD COLUMN fts_truncated INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE flows ADD COLUMN proto TEXT NOT NULL DEFAULT '';`)
+	_, _ = d.sql.Exec(`ALTER TABLE intruder_results ADD COLUMN signals_json TEXT NOT NULL DEFAULT '[]';`)
+	_, _ = d.sql.Exec(`ALTER TABLE intruder_results ADD COLUMN confidence TEXT NOT NULL DEFAULT '';`)
+	_, _ = d.sql.Exec(`ALTER TABLE intruder_results ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE intruder_results ADD COLUMN sent_payloads_json TEXT NOT NULL DEFAULT '[]';`)
 	if _, err := d.sql.Exec(fmt.Sprintf("PRAGMA user_version = %d;", SchemaVersion)); err != nil {
 		return fmt.Errorf("storage: set user_version: %w", err)
 	}
@@ -988,16 +1000,21 @@ func (d *DB) AppendIntruderResults(rows []IntruderResultRow) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO intruder_results
-		(run_id, idx, payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(run_id, idx, payloads_json, sent_payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, signals_json, confidence, confirmed, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, r := range rows {
 		pj, _ := json.Marshal(r.Payloads)
+		spj, _ := json.Marshal(r.SentPayloads)
 		ej, _ := json.Marshal(r.ExtractedM)
-		if _, err := stmt.Exec(r.RunID, r.Idx, string(pj), r.StatusCode, r.Length, r.DurationMs, boolInt(r.Matched), r.Extracted, string(ej), r.Error); err != nil {
+		sj := r.SignalsJSON
+		if sj == "" {
+			sj = "[]"
+		}
+		if _, err := stmt.Exec(r.RunID, r.Idx, string(pj), string(spj), r.StatusCode, r.Length, r.DurationMs, boolInt(r.Matched), r.Extracted, string(ej), sj, r.Confidence, boolInt(r.Confirmed), r.Error); err != nil {
 			return err
 		}
 	}
@@ -1006,13 +1023,15 @@ func (d *DB) AppendIntruderResults(rows []IntruderResultRow) error {
 
 func scanIntruderRow(sc interface{ Scan(...any) error }) (IntruderResultRow, error) {
 	var r IntruderResultRow
-	var pj, ej string
-	var matched int
-	if err := sc.Scan(&r.RunID, &r.Idx, &pj, &r.StatusCode, &r.Length, &r.DurationMs, &matched, &r.Extracted, &ej, &r.Error); err != nil {
+	var pj, spj, ej string
+	var matched, confirmed int
+	if err := sc.Scan(&r.RunID, &r.Idx, &pj, &spj, &r.StatusCode, &r.Length, &r.DurationMs, &matched, &r.Extracted, &ej, &r.SignalsJSON, &r.Confidence, &confirmed, &r.Error); err != nil {
 		return r, err
 	}
 	r.Matched = matched != 0
+	r.Confirmed = confirmed != 0
 	_ = json.Unmarshal([]byte(pj), &r.Payloads)
+	_ = json.Unmarshal([]byte(spj), &r.SentPayloads)
 	_ = json.Unmarshal([]byte(ej), &r.ExtractedM)
 	return r, nil
 }
@@ -1022,7 +1041,7 @@ func (d *DB) GetIntruderResult(runID int64, idx int) (IntruderResultRow, bool, e
 	if d == nil {
 		return IntruderResultRow{}, false, nil
 	}
-	row := d.sql.QueryRow(`SELECT run_id, idx, payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, error
+	row := d.sql.QueryRow(`SELECT run_id, idx, payloads_json, sent_payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, signals_json, confidence, confirmed, error
 		FROM intruder_results WHERE run_id = ? AND idx = ?`, runID, idx)
 	r, err := scanIntruderRow(row)
 	if err == sql.ErrNoRows {
@@ -1042,7 +1061,7 @@ func (d *DB) ListIntruderResultsAfter(runID int64, afterIdx, limit int) ([]Intru
 	if limit <= 0 {
 		limit = 2000
 	}
-	rows, err := d.sql.Query(`SELECT run_id, idx, payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, error
+	rows, err := d.sql.Query(`SELECT run_id, idx, payloads_json, sent_payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, signals_json, confidence, confirmed, error
 		FROM intruder_results WHERE run_id = ? AND idx > ? ORDER BY idx ASC LIMIT ?`, runID, afterIdx, limit)
 	if err != nil {
 		return nil, err
@@ -1074,7 +1093,7 @@ func (d *DB) ListIntruderResultsPage(runID int64, offset, limit int) ([]Intruder
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := d.sql.Query(`SELECT run_id, idx, payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, error
+	rows, err := d.sql.Query(`SELECT run_id, idx, payloads_json, sent_payloads_json, status_code, length, duration_ms, matched, extracted, extracted_json, signals_json, confidence, confirmed, error
 		FROM intruder_results WHERE run_id = ? ORDER BY idx ASC LIMIT ? OFFSET ?`, runID, limit, offset)
 	if err != nil {
 		return nil, total, err

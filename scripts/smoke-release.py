@@ -113,7 +113,7 @@ def main():
                               'start_site_scan', 'control_scan', 'get_scan_traffic',
                               'manage_bchecks', 'control_intruder_run', 'filter_intruder_results',
                               'oast_poll', 'set_tamper_enabled', 'extract_target_discovery', 'sequencer_analyze'}
-            assert len(tools) == 73, len(tools)
+            assert len(tools) == 98, len(tools)
             assert required_tools <= {tool['name'] for tool in tools}
             for bridge in ('vexar-cli-linux-amd64', 'vexar-linux-amd64'):
                 request_lines = '\n'.join(json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': {}})
@@ -123,7 +123,7 @@ def main():
                                             env={**os.environ, 'VEXAR_DATA_DIR': temp})
                 assert bridge_run.returncode == 0, (bridge, bridge_run.stderr)
                 replies = [json.loads(line) for line in bridge_run.stdout.splitlines()]
-                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 73, (bridge, replies)
+                assert len(replies) == 2 and len(replies[1]['result']['tools']) == 98, (bridge, replies)
 
             conn = http.client.HTTPConnection('127.0.0.1', proxy_port, timeout=10)
             conn.request('GET', f'http://127.0.0.1:{target.server_port}/before?q=seed', headers={

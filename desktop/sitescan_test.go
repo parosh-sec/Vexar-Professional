@@ -125,13 +125,13 @@ func TestScanSiteUnsafeSubmitsOnce(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	// One form field x N probes: submitted more than zero, but each probe
-	// submits exactly once. A single non-aggressive form field runs baseline +
-	// CORS + cache-buster + parameter checks = 26 requests; the count pins
-	// "each unsafe flow is planned exactly once" (double-plan would submit 52).
-	// If activescan gains or loses a check, update this number deliberately.
-	if n := posts.Load() - before; n != 26 {
-		t.Fatalf("unsafe submissions = %d, want 26 (one plan, one pass)", n)
+	// One form field plus the flow's header and path insertion points, times
+	// N probes: each probe submits exactly once. The count pins "each unsafe
+	// flow is planned exactly once" - the double-plan bug would submit twice
+	// as many. If activescan gains or loses a check or an insertion point,
+	// update this number deliberately.
+	if n := posts.Load() - before; n != 65 {
+		t.Fatalf("unsafe submissions = %d, want 65 (one plan, one pass)", n)
 	}
 }
 
@@ -297,10 +297,10 @@ func TestStartCrawlAuditEndToEndAndQueue(t *testing.T) {
 	deadline := time.Now().Add(12 * time.Second)
 	for {
 		st := a.GetCrawlAuditState()
-		if st.Phase == "completed" {
+		if st.Stage == "completed" {
 			break
 		}
-		if st.Phase == "error" || st.Phase == "stopped" {
+		if st.Stage == "error" || st.Stage == "stopped" {
 			t.Fatalf("unexpected workflow terminal phase: %+v", st)
 		}
 		if time.Now().After(deadline) {

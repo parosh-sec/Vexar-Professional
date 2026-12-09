@@ -426,3 +426,18 @@ func TestListPageBackedHydrationOutsideLockAndFTSMethodHostPathFallback(t *testi
 		t.Fatalf("expected 1 match via 1 lock-free batch hydration, got total=%d batches=%d", pageBody.Total, be.batches)
 	}
 }
+
+func TestAddReassignsUnsafeFlowIDs(t *testing.T) {
+	s := New(10)
+	f := &proxy.Flow{ID: 1 << 60, Scheme: "https", Host: "app.target.com", Path: "/"}
+	s.Add(f)
+	if f.ID <= 0 || f.ID > proxy.MaxSafeFlowID {
+		t.Fatalf("unsafe ID was kept: %d", f.ID)
+	}
+	if _, ok := s.Get(f.ID); !ok {
+		t.Fatal("reassigned flow is not retrievable by its new ID")
+	}
+	if _, ok := s.Get(1 << 60); ok {
+		t.Fatal("flow is still retrievable by the unsafe ID")
+	}
+}

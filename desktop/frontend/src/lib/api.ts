@@ -504,6 +504,9 @@ export interface IntruderConfig {
   includeBaseline?: boolean;
   maxRequests?: number;
   poolId?: string;
+  encoder?: string;
+  payloadFlags?: number[];
+  insertionContext?: string;
 }
 
 export interface IntruderPreview {
@@ -627,7 +630,7 @@ export interface CrawlAuditConfig {
 
 export interface CrawlAuditState {
   taskId: string;
-  phase: "idle" | "crawling" | "paused" | "auditing" | "completed" | "stopped" | "error";
+  stage: "idle" | "crawling" | "paused" | "auditing" | "completed" | "stopped" | "error";
   seedUrl: string;
   host: string;
   message?: string;
@@ -824,6 +827,13 @@ export interface HistoryStats {
   spoolBytes: number;
 }
 
+export interface IntruderSignal {
+  kind: string;
+  severity: string;
+  confidence: string;
+  detail?: string;
+}
+
 export interface IntruderResult {
   index: number;
   payloads: string[];
@@ -838,12 +848,16 @@ export interface IntruderResult {
   statusChanged?: boolean;
   isBaseline?: boolean;
   error?: string;
+  signals?: IntruderSignal[];
+  confidence?: string;
+  confirmed?: boolean;
 }
 
 export interface IntruderSession { config: IntruderConfig; status: string; total: number; }
 export interface IntruderResultsPage { results: IntruderResult[]; total: number; }
 
 export interface WSFrameView {
+  id: number;
   direction: "client->server" | "server->client";
   opcode: string;
   final: boolean;
@@ -853,6 +867,9 @@ export interface WSFrameView {
   isText: boolean;
   dataBase64?: string;
   truncated?: boolean;
+  compressed?: boolean;
+  note?: string;
+  highlight?: string;
   at: string;
 }
 
@@ -864,6 +881,8 @@ export interface WSSession {
   openedAt: string;
   closedAt?: string;
   frames: WSFrameView[] | null;
+  handshakeRequest?: string;
+  handshakeResponse?: string;
 }
 
 export interface HeldWSView {
@@ -903,7 +922,26 @@ export interface SiteMapNode {
 }
 
 // The shape Wails injects on window. Only the members we use are declared.
+export interface IntruderPayloadMeta {
+  id: string;
+  label: string;
+  category: string;
+  subcategory: string;
+  vulnClass: string;
+  description: string;
+  contexts: string[];
+  safety: string;
+  flags: number;
+  placeholders?: string[];
+  defaultEnabled: boolean;
+  count: number;
+}
+
 interface WailsBackend {
+  GetIntruderPayloadCatalog(): Promise<IntruderPayloadMeta[]>;
+  GetIntruderPayloadList(id: string): Promise<string[]>;
+  ConnectWebSocket(url: string, headers: Record<string, string>): Promise<number>;
+  DisconnectWebSocket(id: number): Promise<void>;
   GetStatus(): Promise<ProxyStatus>;
   StartProxy(addr: string): Promise<ProxyStatus>;
   StopProxy(): Promise<void>;
@@ -986,6 +1024,8 @@ interface WailsBackend {
   MigrateLegacyProjectToSQLite(legacyPath: string): Promise<string>;
   GetWSSessions(): Promise<WSSession[]>;
   SendWSFrame(sessionId: number, opcode: string, dataBase64: string): Promise<void>;
+  SendWSBurst(sessionId: number, opcode: string, dataBase64: string, count: number): Promise<number>;
+  AnnotateWSFrame(sessionId: number, frameId: number, note: string, highlight: string): Promise<boolean>;
   SendWSBatch(sessionId: number, opcode: string, payloads: string[], delayMs: number): Promise<number>;
   SendWSBatchFuzz(sessionId: number, opcode: string, template: string, payloads: string[], delayMs: number): Promise<number>;
   SetWSIntercept(enabled: boolean): Promise<void>;
@@ -1321,6 +1361,8 @@ const LIST_METHODS = new Set([
   "getBambdaRules",
   "getExtraListeners",
   "parseJWKSToPEM",
+  "getIntruderPayloadCatalog",
+  "getIntruderPayloadList",
 ]);
 
 const PAGE_METHODS = new Set(["listHistoryPage", "getSiteMapEntries"]);
@@ -1522,7 +1564,7 @@ export function exportFlowsToHAR(flows: FlowView[]): string {
     {
       log: {
         version: "1.2",
-        creator: { name: "VEXAR Professional", version: "2.6.0" },
+        creator: { name: "VEXAR Professional", version: "2.6.1" },
         entries,
       },
     },
