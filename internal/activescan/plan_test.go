@@ -141,3 +141,20 @@ func TestHasStructuredBody(t *testing.T) {
 }
 
 var _ = http.MethodPost
+
+func TestIsTimeoutMessage(t *testing.T) {
+	for _, msg := range []string{
+		"context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+		"i/o timeout",
+		"request timed out",
+	} {
+		if !isTimeoutMessage(msg) {
+			t.Errorf("%q should be retryable", msg)
+		}
+	}
+	for _, msg := range []string{"connection refused", "tls: bad certificate", ""} {
+		if isTimeoutMessage(msg) {
+			t.Errorf("%q should not be retried", msg)
+		}
+	}
+}

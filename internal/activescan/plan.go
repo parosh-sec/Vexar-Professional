@@ -136,5 +136,6 @@ func PlanRequest(cfg Config) (ScanPlan, error) {
 	if !cfg.Aggressive {
 		plan.Warnings = append(plan.Warnings, "Aggressive checks (boolean/time SQLi, SSRF, blind OAST, smuggling) are disabled.")
 	}
+	plan.Warnings = append(plan.Warnings, "Request count is a lower bound: confirmation probes and timeout retries add requests.")
 	return plan, nil
 }

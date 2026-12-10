@@ -97,6 +97,11 @@ type Config struct {
 	Pool pool.Spec
 	// PoolLimiter optionally supplies a pre-created shared Limiter (takes precedence over Pool).
 	PoolLimiter *pool.Limiter
+	// TimeoutRetries is how many extra attempts a probe gets after a transport
+	// timeout. Slow targets routinely exceed one deadline on a single probe and
+	// would otherwise turn a real vulnerability into a missed check. 0 keeps the
+	// default of one retry; -1 disables retrying.
+	TimeoutRetries int
 }
 
 var checkModes = map[string]string{
@@ -212,6 +217,12 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.TimeDelay <= 0 {
 		cfg.TimeDelay = 3 * time.Second
 	}
+	if cfg.TimeoutRetries == 0 {
+		cfg.TimeoutRetries = 1
+	}
+	if cfg.TimeoutRetries < 0 {
+		cfg.TimeoutRetries = 0
+	}
 	baseReq, err := proxy.ParseRawRequest(cfg.Raw, cfg.Scheme, cfg.Host)
 	if err != nil {
 		return nil, fmt.Errorf("activescan: parse base request: %w", err)
@@ -276,9 +287,15 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		mu.Lock()
 		step++
 		s := step
+		// Conditional escalations (working XSS payloads, control repeats) can
+		// exceed the estimate; report an honest growing total instead of >100%.
+		if s > total {
+			total = s
+		}
+		t := total
 		mu.Unlock()
 		if cfg.OnProgress != nil {
-			cfg.OnProgress(s, total, label)
+			cfg.OnProgress(s, t, label)
 		}
 	}
 	if cfg.OnProgress != nil {
@@ -628,10 +645,24 @@ func (r *runner) send(ip insertionPoint, value string) *proxy.Flow {
 
 // dispatch sends raw to the scanned host, within the request budget, and
 // returns the flow, or nil on a transport error. pinned keeps the connection on
-// the scanned host whatever the Host header says.
+// the scanned host whatever the Host header says. A timeout is retried (see
+// TimeoutRetries) because one slow response must not silently drop a probe that
+// the baseline already proved reachable.
 func (r *runner) dispatch(raw []byte, pinned bool) *proxy.Flow {
+	for attempt := 0; ; attempt++ {
+		f, errMsg := r.dispatchOnce(raw, pinned)
+		if f != nil {
+			return f
+		}
+		if attempt >= r.cfg.TimeoutRetries || !isTimeoutMessage(errMsg) {
+			return nil
+		}
+	}
+}
+
+func (r *runner) dispatchOnce(raw []byte, pinned bool) (*proxy.Flow, string) {
 	if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
-		return nil
+		return nil, "request budget exhausted"
 	}
 	var f *proxy.Flow
 	if pinned {
@@ -644,10 +675,19 @@ func (r *runner) dispatch(raw []byte, pinned bool) *proxy.Flow {
 	if r.cfg.OnExchange != nil {
 		*r.evidenceID = r.cfg.OnExchange(*r.checkLabel, raw, f)
 	}
-	if f.Error != "" {
-		return nil
+	if f == nil {
+		return nil, "no response"
 	}
-	return f
+	if f.Error != "" {
+		return nil, f.Error
+	}
+	return f, ""
+}
+
+// isTimeoutMessage recognizes the transport errors worth retrying.
+func isTimeoutMessage(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "timeout") || strings.Contains(m, "timed out") || strings.Contains(m, "deadline exceeded")
 }
 
 // sendRaw issues a probe where value is already URL-encoded and must be placed
