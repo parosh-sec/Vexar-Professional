@@ -317,6 +317,20 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.OnExchange != nil {
 		currentTrafficID = cfg.OnExchange(currentCheck, cfg.Raw, baseFlow)
 	}
+	forceHTTP1 := false
+	if (baseFlow == nil || baseFlow.Error != "") && ctx.Err() == nil {
+		// Some origins break HTTP/2 negotiation ("unexpected EOF") while
+		// serving HTTP/1.1 normally. Retry the baseline once over HTTP/1.1 and,
+		// if it works, pin every probe to HTTP/1.1 instead of aborting.
+		retry := sender.SendWithOptions(ctx, cfg.Raw, cfg.Scheme, cfg.Host, proxy.SendOptions{Protocol: "http1"})
+		if retry != nil && retry.Error == "" {
+			baseFlow = retry
+			forceHTTP1 = true
+			if cfg.OnExchange != nil {
+				currentTrafficID = cfg.OnExchange(currentCheck+" (HTTP/1.1 fallback)", cfg.Raw, baseFlow)
+			}
+		}
+	}
 	if baseFlow == nil || baseFlow.Error != "" {
 		msg := "baseline request failed"
 		if baseFlow != nil && baseFlow.Error != "" {
@@ -340,6 +354,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		baseBody:   baseFlow.Response.DecodedBodyString(),
 		baseDur:    baseFlow.Duration,
 		baselineID: currentTrafficID,
+		forceHTTP1: forceHTTP1,
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
 	r.baseBBody = r.baseBody
@@ -564,6 +579,7 @@ func (r *runner) fork(label string) *runner {
 		baseLower:  r.baseLower,
 		baseDur:    r.baseDur,
 		baselineID: r.baselineID,
+		forceHTTP1: r.forceHTTP1,
 	}
 }
 
@@ -583,6 +599,9 @@ type runner struct {
 	baseLower  string
 	baseDur    int64 // baseline round-trip in milliseconds
 	baselineID int64
+	// forceHTTP1 is set when HTTP/2 negotiation failed at the baseline and
+	// HTTP/1.1 worked, so every probe uses the protocol that actually serves.
+	forceHTTP1 bool
 
 	seq         int64
 	skipSession bool
@@ -665,11 +684,14 @@ func (r *runner) dispatchOnce(raw []byte, pinned bool) (*proxy.Flow, string) {
 		return nil, "request budget exhausted"
 	}
 	var f *proxy.Flow
-	if pinned {
+	switch {
+	case pinned:
 		f = r.sender.SendTo(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
-	} else if r.skipSession {
+	case r.forceHTTP1:
+		f = r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{Protocol: "http1", SkipSession: r.skipSession})
+	case r.skipSession:
 		f = r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{SkipSession: true})
-	} else {
+	default:
 		f = r.sender.Send(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
 	}
 	if r.cfg.OnExchange != nil {

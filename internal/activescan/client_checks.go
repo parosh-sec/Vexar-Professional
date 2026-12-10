@@ -64,12 +64,8 @@ func (r *runner) checkClientSide() {
 			"The policy is present but weakened: "+strings.Join(weak, "; ")+". Confirm whether reflected or stored input can reach a script context.")
 	}
 
-	if m := domSinkRe.FindString(r.baseBody); m != "" {
-		snippet := strings.Join(strings.Fields(m), " ")
-		if len(snippet) > 160 {
-			snippet = snippet[:160] + "…"
-		}
+	if candidates := domXSSCandidates(r.baseBody); len(candidates) > 0 {
 		r.addBaseline(scanner.Medium, "Potential DOM XSS sink fed by a URL-controlled source",
-			"The page assigns a URL-derived value into a dangerous sink: "+snippet+". Verify in a browser with a crafted fragment/query (browser_verify can confirm execution).")
+			"The page feeds a URL-derived value into a dangerous sink: "+candidates[0]+". Verify in a browser with a crafted fragment/query (browser_verify can confirm execution).")
 	}
 }
