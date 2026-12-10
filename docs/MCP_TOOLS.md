@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**109 tools** — every one has a handler and is covered by the registry contract test.
+**113 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -73,10 +73,14 @@
 | `list_ws_intercept_queue` | read | Return frames currently held by WebSocket Intercept, with ids for resolve_ws_intercept. |
 | `load_project` | write | Replace the current workspace with a saved project. Destructive to unsaved state: requires confirm=true. |
 | `manage_bchecks` | write | Read configured BCheck rules, validate BCheck YAML, or install BCheck rules cleanly. |
+| `manage_live_audit` | write | Live audit tasks continuously audit captured flows matching a tools/URL scope (deduplicated by method+path+parameters when enabled). Actions: list, create (config: name, toolsScope [proxy,repeater,intruder], urlScopeMode [everything,scope,custom], customHosts, dedup, options {aggressive,plus,skipQuery,skipBody,skipJson,rateLimitMs,maxRequests,enabledChecks,poolId}), pause, resume, stop, delete, items. Mutations require read-and-test access. |
 | `manage_oast_local` | write | Run or inspect the air-gap OAST callback server and configure remote OAST. Actions: status (local listener plus responder), start (config with httpAddr, dnsAddr, statusCode, headers, body), stop, responder_get, responder_set (config), configure (server_url, token, auto_poll). Mutations require read-and-test access. |
+| `manage_organizer` | write | Manage bookmarked organizer items beyond add/list. Actions: list, update (item object with id), delete (id), clear. Mutations require read-and-test access. |
 | `manage_proxy` | write | Inspect or change the local proxy runtime. Actions: info (CA, trust, network, listeners, performance), install_ca, export_ca, regenerate_ca, listeners, listener_start (addr, invisible, enable_http2), listener_stop (addr), network_get, network_set (settings), performance_get, performance_set (settings), performance_preset (preset). Mutations require read-and-test access. |
+| `manage_repeater` | write | Manage repeater tab lifecycle. Actions: list, close (id), abort (id), abort_all, send_group (ids, in_parallel). Mutations require read-and-test access. |
 | `manage_scan_config` | write | Read or write scanner configuration. Actions: profiles, profile_save (profile object with name and options), profile_delete (name), pools_get, pools_set (pools array), rules_get, rules_set (rules array), defaults_get, defaults_set (options object), retention_get, retention_set (retention). Mutations require read-and-test access. |
 | `manage_scripts` | write | Read or change in-process scripting. Actions: bambda_list, bambda_set (rules array), bambda_validate (filter, columns), tamper_get, tamper_set (script), tamper_enable (enabled), tamper_logs, tamper_clear_logs, tamper_test, library_get, library_set (library array). Mutations require read-and-test access. |
+| `manage_sequencer` | write | Drive the token sequencer. Actions: status, analyze, start_live (raw request, protocol, extract_mode/param/target, count, concurrency), stop, clear, import (samples_text, append_existing), extract_history (flow_ids, extract settings), export (format json\|csv). Mutations require read-and-test access. |
 | `manage_session_rules` | write | List, add, enable, disable, remove, replace, or clear persistent session handling rules (auto-CSRF/re-login macros triggered before_send or on_status across Repeater/Intruder/MCP). Mutations require read-and-test access. |
 | `manage_wordlists` | read | Inspect and read local wordlist data. Actions: roots (allowed roots plus detected SecLists folders), presets (built-in Intruder payload presets and counts), read (path inside an allowed root, max_lines up to 5000), detect. Use search_wordlists to search file names. |
 | `oast_clear_interactions` | write | Clear all recorded out-of-band interactions. Requires read-and-test access. |

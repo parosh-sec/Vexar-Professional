@@ -10,7 +10,7 @@ export const SCAN_RULES = [
   { key: "cache_poison", label: "Cache poisoning headers", mode: "standard" },
   { key: "graphql", label: "GraphQL introspection, batching & hints", mode: "standard" },
   { key: "oauth", label: "OAuth / OIDC misconfigurations", mode: "standard" },
-  { key: "boolean_sql", label: "Boolean SQL", mode: "aggressive" },
+  { key: "boolean_sql", label: "Boolean SQL", mode: "standard" },
   { key: "timing", label: "Timing checks", mode: "aggressive" },
   { key: "ssrf", label: "SSRF checks", mode: "aggressive" },
   { key: "oast_blind", label: "Blind OAST callbacks", mode: "aggressive" },

@@ -305,4 +305,16 @@ var handlerTable = map[string]Handler{
 	"manage_wordlists": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.manageWordlistsTool(args)
 	},
+	"manage_sequencer": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.manageSequencerTool(args)
+	},
+	"manage_organizer": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.manageOrganizerTool(args)
+	},
+	"manage_repeater": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.manageRepeaterTool(args)
+	},
+	"manage_live_audit": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.manageLiveAuditTool(args)
+	},
 }

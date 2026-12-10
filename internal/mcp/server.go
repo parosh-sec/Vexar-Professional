@@ -260,6 +260,35 @@ type Deps struct {
 	GetWordlistPresets    func() map[string][]string
 	LoadWordlistLines     func(path string, maxLines int) ([]string, error)
 	DetectWordlistFolders func() []string
+
+	// Organizer lifecycle (beyond add/list).
+	UpdateOrganizer func(item organizer.Item) (organizer.Item, error)
+	DeleteOrganizer func(id int64) bool
+	ClearOrganizer  func()
+
+	// Repeater tab lifecycle (beyond create/get/update/send/list).
+	RepeaterCloseTab  func(id int64)
+	RepeaterAbortTab  func(id int64)
+	RepeaterAbortAll  func()
+	RepeaterSendGroup func(ids []int64, inParallel bool) (int, error)
+
+	// Token sequencer live sampling and sample management.
+	SeqStatus        func() json.RawMessage
+	SeqStartLive     func(rawReq, protocol string, cfg json.RawMessage, count, concurrency int) error
+	SeqStop          func()
+	SeqClear         func() json.RawMessage
+	SeqAnalyze       func() json.RawMessage
+	SeqImport        func(samplesText string, appendExisting bool) (json.RawMessage, error)
+	SeqExtractForJob func(flowIDs []int64, cfg json.RawMessage, appendExisting bool) (json.RawMessage, error)
+	SeqExport        func(format string) (string, error)
+
+	// Live audit tasks over captured traffic.
+	LiveAuditList   func() json.RawMessage
+	LiveAuditCreate func(json.RawMessage) (json.RawMessage, error)
+	LiveAuditPause  func(id string, paused bool) error
+	LiveAuditStop   func(id string) error
+	LiveAuditDelete func(id string) error
+	LiveAuditItems  func(id string) json.RawMessage
 }
 
 type IntruderRunSummary struct {
@@ -368,6 +397,8 @@ type ScanJobSummary struct {
 	TotalSteps         int    `json:"total_steps"`
 	Requests           int    `json:"requests"`
 	Found              int    `json:"found"`
+	Responses          int    `json:"responses,omitempty"`
+	CompletedChecks    int    `json:"completed_checks,omitempty"`
 	Timeouts           int    `json:"timeouts,omitempty"`
 	ConnectionErrors   int    `json:"connection_errors,omitempty"`
 	TLSErrors          int    `json:"tls_errors,omitempty"`

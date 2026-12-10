@@ -38,7 +38,12 @@ type ActiveScanJob struct {
 	SkippedChecks      int    `json:"skippedChecks"`
 	CircuitOpen        bool   `json:"circuitOpen"`
 	BaselineOutcome    string `json:"baselineOutcome,omitempty"`
-	Error              string `json:"error,omitempty"`
+	// Resume checkpoint: options fingerprint and check labels already
+	// completed by earlier runs of the same request/options.
+	OptionsHash         string   `json:"optionsHash,omitempty"`
+	CompletedChecksList []string `json:"completedChecksList,omitempty"`
+	ResumedChecks       int      `json:"resumedChecks"`
+	Error               string   `json:"error,omitempty"`
 }
 
 type ScanActivity struct {
@@ -68,7 +73,15 @@ func (a *App) isCurrentActiveScanJob(job *ActiveScanJob) bool {
 	}
 	a.activeScanMu.Lock()
 	defer a.activeScanMu.Unlock()
-	return a.activeScanJobs != nil && a.activeScanJobs[job.FlowID] == job
+	if job.ID != "" {
+		return a.activeScanJobs != nil && a.activeScanJobs[job.ID] == job
+	}
+	for _, candidate := range a.activeScanJobs {
+		if candidate == job {
+			return true
+		}
+	}
+	return false
 }
 
 // applyRunStats copies final engine statistics onto a job snapshot.
@@ -135,7 +148,18 @@ func (a *App) GetScanActivity() []ScanActivity {
 
 func (a *App) updateScanJob(job *ActiveScanJob, change func(*ActiveScanJob)) {
 	a.activeScanMu.Lock()
-	if a.activeScanJobs[job.FlowID] != job {
+	current := false
+	if job.ID != "" {
+		current = a.activeScanJobs[job.ID] == job
+	} else {
+		for _, candidate := range a.activeScanJobs {
+			if candidate == job {
+				current = true
+				break
+			}
+		}
+	}
+	if !current {
 		a.activeScanMu.Unlock()
 		return
 	}

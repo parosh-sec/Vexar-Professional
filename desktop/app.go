@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -117,8 +118,8 @@ type App struct {
 
 	// activeScanMu guards one cancellable single-flow scan per flow ID.
 	activeScanMu      sync.Mutex
-	activeScanCancel  map[int64]*activeScanHandle
-	activeScanJobs    map[int64]*ActiveScanJob
+	activeScanCancel  map[string]*activeScanHandle
+	activeScanJobs    map[string]*ActiveScanJob
 	scanActivity      []ScanActivity
 	scanActivitySeq   int64
 	scanTraffic       []ScanTraffic
@@ -129,6 +130,10 @@ type App struct {
 	scanActivityLimit int
 	scanGeneration    int64
 	scanJobSeq        int64
+	liveMu            sync.Mutex
+	liveTasks         map[string]*liveTaskState
+	liveSeq           int64
+	baselineCache     *activescan.BaselineCache
 
 	rules   *rules.Set
 	scanner *scanner.Scanner
@@ -222,8 +227,10 @@ func NewApp() (*App, error) {
 		org:               organizer.New(),
 		interceptRules:    proxy.DefaultInterceptRules(),
 		scopeHosts:        []string{},
-		activeScanCancel:  map[int64]*activeScanHandle{},
-		activeScanJobs:    map[int64]*ActiveScanJob{},
+		activeScanCancel:  map[string]*activeScanHandle{},
+		activeScanJobs:    map[string]*ActiveScanJob{},
+		liveTasks:         map[string]*liveTaskState{},
+		baselineCache:     activescan.NewBaselineCache(5 * time.Minute),
 		repCancels:        map[int64]context.CancelFunc{},
 		oastClient:        oastClient,
 		raceEngine: func() *race.Engine {
@@ -334,6 +341,7 @@ func (a *App) startup(ctx context.Context) {
 				wruntime.EventsEmit(a.ctx, "proxy:flow", toEntryView(f))
 			}
 			a.scanner.Inspect(f)
+			a.liveAuditOnFlow(f)
 		}
 	})
 	a.scanner.OnFinding(func(fnd scanner.Finding) {
@@ -892,6 +900,7 @@ type SingleScanOptions struct {
 	TimeDelayMs   int      `json:"timeDelayMs"`
 	RateLimitMs   int      `json:"rateLimitMs"`
 	EnabledChecks []string `json:"enabledChecks"`
+	PoolID        string   `json:"poolId,omitempty"`
 }
 
 // ActiveScan runs a bounded set of probes against a single captured request and
@@ -903,6 +912,47 @@ type SingleScanOptions struct {
 // activescan:done.
 func (a *App) ActiveScan(flowID int64, aggressive, plus bool) error {
 	return a.ActiveScanWithOptions(flowID, SingleScanOptions{Aggressive: aggressive, Plus: plus})
+}
+
+// scanScopeCheck enforces Target Scope inside the scan engine itself.
+func (a *App) scanScopeCheck() func(scheme, authority, path string) bool {
+	return func(scheme, authority, path string) bool {
+		return a.checkTargetFlow(scheme, authority, path) == nil
+	}
+}
+
+// scanOptionsFingerprint identifies a request+options combination for resume.
+func scanOptionsFingerprint(flowID int64, raw []byte, opts SingleScanOptions) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d|%t|%t|%t|%t|%t|%d|%s|", flowID, opts.Aggressive, opts.Plus, opts.SkipQuery, opts.SkipBody, opts.SkipJSON, opts.MaxParams, opts.PoolID)
+	checks := append([]string(nil), opts.EnabledChecks...)
+	sort.Strings(checks)
+	h.Write([]byte(strings.Join(checks, ",")))
+	h.Write(raw)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// browserConfirmFunc verifies DOM-XSS candidates in headless Chromium.
+func (a *App) browserConfirmFunc() func(ctx context.Context, url string) (bool, string, error) {
+	return func(ctx context.Context, target string) (bool, string, error) {
+		var proxyAddr string
+		if st := a.GetStatus(); st.Running {
+			proxyAddr = st.Addr
+		}
+		res, err := crawler.VerifyInBrowser(ctx, a.ca, proxyAddr, crawler.VerifyRequest{URL: target, WaitMs: 2500})
+		if err != nil {
+			return false, "", err
+		}
+		executed := len(res.Dialogs) > 0
+		detail := fmt.Sprintf("browser dialogs=%d domFindings=%d", len(res.Dialogs), len(res.DOMFindings))
+		for _, df := range res.DOMFindings {
+			if strings.EqualFold(df.Severity, "high") {
+				executed = true
+				detail += "; " + df.Title
+			}
+		}
+		return executed, detail, nil
+	}
 }
 
 // ActiveScanWithOptions starts a visible, cancellable single-request audit.
@@ -945,8 +995,22 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		opts.RateLimitMs = 5000
 	}
 	jobID := a.nextScanJobID()
+	fingerprint := scanOptionsFingerprint(flowID, f.Request.Raw, opts)
+	var resumeDone []string
+	a.activeScanMu.Lock()
+	for _, prev := range a.activeScanJobs {
+		if prev.FlowID == flowID && prev.OptionsHash == fingerprint && len(prev.CompletedChecksList) > len(resumeDone) {
+			resumeDone = append([]string(nil), prev.CompletedChecksList...)
+		}
+	}
+	a.activeScanMu.Unlock()
+	skipTasks := map[string]bool{}
+	for _, label := range resumeDone {
+		skipTasks[label] = true
+	}
 	job := &ActiveScanJob{ID: jobID, FlowID: flowID, URL: f.URL, Aggressive: opts.Aggressive,
-		Plus: opts.Plus, Status: "running", StartedAt: time.Now().UnixMilli(), Current: "Preparing baseline"}
+		Plus: opts.Plus, Status: "running", StartedAt: time.Now().UnixMilli(), Current: "Preparing baseline",
+		OptionsHash: fingerprint, CompletedChecksList: append([]string(nil), resumeDone...), ResumedChecks: len(resumeDone)}
 	var requests atomic.Int64
 	var limitReached atomic.Bool
 	ctx, cancel := context.WithCancel(context.Background())
@@ -969,7 +1033,22 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		SkipBody:         opts.SkipBody,
 		SkipJSON:         opts.SkipJSON,
 		EnabledChecks:    opts.EnabledChecks,
-		PoolLimiter:      a.scannerHostLimiter(f.Host),
+		PoolLimiter:      a.scannerHostLimiter(f.Host, opts.PoolID),
+		BaselineCache:    a.baselineCache,
+		ScopeCheck:       a.scanScopeCheck(),
+		SkipTasks:        skipTasks,
+		PayloadLibrary:   func(listID string) []string { return intruder.GetPresetWordlist(listID) },
+		BrowserConfirm:   a.browserConfirmFunc(),
+		OnTaskDone: func(label string) {
+			a.updateScanJob(job, func(j *ActiveScanJob) {
+				for _, done := range j.CompletedChecksList {
+					if done == label {
+						return
+					}
+				}
+				j.CompletedChecksList = append(j.CompletedChecksList, label)
+			})
+		},
 		OASTGenerator: func(id int64, ruleID string) string {
 			if client := a.getOASTClient(); client != nil {
 				return client.GeneratePayload(id, ruleID)
@@ -998,7 +1077,6 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 				return
 			}
 			a.updateScanJob(job, func(j *ActiveScanJob) { j.Step, j.TotalSteps, j.Current = step, total, label })
-			a.logScanJob("request", flowID, jobID, label)
 		},
 		OnExchange: func(check string, raw []byte, exchange *proxy.Flow) int64 {
 			if !a.isScanGeneration(generation) || !a.isCurrentActiveScanJob(job) {
@@ -1012,16 +1090,15 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	h := &activeScanHandle{cancel: cancel, gate: gate}
 	a.activeScanMu.Lock()
 	if a.activeScanCancel == nil {
-		a.activeScanCancel = make(map[int64]*activeScanHandle)
+		a.activeScanCancel = make(map[string]*activeScanHandle)
 	}
 	if a.activeScanJobs == nil {
-		a.activeScanJobs = make(map[int64]*ActiveScanJob)
+		a.activeScanJobs = make(map[string]*ActiveScanJob)
 	}
-	if prev := a.activeScanCancel[flowID]; prev != nil {
-		prev.cancel()
-	}
-	a.activeScanCancel[flowID] = h
-	a.activeScanJobs[flowID] = job
+	// Jobs are keyed by run ID: several scans of the same flow run
+	// independently instead of cancelling each other.
+	a.activeScanCancel[jobID] = h
+	a.activeScanJobs[jobID] = job
 	generation = a.scanGeneration
 	jobSnapshot := *job
 	a.activeScanMu.Unlock()
@@ -1030,8 +1107,8 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	go func() {
 		defer func() {
 			a.activeScanMu.Lock()
-			if a.activeScanCancel[flowID] == h {
-				delete(a.activeScanCancel, flowID)
+			if a.activeScanCancel[jobID] == h {
+				delete(a.activeScanCancel, jobID)
 			}
 			a.activeScanMu.Unlock()
 			cancel()
@@ -1060,7 +1137,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 				j.Status, j.Current, j.Error = "error", "Scan failed", err.Error()
 			case limitReached.Load():
 				j.Status, j.Current = "limited", "Request budget reached"
-			case stats.CircuitOpen || stats.InconclusiveChecks > 0 || stats.SkippedChecks > 0:
+			case stats.CircuitOpen || stats.InconclusiveChecks > 0:
 				j.Status = "partial"
 				j.Current = fmt.Sprintf("Completed with %d inconclusive check(s)", stats.InconclusiveChecks)
 			default:
@@ -1083,11 +1160,44 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	return nil
 }
 
-// StopActiveScan cancels a running single-flow scan.
+// latestActiveScanJobForFlowLocked returns the most recent job for a flow,
+// preferring non-terminal ones. Caller must hold activeScanMu.
+func (a *App) latestActiveScanJobForFlowLocked(flowID int64) *ActiveScanJob {
+	var best *ActiveScanJob
+	bestScore := -1
+	for _, job := range a.activeScanJobs {
+		if job.FlowID != flowID {
+			continue
+		}
+		score := 0
+		switch job.Status {
+		case "running", "paused", "stopping", "queued":
+			score = 2
+		case "completed", "partial", "limited", "error", "stopped":
+			score = 1
+		}
+		if score > bestScore || (score == bestScore && best != nil && job.StartedAt > best.StartedAt) {
+			best, bestScore = job, score
+		}
+	}
+	return best
+}
+
+// PauseActiveScan pauses or resumes the latest scan job for a flow.
 func (a *App) PauseActiveScan(flowID int64, paused bool) {
 	a.activeScanMu.Lock()
-	h := a.activeScanCancel[flowID]
-	job := a.activeScanJobs[flowID]
+	job := a.latestActiveScanJobForFlowLocked(flowID)
+	a.activeScanMu.Unlock()
+	if job != nil && job.ID != "" {
+		a.PauseActiveScanJob(job.ID, paused)
+	}
+}
+
+// PauseActiveScanJob pauses or resumes one scan run by ID.
+func (a *App) PauseActiveScanJob(jobID string, paused bool) {
+	a.activeScanMu.Lock()
+	h := a.activeScanCancel[jobID]
+	job := a.activeScanJobs[jobID]
 	a.activeScanMu.Unlock()
 	if h == nil || job == nil {
 		return
@@ -1101,26 +1211,32 @@ func (a *App) PauseActiveScan(flowID int64, paused bool) {
 			j.Status, j.Current = "running", "Resuming scan"
 		}
 	})
-	jobID := ""
-	if job != nil {
-		jobID = job.ID
-	}
 	if paused {
-		a.logScanJob("request", flowID, jobID, "Paused")
+		a.logScanJob("request", job.FlowID, jobID, "Paused")
 	} else {
-		a.logScanJob("request", flowID, jobID, "Resumed")
+		a.logScanJob("request", job.FlowID, jobID, "Resumed")
 	}
 }
 
-// StopActiveScan cancels a running single-flow scan.
+// StopActiveScan cancels the latest scan job for a flow.
 func (a *App) StopActiveScan(flowID int64) {
 	a.activeScanMu.Lock()
-	job := a.activeScanJobs[flowID]
+	job := a.latestActiveScanJobForFlowLocked(flowID)
+	a.activeScanMu.Unlock()
+	if job != nil && job.ID != "" {
+		a.StopActiveScanJob(job.ID)
+	}
+}
+
+// StopActiveScanJob cancels one scan run by ID.
+func (a *App) StopActiveScanJob(jobID string) {
+	a.activeScanMu.Lock()
+	job := a.activeScanJobs[jobID]
 	hadHandle := false
-	if h := a.activeScanCancel[flowID]; h != nil {
+	if h := a.activeScanCancel[jobID]; h != nil {
 		hadHandle = true
 		h.cancel()
-		delete(a.activeScanCancel, flowID)
+		delete(a.activeScanCancel, jobID)
 	}
 	a.activeScanMu.Unlock()
 	if job != nil && hadHandle {
@@ -1129,15 +1245,18 @@ func (a *App) StopActiveScan(flowID int64) {
 				j.Status, j.Current = "stopping", "Stopping…"
 			}
 		})
-		a.logScanJob("request", flowID, job.ID, "Stop requested")
+		a.logScanJob("request", job.FlowID, jobID, "Stop requested")
 	}
 }
 
 // scannerHostLimiter bounds concurrent request scans against one host across
 // all jobs, instead of giving every job its own full worker pool.
-func (a *App) scannerHostLimiter(host string) *pool.Limiter {
+func (a *App) scannerHostLimiter(host string, poolID ...string) *pool.Limiter {
 	if a.poolMgr == nil {
 		return nil
+	}
+	if len(poolID) > 0 && strings.TrimSpace(poolID[0]) != "" {
+		return a.poolMgr.Limiter(poolID[0])
 	}
 	key := "scanner-host:" + strings.ToLower(hostOnlyApp(host))
 	return a.poolMgr.LimiterForKey(key, pool.Spec{ID: key, Name: "Scanner per-host", Concurrency: 8})

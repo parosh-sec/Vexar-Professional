@@ -26,6 +26,7 @@ type scanProjectState struct {
 	Retention int                  `json:"retention"`
 	Intruder  intruderProjectState `json:"intruder"`
 	SiteJob   *SiteScanJob         `json:"siteJob,omitempty"`
+	LiveTasks []liveTaskSnapshot   `json:"liveTasks,omitempty"`
 }
 
 type intruderProjectState struct {
@@ -59,6 +60,7 @@ func (a *App) snapshotScanState() ([]byte, error) {
 		state.SiteJob = &copyJob
 	}
 	a.siteScanMu.Unlock()
+	state.LiveTasks = a.snapshotLiveTasks()
 	sort.Slice(state.Jobs, func(i, j int) bool { return state.Jobs[i].StartedAt < state.Jobs[j].StartedAt })
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -125,8 +127,8 @@ func (a *App) restoreScanState(compressed []byte) error {
 	for _, h := range a.activeScanCancel {
 		h.cancel()
 	}
-	a.activeScanCancel = make(map[int64]*activeScanHandle)
-	a.activeScanJobs = make(map[int64]*ActiveScanJob, len(state.Jobs))
+	a.activeScanCancel = make(map[string]*activeScanHandle)
+	a.activeScanJobs = make(map[string]*ActiveScanJob, len(state.Jobs))
 	for i := range state.Jobs {
 		job := state.Jobs[i]
 		if job.ID == "" {
@@ -136,7 +138,7 @@ func (a *App) restoreScanState(compressed []byte) error {
 		case "running", "paused", "stopping", "queued":
 			job.Status, job.Current, job.FinishedAt = "stopped", "Interrupted when project was saved", time.Now().UnixMilli()
 		}
-		a.activeScanJobs[job.FlowID] = &job
+		a.activeScanJobs[job.ID] = &job
 	}
 	if state.SiteJob != nil && state.SiteJob.ID == "" {
 		state.SiteJob.ID = a.nextScanJobIDLocked()
@@ -144,8 +146,8 @@ func (a *App) restoreScanState(compressed []byte) error {
 	// Attribute legacy traffic (no job id) to the restored job for its flow so
 	// per-job filters keep working after a project load.
 	jobByFlow := make(map[int64]string, len(a.activeScanJobs))
-	for flowID, job := range a.activeScanJobs {
-		jobByFlow[flowID] = job.ID
+	for _, job := range a.activeScanJobs {
+		jobByFlow[job.FlowID] = job.ID
 	}
 	a.scanActivity = append([]ScanActivity{}, state.Activity...)
 	a.scanTraffic = append([]ScanTraffic{}, state.Traffic...)
@@ -211,5 +213,15 @@ func (a *App) restoreScanState(compressed []byte) error {
 	}
 	a.siteScanLast = nil
 	a.siteScanMu.Unlock()
+	// Stop any live tasks from the previous session, then restore stopped copies.
+	a.liveMu.Lock()
+	for _, t := range a.liveTasks {
+		if t.cancel != nil {
+			t.cancel()
+		}
+	}
+	a.liveTasks = make(map[string]*liveTaskState)
+	a.liveMu.Unlock()
+	a.restoreLiveTasks(state.LiveTasks)
 	return nil
 }

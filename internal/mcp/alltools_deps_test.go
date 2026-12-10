@@ -446,7 +446,32 @@ func fullFakeDeps() Deps {
 		OASTResponderSet: func(json.RawMessage) {},
 		OASTConfigure:    func(serverURL, token string, autoPoll bool) error { return nil },
 
-		GetWordlistPresets:    func() map[string][]string { return map[string][]string{"xss": {"<script>"}} },
+		GetWordlistPresets: func() map[string][]string { return map[string][]string{"xss": {"<script>"}} },
+		UpdateOrganizer:    func(item organizer.Item) (organizer.Item, error) { return item, nil },
+		DeleteOrganizer:    func(id int64) bool { return true },
+		ClearOrganizer:     func() {},
+		RepeaterCloseTab:   func(id int64) {},
+		RepeaterAbortTab:   func(id int64) {},
+		RepeaterAbortAll:   func() {},
+		RepeaterSendGroup:  func(ids []int64, inParallel bool) (int, error) { return len(ids), nil },
+		SeqStatus:          func() json.RawMessage { return json.RawMessage(`{"running":false,"collected":2}`) },
+		SeqStartLive:       func(rawReq, protocol string, cfg json.RawMessage, count, concurrency int) error { return nil },
+		SeqStop:            func() {},
+		SeqClear:           func() json.RawMessage { return json.RawMessage(`{"collected":0}`) },
+		SeqAnalyze:         func() json.RawMessage { return json.RawMessage(`{"collected":2}`) },
+		SeqImport: func(samplesText string, appendExisting bool) (json.RawMessage, error) {
+			return json.RawMessage(`{"collected":2}`), nil
+		},
+		SeqExtractForJob: func(flowIDs []int64, cfg json.RawMessage, appendExisting bool) (json.RawMessage, error) {
+			return json.RawMessage(`{"collected":1}`), nil
+		},
+		SeqExport:             func(format string) (string, error) { return `{"samples":[]}`, nil },
+		LiveAuditList:         func() json.RawMessage { return json.RawMessage(`[]`) },
+		LiveAuditCreate:       func(raw json.RawMessage) (json.RawMessage, error) { return json.RawMessage(`{"id":"live-1"}`), nil },
+		LiveAuditPause:        func(id string, paused bool) error { return nil },
+		LiveAuditStop:         func(id string) error { return nil },
+		LiveAuditDelete:       func(id string) error { return nil },
+		LiveAuditItems:        func(id string) json.RawMessage { return json.RawMessage(`[]`) },
 		LoadWordlistLines:     func(path string, maxLines int) ([]string, error) { return []string{"admin", "login"}, nil },
 		DetectWordlistFolders: func() []string { return []string{"/tmp/SecLists"} },
 	}

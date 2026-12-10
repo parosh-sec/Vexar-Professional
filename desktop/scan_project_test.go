@@ -11,7 +11,7 @@ import (
 
 func TestScanStateProjectRoundTrip(t *testing.T) {
 	a := testApp()
-	a.activeScanJobs = map[int64]*ActiveScanJob{7: {FlowID: 7, Status: "running", URL: "http://target.test/", StartedAt: 10}}
+	a.activeScanJobs = map[string]*ActiveScanJob{"scan-7": {ID: "scan-7", FlowID: 7, Status: "running", URL: "http://target.test/", StartedAt: 10}}
 	a.logScan("request", 7, "probe started")
 	a.intruderConfig = IntruderConfig{Type: "sniper", Host: "target.test", Template: "GET /?q=§x§ HTTP/1.1\r\nHost: target.test\r\n\r\n"}
 	a.intruderStatus = "completed"

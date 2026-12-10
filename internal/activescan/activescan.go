@@ -114,11 +114,29 @@ type Config struct {
 	// many consecutive failed probe outcomes. 0 keeps the default of 8; a
 	// negative value disables the breaker.
 	TransportFailureThreshold int
+	// BaselineCache, when set, memoizes baseline exchanges so repeat scans
+	// of an unchanged request skip the baseline round-trip.
+	BaselineCache *BaselineCache
+	// SkipTasks lists check labels completed by a previous scan of the same
+	// request/options; those tasks are not re-run (resume support).
+	SkipTasks map[string]bool
+	// OnTaskDone reports each finished check label for checkpointing.
+	OnTaskDone func(label string)
+	// BrowserConfirm, when set, verifies a DOM-XSS candidate in a real
+	// browser and reports whether script executed. Nil keeps the static lead.
+	BrowserConfirm func(ctx context.Context, url string) (executed bool, detail string, err error)
+	// ScopeCheck, when set, is consulted before the baseline and before every
+	// probe dispatch. Returning false aborts/skips the send, so scope holds
+	// for the scan's lifetime rather than only at launch time.
+	ScopeCheck func(scheme, authority, path string) bool
+	// PayloadLibrary supplies shared payload lists (Intruder catalog) by ID
+	// for checks that merge catalog payloads with their bespoke probes.
+	PayloadLibrary func(listID string) []string
 }
 
 var checkModes = map[string]string{
 	"reflection": "standard", "sql_error": "standard", "nosqli": "standard", "traversal": "standard", "redirect": "standard", "ssti": "standard", "crlf": "standard", "cors": "standard", "jwt": "standard", "cache_poison": "standard", "cache_deception": "standard", "graphql": "standard", "oauth": "standard", "xxe": "standard", "bypass_403": "standard", "mass_assign": "standard", "ldap_xpath": "standard", "deserialize": "standard", "takeover": "standard", "client_side": "standard", "upload": "standard", "param_miner": "plus", "ws_cswsh": "standard", "sspp": "standard",
-	"boolean_sql": "aggressive", "timing": "aggressive", "ssrf": "aggressive", "oast_blind": "aggressive", "smuggling": "aggressive",
+	"boolean_sql": "standard", "timing": "aggressive", "ssrf": "aggressive", "oast_blind": "aggressive", "smuggling": "aggressive",
 	"plus_host": "plus", "plus_request": "plus", "plus_param": "plus",
 }
 
@@ -273,6 +291,7 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 		oastMu   sync.Mutex
 		progMu   sync.Mutex
 		canaryMu sync.Mutex
+		doneMu   sync.Mutex
 	)
 	if orig := cfg.CanaryTracker; orig != nil {
 		cfg.CanaryTracker = func(token, sourceURL, param string) {
@@ -300,6 +319,13 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 			oastMu.Lock()
 			defer oastMu.Unlock()
 			return orig(flowID, ruleID)
+		}
+	}
+	if orig := cfg.OnTaskDone; orig != nil {
+		cfg.OnTaskDone = func(label string) {
+			doneMu.Lock()
+			defer doneMu.Unlock()
+			orig(label)
 		}
 	}
 	if orig := cfg.OnProgress; orig != nil {
@@ -332,6 +358,9 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 	if cfg.OnProgress != nil {
 		cfg.OnProgress(0, total, "Sending baseline request")
 	}
+	if cfg.ScopeCheck != nil && !cfg.ScopeCheck(cfg.Scheme, cfg.Host, baseReq.URL.RequestURI()) {
+		return nil, snapshot(), fmt.Errorf("activescan: target %s%s is outside the configured scope", cfg.Scheme+"://"+cfg.Host, baseReq.URL.RequestURI())
+	}
 	sender := proxy.NewSender(proxy.SenderConfig{
 		Timeout:               cfg.RequestTimeout,
 		DialTimeout:           cfg.DialTimeout,
@@ -345,18 +374,34 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 
 	// Baseline response, used to avoid reporting signals that are always present
 	// regardless of input, and as the reference for timing/differential checks.
-	if cfg.BeforeSend != nil && !cfg.BeforeSend() {
-		stats.recordSkippedAttempt()
-		stats.setBaselineOutcome(proxy.OutcomeSkipped)
-		return nil, snapshot(), errors.New("activescan: request budget exhausted")
-	}
-	baseFlow := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host)
-	baselineOutcome := stats.recordFlow(baseFlow)
-	health.recordFailure(baselineOutcome)
-	if cfg.OnExchange != nil {
-		currentTrafficID = cfg.OnExchange(currentCheck, cfg.Raw, baseFlow)
-	}
+	cacheKey := baselineCacheKey(cfg.Scheme, cfg.Host, cfg.Raw)
+	var baseFlow *proxy.Flow
+	baselineOutcome := ""
 	forceHTTP1 := false
+	cachedFlow, cachedB, hasCachedB := cfg.BaselineCache.get(cacheKey)
+	if cached := cachedFlow; cached != nil {
+		baseFlow = cached
+		baselineOutcome = proxy.OutcomeResponse
+		stats.setBaselineOutcome(baselineOutcome)
+		if baseFlow.Proto == "HTTP/1.1" {
+			forceHTTP1 = true
+		}
+		if cfg.OnExchange != nil {
+			currentTrafficID = cfg.OnExchange(currentCheck+" (cached)", cfg.Raw, baseFlow)
+		}
+	} else {
+		if cfg.BeforeSend != nil && !cfg.BeforeSend() {
+			stats.recordSkippedAttempt()
+			stats.setBaselineOutcome(proxy.OutcomeSkipped)
+			return nil, snapshot(), errors.New("activescan: request budget exhausted")
+		}
+		baseFlow = sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host)
+		baselineOutcome = stats.recordFlow(baseFlow)
+		health.recordFailure(baselineOutcome)
+		if cfg.OnExchange != nil {
+			currentTrafficID = cfg.OnExchange(currentCheck, cfg.Raw, baseFlow)
+		}
+	}
 	if (baseFlow == nil || baseFlow.Error != "") && ctx.Err() == nil {
 		// Some origins break HTTP/2 negotiation ("unexpected EOF") while
 		// serving HTTP/1.1 normally. Retry the baseline once over HTTP/1.1 and,
@@ -397,6 +442,7 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 	if baseFlow.StatusCode == 502 || baseFlow.StatusCode == 503 || baseFlow.StatusCode == 504 {
 		return nil, snapshot(), fmt.Errorf("activescan: baseline returned HTTP %d; the target looks unavailable, so nothing was scanned", baseFlow.StatusCode)
 	}
+	cfg.BaselineCache.put(cacheKey, baseFlow)
 	r := &runner{
 		ctx:        ctx,
 		sender:     sender,
@@ -416,7 +462,9 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
 	r.baseBBody = r.baseBody
-	if cfg.Aggressive && enabled("boolean_sql") {
+	if enabled("boolean_sql") && hasCachedB {
+		r.baseBBody = cachedB
+	} else if enabled("boolean_sql") {
 		if cfg.BeforeSend == nil || cfg.BeforeSend() {
 			b2Opts := proxy.SendOptions{Tool: "scanner"}
 			if forceHTTP1 {
@@ -429,6 +477,7 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 			}
 			if b2 != nil && b2.Error == "" {
 				r.baseBBody = b2.Response.DecodedBodyString()
+				cfg.BaselineCache.setBaseB(cacheKey, r.baseBBody)
 			}
 		} else {
 			stats.recordSkippedAttempt()
@@ -451,6 +500,10 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 	}
 	var tasks []scanTask
 	enqueue := func(label string, fn func(sub *runner)) {
+		if cfg.SkipTasks[label] {
+			stats.recordSkippedCheck()
+			return
+		}
 		tasks = append(tasks, scanTask{label: label, fn: fn})
 	}
 
@@ -539,10 +592,10 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 		if enabled("deserialize") {
 			enqueue("Checking deserialization markers: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkDeserialization(ip) })
 		}
+		if enabled("boolean_sql") {
+			enqueue("Checking boolean SQL behavior: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkBooleanSQL(ip) })
+		}
 		if cfg.Aggressive {
-			if enabled("boolean_sql") {
-				enqueue("Checking boolean SQL behavior: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkBooleanSQL(ip) })
-			}
 			if enabled("timing") {
 				enqueue("Checking timing behavior: "+ip.where+" "+ip.label, func(sub *runner) { sub.checkTimeBased(ip) })
 			}
@@ -581,6 +634,9 @@ func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
 			sub := r.fork(task.label)
 			task.fn(sub)
 			stats.recordCheckOutcome(sub.taskResponses, sub.taskFailures, sub.taskSkipped)
+			if cfg.OnTaskDone != nil {
+				cfg.OnTaskDone(task.label)
+			}
 			taskFindings[i] = sub.findings
 		}(idx, t)
 	}
@@ -764,7 +820,15 @@ func (r *runner) dispatchWithOptions(raw []byte, pinned bool, opts proxy.SendOpt
 		f, outcome := r.dispatchExchange(raw, pinned, opts)
 		if f != nil && f.Error == "" {
 			if r.health != nil {
-				r.health.recordSuccess()
+				lbl := ""
+				if r.checkLabel != nil {
+					lbl = strings.ToLower(*r.checkLabel)
+				}
+				if !strings.Contains(lbl, "403") && (f.StatusCode == 429 || f.StatusCode == 403) {
+					r.health.recordWAFBlock(f.StatusCode, len(f.Response.Raw))
+				} else {
+					r.health.recordSuccess()
+				}
 			}
 			return f
 		}
@@ -792,6 +856,10 @@ func (r *runner) recordSkippedAttempt() {
 func (r *runner) dispatchExchange(raw []byte, pinned bool, opts proxy.SendOptions) (*proxy.Flow, string) {
 	_ = pinned // the sender always dials cfg.Host; the Host header still goes out unchanged
 	if r.health != nil && r.health.isOpen() {
+		r.recordSkippedAttempt()
+		return nil, proxy.OutcomeSkipped
+	}
+	if r.cfg.ScopeCheck != nil && !r.cfg.ScopeCheck(r.cfg.Scheme, r.cfg.Host, r.req.URL.RequestURI()) {
 		r.recordSkippedAttempt()
 		return nil, proxy.OutcomeSkipped
 	}
@@ -980,6 +1048,24 @@ func (r *runner) checkTraversal(ip insertionPoint) {
 		{val: "..\\..\\..\\..\\..\\..\\windows\\win.ini", sigs: lfiSignatures},
 		{val: "/proc/self/environ", sigs: []string{"path=/", "home=/"}},
 		{val: "php://filter/convert.base64-encode/resource=index.php", sigs: []string{"pd9wa", "pcfet0"}},
+	}
+	if r.cfg.PayloadLibrary != nil {
+		have := map[string]bool{}
+		for _, p := range probes {
+			have[p.val] = true
+		}
+		for _, extra := range r.cfg.PayloadLibrary("path_traversal") {
+			// Pre-encoded catalog entries would be double-encoded by send();
+			// only plain forms merge safely here.
+			if extra == "" || have[extra] || strings.Contains(extra, "%") {
+				continue
+			}
+			have[extra] = true
+			probes = append(probes, travProbe{val: extra, sigs: lfiSignatures})
+			if len(probes) >= 14 {
+				break
+			}
+		}
 	}
 	for _, p := range probes {
 		var f *proxy.Flow

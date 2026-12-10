@@ -759,9 +759,20 @@ func (s *Server) controlScanTool(args json.RawMessage) toolResult {
 			activeJobs[i].URL = s.maskTarget(activeJobs[i].URL)
 		}
 	}
+	coverage := map[string]int{"responses": 0, "completed_checks": 0, "inconclusive_checks": 0, "skipped_checks": 0, "timeouts": 0, "transport_errors": 0, "requests": 0, "found": 0}
+	for _, j := range activeJobs {
+		coverage["responses"] += j.Responses
+		coverage["completed_checks"] += j.CompletedChecks
+		coverage["inconclusive_checks"] += j.InconclusiveChecks
+		coverage["skipped_checks"] += j.SkippedChecks
+		coverage["timeouts"] += j.Timeouts
+		coverage["transport_errors"] += j.TransportErrors + j.ConnectionErrors + j.TLSErrors
+		coverage["requests"] += j.Requests
+		coverage["found"] += j.Found
+	}
 	return toolResult{
 		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("Scan status: site=%v active_jobs=%d", siteJob, len(activeJobs))}},
-		StructuredContent: map[string]any{"site_job": siteJob, "active_jobs": activeJobs},
+		StructuredContent: map[string]any{"site_job": siteJob, "active_jobs": activeJobs, "coverage": coverage},
 	}
 }
 

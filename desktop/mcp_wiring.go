@@ -25,6 +25,7 @@ import (
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
+	"github.com/vexar/vexar/internal/sequencer"
 	"github.com/vexar/vexar/internal/session"
 	"github.com/vexar/vexar/internal/tamper"
 )
@@ -431,6 +432,16 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			a.emit("organizer:changed", item.ID)
 			return item, nil
 		},
+		UpdateOrganizer:  a.OrganizerUpdate,
+		DeleteOrganizer:  a.OrganizerDelete,
+		ClearOrganizer:   a.OrganizerClear,
+		RepeaterCloseTab: a.RepeaterClose,
+		RepeaterAbortTab: a.RepeaterAbort,
+		RepeaterAbortAll: a.RepeaterAbortAll,
+		RepeaterSendGroup: func(ids []int64, inParallel bool) (int, error) {
+			views, err := a.RepeaterSendGroup(ids, inParallel)
+			return len(views), err
+		},
 		ListRules: a.GetRules,
 		AddRule: func(rule rules.Rule) error {
 			existing := a.GetRules()
@@ -650,6 +661,7 @@ func (a *App) buildMCPDeps() mcp.Deps {
 				out[i] = mcp.ScanJobSummary{
 					ID: j.ID, FlowID: j.FlowID, URL: j.URL, Status: j.Status, Aggressive: j.Aggressive, Plus: j.Plus,
 					Step: j.Step, TotalSteps: j.TotalSteps, Requests: j.Requests, Found: j.Found,
+					Responses: j.Responses, CompletedChecks: j.CompletedChecks,
 					Timeouts: j.Timeouts, ConnectionErrors: j.ConnectionErrors, TLSErrors: j.TLSErrors, TransportErrors: j.TransportErrors,
 					InconclusiveChecks: j.InconclusiveChecks, SkippedChecks: j.SkippedChecks, CircuitOpen: j.CircuitOpen,
 					Current: j.Current, Error: j.Error,
@@ -1152,6 +1164,87 @@ func (a *App) attachParityDeps(d *mcp.Deps) {
 	d.GetWordlistPresets = a.GetIntruderWordlistPresets
 	d.LoadWordlistLines = a.LoadWordlistFileLines
 	d.DetectWordlistFolders = a.DetectWordlistsFolders
+
+	// Token sequencer.
+	d.SeqStatus = func() json.RawMessage {
+		b, _ := json.Marshal(a.SequencerStatus())
+		return b
+	}
+	d.SeqStartLive = func(rawReq, protocol string, cfgJSON json.RawMessage, count, concurrency int) error {
+		var cfg sequencer.ExtractConfig
+		if len(cfgJSON) > 0 {
+			if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+				return err
+			}
+		}
+		return a.SequencerStartLive(rawReq, protocol, cfg, count, concurrency)
+	}
+	d.SeqStop = a.SequencerStop
+	d.SeqClear = func() json.RawMessage {
+		b, _ := json.Marshal(a.SequencerClear())
+		return b
+	}
+	d.SeqAnalyze = func() json.RawMessage {
+		b, _ := json.Marshal(a.SequencerAnalyze())
+		return b
+	}
+	d.SeqImport = func(samplesText string, appendExisting bool) (json.RawMessage, error) {
+		st, err := a.SequencerImportSamples(samplesText, appendExisting)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(st)
+		return b, nil
+	}
+	d.SeqExtractForJob = func(flowIDs []int64, cfgJSON json.RawMessage, appendExisting bool) (json.RawMessage, error) {
+		var cfg sequencer.ExtractConfig
+		if len(cfgJSON) > 0 {
+			if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+				return nil, err
+			}
+		}
+		st, err := a.SequencerExtractFromHistory(flowIDs, cfg, appendExisting)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(st)
+		return b, nil
+	}
+	d.SeqExport = a.SequencerExport
+
+	// Live audit tasks.
+	d.LiveAuditList = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetLiveAuditTasks())
+		return b
+	}
+	d.LiveAuditCreate = func(raw json.RawMessage) (json.RawMessage, error) {
+		var cfg LiveAuditConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+		view, err := a.CreateLiveAuditTask(cfg)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(view)
+		return b, nil
+	}
+	d.LiveAuditPause = func(id string, paused bool) error {
+		a.PauseLiveAuditTask(id, paused)
+		return nil
+	}
+	d.LiveAuditStop = func(id string) error {
+		a.StopLiveAuditTask(id)
+		return nil
+	}
+	d.LiveAuditDelete = func(id string) error {
+		a.DeleteLiveAuditTask(id)
+		return nil
+	}
+	d.LiveAuditItems = func(id string) json.RawMessage {
+		b, _ := json.Marshal(a.GetLiveAuditItems(id))
+		return b
+	}
 }
 
 func toMCPCAInfo(in CAInfo) mcp.CAInfo {

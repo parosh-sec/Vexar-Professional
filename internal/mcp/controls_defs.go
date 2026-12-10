@@ -75,4 +75,50 @@ var controlToolDefs = []tool{
 			"max_lines": map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
 		}), Annotations: readOnly,
 	},
+	{
+		Name: "manage_sequencer", Title: "Live token sampling and sequencer analysis",
+		Description: "Drive the token sequencer. Actions: status, analyze, start_live (raw request, protocol, extract_mode/param/target, count, concurrency), stop, clear, import (samples_text, append_existing), extract_history (flow_ids, extract settings), export (format json|csv). Mutations require read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"action":          map[string]any{"type": "string", "enum": []string{"status", "analyze", "start_live", "stop", "clear", "import", "extract_history", "export"}},
+			"raw":             map[string]any{"type": "string", "description": "Raw HTTP request replayed for start_live; must include a Host header."},
+			"protocol":        map[string]any{"type": "string", "enum": []string{"http", "https"}},
+			"extract_mode":    map[string]any{"type": "string", "enum": []string{"cookie", "header", "json", "regex"}},
+			"extract_param":   map[string]any{"type": "string", "description": "Cookie/header name, JSON dot-path, or regex."},
+			"extract_target":  map[string]any{"type": "string", "enum": []string{"response", "headers", "body"}},
+			"count":           map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
+			"concurrency":     map[string]any{"type": "integer", "minimum": 1, "maximum": 25},
+			"samples_text":    map[string]any{"type": "string", "description": "Newline-separated token samples for import."},
+			"append_existing": map[string]any{"type": "boolean"},
+			"flow_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+			"format":          map[string]any{"type": "string", "enum": []string{"json", "csv"}},
+		}), Annotations: recorder,
+	},
+	{
+		Name: "manage_organizer", Title: "Update, delete or clear Organizer entries",
+		Description: "Manage bookmarked organizer items beyond add/list. Actions: list, update (item object with id), delete (id), clear. Mutations require read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"action": map[string]any{"type": "string", "enum": []string{"list", "update", "delete", "clear"}},
+			"id":     map[string]any{"type": "integer"},
+			"item":   map[string]any{"type": "object", "additionalProperties": true, "description": "Full organizer item including id, title, notes, tags, priority, status."},
+		}), Annotations: recorder,
+	},
+	{
+		Name: "manage_repeater", Title: "Close, abort and group-send Repeater tabs",
+		Description: "Manage repeater tab lifecycle. Actions: list, close (id), abort (id), abort_all, send_group (ids, in_parallel). Mutations require read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"action":      map[string]any{"type": "string", "enum": []string{"list", "close", "abort", "abort_all", "send_group"}},
+			"id":          map[string]any{"type": "integer"},
+			"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+			"in_parallel": map[string]any{"type": "boolean"},
+		}), Annotations: recorder,
+	},
+	{
+		Name: "manage_live_audit", Title: "Create and control live audit tasks over captured traffic",
+		Description: "Live audit tasks continuously audit captured flows matching a tools/URL scope (deduplicated by method+path+parameters when enabled). Actions: list, create (config: name, toolsScope [proxy,repeater,intruder], urlScopeMode [everything,scope,custom], customHosts, dedup, options {aggressive,plus,skipQuery,skipBody,skipJson,rateLimitMs,maxRequests,enabledChecks,poolId}), pause, resume, stop, delete, items. Mutations require read-and-test access.",
+		InputSchema: obj(map[string]any{
+			"action": map[string]any{"type": "string", "enum": []string{"list", "create", "pause", "resume", "stop", "delete", "items"}},
+			"id":     map[string]any{"type": "string", "description": "Live task ID (live-N)."},
+			"config": map[string]any{"type": "object", "additionalProperties": true},
+		}), Annotations: recorder,
+	},
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/vexar/vexar/internal/organizer"
 )
 
 // controlsResult renders a JSON payload plus a short human summary. Every
@@ -613,4 +615,303 @@ func (s *Server) manageWordlistsTool(args json.RawMessage) toolResult {
 		return controlsResult(fmt.Sprintf("Detected %d wordlist folder(s).", len(folders)), map[string]any{"detected": folders})
 	}
 	return errorResult("unknown action %q; use roots, presets, read or detect", action)
+}
+
+// manageSequencerTool drives live token sampling and sample analysis.
+func (s *Server) manageSequencerTool(args json.RawMessage) toolResult {
+	var a struct {
+		Action         string  `json:"action"`
+		Raw            string  `json:"raw"`
+		Protocol       string  `json:"protocol"`
+		ExtractMode    string  `json:"extract_mode"`
+		ExtractParam   string  `json:"extract_param"`
+		ExtractTarget  string  `json:"extract_target"`
+		Count          int     `json:"count"`
+		Concurrency    int     `json:"concurrency"`
+		SamplesText    string  `json:"samples_text"`
+		AppendExisting bool    `json:"append_existing"`
+		FlowIDs        []int64 `json:"flow_ids"`
+		Format         string  `json:"format"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "status"
+	}
+	mutating := action == "start_live" || action == "stop" || action == "clear" || action == "import" || action == "extract_history"
+	if mutating && !s.canEdit() {
+		return errorResult("manage_sequencer %s requires read-and-test access in VEXAR's AI settings", action)
+	}
+	extractCfg := func() json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"mode": a.ExtractMode, "param": a.ExtractParam, "target": a.ExtractTarget})
+		return b
+	}
+	switch action {
+	case "status":
+		if s.deps.SeqStatus == nil {
+			return errorResult("sequencer is unavailable in this session")
+		}
+		return controlsResult("Sequencer status:", map[string]any{"sequencer": s.deps.SeqStatus()})
+	case "analyze":
+		if s.deps.SeqAnalyze == nil {
+			return errorResult("sequencer is unavailable in this session")
+		}
+		return controlsResult("Sequencer analysis:", map[string]any{"sequencer": s.deps.SeqAnalyze()})
+	case "start_live":
+		if s.deps.SeqStartLive == nil {
+			return errorResult("sequencer live sampling is unavailable in this session")
+		}
+		if strings.TrimSpace(a.Raw) == "" {
+			return errorResult("raw request is required for start_live")
+		}
+		if err := s.deps.SeqStartLive(a.Raw, a.Protocol, extractCfg(), a.Count, a.Concurrency); err != nil {
+			return errorResult("sequencer start failed: %s", err.Error())
+		}
+		return controlsResult("Sequencer live sampling started.", map[string]any{"running": true})
+	case "stop":
+		if s.deps.SeqStop == nil {
+			return errorResult("sequencer is unavailable in this session")
+		}
+		s.deps.SeqStop()
+		return controlsResult("Sequencer sampling stopped.", map[string]any{"running": false})
+	case "clear":
+		if s.deps.SeqClear == nil {
+			return errorResult("sequencer is unavailable in this session")
+		}
+		return controlsResult("Sequencer samples cleared.", map[string]any{"sequencer": s.deps.SeqClear()})
+	case "import":
+		if s.deps.SeqImport == nil {
+			return errorResult("sequencer is unavailable in this session")
+		}
+		if strings.TrimSpace(a.SamplesText) == "" {
+			return errorResult("samples_text is required")
+		}
+		out, err := s.deps.SeqImport(a.SamplesText, a.AppendExisting)
+		if err != nil {
+			return errorResult("sequencer import failed: %s", err.Error())
+		}
+		return controlsResult("Samples imported.", map[string]any{"sequencer": out})
+	case "extract_history":
+		if s.deps.SeqExtractForJob == nil {
+			return errorResult("sequencer extraction is unavailable in this session")
+		}
+		if len(a.FlowIDs) == 0 {
+			return errorResult("flow_ids is required")
+		}
+		out, err := s.deps.SeqExtractForJob(a.FlowIDs, extractCfg(), a.AppendExisting)
+		if err != nil {
+			return errorResult("sequencer extraction failed: %s", err.Error())
+		}
+		return controlsResult("Tokens extracted from history.", map[string]any{"sequencer": out})
+	case "export":
+		if s.deps.SeqExport == nil {
+			return errorResult("sequencer is unavailable in this session")
+		}
+		format := strings.TrimSpace(a.Format)
+		if format == "" {
+			format = "json"
+		}
+		out, err := s.deps.SeqExport(format)
+		if err != nil {
+			return errorResult("sequencer export failed: %s", err.Error())
+		}
+		return controlsResult("Sequencer export ("+format+").", map[string]any{"format": format, "data": out})
+	}
+	return errorResult("unknown action %q; use status, analyze, start_live, stop, clear, import, extract_history or export", action)
+}
+
+// manageOrganizerTool updates, deletes and clears organizer entries.
+func (s *Server) manageOrganizerTool(args json.RawMessage) toolResult {
+	var a struct {
+		Action string          `json:"action"`
+		Item   *organizer.Item `json:"item"`
+		ID     int64           `json:"id"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "list"
+	}
+	if action != "list" && !s.canEdit() {
+		return errorResult("manage_organizer %s requires read-and-test access in VEXAR's AI settings", action)
+	}
+	switch action {
+	case "list":
+		if s.deps.ListOrganizer == nil {
+			return errorResult("Organizer is unavailable in this session")
+		}
+		items := s.deps.ListOrganizer()
+		return controlsResult(fmt.Sprintf("%d organizer item(s).", len(items)), map[string]any{"items": items})
+	case "update":
+		if s.deps.UpdateOrganizer == nil {
+			return errorResult("Organizer update is unavailable in this session")
+		}
+		if a.Item == nil || a.Item.ID <= 0 {
+			return errorResult("item with a valid id is required")
+		}
+		updated, err := s.deps.UpdateOrganizer(*a.Item)
+		if err != nil {
+			return errorResult("organizer update failed: %s", err.Error())
+		}
+		return controlsResult("Organizer item updated.", map[string]any{"item": updated})
+	case "delete":
+		if s.deps.DeleteOrganizer == nil {
+			return errorResult("Organizer delete is unavailable in this session")
+		}
+		if a.ID <= 0 {
+			return errorResult("id is required")
+		}
+		if !s.deps.DeleteOrganizer(a.ID) {
+			return errorResult("organizer item #%d not found", a.ID)
+		}
+		return controlsResult(fmt.Sprintf("Organizer item #%d deleted.", a.ID), map[string]any{"deleted": a.ID})
+	case "clear":
+		if s.deps.ClearOrganizer == nil {
+			return errorResult("Organizer clear is unavailable in this session")
+		}
+		s.deps.ClearOrganizer()
+		return controlsResult("Organizer cleared.", map[string]any{"items": []any{}})
+	}
+	return errorResult("unknown action %q; use list, update, delete or clear", action)
+}
+
+// manageRepeaterTool closes/aborts tabs and sends groups of tabs.
+func (s *Server) manageRepeaterTool(args json.RawMessage) toolResult {
+	var a struct {
+		Action     string  `json:"action"`
+		ID         int64   `json:"id"`
+		IDs        []int64 `json:"ids"`
+		InParallel bool    `json:"in_parallel"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "list"
+	}
+	if action != "list" && !s.canEdit() {
+		return errorResult("manage_repeater %s requires read-and-test access in VEXAR's AI settings", action)
+	}
+	switch action {
+	case "list":
+		if s.deps.Repeater == nil {
+			return errorResult("Repeater is unavailable in this session")
+		}
+		tabs := s.deps.Repeater.Tabs()
+		summaries := make([]map[string]any, 0, len(tabs))
+		for _, tab := range tabs {
+			summaries = append(summaries, map[string]any{"id": tab.ID, "name": tab.Name, "host": tab.Host})
+		}
+		return controlsResult(fmt.Sprintf("%d repeater tab(s).", len(tabs)), map[string]any{"tabs": summaries})
+	case "close":
+		if s.deps.RepeaterCloseTab == nil {
+			return errorResult("Repeater close is unavailable in this session")
+		}
+		if a.ID <= 0 {
+			return errorResult("id is required")
+		}
+		s.deps.RepeaterCloseTab(a.ID)
+		return controlsResult(fmt.Sprintf("Repeater tab #%d closed.", a.ID), map[string]any{"closed": a.ID})
+	case "abort":
+		if s.deps.RepeaterAbortTab == nil {
+			return errorResult("Repeater abort is unavailable in this session")
+		}
+		if a.ID <= 0 {
+			return errorResult("id is required")
+		}
+		s.deps.RepeaterAbortTab(a.ID)
+		return controlsResult(fmt.Sprintf("Repeater send #%d aborted.", a.ID), map[string]any{"aborted": a.ID})
+	case "abort_all":
+		if s.deps.RepeaterAbortAll == nil {
+			return errorResult("Repeater abort is unavailable in this session")
+		}
+		s.deps.RepeaterAbortAll()
+		return controlsResult("All repeater sends aborted.", map[string]any{"aborted_all": true})
+	case "send_group":
+		if s.deps.RepeaterSendGroup == nil {
+			return errorResult("Repeater group send is unavailable in this session")
+		}
+		if len(a.IDs) == 0 {
+			return errorResult("ids is required")
+		}
+		sent, err := s.deps.RepeaterSendGroup(a.IDs, a.InParallel)
+		if err != nil {
+			return errorResult("repeater group send failed: %s", err.Error())
+		}
+		return controlsResult(fmt.Sprintf("Sent %d repeater tab(s).", sent), map[string]any{"sent": sent})
+	}
+	return errorResult("unknown action %q; use list, close, abort, abort_all or send_group", action)
+}
+
+// manageLiveAuditTool creates and controls live audit tasks over captured traffic.
+func (s *Server) manageLiveAuditTool(args json.RawMessage) toolResult {
+	var a struct {
+		Action string          `json:"action"`
+		ID     string          `json:"id"`
+		Config json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(a.Action))
+	if action == "" {
+		action = "list"
+	}
+	if action != "list" && action != "items" && !s.canEdit() {
+		return errorResult("manage_live_audit %s requires read-and-test access in VEXAR's AI settings", action)
+	}
+	switch action {
+	case "list":
+		if s.deps.LiveAuditList == nil {
+			return errorResult("live audit is unavailable in this session")
+		}
+		return controlsResult("Live audit tasks:", map[string]any{"tasks": s.deps.LiveAuditList()})
+	case "create":
+		if s.deps.LiveAuditCreate == nil {
+			return errorResult("live audit is unavailable in this session")
+		}
+		if len(a.Config) == 0 {
+			return errorResult("config object is required (name, toolsScope, urlScopeMode, customHosts, dedup, options, poolId)")
+		}
+		out, err := s.deps.LiveAuditCreate(a.Config)
+		if err != nil {
+			return errorResult("live audit create failed: %s", err.Error())
+		}
+		return controlsResult("Live audit task created and capturing.", map[string]any{"task": out})
+	case "pause", "resume":
+		if s.deps.LiveAuditPause == nil || a.ID == "" {
+			return errorResult("live audit pause is unavailable or id is required")
+		}
+		if err := s.deps.LiveAuditPause(a.ID, action == "pause"); err != nil {
+			return errorResult("live audit pause failed: %s", err.Error())
+		}
+		return controlsResult("Live audit task updated.", map[string]any{"id": a.ID, "paused": action == "pause"})
+	case "stop":
+		if s.deps.LiveAuditStop == nil || a.ID == "" {
+			return errorResult("live audit stop is unavailable or id is required")
+		}
+		if err := s.deps.LiveAuditStop(a.ID); err != nil {
+			return errorResult("live audit stop failed: %s", err.Error())
+		}
+		return controlsResult("Live audit task stopped.", map[string]any{"id": a.ID})
+	case "delete":
+		if s.deps.LiveAuditDelete == nil || a.ID == "" {
+			return errorResult("live audit delete is unavailable or id is required")
+		}
+		if err := s.deps.LiveAuditDelete(a.ID); err != nil {
+			return errorResult("live audit delete failed: %s", err.Error())
+		}
+		return controlsResult("Live audit task deleted.", map[string]any{"id": a.ID})
+	case "items":
+		if s.deps.LiveAuditItems == nil || a.ID == "" {
+			return errorResult("live audit items are unavailable or id is required")
+		}
+		return controlsResult("Live audit items:", map[string]any{"items": s.deps.LiveAuditItems(a.ID)})
+	}
+	return errorResult("unknown action %q; use list, create, pause, resume, stop, delete or items", action)
 }

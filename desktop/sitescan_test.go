@@ -129,9 +129,10 @@ func TestScanSiteUnsafeSubmitsOnce(t *testing.T) {
 	// N probes: each probe submits exactly once. The count pins "each unsafe
 	// flow is planned exactly once" - the double-plan bug would submit twice
 	// as many. If activescan gains or loses a check or an insertion point,
-	// update this number deliberately.
-	if n := posts.Load() - before; n != 65 {
-		t.Fatalf("unsafe submissions = %d, want 65 (one plan, one pass)", n)
+	// update this number deliberately. (86 = 81 + standard boolean-SQL
+	// true/false probes.)
+	if n := posts.Load() - before; n != 86 {
+		t.Fatalf("unsafe submissions = %d, want 86 (one plan, one pass)", n)
 	}
 }
 

@@ -168,14 +168,14 @@ func TestDetectsCRLF(t *testing.T) {
 	}
 }
 
-func TestDetectsBooleanSQLOnlyWhenAggressive(t *testing.T) {
+func TestDetectsBooleanSQLInStandardMode(t *testing.T) {
 	srv := multiVuln()
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	raw := "GET /bsql?id=1 HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n"
 
-	if has(runScan(t, u.Host, raw, false), "boolean-based SQL injection") {
-		t.Fatal("boolean SQLi should not run without Aggressive")
+	if !has(runScan(t, u.Host, raw, false), "boolean-based SQL injection in id") {
+		t.Fatal("expected boolean SQLi finding in standard mode")
 	}
 	if !has(runScan(t, u.Host, raw, true), "boolean-based SQL injection in id") {
 		t.Fatal("expected boolean SQLi finding under Aggressive")

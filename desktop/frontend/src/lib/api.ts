@@ -613,6 +613,49 @@ export interface SiteAuditItem {
   reason?: string;
 }
 
+export interface LiveAuditConfig {
+  name: string;
+  toolsScope?: string[];
+  urlScopeMode?: string;
+  customHosts?: string[];
+  dedup?: boolean;
+  options: SiteScanOptions;
+  poolId?: string;
+}
+
+export interface LiveAuditTask {
+  id: string;
+  name: string;
+  status: string;
+  capturing: boolean;
+  createdAt: number;
+  finishedAt?: number;
+  toolsScope?: string[];
+  urlScopeMode?: string;
+  dedup?: boolean;
+  poolId?: string;
+  total: number;
+  pending: number;
+  inProgress: number;
+  completed: number;
+  requests: number;
+  networkErrors: number;
+  found: number;
+  current?: string;
+}
+
+export interface LiveAuditItem {
+  flowId: number;
+  method: string;
+  url: string;
+  status: string;
+  requests: number;
+  findings: number;
+  reason?: string;
+  queuedAt: number;
+  finishedAt?: number;
+}
+
 export interface CrawlAuditConfig {
   taskId?: string;
   seedUrl: string;
@@ -647,6 +690,7 @@ export interface SingleScanOptions {
   timeDelayMs: number;
   rateLimitMs: number;
   enabledChecks?: string[];
+  poolId?: string;
 }
 
 export interface ScanProfile { name: string; options: SingleScanOptions; }
@@ -676,6 +720,7 @@ export interface ActiveScanJob {
   skippedChecks?: number;
   circuitOpen?: boolean;
   baselineOutcome?: string;
+  resumedChecks?: number;
   error?: string;
 }
 
@@ -737,6 +782,7 @@ export interface SiteScanOptions {
   enabledChecks?: string[];
   maxRequests: number;
   excludePaths?: string[];
+  poolId?: string;
 }
 
 export interface PassiveAuditResult {
@@ -995,6 +1041,7 @@ interface WailsBackend {
   GetSiteScanJob(): Promise<SiteScanJob | null>;
   GetSiteScanItems(): Promise<SiteAuditItem[]>;
   SkipSiteScanItem(flowId: number): Promise<boolean>;
+  PrioritizeSiteScanItem(flowId: number): Promise<boolean>;
   StartCrawlAudit(cfg: CrawlAuditConfig): Promise<void>;
   ProceedCrawlToAudit(): Promise<boolean>;
   StopCrawlAudit(): Promise<void>;
@@ -1027,12 +1074,20 @@ interface WailsBackend {
   GetScanTrafficEntry(id: number): Promise<ScanTraffic>;
   StopActiveScan(flowId: number): Promise<void>;
   PauseActiveScan(flowId: number, paused: boolean): Promise<void>;
+  StopActiveScanJob(jobId: string): Promise<void>;
+  PauseActiveScanJob(jobId: string, paused: boolean): Promise<void>;
   GetScanDefaults(): Promise<SingleScanOptions>;
   SetScanDefaults(options: SingleScanOptions): Promise<SingleScanOptions>;
   GetScanProfiles(): Promise<ScanProfile[]>;
   SaveScanProfile(profile: ScanProfile): Promise<ScanProfile[]>;
   DeleteScanProfile(name: string): Promise<ScanProfile[]>;
   GetScanRetention(): Promise<number>;
+  CreateLiveAuditTask(cfg: LiveAuditConfig): Promise<LiveAuditTask>;
+  GetLiveAuditTasks(): Promise<LiveAuditTask[]>;
+  PauseLiveAuditTask(id: string, paused: boolean): Promise<void>;
+  StopLiveAuditTask(id: string): Promise<void>;
+  DeleteLiveAuditTask(id: string): Promise<void>;
+  GetLiveAuditItems(id: string): Promise<LiveAuditItem[]>;
   SetScanRetention(value: number): Promise<number>;
   ExportHAR(): Promise<void>;
   SaveProject(): Promise<void>;

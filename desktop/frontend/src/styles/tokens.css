@@ -795,6 +795,10 @@ body {
   justify-content: flex-start;
 }
 
+.scan-work-panel[hidden] {
+  display: none !important;
+}
+
 .scan-work-panel {
   border-bottom: 1px solid var(--border);
   padding: 12px 16px;
@@ -806,6 +810,17 @@ body {
 .scanner-view {
   display: block;
   overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.scan-wizard-panel {
+  resize: both;
+  overflow: hidden;
+  background: var(--bg);
+  min-width: 560px;
+  min-height: 420px;
+  max-width: 96vw;
+  max-height: 94vh;
 }
 
 .scanner-workbench {
@@ -830,6 +845,30 @@ body {
 
 .scan-work-panel p {
   margin: 0;
+}
+
+/* Scanner feed panel (queue/surface/traffic): a bounded flex column so the
+   virtualized traffic list scrolls inside its own container instead of
+   growing the panel past the overflow-hidden application root. */
+.scan-feed-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.scan-feed-panel .table-scroll-container {
+  height: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.traffic-table tbody td {
+  height: 28px;
+  box-sizing: border-box;
+}
+
+.tab-panel .pane {
+  min-height: 0;
 }
 
 .scan-options label {

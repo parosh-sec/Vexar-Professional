@@ -14,6 +14,7 @@ import (
 	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/apischema"
 	"github.com/vexar/vexar/internal/crawler"
+	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/scanner"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -172,6 +173,38 @@ func (a *App) SkipSiteScanItem(flowID int64) bool {
 	return changed
 }
 
+// PrioritizeSiteScanItem moves a queued endpoint to the front of the queue.
+func (a *App) PrioritizeSiteScanItem(flowID int64) bool {
+	a.siteScanMu.Lock()
+	firstQueued := -1
+	idx := -1
+	for i := range a.siteScanItems {
+		if a.siteScanItems[i].Status != "queued" {
+			continue
+		}
+		if firstQueued < 0 {
+			firstQueued = i
+		}
+		if a.siteScanItems[i].FlowID == flowID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || firstQueued < 0 || idx == firstQueued {
+		a.siteScanMu.Unlock()
+		return false
+	}
+	item := a.siteScanItems[idx]
+	copy(a.siteScanItems[firstQueued+1:idx+1], a.siteScanItems[firstQueued:idx])
+	a.siteScanItems[firstQueued] = item
+	snap := make([]SiteAuditItem, len(a.siteScanItems))
+	copy(snap, a.siteScanItems)
+	a.siteScanMu.Unlock()
+	a.emit("sitescan:items", snap)
+	a.logScan("site", flowID, "Endpoint prioritized in audit queue")
+	return true
+}
+
 // GetCrawlAuditState returns the current coordinated Crawl & Audit stage state.
 func (a *App) GetCrawlAuditState() CrawlAuditState {
 	a.siteScanMu.Lock()
@@ -201,6 +234,7 @@ type SiteScanOptions struct {
 	MaxRequests   int      `json:"maxRequests"`
 	EnabledChecks []string `json:"enabledChecks"`
 	ExcludePaths  []string `json:"excludePaths,omitempty"`
+	PoolID        string   `json:"poolId,omitempty"`
 }
 
 // PassiveAuditResult reports counts produced by an on-demand passive scan pass.
@@ -478,7 +512,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 	if scanTarget == "" {
 		scanTarget = "all targets"
 	}
-	a.logScan("site", 0, "Started audit of "+scanTarget+" with "+fmt.Sprint(len(flows))+" queued endpoint(s)")
+	a.logScanJob("site", 0, jobID, "Started audit of "+scanTarget+" with "+fmt.Sprint(len(flows))+" queued endpoint(s)")
 
 	go func() {
 		defer func() {
@@ -519,7 +553,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			a.setSiteScanProgress(jobHandle, &SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found, Paused: gate.Paused(),
 			})
-			a.logScan("site", f.ID, "Probing "+f.Method+" "+f.URL)
+			a.logScanJob("site", f.ID, jobID, "Probing "+f.Method+" "+f.URL)
 			netCfg := a.GetNetworkSettings()
 			var itemReqs atomic.Int64
 			var lastProgEmit atomic.Int64
@@ -531,7 +565,13 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 				Plus:       opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 				EnabledChecks: opts.EnabledChecks,
-				PoolLimiter:   a.scannerHostLimiter(f.Host),
+				PoolLimiter:   a.scannerHostLimiter(f.Host, opts.PoolID),
+				BaselineCache: a.baselineCache,
+				ScopeCheck:    a.scanScopeCheck(),
+				PayloadLibrary: func(listID string) []string {
+					return intruder.GetPresetWordlist(listID)
+				},
+				BrowserConfirm: a.browserConfirmFunc(),
 				OASTGenerator: func(id int64, ruleID string) string {
 					if client := a.getOASTClient(); client != nil {
 						return client.GeneratePayload(id, ruleID)
@@ -604,7 +644,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 							wb := wafBlocks.Add(1)
 							if wb >= 6 && wafAlerted.CompareAndSwap(false, true) {
 								a.PauseSiteScan(true)
-								a.logScan("site", f.ID, fmt.Sprintf("WAF/rate-limit detected (%d consecutive blocks) — paused audit. Refresh cookies or increase delay before resuming.", wb))
+								a.logScanJob("site", f.ID, jobID, fmt.Sprintf("WAF/rate-limit detected (%d consecutive blocks) — paused audit. Refresh cookies or increase delay before resuming.", wb))
 								a.emit("sitescan:waf-paused", map[string]any{"host": host, "blocks": wb, "status": exchange.StatusCode})
 							}
 						} else if exchange.StatusCode >= 200 && exchange.StatusCode < 400 {
@@ -671,18 +711,18 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			a.siteScanMu.Unlock()
 
 			if isWAFSkip {
-				a.logScan("site", f.ID, "Skipped endpoint (WAF/rate-limit baseline): "+runErr.Error())
+				a.logScanJob("site", f.ID, jobID, "Skipped endpoint (WAF/rate-limit baseline): "+runErr.Error())
 			} else if runErr != nil {
-				a.logScan("site", f.ID, "Request failed: "+runErr.Error())
+				a.logScanJob("site", f.ID, jobID, "Request failed: "+runErr.Error())
 			} else {
-				a.logScan("site", f.ID, fmt.Sprintf("Finished %s %s: %d findings, %d inconclusive checks", f.Method, f.Path, itemFound, itemStats.InconclusiveChecks))
+				a.logScanJob("site", f.ID, jobID, fmt.Sprintf("Finished %s %s: %d findings, %d inconclusive checks", f.Method, f.Path, itemFound, itemStats.InconclusiveChecks))
 			}
 			scanned++
 			a.setSiteScanProgress(jobHandle, &SiteScanProgress{
 				Host: host, Done: scanned, Total: len(flows), Current: f.Method + " " + f.Path, Found: found, Paused: gate.Paused(),
 			})
 			if limited.Load() {
-				a.logScan("site", 0, fmt.Sprintf("Request budget reached after %d sends", requests.Load()))
+				a.logScanJob("site", 0, jobID, fmt.Sprintf("Request budget reached after %d sends", requests.Load()))
 				break
 			}
 		}
@@ -738,7 +778,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			return
 		}
 		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Limited: limReached, Errors: scanErrs, ErrorSample: errSample, Inconclusive: int(totalStats.InconclusiveChecks), Timeouts: int(totalStats.Timeouts)})
-		a.logScan("site", 0, fmt.Sprintf("Audit %s: %d requests, %d findings, %d errors", map[bool]string{true: "stopped", false: "finished"}[stopped], scanned, found, scanErrs))
+		a.logScanJob("site", 0, jobID, fmt.Sprintf("Audit %s: %d requests, %d findings, %d errors", map[bool]string{true: "stopped", false: "finished"}[stopped], scanned, found, scanErrs))
 	}()
 	return nil
 }

@@ -39,13 +39,13 @@ func estimateRequests(cfg Config, pointCount int) int {
 		return slices.Contains(cfg.EnabledChecks, key)
 	}
 	perPoint := 0
-	for _, key := range []string{"reflection", "sql_error", "nosqli", "traversal", "redirect", "ssti", "crlf"} {
+	for _, key := range []string{"reflection", "sql_error", "boolean_sql", "nosqli", "traversal", "redirect", "ssti", "crlf"} {
 		if enabled(key) {
 			perPoint++
 		}
 	}
 	if cfg.Aggressive {
-		for _, key := range []string{"boolean_sql", "timing", "ssrf", "oast_blind"} {
+		for _, key := range []string{"timing", "ssrf", "oast_blind"} {
 			if enabled(key) {
 				perPoint++
 			}
@@ -134,7 +134,7 @@ func PlanRequest(cfg Config) (ScanPlan, error) {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("This is a %s request: every probe repeats the action against the server.", strings.ToUpper(baseReq.Method)))
 	}
 	if !cfg.Aggressive {
-		plan.Warnings = append(plan.Warnings, "Aggressive checks (boolean/time SQLi, SSRF, blind OAST, smuggling) are disabled.")
+		plan.Warnings = append(plan.Warnings, "Aggressive checks (time SQLi, SSRF, blind OAST, smuggling) are disabled.")
 	}
 	plan.Warnings = append(plan.Warnings, "Request count is a lower bound: confirmation probes and timeout retries add requests.")
 	return plan, nil

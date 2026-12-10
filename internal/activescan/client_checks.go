@@ -2,6 +2,7 @@ package activescan
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/vexar/vexar/internal/scanner"
@@ -65,7 +66,53 @@ func (r *runner) checkClientSide() {
 	}
 
 	if candidates := domXSSCandidates(r.baseBody); len(candidates) > 0 {
+		if r.cfg.BrowserConfirm != nil {
+			for _, target := range domConfirmURLs(r) {
+				executed, detail, err := r.cfg.BrowserConfirm(r.ctx, target)
+				if err == nil && executed {
+					r.addBaseline(scanner.High, "Confirmed DOM XSS (browser execution)",
+						"A URL-controlled value reached a dangerous sink and executed in a real browser: "+candidates[0]+". "+detail)
+					r.confirm("Browser confirmation: "+detail, r.baselineID)
+					return
+				}
+			}
+		}
 		r.addBaseline(scanner.Medium, "Potential DOM XSS sink fed by a URL-controlled source",
 			"The page feeds a URL-derived value into a dangerous sink: "+candidates[0]+". Verify in a browser with a crafted fragment/query (browser_verify can confirm execution).")
 	}
+}
+
+// domConfirmURLs builds candidate URLs carrying an execution payload in each
+// existing query parameter and in the fragment, capped at three attempts.
+func domConfirmURLs(r *runner) []string {
+	const payload = `"><svg onload=alert(1)>`
+	base := r.req.URL
+	var out []string
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u != "" && !seen[u] && len(out) < 3 {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	if base != nil {
+		q := base.Query()
+		keys := make([]string, 0, len(q))
+		for k := range q {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			cp := *base
+			v := cp.Query()
+			v.Set(k, payload)
+			cp.RawQuery = v.Encode()
+			add(r.cfg.Scheme + "://" + r.cfg.Host + cp.RequestURI())
+		}
+		cp := *base
+		cp.RawQuery = ""
+		cp.Fragment = payload
+		add(r.cfg.Scheme + "://" + r.cfg.Host + cp.RequestURI())
+	}
+	return out
 }

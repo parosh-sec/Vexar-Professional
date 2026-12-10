@@ -140,10 +140,13 @@ func (s *statsState) snapshot(circuitOpen bool) RunStats {
 // failed probe outcomes it stops sending, so an unhealthy target does not burn
 // the whole check list on 30-second timeouts. A successful response resets it.
 type transportHealth struct {
-	mu          sync.Mutex
-	threshold   int
-	consecutive int
-	open        bool
+	mu             sync.Mutex
+	threshold      int
+	consecutive    int
+	wafConsecutive int
+	wafLastStatus  int
+	wafLastLen     int
+	open           bool
 }
 
 func newTransportHealth(threshold int) *transportHealth {
@@ -165,7 +168,49 @@ func (h *transportHealth) recordSuccess() {
 	}
 	h.mu.Lock()
 	h.consecutive = 0
+	h.wafConsecutive = 0
 	h.mu.Unlock()
+}
+
+// recordWAFBlock tracks consecutive HTTP 429 or identical-size HTTP 403
+// responses so a scan stops burning budget into a WAF block wall.
+func (h *transportHealth) recordWAFBlock(status, respLen int) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.consecutive = 0
+	if status == 429 {
+		if h.wafLastStatus == 429 {
+			h.wafConsecutive++
+		} else {
+			h.wafLastStatus = 429
+			h.wafLastLen = respLen
+			h.wafConsecutive = 1
+		}
+		if h.wafConsecutive >= 4 {
+			h.open = true
+			return true
+		}
+		return false
+	}
+	if status == 403 && respLen > 0 {
+		if h.wafLastStatus == 403 && h.wafLastLen == respLen {
+			h.wafConsecutive++
+		} else {
+			h.wafLastStatus = 403
+			h.wafLastLen = respLen
+			h.wafConsecutive = 1
+		}
+		if h.wafConsecutive >= 10 {
+			h.open = true
+			return true
+		}
+		return false
+	}
+	h.wafConsecutive = 0
+	return false
 }
 
 func (h *transportHealth) recordFailure(outcome string) {

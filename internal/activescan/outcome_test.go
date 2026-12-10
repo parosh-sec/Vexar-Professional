@@ -76,3 +76,120 @@ func TestRunWithStatsHealthyTargetCompletesChecks(t *testing.T) {
 		t.Fatalf("baseline outcome = %q", stats.BaselineOutcome)
 	}
 }
+
+func TestRunWithStatsResumeAndBaselineCacheSkipWork(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("ordinary response"))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	raw := []byte("GET /?q=hello HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	cache := NewBaselineCache(0)
+	done := map[string]bool{}
+	_, stats1, err := RunWithStats(context.Background(), Config{
+		Scheme: "http", Host: u.Host, Raw: raw, BaselineCache: cache,
+		OnTaskDone: func(label string) { done[label] = true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(done) == 0 {
+		t.Fatal("no task-done checkpoints recorded")
+	}
+	afterFirst := calls.Load()
+	_, stats2, err := RunWithStats(context.Background(), Config{
+		Scheme: "http", Host: u.Host, Raw: raw, BaselineCache: cache, SkipTasks: done,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != afterFirst {
+		t.Fatalf("resumed scan sent %d more requests (baseline cache + skip-tasks broken)", got-afterFirst)
+	}
+	if stats2.SkippedChecks == 0 {
+		t.Fatalf("resumed run skipped no checks: %+v", stats2)
+	}
+	if stats1.CompletedChecks == 0 {
+		t.Fatalf("first run completed no checks: %+v", stats1)
+	}
+}
+
+func TestBrowserConfirmUpgradesDOMLead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><script>var q=(new URLSearchParams(location.search)).get('q');document.write(q);</script></html>`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	raw := []byte("GET /?q=hello HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	findings, _, err := RunWithStats(context.Background(), Config{
+		Scheme: "http", Host: u.Host, Raw: raw,
+		BrowserConfirm: func(ctx context.Context, target string) (bool, string, error) {
+			return true, "alert dialog fired", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range findings {
+		if strings.Contains(f.Title, "Confirmed DOM XSS") && f.Kind == "issue" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected confirmed DOM XSS finding, got %+v", findings)
+	}
+}
+
+func TestScopeCheckRejectsBeforeBaseline(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	raw := []byte("GET /?q=hello HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	_, _, err := RunWithStats(context.Background(), Config{
+		Scheme: "http", Host: u.Host, Raw: raw,
+		ScopeCheck: func(scheme, authority, path string) bool { return false },
+	})
+	if err == nil || !strings.Contains(err.Error(), "outside the configured scope") {
+		t.Fatalf("expected scope rejection, got %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("scope-rejected scan sent %d requests", calls.Load())
+	}
+}
+
+func TestBooleanSQLDetectedInStandardMode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("category")
+		switch {
+		case strings.Contains(q, "1'='1"):
+			_, _ = w.Write([]byte("<html>all products including hidden ones a b c d e f g h</html>"))
+		case strings.Contains(q, "1'='2"):
+			_, _ = w.Write([]byte("<html>no products</html>"))
+		default:
+			_, _ = w.Write([]byte("<html>all products including hidden ones a b c d e f g h</html>"))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	raw := []byte("GET /?category=Gifts HTTP/1.1\r\nHost: " + u.Host + "\r\n\r\n")
+	findings, _, err := RunWithStats(context.Background(), Config{Scheme: "http", Host: u.Host, Raw: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range findings {
+		if strings.Contains(f.Title, "boolean-based SQL injection") && f.Kind == "issue" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("boolean SQLi not detected in standard mode: %+v", findings)
+	}
+}
