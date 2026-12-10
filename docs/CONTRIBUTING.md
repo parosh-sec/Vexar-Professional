@@ -6,43 +6,21 @@ Thank you for your interest in contributing to **VEXAR Professional**! This docu
 
 ## 1. Architecture Overview
 
-VEXAR Professional is composed of three main layers:
+The root Go module owns reusable packages in `internal/` and command entry points in `cmd/`. The separate `desktop/` module uses those packages through the root `go.work` workspace. Wails binds desktop methods to `desktop/frontend/src/lib/api.ts`.
 
-```
-┌────────────────────────────────────────────────────────┐
-│               Frontend (React 18 + TypeScript)        │
-│          Vite • CSS Grid / Slate Theme • Wails API     │
-└──────────────────────────┬─────────────────────────────┘
-                           │ IPC Bridge (Wails v2)
-┌──────────────────────────┴─────────────────────────────┐
-│               Desktop Shell (Go + Wails)               │
-│          App Lifecycle • Events • Desktop Menus        │
-└──────────────────────────┬─────────────────────────────┘
-                           │ Direct Go Package Calls
-┌──────────────────────────┴─────────────────────────────┐
-│                    Core Engine                         │
-│  proxy • cert • history • repeater • intruder •        │
-│  scanner • activescan • sitemap • jwt • mcp • rules    │
-└────────────────────────────────────────────────────────┘
-```
-
-- **`internal/proxy`**: HTTP/1.1 & HTTP/2 intercepting proxy with live flow streaming and dynamic leaf certificate generation.
-- **`internal/cert`**: ECDSA Root Certificate Authority and per-host TLS certificate minting.
-- **`internal/history`**: High-performance in-memory and disk ring buffer for transaction storage.
-- **`internal/repeater`**: Manual request replay engine with parallel execution for race conditions.
-- **`internal/intruder`**: Automated parameter attack engine (Sniper, Battering Ram, Pitchfork, Cluster Bomb).
-- **`internal/scanner`**: Passive audit engine and ActiveScan++ vulnerability checks.
-- **`internal/mcp`**: Model Context Protocol implementation for LLM assistant connectivity.
-- **`desktop/frontend`**: React 18 user interface built with TypeScript and Vite.
+- Keep protocol parsing and storage in the shared Go packages. Keep native dialogs and window lifecycle in the desktop module.
+- Keep Wails-bound method names stable when moving code between desktop files. Use feature names for files, such as `passive_audit.go`, with tests beside the implementation.
+- Keep shared React controls in `desktop/frontend/src/components/` and feature-specific controls in their feature directory when several files belong together.
+- Keep saved workspace data separate from app preferences. Changes to an open project should go to its working copy until the user saves.
 
 ---
 
 ## 2. Setting Up the Development Environment
 
 ### Prerequisites
-- Go 1.25 or newer for the desktop app, or 1.24 or newer for the standalone CLI
+- Go 1.26 or newer for both modules
 - Node.js 20.19+ in the 20.x series, or 22.12+, with npm
-- Wails v2: `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
+- Wails v2: `go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1`
 - Linux WebKitGTK & GTK3 development headers (see [INSTALLATION.md](INSTALLATION.md))
 
 ### Running in Development Mode
@@ -65,7 +43,7 @@ Run tests from the repository root and the separate desktop Go module:
 go test ./...
 
 # Test the desktop module after building the frontend:
-(cd desktop/frontend && npm run build)
+(cd desktop/frontend && npm ci && npm run build)
 (cd desktop && go test ./...)
 
 # Use the race detector when verifying concurrency changes:
@@ -86,7 +64,7 @@ npm run build
 
 - **Go**: Follow standard Go idioms (`gofmt`, `go vet`). All exported types, interfaces, and methods must have descriptive doc comments.
 - **TypeScript**: Strict type-checking is enforced (`noImplicitAny`, strict null checks). Guard all external Wails responses against `null` or `undefined`.
-- **UI/UX Aesthetics**: Maintain the information-dense, minimal frosted slate aesthetic. Avoid generic gradients, unnecessary animations, or excessive padding.
+- **UI/UX Aesthetics**: Use the shared controls and theme tokens. Check keyboard focus, narrow layouts, and overflow in data-heavy views.
 - **Security Principles**:
   - Always validate target scope before initiating automated traffic.
   - Never log unmasked authorization secrets or private keys.
@@ -99,3 +77,5 @@ Include source changes, documentation, lockfiles, tests, and synthetic fixtures.
 Keep private traffic captures, project exports, live MCP configuration, certificates, and secrets outside the checkout. Review even sanitized captures before sharing them. If publishing binaries separately, rebuild them from the intended source and verify the generated checksum manifest.
 
 For README images, build `desktop/frontend` and run `python3 scripts/refresh-readme-screenshots.py` from the repository root. The script uses Firefox and a local sample backend, so published screenshots contain no captured traffic or real certificate data. Review all generated images before publishing. Update the version section in `RELEASE_NOTES.md` for each release; keep the filename stable.
+
+Regenerate the MCP reference with `go run ./cmd/mcpdoc`. After packaging, run `python3 scripts/smoke-release.py` to verify both stdio bridges and passive loopback capture. Add `--view findings` to the screenshot command to refresh a single view. Run `bash scripts/bench-regression.sh` on Linux to measure CLI footprint, startup, and History performance. The SQLite benchmark builds a 100,000-exchange fixture before timing queries.

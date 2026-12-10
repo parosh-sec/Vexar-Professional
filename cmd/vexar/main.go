@@ -58,14 +58,6 @@ func main() {
 		hotFlows = flag.Int("hot-flows", 2000, "in-memory uncompressed flow cache threshold")
 		spoolDir = flag.String("spool-dir", "", "optional disk spool directory for cold flow payloads")
 		projFile = flag.String("project", "", "load and auto-save session project (.vexar.gz, .vexar, .json)")
-		scanURL  = flag.String("scan", "", "run a one-shot headless scan against URL and exit")
-		expFmt   = flag.String("export", "sarif", "with -scan: report format (sarif, html, markdown)")
-		outPath  = flag.String("out", "", "with -scan: write report to file instead of stdout")
-		failOn   = flag.String("fail-on", "", "with -scan: exit non-zero (2) if finding >= severity (info|low|medium|high|critical)")
-		scanAggr = flag.Bool("scan-aggressive", false, "with -scan: include aggressive active checks")
-		scanPlus = flag.Bool("scan-plus", false, "with -scan: include ActiveScan++ probes")
-		specFile = flag.String("spec", "", "with -scan: OpenAPI/Swagger or GraphQL JSON schema file to seed endpoints")
-		specGQL  = flag.Bool("graphql", false, "with -spec: treat schema file as GraphQL introspection JSON")
 		browser  = flag.Bool("browser", false, "open Chrome/Edge/Brave in a dedicated profile already routed through the proxy")
 		scopeArg = flag.String("scope", "", "comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test")
 		aiFlag   = flag.Bool("mcp", false, "let AI assistants use VEXAR over MCP on 127.0.0.1:8765")
@@ -148,27 +140,6 @@ func main() {
 				RawQuery:      it.RawQuery,
 			})
 		})
-	}
-
-	if *scanURL != "" {
-		code, err := runOneShotCIScan(context.Background(), ciScanConfig{
-			TargetURL:  *scanURL,
-			SpecPath:   *specFile,
-			GraphQL:    *specGQL,
-			Export:     *expFmt,
-			OutPath:    *outPath,
-			FailOn:     *failOn,
-			Aggressive: *scanAggr,
-			Plus:       *scanPlus,
-			Insecure:   *insecure,
-			Upstream:   *upstream,
-			Middleware: cliMW,
-			OASTClient: oastClient,
-		})
-		if err != nil {
-			fatal("%v", err)
-		}
-		os.Exit(code)
 	}
 
 	rep := repeater.New(*insecure)

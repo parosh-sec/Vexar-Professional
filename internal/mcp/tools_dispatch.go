@@ -189,12 +189,6 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Verified Intruder result in headless Chromium"
 	case "get_capabilities":
 		return "Read MCP capabilities"
-	case "start_crawl_audit":
-		return "Started Crawl & Audit"
-	case "control_crawl_audit":
-		return "Controlled Crawl & Audit"
-	case "get_crawl_audit_state":
-		return "Read Crawl & Audit state"
 	case "run_idor_probe":
 		return "Ran IDOR probe"
 	case "jwt_crack_hmac":
@@ -265,8 +259,6 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Cancelled armed intercept"
 	case "get_armed_intercepts":
 		return "Read armed intercepts"
-	case "site_scan_from_schema":
-		return "Queued schema-driven site scan"
 	case "export_har":
 		return "Exported HAR"
 	case "import_har":
@@ -371,8 +363,6 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Compared two captured flows"
 	case "decode_jwt":
 		return "Decoded JWT claims"
-	case "export_scan_report":
-		return "Exported scan report"
 	case "list_organizer_items":
 		return "Listed Organizer items"
 	case "add_to_organizer":

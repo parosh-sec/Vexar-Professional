@@ -2,13 +2,12 @@ package scanner
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
 
-func TestExtractDiscoveryCustomRulesAndReportExport(t *testing.T) {
+func TestExtractDiscoveryAndCustomRules(t *testing.T) {
 	flow := &proxy.Flow{
 		ID:     42,
 		Scheme: "https",
@@ -50,12 +49,6 @@ func TestExtractDiscoveryCustomRulesAndReportExport(t *testing.T) {
 		t.Fatalf("expected custom rule finding, got %+v", findings)
 	}
 
-	for _, fmtName := range []string{"markdown", "html", "sarif"} {
-		out, err := ExportReport(findings, fmtName)
-		if err != nil || !strings.Contains(out, "Debug Token Exposed") {
-			t.Fatalf("ExportReport(%s) failed: err=%v", fmtName, err)
-		}
-	}
 }
 
 func TestCustomRulesAreScopedPerScannerInstance(t *testing.T) {

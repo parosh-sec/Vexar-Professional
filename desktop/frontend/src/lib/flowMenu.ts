@@ -90,9 +90,6 @@ export function buildHttpFlowMenu({
   ];
 
   const sendMore: ContextMenuItem[] = [
-    ...(flowId && actions.sendToScanner
-      ? [{ label: "Active Scanner", icon: "search" as const, onClick: () => actions.sendToScanner?.(flowId) }]
-      : []),
     ...(actions.sendToDecoder && (reqRaw || respRaw)
       ? [{ label: "Decoder", icon: "decoder" as const, onClick: () => actions.sendToDecoder?.(reqRaw || respRaw) }]
       : []),

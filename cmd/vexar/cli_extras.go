@@ -1,19 +1,12 @@
 package main
 
 import (
-	"context"
 	"fmt"
-	"net/url"
 	"os"
-	"strings"
 	"sync"
 
-	"github.com/vexar/vexar/internal/activescan"
-	"github.com/vexar/vexar/internal/apischema"
 	"github.com/vexar/vexar/internal/history"
-	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/project"
-	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/repeater"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
@@ -61,9 +54,6 @@ func loadCLIProject(
 		repTabs = append(repTabs, t)
 	}
 	rep.Restore(repTabs)
-	if len(f.BChecks) > 0 {
-		_ = activescan.SetBChecks(f.BChecks)
-	}
 	if len(f.BambdaRules) > 0 {
 		_ = store.SetAutoTagRules(f.BambdaRules)
 	}
@@ -150,7 +140,6 @@ func saveCLIProject(
 		ScopeInclude:     sc.Include,
 		ScopeExclude:     sc.Exclude,
 		CustomScanRules:  findings.CustomRules(),
-		BChecks:          activescan.GetBChecks(),
 		BambdaRules:      store.AutoTagRules(),
 		TamperLibrary:    tamperEng.Library(),
 		TamperScript:     tamperScript,
@@ -159,161 +148,4 @@ func saveCLIProject(
 		Cookies:          sessEng.Jar().Cookies(),
 		CookieJarEnabled: sessEng.Jar().Enabled(),
 	})
-}
-
-type ciScanConfig struct {
-	TargetURL  string
-	Export     string
-	OutPath    string
-	FailOn     string
-	Aggressive bool
-	Plus       bool
-	Insecure   bool
-	Upstream   string
-	Middleware *proxy.SenderMiddleware
-	SpecPath   string
-	GraphQL    bool
-	OASTClient *oast.Client
-}
-
-func runOneShotCIScan(ctx context.Context, cfg ciScanConfig) (int, error) {
-	u, err := url.Parse(strings.TrimSpace(cfg.TargetURL))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return 1, fmt.Errorf("invalid -scan URL %q", cfg.TargetURL)
-	}
-	sc := scanner.New()
-	var oastGen func(int64, string) string
-	if cfg.OASTClient != nil {
-		_ = cfg.OASTClient.Start()
-		defer cfg.OASTClient.Stop()
-		cfg.OASTClient.Store().Subscribe(func(it oast.Interaction) {
-			_ = scanner.PromoteOASTCallback(sc, u.Host, cfg.TargetURL, scanner.OASTCallback{
-				FlowID:        it.FlowID,
-				RuleID:        it.RuleID,
-				Protocol:      string(it.Protocol),
-				RemoteAddr:    it.RemoteAddr,
-				CorrelationID: it.CorrelationID,
-				QName:         it.QName,
-				RawQuery:      it.RawQuery,
-			})
-		})
-		oastGen = func(flowID int64, ruleID string) string {
-			return cfg.OASTClient.GeneratePayload(flowID, ruleID)
-		}
-	}
-
-	type targetReq struct {
-		scheme string
-		host   string
-		raw    []byte
-	}
-	var targets []targetReq
-	if cfg.SpecPath != "" {
-		specBytes, err := os.ReadFile(cfg.SpecPath)
-		if err != nil {
-			return 1, fmt.Errorf("read -spec %s: %w", cfg.SpecPath, err)
-		}
-		var seeds []apischema.Seed
-		if cfg.GraphQL {
-			seeds, err = apischema.ParseGraphQL(string(specBytes), cfg.TargetURL)
-		} else {
-			seeds, err = apischema.ParseOpenAPI(string(specBytes))
-		}
-		if err != nil {
-			return 1, fmt.Errorf("parse -spec %s: %w", cfg.SpecPath, err)
-		}
-		for _, s := range seeds {
-			scheme, host := s.Scheme, s.Host
-			if scheme == "" {
-				scheme = u.Scheme
-			}
-			if host == "" {
-				host = u.Host
-			}
-			targets = append(targets, targetReq{scheme: scheme, host: host, raw: []byte(s.Raw)})
-		}
-	}
-	if len(targets) == 0 {
-		reqPath := u.RequestURI()
-		if reqPath == "" {
-			reqPath = "/"
-		}
-		raw := fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: VEXAR-CI/2.0\r\nAccept: */*\r\n\r\n", reqPath, u.Host)
-		targets = append(targets, targetReq{scheme: u.Scheme, host: u.Host, raw: raw})
-	}
-
-	for _, t := range targets {
-		activeFindings, err := activescan.Run(ctx, activescan.Config{
-			Scheme:           t.scheme,
-			Host:             t.host,
-			Raw:              t.raw,
-			InsecureUpstream: cfg.Insecure,
-			UpstreamProxy:    cfg.Upstream,
-			Aggressive:       cfg.Aggressive,
-			Plus:             cfg.Plus,
-			Middleware:       cfg.Middleware,
-			OASTGenerator:    oastGen,
-			CanaryTracker:    sc.TrackCanary,
-			OnExchange: func(_ string, _ []byte, f *proxy.Flow) int64 {
-				if f != nil {
-					sc.Inspect(f)
-					return f.ID
-				}
-				return 0
-			},
-		})
-		if err != nil {
-			return 1, fmt.Errorf("active scan failed: %w", err)
-		}
-		for _, af := range activeFindings {
-			sc.Add(af)
-		}
-	}
-
-	all := sc.Findings()
-	format := strings.TrimSpace(cfg.Export)
-	if format == "" {
-		format = "sarif"
-	}
-	report, err := scanner.ExportReport(all, format)
-	if err != nil {
-		return 1, err
-	}
-	if cfg.OutPath != "" {
-		if err := os.WriteFile(cfg.OutPath, []byte(report), 0o644); err != nil {
-			return 1, fmt.Errorf("write report %s: %w", cfg.OutPath, err)
-		}
-	} else {
-		fmt.Print(report)
-	}
-
-	if cfg.FailOn != "" {
-		thresh := severityRank(cfg.FailOn)
-		if thresh == 0 {
-			return 1, fmt.Errorf("invalid -fail-on severity %q (use info, low, medium, high, critical)", cfg.FailOn)
-		}
-		for _, f := range all {
-			if severityRank(string(f.Severity)) >= thresh {
-				return 2, nil
-			}
-		}
-	}
-	return 0, nil
-}
-
-func severityRank(s string) int {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "info":
-		return 1
-	case "low":
-		return 2
-	case "medium":
-		return 3
-	case "high":
-		return 4
-	case "critical":
-		return 5
-	default:
-		return 0
-	}
 }

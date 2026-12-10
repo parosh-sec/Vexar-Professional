@@ -28,9 +28,6 @@ func TestEmptyBridgeListsAreArrays(t *testing.T) {
 	if a.GetArmedIntercepts() == nil {
 		t.Fatal("armed requests serialized as null")
 	}
-	if a.GetScanActivity() == nil {
-		t.Fatal("scan activity serialized as null")
-	}
 }
 
 func TestSetFindingStatusBinding(t *testing.T) {
@@ -168,8 +165,7 @@ func TestPauseStopIdleNoPanic(t *testing.T) {
 	a := testApp()
 	a.PauseIntruder(true) // no attack running: must be a no-op, not a panic
 	a.PauseIntruder(false)
-	a.StopActiveScan(123) // unknown flow: no-op
-	a.StopIntruder()      // nothing running: no-op
+	a.StopIntruder() // nothing running: no-op
 }
 
 func TestConcurrentIntruderAttacks(t *testing.T) {

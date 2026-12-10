@@ -16,7 +16,6 @@ import (
 // argsFor returns tailored arguments for stateful tools; "" means {}.
 var argsFor = map[string]func(s *Server) string{
 	"get_flow":                fixed(`{"id":1}`),
-	"plan_scan":               fixed(`{"flow_id":1}`),
 	"get_flow_bytes":          fixed(`{"id":1,"part":"request"}`),
 	"compare_flows":           fixed(`{"flow_a":1,"flow_b":2}`),
 	"annotate_flow":           fixed(`{"id":1,"note":"reviewed","color":"blue"}`),
@@ -40,10 +39,6 @@ var argsFor = map[string]func(s *Server) string{
 	"start_discovery_task":      fixed(`{"base_url":"https://app.target.com/"}`),
 	"control_discovery_task":    fixed(`{"action":"status"}`),
 	"run_passive_audit":         fixed(`{"seed":"app.target.com"}`),
-	"start_active_scan":         fixed(`{"flow_id":1}`),
-	"start_site_scan":           fixed(`{"host":"app.target.com"}`),
-	"control_scan":              fixed(`{"action":"status"}`),
-	"manage_bchecks":            fixed(`{"action":"list"}`),
 	"add_finding":               fixed(`{"severity":"high","title":"Reflected XSS","detail":"q reflected","flow_id":1}`),
 	"set_finding_status": func(s *Server) string {
 		fs := s.deps.Scanner.Findings()
@@ -86,11 +81,8 @@ var argsFor = map[string]func(s *Server) string{
 	"import_har":                 fixed(`{"har":"{\"log\":{\"version\":\"1.2\",\"entries\":[]}}"}`),
 	"save_project":               fixed(`{"path":"/tmp/opencode/test-project.vexar.db"}`),
 	"load_project":               fixed(`{"path":"/tmp/opencode/test-project.vexar.db","confirm":true}`),
-	"start_crawl_audit":          fixed(`{"seed_url":"https://app.target.com/"}`),
-	"control_crawl_audit":        fixed(`{"action":"pause"}`),
 	"run_idor_probe":             fixed(`{"flow_ids":[1]}`),
 	"send_ws_batch":              fixed(`{"session_id":1,"opcode":"text","payloads":["a","b"]}`),
-	"site_scan_from_schema":      fixed(`{"schema_json":"{\"openapi\":\"3.0.0\",\"paths\":{\"/x\":{\"get\":{}}}}","endpoint_url":"https://app.target.com"}`),
 	"generate_csrf_poc":          fixed(`{"flow_id":1}`),
 	"add_scope_rule":             fixed(`{"action":"add","pattern":"app.target.com"}`),
 	"get_intruder_payload_list":  fixed(`{"id":"xss_basic"}`),

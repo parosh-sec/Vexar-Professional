@@ -134,10 +134,6 @@ func TestProMCPTools(t *testing.T) {
 		t.Fatalf("decode_jwt failed: %+v", res)
 	}
 
-	// 4. export_scan_report
-	if res, ok := srv.callTool("export_scan_report", json.RawMessage(`{"format":"sarif"}`)); !ok || res.IsError || !strings.Contains(res.Content[0]["text"], "2.1.0") {
-		t.Fatalf("export_scan_report failed: %+v", res)
-	}
 }
 
 func TestMCPSecurityReadOnlyFullRawAndProParity(t *testing.T) {

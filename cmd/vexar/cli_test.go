@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,7 +19,7 @@ import (
 	"github.com/vexar/vexar/internal/tamper"
 )
 
-func TestCLIProjectSaveLoadAndOneShotCIScan(t *testing.T) {
+func TestCLIProjectSaveLoad(t *testing.T) {
 	dir := t.TempDir()
 	projPath := filepath.Join(dir, "session.vexar.gz")
 
@@ -58,34 +55,9 @@ func TestCLIProjectSaveLoadAndOneShotCIScan(t *testing.T) {
 		t.Fatalf("restored CLI state incomplete: flows=%d bambda=%d hosts=%v", st2.Len(), len(st2.AutoTagRules()), scfg2.Hosts)
 	}
 
-	// One-shot CI scan with SARIF output and fail-on gate
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte("echo=" + r.URL.Query().Get("q")))
-	}))
-	defer srv.Close()
-
-	outReport := filepath.Join(dir, "report.sarif")
-	code, err := runOneShotCIScan(context.Background(), ciScanConfig{
-		TargetURL: srv.URL + "/?q=test",
-		Export:    "sarif",
-		OutPath:   outReport,
-		FailOn:    "low",
-		Insecure:  true,
-	})
-	if err != nil {
-		t.Fatalf("runOneShotCIScan err: %v", err)
-	}
-	if code != 2 {
-		t.Fatalf("expected exit code 2 when fail-on low matches reflection/missing headers, got %d", code)
-	}
-	raw, err := os.ReadFile(outReport)
-	if err != nil || !strings.Contains(string(raw), "2.1.0") {
-		t.Fatalf("expected SARIF 2.1.0 report file, err=%v raw=%q", err, string(raw))
-	}
 }
 
-func TestLoadCLIProjectMissingPathAndCIScanHTML(t *testing.T) {
+func TestLoadCLIProjectMissingPath(t *testing.T) {
 	dir := t.TempDir()
 	st := history.New(10)
 	sc := scanner.New()
@@ -98,31 +70,6 @@ func TestLoadCLIProjectMissingPathAndCIScanHTML(t *testing.T) {
 
 	if err := loadCLIProject(filepath.Join(dir, "does-not-exist.vexar.gz"), st, sc, rep, rs, se, te, &sm, &scfg); err != nil {
 		t.Fatalf("expected missing project path to be a no-op, got: %v", err)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("ok"))
-	}))
-	defer srv.Close()
-
-	htmlPath := filepath.Join(dir, "report.html")
-	code, err := runOneShotCIScan(context.Background(), ciScanConfig{
-		TargetURL: srv.URL + "/",
-		Export:    "html",
-		OutPath:   htmlPath,
-		FailOn:    "critical",
-		Insecure:  true,
-	})
-	if err != nil {
-		t.Fatalf("runOneShotCIScan(html) err: %v", err)
-	}
-	if code != 0 {
-		t.Fatalf("expected exit code 0 with fail-on critical on benign response, got %d", code)
-	}
-	htmlBytes, err := os.ReadFile(htmlPath)
-	if err != nil || !strings.Contains(strings.ToLower(string(htmlBytes)), "<html") {
-		t.Fatalf("expected HTML report output, err=%v len=%d", err, len(htmlBytes))
 	}
 }
 
@@ -180,7 +127,7 @@ func TestCLIMCPProToolRegistrationAndExecution(t *testing.T) {
 	toolsJSON := string(toolsRaw)
 	for _, tool := range []string{
 		"start_crawl_task", "control_crawl_task", "start_discovery_task", "search_wordlists",
-		"start_active_scan", "run_passive_audit", "manage_bchecks",
+		"run_passive_audit",
 		"control_intruder_run", "filter_intruder_results", "oast_poll", "set_tamper_enabled", "extract_target_discovery",
 	} {
 		if !strings.Contains(toolsJSON, `"`+tool+`"`) {
@@ -188,7 +135,7 @@ func TestCLIMCPProToolRegistrationAndExecution(t *testing.T) {
 		}
 	}
 
-	// Verify execution: search_wordlists & run_passive_audit & manage_bchecks.
+	// Verify execution: search_wordlists & run_passive_audit.
 	presetsResp := callMCP(2, "tools/call", map[string]any{"name": "search_wordlists", "arguments": map[string]any{}})
 	if res, _ := presetsResp["result"].(map[string]any); res["isError"] == true {
 		t.Fatalf("search_wordlists errored: %v", res)
@@ -196,10 +143,6 @@ func TestCLIMCPProToolRegistrationAndExecution(t *testing.T) {
 	auditResp := callMCP(3, "tools/call", map[string]any{"name": "run_passive_audit", "arguments": map[string]any{"host": "allowed.example"}})
 	if res, _ := auditResp["result"].(map[string]any); res["isError"] == true {
 		t.Fatalf("run_passive_audit errored: %v", res)
-	}
-	bcheckResp := callMCP(6, "tools/call", map[string]any{"name": "manage_bchecks", "arguments": map[string]any{"action": "list"}})
-	if res, _ := bcheckResp["result"].(map[string]any); res["isError"] == true {
-		t.Fatalf("manage_bchecks errored: %v", res)
 	}
 
 	// Verify security restrictions: arbitrary wordlist_path & out-of-scope target are rejected.

@@ -28,33 +28,54 @@ export function getThemeMode(): ThemeMode {
   return "system";
 }
 
-export type FontSize = "small" | "medium" | "large" | "xlarge";
+export type FontSize = "small" | "medium" | "large" | "xlarge" | "custom";
 
 const FONT_STORAGE_KEY = "vexar.fontSize";
+const CUSTOM_FONT_STORAGE_KEY = "vexar.customFontSize";
+export const UI_FONT_SIZE_CHANGED = "vexar:ui-font-size";
+export const MIN_UI_FONT_SIZE = 10;
+export const MAX_UI_FONT_SIZE = 24;
+
+function normalizeCustomFontSize(value: number): number {
+  if (!Number.isFinite(value)) return 13;
+  return Math.min(MAX_UI_FONT_SIZE, Math.max(MIN_UI_FONT_SIZE, Math.round(value * 2) / 2));
+}
+
+export function getCustomFontSize(): number {
+  try {
+    return normalizeCustomFontSize(Number(localStorage.getItem(CUSTOM_FONT_STORAGE_KEY) ?? 13));
+  } catch {
+    return 13;
+  }
+}
 export const FONT_SIZES: Record<FontSize, { label: string; px: string }> = {
   small: { label: "Compact (11px)", px: "11px" },
   medium: { label: "Standard (12.5px)", px: "12.5px" },
   large: { label: "Large (14px)", px: "14px" },
   xlarge: { label: "Extra Large (15.5px)", px: "15.5px" },
+  custom: { label: "Custom", px: "13px" },
 };
 
 export function getFontSize(): FontSize {
   try {
     const saved = localStorage.getItem(FONT_STORAGE_KEY) as FontSize;
-    if (saved && FONT_SIZES[saved]) return saved;
+    if (saved && Object.prototype.hasOwnProperty.call(FONT_SIZES, saved)) return saved;
   } catch {}
   return "medium";
 }
 
-export function applyFontSize(size: FontSize): FontSize {
+export function applyFontSize(size: FontSize, customSize = getCustomFontSize()): FontSize {
   if (typeof document !== "undefined") {
-    const px = FONT_SIZES[size]?.px || "12.5px";
+    const custom = normalizeCustomFontSize(customSize);
+    const px = size === "custom" ? `${custom}px` : FONT_SIZES[size].px;
     document.documentElement.style.fontSize = px;
     document.documentElement.style.setProperty("--ui-font-scale", String(parseFloat(px) / 13));
     try {
       localStorage.setItem(FONT_STORAGE_KEY, size);
+      if (size === "custom") localStorage.setItem(CUSTOM_FONT_STORAGE_KEY, String(custom));
     } catch {}
   }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(UI_FONT_SIZE_CHANGED));
   return size;
 }
 

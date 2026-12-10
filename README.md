@@ -53,13 +53,14 @@ Mark insertion points (`§`), combine 9 payload generators (`Text List`, `Number
 
 ![VEXAR Intruder](docs/screenshots/04-intruder.png)
 
-### 7. Scanner (Passive Audits, ActiveScan++, BChecks & Triage)
-Monitor bounded per-request scans and site audits, inspect every probe's sent request and response in **Scan traffic**, manage custom passive regex rules and declarative YAML/JSON **BChecks**, and export `CSV`, `HTML`, `Markdown`, or `SARIF v2.1.0` reports.
+### 7. Findings
 
-![VEXAR Scanner](docs/screenshots/05-scanner.png)
+Review passive observations and recorded findings, inspect linked HTTP exchanges, update triage status, and export the filtered list as CSV. **Run Passive Audit** rechecks captured traffic without sending requests.
+
+![VEXAR Findings with synthetic traffic](docs/screenshots/05-findings.png)
 
 ### 8. Tamper Script Engine
-Write synchronous Goja JavaScript `onRequest(req)` / `onResponse(res)` hooks executed directly in the traffic pipeline across Proxy, Repeater, Intruder, and Scanner, test scripts immediately with **Dry Run**, or load built-in security templates.
+Write synchronous Goja JavaScript `onRequest(req)` / `onResponse(res)` hooks executed directly in the traffic pipeline across Proxy, Repeater, Intruder, and Crawler, test scripts immediately with **Dry Run**, or load built-in security templates.
 
 ![VEXAR Tamper Script](docs/screenshots/03-tamper.png)
 
@@ -122,7 +123,7 @@ Inspect captured sessions and their frames.
 - Toggle **WebSocket Intercept** to **Hold**, **Forward**, **Edit**, or **Drop** live frames, inject ad-hoc `text` or `binary` frames into an open socket, or run batch payload fuzzing across captured connections.
 
 ### Target & Scope (`Site map`, `Scope`, `Discovery & OpenAPI`, `Auth Compare`)
-- **Site map**: Browse discovered origins and tree branches; inspect request/response pairs inline; right-click any node to add/exclude from Scope, run targeted scans, copy URLs, or arm interception.
+- **Site map**: Browse discovered origins and tree branches; inspect request/response pairs inline; right-click any node to add/exclude from Scope, copy URLs, or arm interception.
 - **Scope**: Combine **Include** and **Exclude** rules (Protocol, Host/IP/Wildcard, Port, Path prefix, Regex mode) with static-asset exclusion presets, a live **Test URL** checker, and **Drop out-of-scope traffic from Proxy History**.
 - **Discovery & OpenAPI / Crawler**:
   - Passive endpoint, secret, API key, and HTML/JS comment extraction across captured flows.
@@ -133,14 +134,9 @@ Inspect captured sessions and their frames.
 
 ---
 
-### Target & Scope vs Scanner
-Why are **Target & Scope** and **Scanner** separate tools?
+### Target & Scope and Findings
 
-| Responsibility | Target & Scope | Scanner |
-|---|---|---|
-| **Primary Role** | **Boundary definition & attack-surface mapping** | **Vulnerability detection, probing & triage** |
-| **What you do here** | Define what hosts/paths you are authorised to test (`Include` / `Exclude` rules, Regex, URL tester), inspect the Site Map, crawl pages, discover hidden paths, import OpenAPI/GraphQL specs, and run Auth Compare role checks. | Configure and launch passive checks, single-request active scans, or bounded site audits against authorised targets; inspect raw probe requests/responses in **Scan traffic**; author custom passive regex rules or YAML/JSON active **BChecks**; triage finding statuses (`new`, `confirmed`, `resolved`, `false-positive`); and export reports (`CSV`, `HTML`, `Markdown`, `SARIF v2.1.0`). |
-| **How they connect** | **Scope** acts as the safety guardrail across the entire app: Scanner refuses active probing on out-of-scope hosts unless explicitly added to Scope. | Every passive observation and active probe generated during browsing or site audits aggregates in **Scanner** alongside reproducible probe evidence. |
+Use **Target & Scope** to manage authorized hosts and paths, inspect the site map, and view crawl and discovery results. Use **Findings** to review observations from captured traffic, update triage status, and export CSV.
 
 ---
 
@@ -161,11 +157,11 @@ Why are **Target & Scope** and **Scanner** separate tools?
 - Chain ordered **Payload Processors** (`prefix`, `suffix`, `replace`, `regex_replace`, `hash`, `base64`, `url_encode`, `hmac_sha256`, `skip_regex`), assign shared **Resource Pools** for global concurrency/RPS throttling or **H2 Single-Packet Attack** protocol mode, use increment/decrement numeric steppers, grep response matches/extractions, and sort results by baseline byte length **Delta**.
 
 ### Session Engine, Proxy Core & Customization
-- **Cross-Tool Cookie Jar & Session Macros**: Automatically captures `Set-Cookie` headers and runs multi-step token refresh macros (`before_send` or `on_status` 401/403 triggers) consistently across Proxy, Repeater, Intruder, and Scanner.
+- **Cross-Tool Cookie Jar & Session Macros**: Automatically captures `Set-Cookie` headers and runs multi-step token refresh macros (`before_send` or `on_status` 401/403 triggers) consistently across Proxy, Repeater, Intruder, and Crawler.
 - **Advanced Proxy Engine**: Client/upstream HTTP/2 MITM (ALPN `h2`), Invisible Proxy mode (Host/SNI routing), SSL Pass-Through allowlist, additional listeners on custom interfaces, client mTLS certificates, and upstream `http`/`https`/`socks5` proxy chaining.
 - **Decoder, JWT & Comparer**: Encode/decode/hash pipeline + JWT decoder, signature auditor, JWK/JWKS-to-PEM converter, and attack variant generator + `Lines`/`Words`/`Bytes` differential **Comparer**.
-- **Appearance & Performance Customization (`Settings → Performance` & `Appearance`)**: Choose hardware-tuned **Performance Profiles** (`Low-End / Low RAM`, `Balanced 16 GB`, `Heavy Automation 250k+`) configuring disk spooling, gzip cold body compression, hot RAM flow cache, per-message capture caps, Scanner/Intruder/WebSocket retention, and **Reduced Effects** (zero blur/animation low-end mode); customize Theme (`System`, `Light`, `Dark`), **Accent Color**, **Interface Font**, **HTTP Message Editor Font**, **UI Scale**, **UI Density**, **Overlay Surface**, and **Corner Style**.
-- **MCP Suite (Generated, Contract-Tested Catalog + Full Raw Automation Mode)**: Local HTTP/stdio MCP integration with **Full Raw Unfiltered Mode**, configurable or **Unlimited** session request budgets, optional unrestricted scope, full session/cookie/rule/tamper middleware parity, Bambda & Dedup history search, Organizer, Match & Replace rules, Cookie Jar control, and live WebSocket frame injection alongside Scanner, Crawler, Content Discovery, BChecks, Intruder, Race bursts, and OAST. The catalog is generated from the MCP registry and contract-tested, so the advertised count always matches the callable surface.
+- **Appearance & Performance Customization (`Settings → Performance` & `Appearance`)**: Choose hardware-tuned **Performance Profiles** (`Low-End / Low RAM`, `Balanced 16 GB`, `Heavy Automation 250k+`) configuring disk spooling, gzip cold body compression, hot RAM flow cache, per-message capture caps, Intruder and WebSocket retention, and **Reduced Effects** (zero blur/animation low-end mode); customize Theme (`System`, `Light`, `Dark`), **Accent Color**, **Interface Font**, **HTTP Message Editor Font**, **UI Scale**, **UI Density**, **Overlay Surface**, and **Corner Style**.
+- **MCP Suite (Generated, Contract-Tested Catalog + Full Raw Automation Mode)**: Local HTTP/stdio MCP integration with **Full Raw Unfiltered Mode**, configurable or **Unlimited** session request budgets, optional unrestricted scope, full session/cookie/rule/tamper middleware parity, Bambda & Dedup history search, Organizer, Match & Replace rules, Cookie Jar control, and live WebSocket frame injection alongside Findings, Crawler, Content Discovery, Intruder, Race bursts, and OAST. The catalog is generated from the MCP registry and contract-tested, so the advertised count always matches the callable surface.
 
 ---
 
@@ -177,13 +173,13 @@ Press <kbd>?</kbd> anywhere to view the interactive shortcut reference:
 | :--- | :--- | :--- |
 | <kbd>Ctrl+B</kbd> | **Toggle Navigation Drawer** | Global overlay drawer without resizing layout |
 | <kbd>Ctrl+K</kbd> / <kbd>/</kbd> | **Focus Search / Filter** | Focuses table search and filter inputs |
-| <kbd>Ctrl+R</kbd> | **Send to Repeater** | Proxy History, Intercept, Site Map, Scanner findings |
+| <kbd>Ctrl+R</kbd> | **Send to Repeater** | Proxy History, Intercept, Site Map, Findings |
 | <kbd>Ctrl+I</kbd> | **Send to Intruder** | Proxy History, Intercept, Repeater active tab, Site Map |
 | <kbd>Ctrl+Space</kbd> / <kbd>Ctrl+Enter</kbd> | **Send Request / Forward** | Sends in Repeater; Forwards held item in Intercept |
 | <kbd>Ctrl+T</kbd> | **Toggle Intercept** | Globally toggles request interception on / off |
 | <kbd>Ctrl+Shift+D</kbd> / <kbd>Alt+D</kbd> | **Drop / Batch Duplicate** | Drops held transaction in Intercept; Batch duplicates in Repeater |
 | <kbd>Ctrl+D</kbd> / <kbd>Ctrl+W</kbd> | **Duplicate / Close Tab** | Clones or closes the active Repeater tab |
-| <kbd>Ctrl+1</kbd> .. <kbd>Ctrl+9</kbd> | **Switch Top Tool** | 1: History, 2: WS, 3: Intercept, 4: Target, 5: Repeater, 6: Intruder, 7: Scanner, 8: OAST, 9: Settings |
+| <kbd>Ctrl+1</kbd> .. <kbd>Ctrl+9</kbd> | **Switch Top Tool** | 1: History, 2: Intercept, 3: WebSocket, 4: Target, 5: Repeater, 6: Intruder, 7: Findings, 8: OAST, 9: Settings |
 | <kbd>Ctrl+F</kbd> | **Find in Message** | In-message search across headers and bodies |
 | <kbd>Ctrl+Shift+L</kbd> | **Cycle Theme** | Cycles System, Light, and Dark modes |
 | <kbd>Ctrl+0</kbd> / <kbd>+ / -</kbd> | **Scale Interface Font** | Cycles Compact / Standard / Large / Extra Large |
@@ -196,14 +192,14 @@ Choose the file for your operating system and how you want to use VEXAR. Publish
 
 | I want to… | File | What to do |
 |---|---|---|
-| Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. The current build was cross-compiled and still needs a native Windows smoke test. |
+| Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. Available where a release lists the EXE. See the source build instructions otherwise. |
 | Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.6.1_amd64.deb` | Run `sudo apt install ./vexar_2.6.1_amd64.deb` in the download directory, then open VEXAR from the app menu. |
 | Run the desktop app on Linux x64 without a system package | `vexar-v2.6.1-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
 | Run VEXAR without a desktop window on Linux x64 | `vexar-cli-linux-amd64` | Run `chmod +x vexar-cli-linux-amd64`, then use `./vexar-cli-linux-amd64 -help`. |
 
 ### Windows first run
 
-1. Save the EXE in a folder where you want to keep it, then double-click it. The local build is in `dist-release`.
+1. If your release includes the EXE, save it in a folder where you want to keep it and double-click it.
 2. If prompted, install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/), then reopen VEXAR.
 3. Start a project and open the managed browser. Check **History** for the first captured request.
 
@@ -211,7 +207,7 @@ The EXE is unsigned, so Windows may show a trust warning. Verify the download so
 
 ### macOS
 
-There is no prebuilt macOS artifact in this release. The repository has [macOS build instructions](docs/INSTALLATION.md#macos-build-from-source), but a macOS build and native smoke test remain unverified.
+The Linux release packaging script does not produce a macOS artifact. The repository has [macOS build instructions](docs/INSTALLATION.md#macos-build-from-source), but a macOS build and native smoke test remain unverified.
 
 I don’t have a Mac handy. The first macOS smoke test is waiting for someone with an Apple on their desk.
 
@@ -221,8 +217,8 @@ I don’t have a Mac handy. The first macOS smoke test is waiting for someone wi
 
 ### Prerequisites
 - **Go**: 1.26+
-- **Node.js**: 20.19+ or 22.12+, with `npm`
-- **Wails v2 CLI**: `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
+- **Node.js**: 20.19+ on the 20.x line, or 22.12+, with `npm`
+- **Wails v2 CLI**: `go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1`
 - **Linux System Libraries** (Debian / Ubuntu / Kali):
   ```bash
   sudo apt install -y build-essential libgtk-3-dev libwebkit2gtk-4.1-dev libnss3-tools
@@ -238,8 +234,7 @@ wails build -tags webkit2_41 -clean
 
 # 2. Headless CLI binary
 cd ..
-go build -o vexar-cli ./cmd/vexar
-./vexar-cli -addr 127.0.0.1:8080 -scope "target.internal"
+go run ./cmd/vexar -help
 
 # 3. Package and verify v2.6.1 artifacts
 ./scripts/package-release.sh v2.6.1
@@ -250,100 +245,31 @@ Set `VEXAR_DATA_DIR` to isolate configuration, certificates, and project data du
 
 ---
 
-## Architecture
+## Repository layout
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│               Frontend Interface (React 18 + TypeScript)        │
-│          Minimalist Frosted Slate UI • CSS Grid • Vite          │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │ IPC Bridge (Wails v2)
-┌────────────────────────────────┴────────────────────────────────┐
-│               Desktop Shell (Go + Wails Runtime)                │
-│       Window Lifecycle • Native Dialogs • System CA Trust       │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │ Direct Go Package Imports
-┌────────────────────────────────┴────────────────────────────────┐
-│                   Core Security & Proxy Engine                  │
-│   internal/proxy     internal/cert     internal/history         │
-│   internal/repeater  internal/intruder internal/scanner         │
-│   internal/activescan internal/crawler internal/discovery       │
-│   internal/session   internal/pool     internal/tamper          │
-│   internal/oast      internal/jwt      internal/sitemap         │
-│   internal/rules     internal/scope    internal/organizer       │
-│   internal/mcp       internal/trust    internal/har             │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Path | Responsibility |
+|---|---|
+| `cmd/vexar/` | Headless CLI entry point |
+| `cmd/mcpdoc/` | Generator for the MCP tool reference |
+| `internal/` | Shared Go packages for proxying, history, passive findings, project storage, and protocol handling |
+| `desktop/` | Wails entry point, native dialogs, lifecycle, and desktop bindings |
+| `desktop/frontend/src/` | React views, shared controls, styles, and the typed Wails bridge |
+| `extension/` | Chromium companion extension |
+| `scripts/` and `docs/` | Build, verification, and documentation tooling |
+
+Scope, rules, and captured traffic belong to the workspace. Save a project to reopen that state later. Appearance, including custom interface font size, is stored separately. See the [contributor guide](docs/CONTRIBUTING.md) for module boundaries and verification commands.
 
 ---
 
-## CLI Options
+## CLI options
 
-```
-Usage of vexar:
-  -addr string
-        proxy listen address (default "127.0.0.1:8080")
-  -browser
-        open Chrome/Edge/Brave in a dedicated profile already routed through the proxy
-  -cadir string
-        directory holding the root CA (default "~/.vexar")
-  -cookies
-        enable shared Cookie Jar capture/injection for outbound tools
-  -export-ca string
-        write the root CA certificate to this path and exit
-  -fail-on string
-        with -scan: exit non-zero (2) if finding >= severity (info|low|medium|high|critical)
-  -hot-flows int
-        in-memory uncompressed flow cache threshold (default 2000)
-  -insecure-upstream
-        skip verification of upstream TLS certificates (default true)
-  -max-flows int
-        maximum retained transactions (default 100000)
-  -mcp
-        let AI assistants use VEXAR over MCP on 127.0.0.1:8765
-  -mcp-allow-all-scope
-        with -mcp: allow testing any host without pre-listed -scope (authorized labs only)
-  -mcp-budget int
-        with -mcp: max requests per session (0 = Unlimited when -mcp-full-raw, else 500)
-  -mcp-full-raw
-        with -mcp: enable Full Raw unfiltered automation mode (unmasked, 4 MiB body limit)
-  -mcp-mask
-        with -mcp: mask recognized credentials in tool responses
-  -mcp-no-mask
-        deprecated alias: raw MCP responses are already the default
-  -mcp-readonly
-        with -mcp: the assistant may read traffic but not send requests
-  -mcp-unlimited
-        with -mcp: remove per-session request budget cap
-  -out string
-        with -scan: write report to file instead of stdout
-  -project string
-        load and auto-save session project (.vexar.gz, .vexar, .json)
-  -scan string
-        run a one-shot headless scan against URL and exit
-  -scan-aggressive
-        with -scan: include aggressive active checks
-  -scan-plus
-        with -scan: include ActiveScan++ probes
-  -export string
-        with -scan: report format (sarif, html, markdown) (default "sarif")
-  -scope string
-        comma-separated target hosts; only these are recorded, and the only ones an AI assistant may test
-  -spool-dir string
-        optional disk spool directory for cold flow payloads
-  -tamper string
-        path to JavaScript tamper script executed across proxy/tools
-  -upstream string
-        optional upstream HTTP/HTTPS/SOCKS5 proxy URL
-```
-
----
+Run the installed CLI with `vexar-cli -help`, or run `go run ./cmd/vexar -help` from a checkout. The CLI help reflects the flags supported by the executable you are running.
 
 ## Documentation Index
 
 - [Comprehensive Installation Guide](docs/INSTALLATION.md)
 - [Module-by-Module User Guide](docs/USER_GUIDE.md)
-- [Model Context Protocol (AI) Setup](docs/MCP_INTEGRATION.md)
+- [Model Context Protocol setup](docs/MCP_INTEGRATION.md) and [generated tool catalog](docs/MCP_TOOLS.md)
 - [Developer & Contributing Guide](docs/CONTRIBUTING.md)
 - [Release Notes](RELEASE_NOTES.md)
 

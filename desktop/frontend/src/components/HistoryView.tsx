@@ -1,17 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import SelectMenu from "./SelectMenu";
 import {
   api,
   BambdaRule,
   copyText,
-  downloadFile,
   exportFlowsToCSV,
-  exportFlowsToHAR,
   exportFlowsToJSON,
   exportFlowsToRawHTTP,
   hostOf,
-  isNotTarget,
   matchesTarget,
   on,
   Entry,
@@ -52,19 +48,15 @@ function loadPageSize(): number {
 }
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
-const EXPORT_FORMATS: [string, string, string][] = [
-  ["har", "HAR 1.2 Archive", ".har"],
-  ["curl", "cURL Commands Script", ".sh"],
-  ["csv", "CSV Spreadsheet", ".csv"],
-  ["raw", "Raw HTTP Traffic", ".txt"],
-  ["json", "JSON Flows Dump", ".json"],
+type ExportFormat = "har" | "curl" | "csv" | "csv-full" | "raw" | "json";
+const EXPORT_FORMATS: [ExportFormat, string, string][] = [
+  ["har", "HAR archive", ".har"],
+  ["json", "JSON with requests and responses", ".json"],
+  ["raw", "HTTP requests and responses", ".txt"],
+  ["csv-full", "CSV with requests and responses", ".csv"],
+  ["csv", "CSV summary", ".csv"],
+  ["curl", "cURL requests", ".sh"],
 ];
-async function runAggressiveScan(fn: () => void | Promise<unknown>) {
-  if (await confirmDialog("Aggressive scan sends boolean/time-based SQLi, command-injection and SSRF probes, which make the target do real work. Only run this against systems you are authorised to test.\n\nContinue?", { title: "Confirm Aggressive Scan", confirmLabel: "Start Scan", danger: true })) {
-    void fn();
-  }
-}
-
 interface FilterPreset {
   name: string;
   filter: string;
@@ -125,22 +117,10 @@ function storePresets(next: FilterPreset[]) {
   }
 }
 
-const PLUS_KEY = "vexar.activeScanPlus";
-
-function loadPlus(): boolean {
-  try {
-    const v = localStorage.getItem(PLUS_KEY);
-    return v === "1";
-  } catch {
-    return false;
-  }
-}
-
 interface Props {
   onSendToRepeater: (flowId: number) => void;
   onSendToIntruder: (flow: FlowView) => void;
-  onOpenScanner: () => void;
-  onConfigureScan: (flowId: number) => void;
+  onOpenFindings: () => void;
   focusFlow?: number | null;
   clearFocus?: () => void;
   isVisible?: boolean;
@@ -149,8 +129,7 @@ interface Props {
 export default function HistoryView({
   onSendToRepeater,
   onSendToIntruder,
-  onOpenScanner,
-  onConfigureScan,
+  onOpenFindings,
   focusFlow,
   clearFocus,
   isVisible = true,
@@ -190,9 +169,6 @@ export default function HistoryView({
   const [bambdaRuleErr, setBambdaRuleErr] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [presets, setPresets] = useState<FilterPreset[]>(loadPresets);
-  const [scanning, setScanning] = useState<Set<number>>(new Set());
-  const [scanErr, setScanErr] = useState("");
-  const [plus, setPlus] = useState(loadPlus);
   const [comment, setComment] = useState("");
   const [highlight, setHighlight] = useState("");
   const [poc, setPoc] = useState<string | null>(null);
@@ -208,39 +184,6 @@ export default function HistoryView({
     } catch { }
     return "vertical";
   });
-  const [scanMenuOpen, setScanMenuOpen] = useState(false);
-  const scanMenuButton = useRef<HTMLButtonElement>(null);
-  const scanMenuPanel = useRef<HTMLDivElement>(null);
-  const [scanMenuPosition, setScanMenuPosition] = useState({ top: 0, left: 0 });
-
-  useLayoutEffect(() => {
-    if (!scanMenuOpen) return;
-    const position = () => {
-      const rect = scanMenuButton.current?.getBoundingClientRect();
-      if (!rect) return;
-      const width = 260;
-      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-      const top = rect.bottom + 8 + 210 > window.innerHeight ? Math.max(8, rect.top - 218) : rect.bottom + 8;
-      setScanMenuPosition({ top, left });
-    };
-    const closeOutside = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!scanMenuButton.current?.contains(target) && !scanMenuPanel.current?.contains(target)) setScanMenuOpen(false);
-    };
-    const closeEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setScanMenuOpen(false); };
-    position();
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeEscape);
-    return () => {
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeEscape);
-    };
-  }, [scanMenuOpen]);
-
   // Scope filter state
   const [scope, setScope] = useState<ScopeConfig>({ enabled: false, hosts: [] });
   const [inScopeOnly, setInScopeOnly] = useState<boolean>(() => {
@@ -418,66 +361,44 @@ export default function HistoryView({
     notify(`Queued ${ids.length} requests into Repeater.`, "ok");
   };
 
-  const batchActiveScan = async (aggressive: boolean) => {
-    if (selectedIds.size === 0) return;
-    const ids = Array.from(selectedIds);
-    notify(`Queuing ${ids.length} flows for active scan…`, "ok");
-    for (const id of ids) {
-      try {
-        const f = await api.getFlow(id);
-        await activeScan(f, aggressive, false);
-      } catch { }
-    }
-    onOpenScanner();
-  };
-
-  const runExport = async (ids: number[] | null, format: "har" | "curl" | "csv" | "raw" | "json") => {
+  const runExport = async (ids: number[] | null, format: ExportFormat, limit?: number) => {
     setExportMenuPos(null);
     setBatchExportPos(null);
-    if (ids !== null && ids.length === 0) {
-      notify("No flows to export.", "warn");
-      return;
-    }
     setExportBusy(true);
     try {
-      const ts = new Date().toISOString().slice(0, 19).replace(/[:.]/g, "-");
-      let entries: Entry[];
-      if (ids === null) {
-        entries = await api.listHistorySnapshot(queryRef.current);
-        ids = entries.map((entry) => entry.id);
-      } else {
-        entries = await api.historyEntriesByID(ids);
-      }
-      if (ids.length === 0) { notify("No flows to export.", "warn"); return; }
-      if (format === "csv") {
-        downloadFile(`vexar-history-${ts}.csv`, exportFlowsToCSV(entries), "text/csv");
-        notify(`Exported ${entries.length} flows to CSV.`, "ok");
+      const entries = ids !== null
+        ? await api.historyEntriesByID(ids)
+        : limit !== undefined && limit <= 10000
+          ? (await api.listHistoryPage({ ...queryRef.current, offset: 0, limit })).entries
+          : (await api.listHistorySnapshot(queryRef.current)).slice(0, limit ?? Infinity);
+      if (entries.length === 0) {
+        notify("No flows to export.", "warn");
         return;
       }
-      notify(`Preparing export for ${ids.length} flows…`, "ok");
-      setExportProgress({ done: 0, total: ids.length });
-      const flows: FlowView[] = [];
-      for (let i = 0; i < ids.length; i++) {
-        try {
-          flows.push(await api.getFlow(ids[i]));
-        } catch { }
-        if ((i + 1) % 25 === 0 || i + 1 === ids.length) {
-          setExportProgress({ done: i + 1, total: ids.length });
-        }
+      if (ids !== null && entries.length !== ids.length) {
+        throw new Error("Some selected exchanges are no longer available. Refresh History and select them again.");
       }
+      let path: string;
       if (format === "har") {
-        downloadFile(`vexar-export-${ts}.har`, exportFlowsToHAR(flows), "application/json");
-        notify(`Exported ${flows.length} flows to HAR.`, "ok");
-      } else if (format === "curl") {
-        downloadFile(`vexar-curl-${ts}.sh`, exportFlowsToCurl(flows), "text/x-shellscript");
-        notify(`Exported ${flows.length} curl commands.`, "ok");
-      } else if (format === "raw") {
-        downloadFile(`vexar-raw-${ts}.txt`, exportFlowsToRawHTTP(flows), "text/plain");
-        notify(`Exported ${flows.length} raw HTTP exchanges.`, "ok");
-      } else if (format === "json") {
-        downloadFile(`vexar-flows-${ts}.json`, exportFlowsToJSON(flows), "application/json");
-        notify(`Exported ${flows.length} flows to JSON.`, "ok");
+        path = await api.saveHistoryHAR(entries.map((entry) => entry.id));
+      } else if (format === "csv") {
+        path = await api.saveHistoryExport("csv", exportFlowsToCSV(entries));
+      } else {
+        const flows: FlowView[] = [];
+        setExportProgress({ done: 0, total: entries.length });
+        for (const entry of entries) {
+          flows.push(await api.getFlow(entry.id));
+          if (flows.length % 25 === 0 || flows.length === entries.length) {
+            setExportProgress({ done: flows.length, total: entries.length });
+          }
+        }
+        const content = format === "csv-full" ? exportFlowsToCSV(entries, flows)
+          : format === "raw" ? exportFlowsToRawHTTP(flows)
+          : format === "json" ? exportFlowsToJSON(flows)
+          : exportFlowsToCurl(flows);
+        path = await api.saveHistoryExport(format === "csv-full" ? "csv" : format, content);
       }
+      if (path) notify(`Saved History export to ${path}`, "ok");
     } catch (e: any) {
       notify(`Export failed: ${e?.message ?? e}`, "error");
     } finally {
@@ -495,20 +416,10 @@ export default function HistoryView({
     const offFlow = on("proxy:flow", markOrRefresh);
     const offChanged = on("history:changed", markOrRefresh);
     const offProj = on("project:loaded", markOrRefresh);
-    const offScan = on("activescan:done", (d: { flowId?: number; message?: string }) => {
-      setScanning((prev) => {
-        const next = new Set(prev);
-        if (d && typeof d.flowId === "number") next.delete(d.flowId);
-        else next.clear(); // legacy string payload: clear conservatively
-        return next;
-      });
-      if (d && d.message) setScanErr(d.message);
-    });
     return () => {
       offFlow();
       offChanged();
       offProj();
-      offScan();
     };
   }, []);
 
@@ -683,55 +594,6 @@ export default function HistoryView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusFlow]);
 
-  // Only targets may be scanned; offer to add this request's host.
-  const activeScan = async (flow: FlowView, aggressive: boolean, openScanner = true) => {
-    setScanErr("");
-    setScanning((prev) => new Set(prev).add(flow.id));
-    const drop = () =>
-      setScanning((prev) => {
-        const next = new Set(prev);
-        next.delete(flow.id);
-        return next;
-      });
-    try {
-      await api.activeScan(flow.id, aggressive, plus);
-      if (openScanner) onOpenScanner();
-    } catch (e) {
-      drop();
-      if (!isNotTarget(e)) {
-        setScanErr("Active scan failed: " + ((e as any)?.message ?? e));
-        return;
-      }
-      const host = hostOf(flow.host);
-      if (!(await confirmDialog(`${host} isn't one of your targets, and VEXAR only scans targets.\n\nAdd ${host} as a target and scan? Only do this for sites you're allowed to test.`, { title: "Add Scan Target", confirmLabel: "Add Target & Scan" }))) {
-        return;
-      }
-      try {
-        await api.addTarget(host);
-      } catch (err: any) {
-        setScanErr("Add target failed: " + (err?.message ?? err));
-        return;
-      }
-      setScanning((prev) => new Set(prev).add(flow.id));
-      try {
-        await api.activeScan(flow.id, aggressive, plus);
-        if (openScanner) onOpenScanner();
-      } catch (err: any) {
-        drop();
-        setScanErr("Active scan failed: " + (err?.message ?? err));
-      }
-    }
-  };
-
-  const togglePlus = (on: boolean) => {
-    setPlus(on);
-    try {
-      localStorage.setItem(PLUS_KEY, on ? "1" : "0");
-    } catch {
-      /* storage unavailable: the choice lasts until reload */
-    }
-  };
-
   const savePreset = async () => {
     const name = await promptDialog("Name this filter preset:", "", { title: "Save Filter Preset" });
     if (!name?.trim()) return;
@@ -776,12 +638,11 @@ export default function HistoryView({
 
   const saveAnnotation = async () => {
     if (view == null) return;
-    setScanErr("");
     try {
       await api.annotateFlow(view.id, comment, highlight);
       refresh();
     } catch (e: any) {
-      setScanErr("Save note failed: " + (e?.message ?? e));
+      notify("Save note failed: " + (e?.message ?? e), "error");
     }
   };
 
@@ -863,9 +724,8 @@ export default function HistoryView({
     try {
       const f = await api.getFlow(id);
       const text = part === "request" ? f.requestRaw : f.responseRaw;
-      const filename = `flow-${id}-${part}.http`;
-      downloadFile(filename, text, "text/plain");
-      notify(`Saved to ${filename}`, "ok");
+      const path = await api.saveHistoryExport(part, text);
+      if (path) notify(`Saved to ${path}`, "ok");
     } catch (e: any) {
       notify(`Save failed: ${e?.message ?? e}`, "error");
     }
@@ -904,15 +764,6 @@ export default function HistoryView({
     }
   };
 
-  const scanFromMenu = async (id: number, aggressive: boolean) => {
-    try {
-      const f = await api.getFlow(id);
-      await activeScan(f, aggressive);
-    } catch (e: any) {
-      notify(`Scan failed: ${e?.message ?? e}`, "error");
-    }
-  };
-
   const ctxRow = ctx ? rows.find((r) => r.id === ctx.id) : undefined;
   const ctxHost = ctxRow?.host;
   const ctxBare = ctxHost ? hostOf(ctxHost) : "";
@@ -940,17 +791,6 @@ export default function HistoryView({
         },
         onSendToIntruder: () => void sendFlowToIntruder(ctx.id),
         extraSendItems: [
-          {
-            label: "Active Scan (Safe)",
-            icon: "search",
-            onClick: () => void scanFromMenu(ctx.id, false),
-          },
-          {
-            label: "Active Scan+ (Aggressive)",
-            icon: "alert",
-            danger: true,
-            onClick: () => void runAggressiveScan(() => scanFromMenu(ctx.id, true)),
-          },
           { separator: true },
           {
             label: "Organizer",
@@ -1247,6 +1087,9 @@ export default function HistoryView({
           </button>
           <div id="history-secondary-actions" className="row wrap toolbar-secondary">
             <span className="history-toolbar-divider" aria-hidden="true" />
+            <button type="button" className="history-action" onClick={onOpenFindings}>
+              <Icon name="shield" size={14} /> Open Findings
+            </button>
             <button
               className="history-action"
               title={layout === "vertical" ? "Switch to Side-by-Side view" : "Switch to Top/Bottom view"}
@@ -1304,7 +1147,22 @@ export default function HistoryView({
                   y={exportMenuPos.y}
                   anchorRef={exportBtnRef}
                   onClose={() => setExportMenuPos(null)}
-                  items={EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(null, fmt as any) }))}
+                  items={[
+                    { label: `All matching exchanges (${total})`, submenu: EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(null, fmt) })) },
+                    { label: "First N matching exchanges", submenu: EXPORT_FORMATS.map(([fmt, label, hint]) => ({
+                      label, hint, onClick: async () => {
+                        const input = await promptDialog("How many matching exchanges should be exported, in the current table order?", String(Math.min(total, 100)));
+                        if (input === null) return;
+                        const count = Number(input);
+                        if (!Number.isSafeInteger(count) || count < 1 || count > total) {
+                          notify(`Enter a whole number from 1 to ${total}.`, "warn");
+                          return;
+                        }
+                        void runExport(null, fmt, count);
+                      },
+                    })) },
+                    { label: `Selected exchanges (${selectedIds.size})`, disabled: selectedIds.size === 0, submenu: EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(Array.from(selectedIds), fmt) })) },
+                  ]}
                 />
               )}
             </div>
@@ -1346,10 +1204,6 @@ export default function HistoryView({
             <Icon name="repeat" size={12} />
             Send to Repeater ({selectedIds.size})
           </button>
-          <button onClick={() => batchActiveScan(false)}>
-            <Icon name="search" size={12} />
-            Active Scan ({selectedIds.size})
-          </button>
           <div className="export-dropdown">
             <button
               ref={batchExportBtnRef}
@@ -1377,7 +1231,7 @@ export default function HistoryView({
                 y={batchExportPos.y}
                 anchorRef={batchExportBtnRef}
                 onClose={() => setBatchExportPos(null)}
-                items={EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(Array.from(selectedIds), fmt as any) }))}
+                items={EXPORT_FORMATS.map(([fmt, label, hint]) => ({ label, hint, onClick: () => void runExport(Array.from(selectedIds), fmt) }))}
               />
             )}
           </div>
@@ -1431,89 +1285,6 @@ export default function HistoryView({
                   CSRF PoC
                 </button>
 
-                <div className="pr">
-                  {scanning.has(view.id) ? (
-                    <button
-                      className="danger"
-                      onClick={async () => {
-                        try {
-                          await api.stopActiveScan(view.id);
-                        } catch (e: any) {
-                          setScanErr("Stop scan failed: " + (e?.message ?? e));
-                        }
-                        setScanning((prev) => {
-                          const next = new Set(prev);
-                          next.delete(view.id);
-                          return next;
-                        });
-                      }}
-                      title="Stop the running active scan for this request"
-                    >
-                      <Icon name="stop" size={13} />
-                      Stop scan
-                    </button>
-                  ) : (
-                    <button
-                      ref={scanMenuButton}
-                      onClick={() => setScanMenuOpen((o) => !o)}
-                      title="Active scanning options"
-                      className="primary"
-                    >
-                      <Icon name="search" size={13} />
-                      Active Scan ▾
-                    </button>
-                  )}
-                  {scanMenuOpen && !scanning.has(view.id) && createPortal(
-                    <div
-                      ref={scanMenuPanel}
-                      className="history-scan-menu"
-                      style={{ top: scanMenuPosition.top, left: scanMenuPosition.left }}
-                    >
-                      <button
-                        style={{ justifyContent: "flex-start" }}
-                        onClick={() => {
-                          setScanMenuOpen(false);
-                          activeScan(view, false);
-                        }}
-                      >
-                        <Icon name="search" size={13} />
-                        Active Scan (Safe)
-                      </button>
-                      <button
-                        className="danger jfs"
-                        onClick={() => {
-                          setScanMenuOpen(false);
-                          void runAggressiveScan(() => activeScan(view, true));
-                        }}
-                      >
-                        <Icon name="alert" size={13} />
-                        Active Scan+ (Aggressive)
-                      </button>
-                      <button onClick={() => { setScanMenuOpen(false); onConfigureScan(view.id); }}>
-                        <Icon name="settings" size={13} />
-                        Configure Scan…
-                      </button>
-                      <label
-                        className="row"
-                        style={{ padding: "4px 8px", cursor: "pointer", fontSize: 11.5 }}
-                        title="Run checks from ActiveScan++ (Host header poisoning, ESI, XML/SAML, exposed files)"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={plus}
-                          onChange={(e) => togglePlus(e.target.checked)}
-                        />
-                        <span>Enable ActiveScan++</span>
-                      </label>
-                    </div>, document.body
-                  )}
-                </div>
-
-                {scanErr && (
-                  <span className="err-text" title={scanErr}>
-                    {scanErr.length > 60 ? scanErr.slice(0, 60) + "…" : scanErr}
-                  </span>
-                )}
               </div>
 
               <div className="toolbar g8" style={{ paddingTop: 0 }}>

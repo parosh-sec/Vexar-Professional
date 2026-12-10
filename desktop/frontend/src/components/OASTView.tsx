@@ -42,15 +42,6 @@ export default function OASTView() {
     });
   }, []);
 
-  const updatePayload = useCallback((domain: string) => {
-    setCurrentPayload(domain);
-    if (domain) {
-      try {
-        localStorage.setItem("vexar_oast_payload", domain);
-      } catch {}
-    }
-  }, []);
-
   const refreshInteractions = useCallback(async () => {
     try {
       const list = await api.oastGetInteractions();
@@ -58,24 +49,13 @@ export default function OASTView() {
       api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
       const st = await api.oastGetStatus();
       setStatus(st);
-      if (st.activePayload) {
-        updatePayload(st.activePayload);
-      } else {
-        const saved = localStorage.getItem("vexar_oast_payload");
-        if (saved) {
-          setCurrentPayload((prev) => prev || saved);
-        }
-      }
+      if (st.activePayload) setCurrentPayload(st.activePayload);
     } catch {
       // Backend not yet ready
     }
-  }, [updatePayload]);
+  }, []);
 
   useEffect(() => {
-    // Restore saved payload on initial mount
-    const saved = localStorage.getItem("vexar_oast_payload");
-    if (saved) setCurrentPayload(saved);
-
     void refreshInteractions();
 
     const unsub = on("oast:interaction", (item: OASTInteraction) => {
@@ -85,14 +65,19 @@ export default function OASTView() {
       });
       notify(`OAST callback received (${(item.protocol || "DNS").toUpperCase()}) from ${item.remoteAddr || item.clientIp || "remote"}`, "info");
     });
-    return unsub;
-  }, [refreshInteractions]);
+    const offProject = on("project:loaded", () => {
+      setCurrentPayload("");
+      selectInteraction(null);
+      void refreshInteractions();
+    });
+    return () => { unsub(); offProject(); };
+  }, [refreshInteractions, selectInteraction]);
 
   const handleGenerate = async () => {
     setGenerating(true);
     try {
       const res = await api.oastGeneratePayload("manual");
-      updatePayload(res.domain);
+      setCurrentPayload(res.domain);
       api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
       const st = await api.oastGetStatus();
       setStatus(st);
@@ -359,7 +344,7 @@ export default function OASTView() {
                       body: localBody,
                     });
                     setLocalBound(st.httpAddr);
-                    updatePayload(st.httpAddr);
+                    setCurrentPayload(st.httpAddr);
                     notify(`Local OAST listener running on http://${st.httpAddr}/`, "ok");
                   } catch (e: any) {
                     notify(String(e?.message ?? e), "error");
@@ -643,7 +628,7 @@ export default function OASTView() {
                             value: p.domain,
                             label: `${p.domain} (${p.ruleId})`,
                           }))}
-                          onChange={updatePayload}
+                          onChange={setCurrentPayload}
                         />
                       </div>
                     )}

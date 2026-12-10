@@ -1137,19 +1137,12 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         <div className="row wrap">
           <h3>Payload sets</h3>
           {multiSet && (
-            <div className="seg-control" role="tablist" aria-label="Payload set index">
-              {activeSession.payloadSets.map((_, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  role="tab"
-                  className={idx === activeSetIndex ? "active" : ""}
-                  onClick={() => patchActive({ payloadSetIndex: idx })}
-                >
-                  Set {idx + 1}
-                </button>
-              ))}
-            </div>
+            <SelectMenu
+              ariaLabel="Select payload set"
+              value={String(activeSetIndex)}
+              options={activeSession.payloadSets.map((_, index) => ({ value: String(index), label: `Set ${index + 1}` }))}
+              onChange={(index) => patchActive({ payloadSetIndex: Number(index) })}
+            />
           )}
           <span className="grow" />
           <span className="pill mono">{estimatedPayloads}</span>
@@ -1752,8 +1745,6 @@ export default function IntruderView({ seed, clearSeed }: Props) {
           onSetGroup={(id, group) => updateSession(id, (cur) => ({ ...cur, group }))}
           onClose={(id) => void handleCloseTab(id)}
         />
-
-        <span className="grow" />
 
         {activeRunningCount > 0 && <span className="pill" style={{ color: "var(--accent)" }}>{activeRunningCount} active</span>}
 

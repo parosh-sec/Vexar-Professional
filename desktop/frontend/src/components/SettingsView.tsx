@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, SingleScanOptions, StoredCookie, TrustStatus } from "../lib/api";
+import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, StoredCookie, TrustStatus } from "../lib/api";
 import { notify } from "../lib/toast";
 import { confirmDialog } from "../lib/dialogs";
 import { ThemePicker } from "./ThemeToggle";
@@ -22,6 +22,10 @@ import {
   FontSize,
   getAppearanceSettings,
   getFontSize,
+  getCustomFontSize,
+  MIN_UI_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
+  UI_FONT_SIZE_CHANGED,
   RADIUS_MODES,
   RadiusKey,
   INTERFACE_STYLES,
@@ -104,7 +108,7 @@ const CATEGORIES: CategoryDef[] = [
   { key: "proxy", label: "Proxy", icon: "globe" },
   { key: "scope", label: "Scope", icon: "filter" },
   { key: "session", label: "Session & Cookies", icon: "key" },
-  { key: "scan", label: "Scanning", icon: "search" },
+  { key: "scan", label: "Resource Pools", icon: "settings" },
   { key: "performance", label: "Performance", icon: "zap" },
   { key: "appearance", label: "Appearance", icon: "sun" },
   { key: "shortcuts", label: "Shortcuts", icon: "terminal" },
@@ -122,6 +126,15 @@ export default function SettingsView() {
   const [extErr, setExtErr] = useState("");
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
+  const [customFontDraft, setCustomFontDraft] = useState(() => String(getCustomFontSize()));
+  useEffect(() => {
+    const sync = () => {
+      setCurrentFontSize(getFontSize());
+      setCustomFontDraft(String(getCustomFontSize()));
+    };
+    window.addEventListener(UI_FONT_SIZE_CHANGED, sync);
+    return () => window.removeEventListener(UI_FONT_SIZE_CHANGED, sync);
+  }, []);
   const [appearance, setAppearance] = useState<AppearanceSettings>(getAppearanceSettings());
   const editor = useEditorSettings();
   const [previewSide, setPreviewSide] = useState<"Request" | "Response">("Request");
@@ -134,8 +147,6 @@ export default function SettingsView() {
     : japandi
       ? JAPANDI_ACCENTS.map(key => ({ key, label: key[0].toUpperCase() + key.slice(1), swatch: `var(--japandi-${key})` }))
       : (Object.keys(ACCENT_PRESETS) as AccentKey[]).map(key => ({ key, ...ACCENT_PRESETS[key] }));
-  const [scanDefaults, setScanDefaults] = useState<SingleScanOptions | null>(null);
-  const [scanRetention, setScanRetention] = useState(2500);
   const [perf, setPerf] = useState<PerformanceSettings | null>(null);
   const [histStats, setHistStats] = useState<HistoryStats | null>(null);
 
@@ -173,8 +184,6 @@ export default function SettingsView() {
     api.getRootCA().then(setCa).catch(() => setCa(""));
     api.getCAInfo().then(setInfo).catch(() => setInfo(null));
     api.getNetworkSettings().then(setNetwork).catch(() => { });
-    api.getScanDefaults().then(setScanDefaults).catch(() => { });
-    api.getScanRetention().then(setScanRetention).catch(() => { });
     api.getPerformanceSettings().then(setPerf).catch(() => { });
     api.getHistoryStats().then(setHistStats).catch(() => { });
     api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => { });
@@ -184,9 +193,7 @@ export default function SettingsView() {
     const offProxy = on("proxy:status", (s: { running: boolean }) => setProxyRunning(s.running));
     const offSession = on("session:changed", loadSessionAndNetworkExtras);
     const offProject = on("project:loaded", () => {
-      api.getScanDefaults().then(setScanDefaults).catch(() => { });
-      api.getScanRetention().then(setScanRetention).catch(() => { });
-      loadSessionAndNetworkExtras();
+          loadSessionAndNetworkExtras();
     });
     return () => {
       offTrust();
@@ -500,7 +507,7 @@ export default function SettingsView() {
                   />
                 </label>
                 <p className="dim fs12">
-                  Applies across Proxy, Repeater, Intruder, and Active Scanner. Keep insecure TLS disabled unless testing self-signed targets.
+                  Applies across Proxy, Repeater, and Intruder. Keep insecure TLS disabled unless testing self-signed targets.
                 </p>
 
                 <div className="row g10">
@@ -624,7 +631,7 @@ export default function SettingsView() {
               <section className="settings-section">
                 <h3>Shared cookie jar</h3>
                 <p className="dim">
-                  Captures Set-Cookie headers across Proxy, Repeater, Intruder, and Scanner and injects matching cookies into outbound requests.
+                  Captures Set-Cookie headers across Proxy, Repeater, and Intruder and injects matching cookies into outbound requests.
                 </p>
                 <div className="row wrap g10">
                   <label className="row g8 cp">
@@ -672,7 +679,7 @@ export default function SettingsView() {
                             id: `rule-${Date.now()}`,
                             name: "Refresh Auth Token",
                             enabled: true,
-                            tools: ["repeater", "intruder", "scanner"],
+                            tools: ["repeater", "intruder"],
                             scopeHost: "",
                             trigger: "on_status",
                             matchStatuses: [401, 403],
@@ -762,52 +769,6 @@ export default function SettingsView() {
           {category === "scan" && (
             <div className="settings-grid-two">
               <section className="settings-section">
-                <h3>Project scan defaults</h3>
-                <p className="dim">These defaults pre-fill new Active Scan jobs and persist inside saved projects.</p>
-                {scanDefaults ? (
-                  <div className="settings-form-grid">
-                    {([
-                      ["Request budget", 1, 1000, 1, scanDefaults.maxRequests, (v: number) => setScanDefaults({ ...scanDefaults, maxRequests: v }), "Request budget"],
-                      ["Max parameters", 1, 100, 1, scanDefaults.maxParams, (v: number) => setScanDefaults({ ...scanDefaults, maxParams: v }), "Max parameters"],
-                      ["Request delay (ms)", 0, 5000, 50, scanDefaults.rateLimitMs, (v: number) => setScanDefaults({ ...scanDefaults, rateLimitMs: v }), "Request delay ms"],
-                      ["Timing probe delay (ms)", 500, 10000, 250, scanDefaults.timeDelayMs, (v: number) => setScanDefaults({ ...scanDefaults, timeDelayMs: v }), "Timing probe delay ms"],
-                      ["Retained scan exchanges", 50, 25000, 250, scanRetention, setScanRetention, "Retained scan exchanges"],
-                    ] as [string, number, number, number, number, (v: number) => void, string][]).map(([label, min, max, step, val, onChange, aria]) => (
-                      <label key={label} className="field">
-                        {label}
-                        <NumberStepper ariaLabel={aria} min={min} max={max} step={step} value={val} onChange={onChange} />
-                      </label>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="dim">Loading scan settings…</span>
-                )}
-                {scanDefaults && (
-                  <>
-                    <div className="row wrap g10">
-                      <CheckPill label="Aggressive checks by default" checked={scanDefaults.aggressive} onChange={(v) => setScanDefaults({ ...scanDefaults, aggressive: v })} />
-                      <CheckPill label="Extended checks (ActiveScan++)" checked={scanDefaults.plus} onChange={(v) => setScanDefaults({ ...scanDefaults, plus: v })} />
-                    </div>
-                    <div className="row">
-                      <button
-                        className="primary"
-                        onClick={() =>
-                          Promise.all([api.setScanDefaults(scanDefaults), api.setScanRetention(scanRetention)])
-                            .then(([next, retention]) => {
-                              setScanDefaults(next);
-                              setScanRetention(retention);
-                              notify("Scan settings saved with this project.", "ok");
-                            })
-                            .catch((e) => notify(String(e?.message ?? e), "error"))
-                        }
-                      >
-                        Save Defaults
-                      </button>
-                    </div>
-                  </>
-                )}
-              </section>
-              <section className="settings-section">
                 <div className="row row-bet">
                   <h3>Resource pools</h3>
                   <button
@@ -824,7 +785,7 @@ export default function SettingsView() {
                     Save Pools
                   </button>
                 </div>
-                <p className="dim">Configure reusable request concurrency and RPS rate limits for Intruder and Scanner.</p>
+                <p className="dim">Configure reusable request concurrency and RPS rate limits for the Intruder.</p>
                 <div className="split-v g8">
                   {pools.map((pool, idx) => (
                     <div key={pool.id} className="rule-card g12">
@@ -866,7 +827,6 @@ export default function SettingsView() {
                         try {
                           const next = await api.applyPerformancePreset(p.id);
                           setPerf(next);
-                          setScanRetention(next.scanRetention);
                           if (p.id === "low-end") {
                             setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: true }));
                           } else if (appearance.reducedEffects) {
@@ -890,11 +850,9 @@ export default function SettingsView() {
                         ["Max Proxy History flows", "Max Proxy History flows", 10000, 500000, 10000, "maxHistoryFlows"],
                         ["Uncompressed flows in memory", "Hot RAM flows", 200, 20000, 500, "hotHistoryFlows"],
                         ["Per-message capture cap (MiB)", "Capture limit MiB", 1, 64, 2, "maxCaptureMb"],
-                        ["Scanner probe retention", "Scanner probe retention", 50, 25000, 250, "scanRetention"],
-                        ["Scanner activity log cap", "Scanner activity log cap", 200, 5000, 200, "scanActivityLimit"],
                         ["Intruder raw inspection cache", "Intruder raw cache", 100, 5000, 100, "intruderFlowLimit"],
                         ["WebSocket frames / session", "WebSocket frames limit", 500, 20000, 500, "wsFrameLimit"],
-                      ] as [string, string, number, number, number, "maxHistoryFlows" | "hotHistoryFlows" | "maxCaptureMb" | "scanRetention" | "scanActivityLimit" | "intruderFlowLimit" | "wsFrameLimit"][]).map(([label, aria, min, max, step, key]) => (
+                      ] as [string, string, number, number, number, "maxHistoryFlows" | "hotHistoryFlows" | "maxCaptureMb" | "intruderFlowLimit" | "wsFrameLimit"][]).map(([label, aria, min, max, step, key]) => (
                         <label key={key} className="field">
                           {label}
                           <NumberStepper ariaLabel={aria} min={min} max={max} step={step} value={perf[key]} onChange={(v) => setPerf({ ...perf, preset: "custom", [key]: v })} />
@@ -911,7 +869,6 @@ export default function SettingsView() {
                           try {
                             const saved = await api.setPerformanceSettings(perf);
                             setPerf(saved);
-                            setScanRetention(saved.scanRetention);
                             api.getHistoryStats().then(setHistStats).catch(() => { });
                             notify("Performance & retention settings saved.", "ok");
                           } catch (e: any) {
@@ -957,9 +914,11 @@ export default function SettingsView() {
                 <h3>Theme and interface scale</h3>
                 <ThemePicker />
                 <div className="row wrap">
-                  {(["small", "medium", "large", "xlarge"] as FontSize[]).map((sz) => (
+                  {(["small", "medium", "large", "xlarge", "custom"] as FontSize[]).map((sz) => (
                     <button
                       key={sz}
+                      type="button"
+                      aria-pressed={currentFontSize === sz}
                       className={currentFontSize === sz ? "primary" : ""}
                       onClick={() => {
                         applyFontSize(sz);
@@ -971,6 +930,19 @@ export default function SettingsView() {
                     </button>
                   ))}
                 </div>
+                {currentFontSize === "custom" && (
+                  <div className="row wrap">
+                    <label htmlFor="custom-interface-font-size">Custom interface font size (px)</label>
+                    <input id="custom-interface-font-size" type="number" min={MIN_UI_FONT_SIZE} max={MAX_UI_FONT_SIZE}
+                      step={0.5} value={customFontDraft} style={{ width: "6rem" }}
+                      onChange={(event) => setCustomFontDraft(event.target.value)}
+                      onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+                      onBlur={() => {
+                        if (customFontDraft.trim()) applyFontSize("custom", Number(customFontDraft));
+                        else setCustomFontDraft(String(getCustomFontSize()));
+                      }} />
+                  </div>
+                )}
                 <span className="dim fs12">
                   Shortcuts: <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd>
                 </span>
@@ -981,6 +953,7 @@ export default function SettingsView() {
                       onClick={() => {
                         const next = applyAppearanceSettings(DEFAULT_APPEARANCE);
                         setAppearance(next);
+                        applyFontSize("medium");
                         notify("Reset interface customization to defaults.", "ok");
                       }}
                     >

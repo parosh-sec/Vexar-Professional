@@ -9,44 +9,6 @@ func init() {
 
 var parityToolDefs = []tool{
 	{
-		Name: "start_crawl_audit", Title: "Start a full Crawl & Audit workflow",
-		Description: "Crawl a seed URL with the desktop Crawl & Audit engine and queue every discovered endpoint for active scanning. Unlike start_site_scan (captured flows only), this performs a fresh crawl with optional headless browser rendering, robots.txt parsing and static-asset skipping.",
-		InputSchema: obj(map[string]any{
-			"seed_url":            map[string]any{"type": "string", "description": "Absolute http(s) URL to crawl."},
-			"task_id":             map[string]any{"type": "string"},
-			"max_depth":           map[string]any{"type": "integer", "minimum": 1, "maximum": 10},
-			"max_pages":           map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
-			"concurrency":         map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
-			"rate_limit_ms":       map[string]any{"type": "integer", "minimum": 0, "maximum": 60000},
-			"use_browser":         map[string]any{"type": "boolean", "description": "Render pages in headless Chromium to discover JS-driven routes."},
-			"auto_browser":        map[string]any{"type": "boolean", "description": "Use the browser only when static HTML yields nothing."},
-			"parse_robots":        map[string]any{"type": "boolean"},
-			"skip_static":         map[string]any{"type": "boolean"},
-			"exclude_patterns":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"submit_forms":        map[string]any{"type": "boolean", "description": "Replay discovered HTML forms (GET and POST) so the crawl reaches form-only endpoints. Destructive forms are skipped unless submit_unsafe_forms is true."},
-			"submit_unsafe_forms": map[string]any{"type": "boolean", "description": "Also submit state-changing forms (delete, logout, payment). Off by default."},
-			"submit_files":        map[string]any{"type": "boolean", "description": "Include file inputs in multipart submissions with a harmless placeholder."},
-			"max_forms":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
-			"form_marker":         map[string]any{"type": "string"},
-			"fetch_scripts":       map[string]any{"type": "boolean", "description": "Fetch same-origin JS bundles and mine them for API routes (default true)."},
-			"max_scripts":         map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
-			"resume_urls":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Frontier from a previous crawl run; in-scope URLs are re-enqueued so a stopped crawl continues instead of restarting."},
-			"site_options":        map[string]any{"type": "object", "description": "Scan options forwarded to the audit phase (aggressive, plus, maxParams, enabledChecks, ...)."},
-		}, "seed_url"), Annotations: prober,
-	},
-	{
-		Name: "control_crawl_audit", Title: "Pause, resume, stop or proceed Crawl & Audit",
-		Description: "Control the active Crawl & Audit run. 'proceed' moves from the crawl phase into the audit phase when crawling has finished.",
-		InputSchema: obj(map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"pause", "resume", "stop", "proceed"}},
-		}, "action"), Annotations: recorder,
-	},
-	{
-		Name: "get_crawl_audit_state", Title: "Read Crawl & Audit state",
-		Description: "Return the active Crawl & Audit task id, phase (idle/crawling/paused/auditing/completed/stopped/error), seed URL and host.",
-		InputSchema: obj(map[string]any{}), Annotations: readOnly,
-	},
-	{
 		Name: "run_idor_probe", Title: "Run an IDOR probe across captured flows",
 		Description: "Replay selected flows with mutated object identifiers and compare responses to find broken object-level authorization. Results arrive as findings.",
 		InputSchema: obj(map[string]any{
@@ -136,16 +98,6 @@ var parityToolDefs = []tool{
 			"template":   map[string]any{"type": "string", "description": "Optional message template containing {{PAYLOAD}}."},
 			"delay_ms":   map[string]any{"type": "integer", "minimum": 0, "maximum": 60000},
 		}, "session_id", "payloads"), Annotations: prober,
-	},
-	{
-		Name: "site_scan_from_schema", Title: "Queue a site scan from an OpenAPI or GraphQL schema",
-		Description: "Turn a spec into audit targets and queue them for scanning, giving an API-first path into active testing.",
-		InputSchema: obj(map[string]any{
-			"schema_json":  map[string]any{"type": "string"},
-			"is_graphql":   map[string]any{"type": "boolean"},
-			"endpoint_url": map[string]any{"type": "string"},
-			"options":      map[string]any{"type": "object"},
-		}, "schema_json"), Annotations: prober,
 	},
 	{
 		Name: "export_har", Title: "Export captured history as HAR",

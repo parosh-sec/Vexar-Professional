@@ -143,22 +143,8 @@ type Deps struct {
 	AllowedWordlistRoots  func() []string
 	SearchWordlists       func(root, category, query string) ([]WordlistEntry, int, int, error)
 
-	// Active/Site Scan, Passive Audit, BChecks & Intruder/OAST/Tamper extensions
-	StartActiveScan      func(flowID int64, opts ActiveScanRequest) error
-	PauseActiveScan      func(flowID int64, paused bool) error
-	StopActiveScan       func(flowID int64) error
-	GetActiveScanJobs    func() []ScanJobSummary
-	PlanSiteScan         func(host string, opts SiteScanRequest) (safe, unsafe int, err error)
-	StartSiteScan        func(host string, opts SiteScanRequest) error
-	PauseSiteScan        func(paused bool) error
-	StopSiteScan         func() error
-	GetSiteScanJob       func() *SiteScanJobSummary
-	GetScanTraffic       func(limit, offset int) []ScanTrafficSummaryItem
-	GetScanTrafficEntry  func(id int64) (ScanTrafficDetail, error)
+	// Passive Audit & Intruder/OAST/Tamper extensions
 	RunPassiveAudit      func(seedOrHost string) (flowsInspected, newFindings int, err error)
-	GetBChecks           func() []BCheckRule
-	SetBChecks           func([]BCheckRule) error
-	ParseBCheckYAML      func(yamlSource string) ([]BCheckRule, error)
 	PauseIntruderRun     func(runID string, paused bool) error
 	CloseIntruderRun     func(runID string) error
 	FilterIntruderRun    func(runID string, filter IntruderFilterRequest) ([]IntruderResultSummary, error)
@@ -168,13 +154,8 @@ type Deps struct {
 	TamperSetEnabled     func(enabled bool)
 	ExtractTargetSecrets func() []scanner.DiscoveryItem
 
-	// Desktop parity: crawl+audit, IDOR, JWT, CA/project, profiles, OAST local,
-	// sequencer live, WebSocket batches and intercept arming.
-	StartCrawlAudit     func(req CrawlAuditRequest) error
-	PauseCrawlAudit     func(paused bool) CrawlAuditState
-	StopCrawlAudit      func()
-	GetCrawlAuditState  func() CrawlAuditState
-	ProceedCrawlToAudit func() bool
+	// Desktop parity: IDOR, JWT, CA/project, OAST local, sequencer live,
+	// WebSocket batches and intercept arming.
 	RunIDORProbe        func(flowIDs []int64) (int, error)
 	JWTCrackHMAC        func(token string, candidates []string) (JWTCrackResult, error)
 	ParseJWKSToPEM      func(input string) ([]string, error)
@@ -182,7 +163,6 @@ type Deps struct {
 	ConnectWebSocket    func(url string, headers map[string]string) (int64, error)
 	DisconnectWebSocket func(id int64)
 	SendWSBatchFuzz     func(sessionID int64, opcode, template string, payloads []string, delayMs int) (int, error)
-	SiteScanFromSchema  func(schemaJSON string, isGraphQL bool, endpointURL string, opts json.RawMessage) (int, error)
 
 	// File-backed workspace operations (HAR and project files).
 	ExportHARToPath     func(path string) error
@@ -223,19 +203,6 @@ type Deps struct {
 	GetPerformanceSettings func() json.RawMessage
 	SetPerformanceSettings func(json.RawMessage) (json.RawMessage, error)
 	ApplyPerformancePreset func(preset string) (json.RawMessage, error)
-
-	// Scan configuration: profiles, resource pools, custom rules, defaults.
-	GetScanProfiles    func() json.RawMessage
-	SaveScanProfile    func(json.RawMessage) (json.RawMessage, error)
-	DeleteScanProfile  func(name string) json.RawMessage
-	GetResourcePools   func() json.RawMessage
-	SetResourcePools   func(json.RawMessage) error
-	GetCustomScanRules func() json.RawMessage
-	SetCustomScanRules func(json.RawMessage) error
-	GetScanDefaults    func() json.RawMessage
-	SetScanDefaults    func(json.RawMessage) (json.RawMessage, error)
-	GetScanRetention   func() int
-	SetScanRetention   func(int) int
 
 	// Scripting: Bambda auto-tag rules and the JS tamper engine.
 	GetBambdaRules   func() json.RawMessage
@@ -281,14 +248,6 @@ type Deps struct {
 	SeqImport        func(samplesText string, appendExisting bool) (json.RawMessage, error)
 	SeqExtractForJob func(flowIDs []int64, cfg json.RawMessage, appendExisting bool) (json.RawMessage, error)
 	SeqExport        func(format string) (string, error)
-
-	// Live audit tasks over captured traffic.
-	LiveAuditList   func() json.RawMessage
-	LiveAuditCreate func(json.RawMessage) (json.RawMessage, error)
-	LiveAuditPause  func(id string, paused bool) error
-	LiveAuditStop   func(id string) error
-	LiveAuditDelete func(id string) error
-	LiveAuditItems  func(id string) json.RawMessage
 }
 
 type IntruderRunSummary struct {
@@ -359,101 +318,6 @@ type WordlistEntry struct {
 	RelPath   string `json:"rel_path"`
 	Category  string `json:"category"`
 	SizeBytes int64  `json:"size_bytes"`
-}
-
-type ActiveScanRequest struct {
-	Aggressive    bool     `json:"aggressive"`
-	Plus          bool     `json:"plus"`
-	SkipQuery     bool     `json:"skip_query"`
-	SkipBody      bool     `json:"skip_body"`
-	SkipJSON      bool     `json:"skip_json"`
-	RateLimitMs   int      `json:"rate_limit_ms"`
-	MaxRequests   int      `json:"max_requests"`
-	EnabledChecks []string `json:"enabled_checks,omitempty"`
-}
-
-type SiteScanRequest struct {
-	IncludeUnsafe bool     `json:"include_unsafe"`
-	IncludeDelete bool     `json:"include_delete"`
-	Aggressive    bool     `json:"aggressive"`
-	Plus          bool     `json:"plus"`
-	SkipQuery     bool     `json:"skip_query"`
-	SkipBody      bool     `json:"skip_body"`
-	SkipJSON      bool     `json:"skip_json"`
-	RateLimitMs   int      `json:"rate_limit_ms"`
-	MaxRequests   int      `json:"max_requests"`
-	ExcludePaths  []string `json:"exclude_paths,omitempty"`
-	EnabledChecks []string `json:"enabled_checks,omitempty"`
-}
-
-type ScanJobSummary struct {
-	ID                 string `json:"id,omitempty"`
-	FlowID             int64  `json:"flow_id"`
-	URL                string `json:"url"`
-	Status             string `json:"status"`
-	Aggressive         bool   `json:"aggressive"`
-	Plus               bool   `json:"plus"`
-	Step               int    `json:"step"`
-	TotalSteps         int    `json:"total_steps"`
-	Requests           int    `json:"requests"`
-	Found              int    `json:"found"`
-	Responses          int    `json:"responses,omitempty"`
-	CompletedChecks    int    `json:"completed_checks,omitempty"`
-	Timeouts           int    `json:"timeouts,omitempty"`
-	ConnectionErrors   int    `json:"connection_errors,omitempty"`
-	TLSErrors          int    `json:"tls_errors,omitempty"`
-	TransportErrors    int    `json:"transport_errors,omitempty"`
-	InconclusiveChecks int    `json:"inconclusive_checks,omitempty"`
-	SkippedChecks      int    `json:"skipped_checks,omitempty"`
-	CircuitOpen        bool   `json:"circuit_open,omitempty"`
-	Current            string `json:"current,omitempty"`
-	Error              string `json:"error,omitempty"`
-}
-
-type SiteScanJobSummary struct {
-	ID                 string `json:"id,omitempty"`
-	Host               string `json:"host"`
-	Status             string `json:"status"`
-	Done               int    `json:"done"`
-	Total              int    `json:"total"`
-	Found              int    `json:"found"`
-	Requests           int    `json:"requests"`
-	Errors             int    `json:"errors"`
-	Timeouts           int    `json:"timeouts,omitempty"`
-	InconclusiveChecks int    `json:"inconclusive_checks,omitempty"`
-	Current            string `json:"current,omitempty"`
-}
-
-type ScanTrafficSummaryItem struct {
-	ID            int64  `json:"id"`
-	Source        string `json:"source"`
-	JobID         string `json:"job_id,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
-	FlowID        int64  `json:"flow_id"`
-	Check         string `json:"check"`
-	Method        string `json:"method"`
-	URL           string `json:"url"`
-	StatusCode    int    `json:"status_code"`
-	DurationMs    int64  `json:"duration_ms"`
-	ResponseBytes int    `json:"response_bytes"`
-	Error         string `json:"error,omitempty"`
-}
-
-type ScanTrafficDetail struct {
-	ScanTrafficSummaryItem
-	RequestRaw  string `json:"request_raw"`
-	ResponseRaw string `json:"response_raw"`
-}
-
-type BCheckRule struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Enabled     bool   `json:"enabled"`
-	Severity    string `json:"severity"`
-	Method      string `json:"method"`
-	PathSuffix  string `json:"path_suffix"`
-	MatchStatus int    `json:"match_status,omitempty"`
-	MatchRegex  string `json:"match_regex,omitempty"`
 }
 
 type IntruderFilterRequest struct {

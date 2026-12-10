@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
 	"github.com/vexar/vexar/internal/proxy"
@@ -58,7 +57,7 @@ type TaskFlowRecord struct {
 
 type crawlTaskState struct {
 	cancel   context.CancelFunc
-	gate     *scanGate
+	gate     *taskGate
 	progress crawler.Progress
 	log      []*TaskFlowRecord
 	nextID   int64
@@ -66,7 +65,7 @@ type crawlTaskState struct {
 
 type discTaskState struct {
 	cancel   context.CancelFunc
-	gate     *scanGate
+	gate     *taskGate
 	progress DiscoveryProgress
 	log      []*TaskFlowRecord
 	nextID   int64
@@ -286,7 +285,7 @@ func (a *App) StartCrawlTask(taskID string, cfg crawler.Config) error {
 		baseCtx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(baseCtx)
-	gate := &scanGate{}
+	gate := &taskGate{}
 	st.cancel = cancel
 	st.gate = gate
 	st.progress = crawler.Progress{Status: "running", Current: cfg.SeedURL}
@@ -622,7 +621,7 @@ func (a *App) RunContentDiscoveryTask(taskID string, cfg discovery.Config) ([]di
 		st.cancel()
 	}
 	ctx, cancel := context.WithCancel(baseCtx)
-	gate := &scanGate{}
+	gate := &taskGate{}
 	st.cancel = cancel
 	st.gate = gate
 	st.progress = DiscoveryProgress{Running: true, Status: "running"}
@@ -935,25 +934,6 @@ func (a *App) ClearDiscoveryLog() {
 // GetDiscoveryPresets returns available built-in content discovery wordlists.
 func (a *App) GetDiscoveryPresets() map[string][]string {
 	return discovery.WordlistPresets
-}
-
-// GetBChecks returns configured YAML/JSON active BCheck rules.
-func (a *App) GetBChecks() []activescan.BCheck {
-	list := activescan.GetBChecks()
-	if list == nil {
-		return []activescan.BCheck{}
-	}
-	return list
-}
-
-// SetBChecks compiles and installs custom active BCheck rules.
-func (a *App) SetBChecks(rules []activescan.BCheck) error {
-	return activescan.SetBChecks(rules)
-}
-
-// ParseBCheckYAML parses declarative YAML BCheck source into validated BCheck structs.
-func (a *App) ParseBCheckYAML(yamlSource string) ([]activescan.BCheck, error) {
-	return activescan.ParseBCheckYAML(yamlSource)
 }
 
 // Unused import guard when Wails binds cleanly

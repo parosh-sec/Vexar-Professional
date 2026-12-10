@@ -27,7 +27,6 @@ export interface WorkbenchActions {
   sendToRepeater?: (seed: RepeaterTargetSeed) => void;
   openRepeaterTabs?: (tabs: RepeaterTab[]) => void;
   sendToIntruder?: (seed: IntruderTargetSeed) => void;
-  sendToScanner?: (flowId: number) => void;
   sendToComparer?: (text: string, slot?: "a" | "b") => void;
   sendToDecoder?: (text: string) => void;
   sendToJwt?: (token: string, flowId?: number) => void;

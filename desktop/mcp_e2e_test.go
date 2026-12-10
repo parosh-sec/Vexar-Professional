@@ -117,27 +117,13 @@ func TestMCPEndToEndAgainstLocalTarget(t *testing.T) {
 	call("get_flow", fmt.Sprintf(`{"id":%d}`, flowID))
 	call("get_flow_bytes", fmt.Sprintf(`{"id":%d,"part":"request"}`, flowID))
 
-	// 3. Scan it. The scan runs in the background; wait for the queue to drain.
-	call("start_active_scan", fmt.Sprintf(`{"flow_id":%d,"aggressive":false,"plus":false}`, flowID))
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		running := false
-		for _, job := range app.GetActiveScanJobs() {
-			if job.Status == "running" || job.Status == "paused" {
-				running = true
-			}
-		}
-		if !running {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	// 3. Passive findings are readable over MCP.
 	call("list_findings", `{}`)
 
 	// 4. Run a small Intruder attack from the captured flow and wait for results.
 	call("start_intruder_attack", fmt.Sprintf(
 		`{"from_flow_id":%d,"selections":["q=test"],"type":"sniper","payloads":[["a","b"]],"threads":2}`, flowID))
-	deadline = time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var resultsText string
 	for time.Now().Before(deadline) {
 		resultsText = call("get_intruder_results", `{"limit":50}`).text()
@@ -295,17 +281,13 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 	call("run_idor_probe", fmt.Sprintf(`{"flow_ids":[%d]}`, f1))
 	call("replay_with_role", fmt.Sprintf(`{"flow_id":%d,"strip_auth":true}`, f1))
 
-	// Scanner, Passive Audit, BChecks & Findings
+	// Passive Audit & Findings
 	call("run_passive_audit", `{}`)
-	call("control_scan", `{"action":"status"}`)
-	call("get_scan_traffic", `{"limit":10}`)
-	call("manage_bchecks", `{"action":"list"}`)
 	call("add_finding", fmt.Sprintf(`{"severity":"medium","title":"Test Finding","detail":"evidence","flow_id":%d}`, f1))
 	fs := app.scanner.Findings()
 	if len(fs) > 0 {
 		call("set_finding_status", fmt.Sprintf(`{"id":%d,"status":"confirmed"}`, fs[0].ID))
 	}
-	call("export_scan_report", `{"format":"markdown"}`)
 
 	// Tamper, Rules, Session, Organizer, Sequencer, Transform, Summary
 	call("set_tamper_script", `{"script":"function onRequest(req) {}"}`)

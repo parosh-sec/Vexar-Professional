@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/har"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/project"
@@ -35,9 +34,76 @@ func (a *App) ExportHAR() error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// SaveFindingsCSV saves the filtered CSV prepared by the Findings view.
+func (a *App) SaveFindingsCSV(csv string) (string, error) {
+	return a.saveCSV(csv, "Export Findings CSV", "vexar-findings.csv")
+}
+
+// SaveHistoryExport saves a History export using a native file chooser.
+func (a *App) SaveHistoryExport(format, content string) (string, error) {
+	switch format {
+	case "csv":
+		return a.saveCSV(content, "Export History CSV", "vexar-history.csv")
+	case "curl":
+		return a.saveExport("Export cURL script", "vexar-history.sh", "*.sh", []byte(content))
+	case "raw":
+		return a.saveExport("Export HTTP exchanges", "vexar-history.txt", "*.txt", []byte(content))
+	case "json":
+		return a.saveExport("Export History JSON", "vexar-history.json", "*.json", []byte(content))
+	case "request", "response":
+		return a.saveExport("Save HTTP "+format, "vexar-"+format+".http", "*.http", []byte(content))
+	default:
+		return "", fmt.Errorf("unknown History export format %q", format)
+	}
+}
+
+// SaveHistoryHAR uses the same HAR encoder as workspace export.
+func (a *App) SaveHistoryHAR(ids []int64) (string, error) {
+	flows := make([]*proxy.Flow, 0, len(ids))
+	for _, id := range ids {
+		flow, ok := a.store.Get(id)
+		if !ok {
+			return "", fmt.Errorf("History exchange #%d is no longer available", id)
+		}
+		flows = append(flows, flow)
+	}
+	data, err := har.Marshal(flows, appVersion)
+	if err != nil {
+		return "", err
+	}
+	return a.saveExport("Export History HAR", "vexar-history.har", "*.har", data)
+}
+
+func (a *App) saveCSV(csv, title, filename string) (string, error) {
+	return a.saveExport(title, filename, "*.csv", []byte(csv))
+}
+
+func (a *App) saveExport(title, filename, pattern string, data []byte) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("desktop save dialog unavailable")
+	}
+	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
+		Title:           title,
+		DefaultFilename: filename,
+		Filters:         []wruntime.FileFilter{{DisplayName: pattern, Pattern: pattern}},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("save export: %w", err)
+	}
+	return path, nil
+}
+
 // SaveProject prompts for a location and writes flows, rules, findings and
 // scope to a project file. A cancelled dialog is a no-op.
 func (a *App) SaveProject() error {
+	_, err := a.saveProjectDialog()
+	return err
+}
+
+func (a *App) saveProjectDialog() (bool, error) {
 	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
 		Title:           "Save VEXAR project",
 		DefaultFilename: "session.vexar.db",
@@ -48,13 +114,24 @@ func (a *App) SaveProject() error {
 		},
 	})
 	if err != nil || path == "" {
-		return err
+		return false, err
 	}
-	return a.saveProjectTo(path)
+	if err := a.saveProjectTo(path); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SaveProjectWithWorkspace first captures unsent Repeater edits from the UI.
-func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
+func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) (bool, error) {
+	a.syncRepeaterWorkspace(workspace)
+	return a.saveProjectDialog()
+}
+
+func (a *App) syncRepeaterWorkspace(workspace []RepeaterTabView) {
+	if workspace == nil {
+		return
+	}
 	tabs := make([]*repeater.Tab, 0, len(workspace))
 	for _, t := range workspace {
 		policy := proxy.NormalizeRedirectPolicy(t.RedirectPolicy, t.FollowRedirects)
@@ -69,18 +146,28 @@ func (a *App) SaveProjectWithWorkspace(workspace []RepeaterTabView) error {
 		})
 	}
 	a.rep.Sync(tabs)
-	return a.SaveProject()
 }
 
 func (a *App) saveProjectTo(path string) error {
-	if isSQLiteProjectPath(path) {
-		return a.saveSQLiteWorkspace(path)
-	}
-	file, err := a.buildProjectFile(true)
+	before, err := a.projectFingerprint()
 	if err != nil {
 		return err
 	}
-	return project.Save(path, file)
+	if isSQLiteProjectPath(path) {
+		err = a.saveSQLiteWorkspace(path)
+	} else {
+		var file project.File
+		file, err = a.buildProjectFile(true)
+		if err == nil {
+			err = project.Save(path, file)
+		}
+	}
+	if err == nil {
+		a.projectBaselineMu.Lock()
+		a.projectBaseline = before
+		a.projectBaselineMu.Unlock()
+	}
+	return err
 }
 
 func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
@@ -111,10 +198,6 @@ func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
 			d.History = append(d.History, project.FromFlow(sent))
 		}
 		repDTOs = append(repDTOs, d)
-	}
-	scanState, err := a.snapshotScanState()
-	if err != nil {
-		return project.File{}, err
 	}
 	a.interceptRulesMu.RLock()
 	iRules := append([]proxy.InterceptRule(nil), a.interceptRules...)
@@ -157,7 +240,6 @@ func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
 		Rules:            a.rules.List(),
 		Findings:         a.scanner.Findings(),
 		Repeater:         repDTOs,
-		ScanState:        scanState,
 		ScopeOn:          sc.Enabled,
 		ScopeAdvanced:    sc.Advanced,
 		ScopeHosts:       sc.Hosts,
@@ -166,7 +248,6 @@ func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
 		Organizer:        a.ensureOrg().Snapshot(),
 		InterceptRules:   iRules,
 		CustomScanRules:  a.scanner.CustomRules(),
-		BChecks:          activescan.GetBChecks(),
 		BambdaRules:      a.store.AutoTagRules(),
 		TamperLibrary:    tamperLib,
 		TamperScript:     tamperScript,
@@ -208,9 +289,6 @@ func (a *App) loadProjectFrom(path string) error {
 	if err := validatedRules.Replace(f.Rules); err != nil {
 		return fmt.Errorf("load project rules: %w", err)
 	}
-	if err := a.restoreScanState(f.ScanState); err != nil {
-		return err
-	}
 	// Detach and close any active .vexar.db workspace before clearing store so
 	// loading a portable archive never deletes rows from an open database file on disk.
 	a.closeWorkspaceDB()
@@ -234,6 +312,7 @@ func (a *App) loadProjectFrom(path string) error {
 	if err := a.applyProjectMetadata(f); err != nil {
 		return err
 	}
+	a.markProjectClean()
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(f.Flows))
 	}
@@ -277,9 +356,6 @@ func (a *App) applyProjectMetadata(f project.File) error {
 	if err := a.scanner.SetCustomRules(f.CustomScanRules); err != nil {
 		return fmt.Errorf("load custom scan rules: %w", err)
 	}
-	if err := activescan.SetBChecks(f.BChecks); err != nil {
-		return fmt.Errorf("load bchecks: %w", err)
-	}
 	if err := a.store.SetAutoTagRules(f.BambdaRules); err != nil {
 		return fmt.Errorf("load bambda rules: %w", err)
 	}
@@ -315,7 +391,16 @@ func (a *App) applyProjectMetadata(f project.File) error {
 	sessEng.Jar().SetCookies(f.Cookies)
 	sessEng.Jar().SetEnabled(f.CookieJarEnabled)
 	if client := a.getOASTClient(); client != nil {
-		client.RestorePayloads(f.OASTPayloads)
+		// Project records are exported newest first. The client stores them oldest first.
+		records := append([]oast.PayloadRecord(nil), f.OASTPayloads...)
+		for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
+			records[i], records[j] = records[j], records[i]
+		}
+		client.RestorePayloads(records)
+		a.mu.Lock()
+		a.oastActivePayload = ""
+		a.oastActiveCorrelation = ""
+		a.mu.Unlock()
 	}
 	if a.ws != nil {
 		restoredWS := make([]WSSession, 0, len(f.WSSessions))

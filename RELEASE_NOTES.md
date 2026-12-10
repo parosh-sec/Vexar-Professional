@@ -2,6 +2,15 @@
 
 Current version: **2.6.1**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
 
+## Unreleased
+
+- Replaced the active Scanner workspace with passive Findings. Review captured exchanges, triage findings, and export a filtered CSV. Removed active scan commands and tool definitions from the desktop, CLI, and MCP surfaces.
+- History exports now use native save dialogs. Export checked rows, all matches, or the first N matches. CSV can include both messages, and HAR uses the shared encoder.
+- Added scrollable workspace tabs and a searchable Repeater picker with batch moves to groups.
+- Added a save prompt when closing a workspace with changes. Scope and rules are restored from saved projects. Opening a SQLite project uses a working copy.
+- Added a persistent custom interface font size. HTTP message editor sizing remains independent.
+- Updated the release smoke check, contributor guide, and generated MCP catalog.
+
 ## Version 2.6.1
 
 This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension).

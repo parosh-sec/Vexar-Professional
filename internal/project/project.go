@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
@@ -52,8 +51,6 @@ type File struct {
 	Findings []scanner.Finding `json:"findings"`
 	Repeater []RepeaterDTO     `json:"repeater,omitempty"`
 	// ScanState is a compressed, versioned snapshot of desktop scan jobs and logs.
-	// Older projects omit it; the desktop validates its decoded size on load.
-	ScanState        []byte                 `json:"scanState,omitempty"`
 	ScopeOn          bool                   `json:"scopeEnabled"`
 	ScopeAdvanced    bool                   `json:"scopeAdvanced,omitempty"`
 	ScopeHosts       []string               `json:"scopeHosts"`
@@ -62,7 +59,6 @@ type File struct {
 	Organizer        []organizer.Item       `json:"organizer,omitempty"`
 	InterceptRules   []proxy.InterceptRule  `json:"interceptRules,omitempty"`
 	CustomScanRules  []scanner.CustomRule   `json:"customScanRules,omitempty"`
-	BChecks          []activescan.BCheck    `json:"bchecks,omitempty"`
 	BambdaRules      []history.BambdaRule   `json:"bambdaRules,omitempty"`
 	TamperLibrary    []tamper.ScriptItem    `json:"tamperLibrary,omitempty"`
 	TamperScript     string                 `json:"tamperScript,omitempty"`

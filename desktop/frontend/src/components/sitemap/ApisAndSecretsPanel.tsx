@@ -46,29 +46,12 @@ export default function ApisAndSecretsPanel({
     }
   };
 
-  const seedOrScanSchema = async (scan: boolean) => {
+  const seedSchema = async () => {
     if (!schemaPreview) return;
     setSchemaBusy(true);
     try {
-      if (scan) {
-        const defaults = await api.getScanDefaults();
-        const count = await api.siteScanFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint, {
-          includeUnsafe: false,
-          includeDelete: false,
-          aggressive: defaults.aggressive,
-          plus: defaults.plus,
-          skipQuery: defaults.skipQuery,
-          skipBody: defaults.skipBody,
-          skipJson: defaults.skipJson,
-          rateLimitMs: defaults.rateLimitMs,
-          maxRequests: defaults.maxRequests,
-          enabledChecks: defaults.enabledChecks,
-        });
-        notify(`Seeded ${count} endpoint(s) and started authorized Site Scan.`, "ok");
-      } else {
-        const count = await api.seedSiteMapFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint);
-        notify(`Added ${count} endpoint(s) to Site Map.`, "ok");
-      }
+      const count = await api.seedSiteMapFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint);
+      notify(`Added ${count} endpoint(s) to Site Map.`, "ok");
     } catch (e: any) {
       notify(String(e?.message ?? e), "error");
     } finally {
@@ -234,11 +217,8 @@ export default function ApisAndSecretsPanel({
             <div className="row wrap row-bet">
               <b>Discovered Endpoints ({schemaPreview.seeds.length})</b>
               <div className="row g6">
-                <button type="button" disabled={schemaBusy || schemaPreview.seeds.length === 0} onClick={() => void seedOrScanSchema(false)}>
+                <button type="button" className="primary" disabled={schemaBusy || schemaPreview.seeds.length === 0} onClick={() => void seedSchema()}>
                   Add to Site Map
-                </button>
-                <button type="button" className="primary" disabled={schemaBusy || schemaPreview.seeds.length === 0} onClick={() => void seedOrScanSchema(true)}>
-                  Scan Authorized Target
                 </button>
                 <button type="button" onClick={() => setSchemaPreview(null)}>Close</button>
               </div>

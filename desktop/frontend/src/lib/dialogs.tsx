@@ -140,7 +140,7 @@ export function DialogHost() {
       } else if (e.key === "Enter" && req.kind === "prompt") {
         e.preventDefault();
         e.stopPropagation();
-        finish(inputRef.current ? inputRef.current.value : value);
+        finish(inputRef.current?.value ?? "");
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -148,7 +148,7 @@ export function DialogHost() {
       clearTimeout(t);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [req, value]);
+  }, [req]);
 
   if (!req) return null;
 

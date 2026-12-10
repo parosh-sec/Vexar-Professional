@@ -6,13 +6,13 @@ This guide covers the prerequisites, compilation, installation, desktop integrat
 
 ## Install a release build
 
-- **Windows x64:** Use the [portable EXE instructions](#windows-desktop). The current build was cross-compiled.
+- **Windows x64:** Use the [portable EXE instructions](#windows-desktop). Use a release that lists a portable EXE, or build from source.
 - **Linux x64:** Use the [desktop package or the standalone CLI](#linux-desktop-and-cli).
 - **macOS:** Use the [source build instructions](#macos-build-from-source). This release has no macOS binary.
 
 ### Windows desktop
 
-1. Download `vexar-windows-amd64.exe` from the official release if listed, or use the local file in `dist-release`. Save it in a folder where you want to keep it.
+1. Download `vexar-windows-amd64.exe` from the official release if listed, or build it using the Windows source instructions below. Save it in a folder where you want to keep it.
 2. Verify the download if you have the accompanying SHA-256 file. Run this in PowerShell in the download directory and compare the hash to the published checksum.
 
    ```powershell
@@ -22,7 +22,7 @@ This guide covers the prerequisites, compilation, installation, desktop integrat
 3. Double-click the EXE. It runs as a portable app. If VEXAR prompts for the runtime, install [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) and reopen the EXE.
 4. Start a project, open the managed browser, and check for traffic in **History**.
 
-The current EXE is unsigned. Windows may warn about an unrecognized publisher. Verify the source and checksum before opening it. Native Windows startup, HTTPS capture, and managed-browser integration still need a smoke test.
+Unsigned builds may trigger a Windows warning. Verify the source and checksum before opening it. Native Windows startup, HTTPS capture, and managed-browser integration still need a smoke test.
 
 For HTTPS inspection in an external browser that uses Windows trust, export the VEXAR root certificate from **Settings → Certificates** and import it into **Current User → Trusted Root Certification Authorities**. Remove the certificate from the store when you finish using it.
 
@@ -31,7 +31,7 @@ For HTTPS inspection in an external browser that uses Windows trust, export the 
 On Debian, Ubuntu, or Kali x64, open a terminal in the download directory and run:
 
 ```bash
-sudo apt install ./vexar_2.6.0_amd64.deb
+sudo apt install ./vexar_2.6.1_amd64.deb
 vexar
 ```
 
@@ -52,7 +52,7 @@ The CLI runs in the foreground. Press **Ctrl+C** to stop it.
 - **Node.js**: 20.19+ in the 20.x series, or 22.12+, with npm ([nodejs.org](https://nodejs.org/))
 - **Wails v2 CLI**:
   ```bash
-  go install github.com/wailsapp/wails/v2/cmd/wails@latest
+  go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
   ```
   Ensure `$(go env GOPATH)/bin` is included in your system `PATH`:
   ```bash
@@ -181,7 +181,8 @@ To integrate VEXAR Professional into your desktop application menu, application 
 
 3. Install the desktop entry:
    ```bash
-   cp vexar.desktop ~/.local/share/applications/
+   mkdir -p ~/.local/share/applications
+   cp desktop/build/linux/vexar.desktop ~/.local/share/applications/
    update-desktop-database ~/.local/share/applications/
    ```
 

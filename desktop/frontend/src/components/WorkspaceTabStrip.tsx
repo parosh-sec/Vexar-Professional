@@ -1,6 +1,7 @@
 import { useState } from "react";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import Icon from "./Icon";
+import WorkspaceTabBar from "./WorkspaceTabBar";
 import { promptDialog } from "../lib/dialogs";
 
 export interface WorkspaceTabItem {
@@ -87,85 +88,97 @@ export default function WorkspaceTabStrip({
   };
 
   return (
-    <div className="ws-tabstrip" role="tablist" aria-label="Workspace sessions">
-      {tabs.map((tab) => {
-        const active = tab.id === activeId;
-        return (
-          <div
-            key={tab.id}
-            className={`ws-tab ${active ? "active" : ""}`}
-            onContextMenu={(e) => {
-              const items = buildMenu(tab);
-              if (items.length === 0) return;
-              e.preventDefault();
-              e.stopPropagation();
-              setCtx({ x: e.clientX, y: e.clientY, tab });
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className="ws-tab-main"
-              onClick={() => onSelect(tab.id)}
-              onDoubleClick={() => void handleRename(tab)}
-              title={tab.title || `${tab.name} (double-click to rename, right-click for options)`}
+    <>
+      <WorkspaceTabBar
+        label="Workspace sessions"
+        activeId={activeId}
+        options={tabs.map((tab) => ({ value: tab.id, label: tab.group ? `${tab.name} · ${tab.group}` : tab.name }))}
+        onSelect={onSelect}
+        actions={<>
+          {onAdd && <button type="button" onClick={onAdd} title={addTitle || addLabel}>{addLabel}</button>}
+          {extraAddButtons?.map((btn, idx) => (
+            <button key={idx} type="button" onClick={btn.onClick} title={btn.title || btn.label}>{btn.label}</button>
+          ))}
+        </>}
+      >
+        {tabs.map((tab, index) => {
+          const active = tab.id === activeId;
+          return (
+            <div
+              key={tab.id}
+              className={`ws-tab ${active ? "active" : ""}`}
+              onContextMenu={(e) => {
+                const items = buildMenu(tab);
+                if (items.length === 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setCtx({ x: e.clientX, y: e.clientY, tab });
+              }}
             >
-              {tab.dot && <span className={`intruder-run-dot ${tab.dot}`} />}
-              {tab.group && (
-                <span className="dim mono" style={{ fontSize: 10 }}>
-                  [{tab.group}]
-                </span>
-              )}
-              <span>{tab.name}</span>
-              {tab.badge && (
-                <span className="dim mono" style={{ fontSize: 10.5 }}>
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-            {onDuplicate && (
               <button
                 type="button"
-                className="ws-tab-btn"
-                title={`Duplicate ${tab.name}`}
-                aria-label={`Duplicate ${tab.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDuplicate(tab.id);
+                role="tab"
+                aria-selected={active}
+                tabIndex={active || (!activeId && index === 0) ? 0 : -1}
+                onKeyDown={(e) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+                  e.preventDefault();
+                  const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1
+                    : (index + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                  onSelect(tabs[next].id);
+                  e.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
                 }}
+                className="ws-tab-main"
+                onClick={() => onSelect(tab.id)}
+                onDoubleClick={() => void handleRename(tab)}
+                title={tab.title || `${tab.name} (double-click to rename, right-click for options)`}
               >
-                <Icon name="duplicate" size={12} />
+                {tab.dot && <span className={`intruder-run-dot ${tab.dot}`} />}
+                {tab.group && (
+                  <span className="dim mono" style={{ fontSize: 10 }}>
+                    [{tab.group}]
+                  </span>
+                )}
+                <span className="workspace-tab-name">{tab.name}</span>
+                {tab.badge && (
+                  <span className="dim mono" style={{ fontSize: 10.5 }}>
+                    {tab.badge}
+                  </span>
+                )}
               </button>
-            )}
-            {onClose && tab.canClose !== false && (
-              <button
-                type="button"
-                className="ws-tab-btn close"
-                title={`Close ${tab.name}`}
-                aria-label={`Close ${tab.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClose(tab.id);
-                }}
-              >
-                <Icon name="x" size={11} />
-              </button>
-            )}
-          </div>
-        );
-      })}
-      {onAdd && (
-        <button type="button" onClick={onAdd} title={addTitle || addLabel}>
-          {addLabel}
-        </button>
-      )}
-      {extraAddButtons?.map((btn, idx) => (
-        <button key={idx} type="button" onClick={btn.onClick} title={btn.title || btn.label}>
-          {btn.label}
-        </button>
-      ))}
+              {onDuplicate && (
+                <button
+                  type="button"
+                  className="ws-tab-btn"
+                  title={`Duplicate ${tab.name}`}
+                  aria-label={`Duplicate ${tab.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDuplicate(tab.id);
+                  }}
+                >
+                  <Icon name="duplicate" size={12} />
+                </button>
+              )}
+              {onClose && tab.canClose !== false && (
+                <button
+                  type="button"
+                  className="ws-tab-btn close"
+                  title={`Close ${tab.name}`}
+                  aria-label={`Close ${tab.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClose(tab.id);
+                  }}
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </WorkspaceTabBar>
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} onClose={() => setCtx(null)} items={buildMenu(ctx.tab)} />}
-    </div>
+    </>
   );
 }

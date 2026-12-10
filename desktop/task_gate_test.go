@@ -6,13 +6,13 @@ import (
 	"time"
 )
 
-func TestScanGatePauseResumeAndCancel(t *testing.T) {
-	gate := &scanGate{}
+func TestTaskGatePauseResumeAndCancel(t *testing.T) {
+	gate := &taskGate{}
 	gate.SetPaused(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan bool, 1)
-	go func() { result <- gate.BeforeSend(ctx, "example.com", 0) }()
+	go func() { result <- gate.WaitIfPaused(ctx) }()
 	select {
 	case <-result:
 		t.Fatal("sent while paused")
@@ -28,7 +28,7 @@ func TestScanGatePauseResumeAndCancel(t *testing.T) {
 		t.Fatal("resume did not unblock")
 	}
 	gate.SetPaused(true)
-	go func() { result <- gate.BeforeSend(ctx, "example.com", 0) }()
+	go func() { result <- gate.WaitIfPaused(ctx) }()
 	cancel()
 	select {
 	case allowed := <-result:
@@ -37,20 +37,5 @@ func TestScanGatePauseResumeAndCancel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancel did not unblock pause")
-	}
-}
-
-func TestScanGateRateIsPerHost(t *testing.T) {
-	gate := &scanGate{}
-	ctx := context.Background()
-	if !gate.BeforeSend(ctx, "a.test", 80*time.Millisecond) || !gate.BeforeSend(ctx, "b.test", 80*time.Millisecond) {
-		t.Fatal("initial sends failed")
-	}
-	start := time.Now()
-	if !gate.BeforeSend(ctx, "a.test", 80*time.Millisecond) {
-		t.Fatal("rate-limited send failed")
-	}
-	if time.Since(start) < 60*time.Millisecond {
-		t.Fatal("same-host delay was not enforced")
 	}
 }

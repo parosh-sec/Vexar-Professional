@@ -29,7 +29,6 @@ func TestMCPProAutomationToolsAndSecurityFixes(t *testing.T) {
 	var pausedCrawl bool
 	var crawlStatus = "running"
 	var tamperEnabled bool
-	var bchecks []BCheckRule
 
 	eng := session.NewEngine(false, "")
 	_ = eng.SetRules([]session.Rule{{
@@ -72,8 +71,6 @@ func TestMCPProAutomationToolsAndSecurityFixes(t *testing.T) {
 		RunPassiveAudit: func(seedOrHost string) (int, int, error) {
 			return 1, 2, nil
 		},
-		GetBChecks:       func() []BCheckRule { return bchecks },
-		SetBChecks:       func(in []BCheckRule) error { bchecks = in; return nil },
 		TamperSetEnabled: func(e bool) { tamperEnabled = e },
 		FilterIntruderRun: func(runID string, filter IntruderFilterRequest) ([]IntruderResultSummary, error) {
 			return []IntruderResultSummary{{Index: 7, StatusCode: 200, Length: 400, Matched: true, Payloads: []string{"secret=xyz"}, Extracted: "admin_tok"}}, nil
@@ -126,12 +123,9 @@ func TestMCPProAutomationToolsAndSecurityFixes(t *testing.T) {
 		t.Fatalf("get_crawl_entries failed or leaked secret: %+v", resEntries)
 	}
 
-	// 5. Passive audit, BChecks, Intruder filter, OAST poll, Tamper toggle, Target discovery
+	// 5. Passive audit, Intruder filter, OAST poll, Tamper toggle, Target discovery
 	if r, ok := s.callTool("run_passive_audit", json.RawMessage(`{"target":"app.example.com","extract_discovery":true}`)); !ok || r.IsError || !strings.Contains(r.Content[0]["text"], "2 new finding") {
 		t.Fatalf("run_passive_audit failed: %+v", r)
-	}
-	if r, ok := s.callTool("manage_bchecks", json.RawMessage(`{"action":"set","rules":[{"id":"b1","name":"Env","enabled":true,"severity":"high","method":"GET","path_suffix":".env"}]}`)); !ok || r.IsError || len(bchecks) != 1 {
-		t.Fatalf("manage_bchecks failed: %+v", r)
 	}
 	if r, ok := s.callTool("filter_intruder_results", json.RawMessage(`{"run_id":"1","query":"admin_tok","match_only":true}`)); !ok || r.IsError || !strings.Contains(r.Content[0]["text"], "admin_tok") {
 		t.Fatalf("filter_intruder_results failed: %+v", r)

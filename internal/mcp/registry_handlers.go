@@ -117,9 +117,6 @@ var handlerTable = map[string]Handler{
 	"decode_jwt":    func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.decodeJWT(args) },
 	"jwt_sign":      func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.jwtSignTool(args) },
 	"jwt_verify":    func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.jwtVerifyTool(args) },
-	"export_scan_report": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.exportScanReportTool(args)
-	},
 	"list_organizer_items": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		_ = ctx
 		_ = args
@@ -204,20 +201,6 @@ var handlerTable = map[string]Handler{
 	"run_passive_audit": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.runPassiveAuditTool(args)
 	},
-	"plan_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.planScanTool(args) },
-	"start_active_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.startActiveScanTool(args)
-	},
-	"start_site_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.startSiteScanTool(args)
-	},
-	"control_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.controlScanTool(args) },
-	"get_scan_traffic": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.getScanTrafficTool(args)
-	},
-	"manage_bchecks": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.manageBChecksTool(args)
-	},
 	"control_intruder_run": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.controlIntruderRunTool(args)
 	},
@@ -236,15 +219,6 @@ var handlerTable = map[string]Handler{
 	},
 	"confirm_differential": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.confirmDifferentialTool(args)
-	},
-	"start_crawl_audit": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.startCrawlAuditTool(args)
-	},
-	"control_crawl_audit": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.controlCrawlAuditTool(args)
-	},
-	"get_crawl_audit_state": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.getCrawlAuditStateTool(args)
 	},
 	"get_capabilities": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.getCapabilitiesTool(args)
@@ -271,13 +245,10 @@ var handlerTable = map[string]Handler{
 		return s.resolveWSInterceptTool(args)
 	},
 	"send_ws_batch": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.sendWSBatchTool(args) },
-	"site_scan_from_schema": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.siteScanFromSchemaTool(args)
-	},
-	"export_har":   func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.exportHARTool(args) },
-	"import_har":   func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.importHARTool(args) },
-	"save_project": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.saveProjectTool(args) },
-	"load_project": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.loadProjectTool(args) },
+	"export_har":    func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.exportHARTool(args) },
+	"import_har":    func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.importHARTool(args) },
+	"save_project":  func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.saveProjectTool(args) },
+	"load_project":  func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.loadProjectTool(args) },
 	"generate_csrf_poc": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.generateCSRFPoCTool(args)
 	},
@@ -292,9 +263,6 @@ var handlerTable = map[string]Handler{
 	},
 	"manage_proxy": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.manageProxyTool(args)
-	},
-	"manage_scan_config": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.manageScanConfigTool(args)
 	},
 	"manage_scripts": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.manageScriptsTool(args)
@@ -313,8 +281,5 @@ var handlerTable = map[string]Handler{
 	},
 	"manage_repeater": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.manageRepeaterTool(args)
-	},
-	"manage_live_audit": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
-		return s.manageLiveAuditTool(args)
 	},
 }

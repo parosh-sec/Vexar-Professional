@@ -364,23 +364,6 @@ export interface DiscoveryHit {
   contentType: string;
 }
 
-export interface BCheck {
-  id: string;
-  name: string;
-  enabled: boolean;
-  severity: Severity;
-  detail: string;
-  method?: string;
-  pathSuffix?: string;
-  addHeaders?: Record<string, string>;
-  queryParam?: string;
-  queryValue?: string;
-  body?: string;
-  matchStatus?: number;
-  matchRegex?: string;
-  matchTimeMs?: number;
-}
-
 export interface OASTResponderConfig {
   enabled: boolean;
   httpAddr: string;
@@ -585,206 +568,6 @@ export interface ScopeConfig {
   exclude?: ScopeRule[];
 }
 
-export interface SiteScanPlan {
-  host: string;
-  safe: number;
-  unsafe: number;
-}
-
-export interface SiteScanProgress {
-  host: string;
-  done: number;
-  total: number;
-  current: string;
-  found: number;
-  paused: boolean;
-}
-
-export interface SiteScanJob { id?: string; host: string; status: string; startedAt: number; finishedAt?: number; done: number; total: number; found: number; requests: number; errors: number; responses?: number; timeouts?: number; connectionErrors?: number; tlsErrors?: number; transportErrors?: number; skippedAttempts?: number; inconclusiveChecks?: number; skippedChecks?: number; circuitOpen?: boolean; current: string; }
-
-export interface SiteAuditItem {
-  flowId: number;
-  method: string;
-  url: string;
-  statusCode: number;
-  status: "queued" | "running" | "completed" | "partial" | "skipped" | "skipped-waf" | "error";
-  requests: number;
-  findings: number;
-  reason?: string;
-}
-
-export interface LiveAuditConfig {
-  name: string;
-  toolsScope?: string[];
-  urlScopeMode?: string;
-  customHosts?: string[];
-  dedup?: boolean;
-  options: SiteScanOptions;
-  poolId?: string;
-}
-
-export interface LiveAuditTask {
-  id: string;
-  name: string;
-  status: string;
-  capturing: boolean;
-  createdAt: number;
-  finishedAt?: number;
-  toolsScope?: string[];
-  urlScopeMode?: string;
-  dedup?: boolean;
-  poolId?: string;
-  total: number;
-  pending: number;
-  inProgress: number;
-  completed: number;
-  requests: number;
-  networkErrors: number;
-  found: number;
-  current?: string;
-}
-
-export interface LiveAuditItem {
-  flowId: number;
-  method: string;
-  url: string;
-  status: string;
-  requests: number;
-  findings: number;
-  reason?: string;
-  queuedAt: number;
-  finishedAt?: number;
-}
-
-export interface CrawlAuditConfig {
-  taskId?: string;
-  seedUrl: string;
-  maxDepth: number;
-  maxPages: number;
-  concurrency: number;
-  rateLimitMs: number;
-  useBrowser: boolean;
-  autoBrowser?: boolean;
-  parseRobots?: boolean;
-  skipStatic?: boolean;
-  excludePatterns?: string[];
-  siteOpts: SiteScanOptions;
-}
-
-export interface CrawlAuditState {
-  taskId: string;
-  stage: "idle" | "crawling" | "paused" | "auditing" | "completed" | "stopped" | "error";
-  seedUrl: string;
-  host: string;
-  message?: string;
-}
-
-export interface SingleScanOptions {
-  aggressive: boolean;
-  plus: boolean;
-  skipQuery: boolean;
-  skipBody: boolean;
-  skipJson: boolean;
-  maxParams: number;
-  maxRequests: number;
-  timeDelayMs: number;
-  rateLimitMs: number;
-  enabledChecks?: string[];
-  poolId?: string;
-}
-
-export interface ScanProfile { name: string; options: SingleScanOptions; }
-
-export interface ActiveScanJob {
-  id?: string;
-  flowId: number;
-  url: string;
-  aggressive: boolean;
-  plus: boolean;
-  status: "running" | "paused" | "stopping" | "completed" | "partial" | "stopped" | "error" | "limited";
-  startedAt: number;
-  finishedAt?: number;
-  step: number;
-  totalSteps: number;
-  current: string;
-  requests: number;
-  found: number;
-  responses?: number;
-  timeouts?: number;
-  connectionErrors?: number;
-  tlsErrors?: number;
-  transportErrors?: number;
-  skippedAttempts?: number;
-  completedChecks?: number;
-  inconclusiveChecks?: number;
-  skippedChecks?: number;
-  circuitOpen?: boolean;
-  baselineOutcome?: string;
-  resumedChecks?: number;
-  error?: string;
-}
-
-export interface ScanActivity {
-  id: number;
-  time: number;
-  source: "request" | "site";
-  jobId?: string;
-  flowId?: number;
-  message: string;
-}
-
-export interface ScanTrafficSummary {
-  id: number;
-  time: number;
-  source: "request" | "site";
-  jobId?: string;
-  outcome?: string;
-  flowId: number;
-  check: string;
-  method: string;
-  url: string;
-  statusCode: number;
-  durationMs: number;
-  requestBytes: number;
-  responseBytes: number;
-  error?: string;
-}
-
-export interface ScanTraffic extends ScanTrafficSummary {
-  requestRaw: string;
-  responseRaw: string;
-  requestTruncated: boolean;
-  responseTruncated: boolean;
-}
-
-export interface SiteScanDone {
-  host: string;
-  scanned: number;
-  found: number;
-  stopped: boolean;
-  limited: boolean;
-  errors: number;
-  errorSample?: string;
-  inconclusive?: number;
-  timeouts?: number;
-}
-
-export interface SiteScanOptions {
-  includeUnsafe: boolean;
-  includeDelete: boolean;
-  aggressive: boolean;
-  /** run the ActiveScan++ checks, which also probe requests without parameters. */
-  plus: boolean;
-  skipQuery: boolean;
-  skipBody: boolean;
-  skipJson: boolean;
-  rateLimitMs: number;
-  enabledChecks?: string[];
-  maxRequests: number;
-  excludePaths?: string[];
-  poolId?: string;
-}
-
 export interface PassiveAuditResult {
   flowsInspected: number;
   findingsBefore: number;
@@ -875,8 +658,6 @@ export interface PerformanceSettings {
   hotHistoryFlows: number;
   maxCaptureMb: number;
   diskSpool: boolean;
-  scanRetention: number;
-  scanActivityLimit: number;
   intruderFlowLimit: number;
   wsFrameLimit: number;
 }
@@ -1032,21 +813,7 @@ interface WailsBackend {
   RemoveTarget(hostOrPattern: string): Promise<ScopeConfig>;
   TestScopeURL(raw: string): Promise<ScopeTestResult>;
   GetSiteMapInScope(): Promise<SiteMapNode[]>;
-  PlanSiteScan(host: string, opts: SiteScanOptions): Promise<SiteScanPlan>;
-  ScanSite(host: string, opts: SiteScanOptions): Promise<void>;
   RunPassiveAudit(seedOrHost: string): Promise<PassiveAuditResult>;
-  StopSiteScan(): Promise<void>;
-  PauseSiteScan(paused: boolean): Promise<void>;
-  SiteScanStatus(): Promise<SiteScanProgress | null>;
-  GetSiteScanJob(): Promise<SiteScanJob | null>;
-  GetSiteScanItems(): Promise<SiteAuditItem[]>;
-  SkipSiteScanItem(flowId: number): Promise<boolean>;
-  PrioritizeSiteScanItem(flowId: number): Promise<boolean>;
-  StartCrawlAudit(cfg: CrawlAuditConfig): Promise<void>;
-  ProceedCrawlToAudit(): Promise<boolean>;
-  StopCrawlAudit(): Promise<void>;
-  PauseCrawlAudit(paused: boolean): Promise<CrawlAuditState>;
-  GetCrawlAuditState(): Promise<CrawlAuditState>;
   ListHistory(
     text: string,
     methods: string[],
@@ -1066,32 +833,14 @@ interface WailsBackend {
   GetFindings(): Promise<Finding[]>;
   SetFindingStatus(id: number, status: FindingStatus): Promise<void>;
   ClearFindings(): Promise<void>;
-  ActiveScan(flowId: number, aggressive: boolean, plus: boolean): Promise<void>;
-  ActiveScanWithOptions(flowId: number, opts: SingleScanOptions): Promise<void>;
-  GetActiveScanJobs(): Promise<ActiveScanJob[]>;
-  GetScanActivity(): Promise<ScanActivity[]>;
-  GetScanTraffic(): Promise<ScanTrafficSummary[]>;
-  GetScanTrafficEntry(id: number): Promise<ScanTraffic>;
-  StopActiveScan(flowId: number): Promise<void>;
-  PauseActiveScan(flowId: number, paused: boolean): Promise<void>;
-  StopActiveScanJob(jobId: string): Promise<void>;
-  PauseActiveScanJob(jobId: string, paused: boolean): Promise<void>;
-  GetScanDefaults(): Promise<SingleScanOptions>;
-  SetScanDefaults(options: SingleScanOptions): Promise<SingleScanOptions>;
-  GetScanProfiles(): Promise<ScanProfile[]>;
-  SaveScanProfile(profile: ScanProfile): Promise<ScanProfile[]>;
-  DeleteScanProfile(name: string): Promise<ScanProfile[]>;
-  GetScanRetention(): Promise<number>;
-  CreateLiveAuditTask(cfg: LiveAuditConfig): Promise<LiveAuditTask>;
-  GetLiveAuditTasks(): Promise<LiveAuditTask[]>;
-  PauseLiveAuditTask(id: string, paused: boolean): Promise<void>;
-  StopLiveAuditTask(id: string): Promise<void>;
-  DeleteLiveAuditTask(id: string): Promise<void>;
-  GetLiveAuditItems(id: string): Promise<LiveAuditItem[]>;
-  SetScanRetention(value: number): Promise<number>;
   ExportHAR(): Promise<void>;
+  SaveFindingsCSV(csv: string): Promise<string>;
+  SaveHistoryExport(format: string, content: string): Promise<string>;
+  SaveHistoryHAR(ids: number[]): Promise<string>;
   SaveProject(): Promise<void>;
-  SaveProjectWithWorkspace(workspace: RepeaterTab[]): Promise<void>;
+  SaveProjectWithWorkspace(workspace: RepeaterTab[] | null): Promise<boolean>;
+  HasUnsavedProjectChanges(workspace: RepeaterTab[] | null): Promise<boolean>;
+  ConfirmWindowClose(): Promise<void>;
   LoadProject(): Promise<boolean>;
   MigrateLegacyProjectToSQLite(legacyPath: string): Promise<string>;
   GetWSSessions(): Promise<WSSession[]>;
@@ -1241,7 +990,6 @@ interface WailsBackend {
   ImportOpenAPIToRepeater(specJSON: string): Promise<RepeaterTab[]>;
   PreviewAPISchema(schema: string, isGraphQL: boolean, endpointURL: string): Promise<APISchemaSeed[]>;
   SeedSiteMapFromSchema(schema: string, isGraphQL: boolean, endpointURL: string): Promise<number>;
-  SiteScanFromSchema(schemaJSON: string, isGraphQL: boolean, endpointURL: string, opts: SiteScanOptions): Promise<number>;
   SequencerStatus(): Promise<SequencerStatusView>;
   SequencerStartLive(rawReq: string, protocol: string, cfg: SequencerExtractConfig, count: number, concurrency: number): Promise<void>;
   SequencerStop(): Promise<void>;
@@ -1252,9 +1000,6 @@ interface WailsBackend {
   SequencerExport(format: "json" | "csv"): Promise<string>;
   RunAuthCompare(roles: AuthRoleSpec[], flowIDs: number[]): Promise<AuthCompareRow[]>;
   RunIDORProbe(flowIDs: number[]): Promise<number>;
-  GetCustomScanRules(): Promise<CustomScanRule[]>;
-  SetCustomScanRules(rules: CustomScanRule[]): Promise<void>;
-  ExportScanReport(format: "html" | "markdown" | "sarif"): Promise<string>;
   GetSessionRules(): Promise<SessionRule[]>;
   SetSessionRules(rules: SessionRule[]): Promise<void>;
   RunSessionMacro(macro: { steps: MacroStep[] }, targetRaw: string): Promise<{ variables: Record<string, string>; updatedRaw: string }>;
@@ -1297,9 +1042,6 @@ interface WailsBackend {
   LoadWordlistFileLines(path: string, maxLines: number): Promise<string[]>;
   PreviewWordlistFile(path: string): Promise<string[]>;
   LoadDiscoveryWordlistFile(): Promise<string[]>;
-  GetBChecks(): Promise<BCheck[]>;
-  SetBChecks(rules: BCheck[]): Promise<void>;
-  ParseBCheckYAML(yamlSource: string): Promise<BCheck[]>;
   ImportGraphQLToRepeater(schemaJSON: string, endpointURL: string): Promise<RepeaterTab[]>;
   GetResourcePools(): Promise<ResourcePoolSpec[]>;
   SetResourcePools(specs: ResourcePoolSpec[]): Promise<void>;
@@ -1378,16 +1120,11 @@ export type VexarApi = Omit<
 };
 
 const LIST_METHODS = new Set([
-  "getSiteScanItems",
   "listHistory",
   "listHistorySnapshot",
   "historyEntriesByID",
   "getRules",
   "getFindings",
-  "getActiveScanJobs",
-  "getScanActivity",
-  "getScanTraffic",
-  "getScanProfiles",
   "getWSSessions",
   "getPendingWSFrames",
   "getSiteMap",
@@ -1412,7 +1149,6 @@ const LIST_METHODS = new Set([
   "importOpenAPIToRepeater",
   "previewAPISchema",
   "runAuthCompare",
-  "getCustomScanRules",
   "getSessionRules",
   "getCookieJar",
   "getCrawlEntries",
@@ -1426,8 +1162,6 @@ const LIST_METHODS = new Set([
   "loadWordlistFileLines",
   "previewWordlistFile",
   "loadDiscoveryWordlistFile",
-  "getBChecks",
-  "parseBCheckYAML",
   "importGraphQLToRepeater",
   "getResourcePools",
   "getBambdaRules",
@@ -1550,9 +1284,11 @@ export function downloadFile(filename: string, content: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
-export function exportFlowsToCSV(entries: Entry[]): string {
+export function exportFlowsToCSV(entries: Entry[], flows?: FlowView[]): string {
   const headers = ["#", "Method", "Host", "Path", "Status", "Length", "Duration(ms)", "MIME", "Comment", "Highlight"];
-  const escapeCsv = (val: any) => {
+  if (flows) headers.push("Request", "Response", "Request Base64", "Response Base64", "Capture Note");
+  const byId = new Map(flows?.map((f) => [f.id, f]));
+  const escapeCsv = (val: unknown) => {
     const s = String(val ?? "");
     if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
       return `"${s.replace(/"/g, '""')}"`;
@@ -1570,6 +1306,13 @@ export function exportFlowsToCSV(entries: Entry[]): string {
     e.mime,
     e.comment || "",
     e.highlight || "",
+    ...(flows ? [
+      byId.get(e.id)?.requestRaw,
+      byId.get(e.id)?.responseRaw,
+      byId.get(e.id)?.reqRawBase64,
+      byId.get(e.id)?.respRawBase64,
+      byId.get(e.id)?.previewNote,
+    ] : []),
   ].map(escapeCsv).join(","));
   return [headers.join(","), ...rows].join("\r\n");
 }
@@ -1585,64 +1328,6 @@ export function exportFlowsToRawHTTP(flows: FlowView[]): string {
 
 export function exportFlowsToJSON(flows: FlowView[]): string {
   return JSON.stringify(flows, null, 2);
-}
-
-export function exportFlowsToHAR(flows: FlowView[]): string {
-  const entries = flows.map((f) => {
-    const reqSep = f.requestRaw.indexOf("\r\n\r\n");
-    const reqBody = reqSep >= 0 ? f.requestRaw.slice(reqSep + 4) : "";
-    const respSep = f.responseRaw.indexOf("\r\n\r\n");
-    const respBody = respSep >= 0 ? f.responseRaw.slice(respSep + 4) : "";
-
-    return {
-      startedDateTime: new Date().toISOString(),
-      time: f.durationMs,
-      request: {
-        method: f.method,
-        url: f.url,
-        httpVersion: "HTTP/1.1",
-        headers: Object.entries(f.reqHeaders || {}).map(([name, value]) => ({ name, value })),
-        queryString: [],
-        cookies: [],
-        headersSize: reqSep >= 0 ? reqSep : f.requestRaw.length,
-        bodySize: reqBody.length,
-        postData: reqBody ? { mimeType: f.reqHeaders["Content-Type"] || "application/octet-stream", text: reqBody } : undefined,
-      },
-      response: {
-        status: f.statusCode || 0,
-        statusText: "",
-        httpVersion: "HTTP/1.1",
-        headers: Object.entries(f.respHeaders || {}).map(([name, value]) => ({ name, value })),
-        cookies: [],
-        content: {
-          size: f.respLength,
-          mimeType: f.mime || "application/octet-stream",
-          text: respBody,
-        },
-        redirectURL: f.respHeaders["Location"] || "",
-        headersSize: respSep >= 0 ? respSep : f.responseRaw.length,
-        bodySize: f.respLength,
-      },
-      cache: {},
-      timings: {
-        send: 0,
-        wait: f.durationMs,
-        receive: 0,
-      },
-    };
-  });
-
-  return JSON.stringify(
-    {
-      log: {
-        version: "1.2",
-        creator: { name: "VEXAR Professional", version: "2.6.1" },
-        entries,
-      },
-    },
-    null,
-    2
-  );
 }
 
 // ---- Enterprise OAST and Tampering -----------------------------------------
@@ -1760,16 +1445,6 @@ export interface BambdaRule {
   script: string;
   highlight?: string;
   comment?: string;
-}
-
-export interface CustomScanRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  severity: Severity;
-  bodyRegex: string;
-  headerName?: string;
-  detail?: string;
 }
 
 export interface SequencerExtractConfig {

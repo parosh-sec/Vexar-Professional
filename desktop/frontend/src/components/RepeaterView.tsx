@@ -1,3 +1,4 @@
+import WorkspaceTabBar from "./WorkspaceTabBar";
 import { EDITOR_RESET_EVENT } from "../lib/editorSettings";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -173,6 +174,12 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const [selectedHopIdx, setSelectedHopIdx] = useState<number | null>(null);
 
   // Tab & Group Context Menu state
+  const tabsPicker = useRef<HTMLDialogElement>(null);
+  const tabSearchInput = useRef<HTMLInputElement>(null);
+  const [tabSearch, setTabSearch] = useState("");
+  const [moveDestination, setMoveDestination] = useState("");
+  const [markedTabs, setMarkedTabs] = useState<Set<number>>(() => new Set());
+  const selectionAnchor = useRef<number | null>(null);
   const [tabCtx, setTabCtx] = useState<{ x: number; y: number; tab: LocalTab } | null>(null);
   const [groupCtx, setGroupCtx] = useState<{ x: number; y: number; group: string } | null>(null);
 
@@ -638,17 +645,36 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     notify(`Closed ${closing.length} tab${closing.length === 1 ? "" : "s"} to the ${side}.`, "info");
   };
 
-  const createNewGroup = async (tabToAssign?: LocalTab) => {
-    const name = await promptDialog("Enter a new group name (e.g. 'Checkout Race', 'Auth Bypass'):", "", { title: "New Tab Group" });
-    if (!name) return;
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    if (!groups.includes(trimmed)) {
-      saveGroups([...groups, trimmed]);
+  const moveTabsToGroup = (ids: number[], group: string) => {
+    const moving = new Set(ids);
+    const changed = tabs.filter((tab) => moving.has(tab.id) && tab.group !== group);
+    if (!changed.length) return;
+    setTabs((prev) => prev.map((tab) => moving.has(tab.id) ? { ...tab, group } : tab));
+    changed.forEach((tab) => void saveTabConfig({ ...tab, group }));
+    if (activeGroup !== "All") {
+      setActiveGroup(group);
+      if (!active || !moving.has(active)) setActive(changed[0].id);
+      setShowDiff(false);
     }
-    setActiveGroup(trimmed);
-    const target = tabToAssign || cur;
-    if (target) patch(target.id, { group: trimmed });
+    setMarkedTabs(new Set());
+    selectionAnchor.current = null;
+  };
+
+  const createNewGroup = async (ids: number[] = []) => {
+    const name = await promptDialog("Group name", "", { title: "New Tab Group", confirmLabel: "Create" });
+    const trimmed = name?.trim();
+    if (!trimmed) return;
+    if (trimmed.toLowerCase() === "all") {
+      notify('Choose a name other than "All", which is reserved for the tab filter.', "warn");
+      return;
+    }
+    if (!groups.includes(trimmed)) saveGroups([...groups, trimmed]);
+    if (ids.length) moveTabsToGroup(ids, trimmed);
+    else {
+      setActiveGroup(trimmed);
+      setActive(tabs.find((tab) => tab.group === trimmed)?.id ?? null);
+      setShowDiff(false);
+    }
     notify(`Group "${trimmed}" ready.`, "ok");
   };
 
@@ -1018,6 +1044,32 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     return tabs.filter((t) => t.group === activeGroup);
   }, [tabs, activeGroup]);
 
+  const tabSearchQuery = tabSearch.trim().toLowerCase();
+  const matchingPickerTabs = visibleTabs.filter((tab) => `${tab.name} ${tab.group}`.toLowerCase().includes(tabSearchQuery));
+  const selectedVisibleIds = visibleTabs.filter((tab) => markedTabs.has(tab.id)).map((tab) => tab.id);
+  const markTab = (id: number, range: boolean) => {
+    const anchor = visibleTabs.findIndex((tab) => tab.id === selectionAnchor.current);
+    const index = visibleTabs.findIndex((tab) => tab.id === id);
+    setMarkedTabs((prev) => {
+      const next = new Set(prev);
+      if (range && anchor >= 0 && index >= 0) {
+        visibleTabs.slice(Math.min(anchor, index), Math.max(anchor, index) + 1).forEach((tab) => next.add(tab.id));
+      } else if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    if (!range || anchor < 0) selectionAnchor.current = id;
+  };
+
+  const selectTabGroup = (group: string) => {
+    setActiveGroup(group);
+    setMarkedTabs(new Set());
+    selectionAnchor.current = null;
+    if (tabs.some((tab) => tab.id === active && (group === "All" || tab.group === group))) return;
+    setActive(tabs.find((tab) => group === "All" || tab.group === group)?.id ?? null);
+    setShowDiff(false);
+  };
+
   const runDiff = async (t: LocalTab) => {
     let before = t.prevResponse?.responseRaw;
     let after = t.response?.responseRaw;
@@ -1038,32 +1090,38 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         {/* Tab Groups Strip */}
         <div className="rep-group-bar">
           <span className="dim rep-group-label">Groups:</span>
-          <span
-            className={`rep-group-chip ${activeGroup === "All" ? "active" : ""}`}
-            onClick={() => setActiveGroup("All")}
-          >
-            All Tabs ({tabs.length})
-          </span>
-          {groups.map((g) => {
-            const count = tabs.filter((t) => t.group === g).length;
-            const color = getGroupColor(g);
-            return (
-              <span
-                key={g}
-                className={`rep-group-chip ${activeGroup === g ? "active" : ""}`}
-                onClick={() => setActiveGroup(g)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setGroupCtx({ x: e.clientX, y: e.clientY, group: g });
-                }}
-              >
-                <span className="rep-group-dot" style={{ background: color }} />
-                <span>{g}</span>
-                <span className="dim">({count})</span>
-              </span>
-            );
-          })}
+          <div className="rep-group-track" role="group" aria-label="Repeater tab groups">
+            <button
+              type="button"
+              aria-pressed={activeGroup === "All"}
+              className={`rep-group-chip ${activeGroup === "All" ? "active" : ""}`}
+              onClick={() => selectTabGroup("All")}
+            >
+              All Tabs ({tabs.length})
+            </button>
+            {groups.map((g) => {
+              const count = tabs.filter((t) => t.group === g).length;
+              const color = getGroupColor(g);
+              return (
+                <button
+                  type="button"
+                  aria-pressed={activeGroup === g}
+                  key={g}
+                  className={`rep-group-chip ${activeGroup === g ? "active" : ""}`}
+                  onClick={() => selectTabGroup(g)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setGroupCtx({ x: e.clientX, y: e.clientY, group: g });
+                  }}
+                >
+                  <span className="rep-group-dot" style={{ background: color }} />
+                  <span>{g}</span>
+                  <span className="dim">({count})</span>
+                </button>
+              );
+            })}
+          </div>
           <button
             className="icon-btn rep-group-new"
             title="Create new tab group"
@@ -1074,121 +1132,202 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         </div>
 
         {/* Tab List Strip */}
-        <div className="rep-tabs" role="tablist" aria-label="Repeater request tabs">
-          {visibleTabs.map((t, idx) => {
-            const color = getGroupColor(t.group);
-            const isSelected = active === t.id;
-            return (
-              <div
-                key={t.id}
-                role="tab"
-                tabIndex={isSelected ? 0 : -1}
-                aria-selected={isSelected}
-                className={"rep-tab" + (isSelected ? " active" : "")}
-                onClick={() => {
-                  setActive(t.id);
-                  setShowDiff(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                    if (editingTabId === t.id) return;
-                    e.preventDefault();
-                    const dir = e.key === "ArrowRight" ? 1 : -1;
-                    const nextIdx = (idx + dir + visibleTabs.length) % visibleTabs.length;
-                    const nextTab = visibleTabs[nextIdx];
-                    if (nextTab) {
-                      setActive(nextTab.id);
-                      setShowDiff(false);
-                      const parent = e.currentTarget.parentElement;
-                      const tabEls = parent?.querySelectorAll<HTMLElement>('[role="tab"]');
-                      tabEls?.[nextIdx]?.focus();
+        <div className="rep-tabs">
+          <WorkspaceTabBar
+            label="Repeater request tabs"
+            activeId={String(active ?? "")}
+            options={visibleTabs.map((tab) => ({
+              value: String(tab.id),
+              label: activeGroup === "All" ? `${tab.name} · ${tab.group}` : tab.name,
+            }))}
+            onSelect={(id) => { setActive(Number(id)); setShowDiff(false); }}
+            picker={<button type="button" disabled={!visibleTabs.length} aria-haspopup="dialog" onClick={() => {
+              setTabSearch("");
+              setMoveDestination("");
+              tabsPicker.current?.showModal();
+              tabSearchInput.current?.focus();
+            }}>Tabs ({visibleTabs.length}){selectedVisibleIds.length > 0 ? ` · ${selectedVisibleIds.length} selected` : ""}</button>}
+            actions={
+              <Tooltip content="Create a new blank Repeater tab">
+                <button type="button" className="rep-tab-new" aria-label="New Repeater tab" onClick={() => newTab()}>
+                  + Tab
+                </button>
+              </Tooltip>
+            }
+          >
+            {visibleTabs.map((t, idx) => {
+              const color = getGroupColor(t.group);
+              const isSelected = active === t.id;
+              return (
+                <div
+                  key={t.id}
+                  role="tab"
+                  tabIndex={isSelected || (active === null && idx === 0) ? 0 : -1}
+                  aria-selected={isSelected}
+                  className={"rep-tab" + (isSelected ? " active" : "") + (markedTabs.has(t.id) ? " marked" : "")}
+                  onClick={(event) => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+                      markTab(t.id, event.shiftKey);
+                      return;
                     }
-                  } else if (e.key === "Enter" || e.key === " ") {
-                    if (editingTabId === t.id) return;
-                    e.preventDefault();
                     setActive(t.id);
                     setShowDiff(false);
-                  }
-                }}
-                onDoubleClick={() => {
-                  setEditingTabId(t.id);
-                  setEditingName(t.name);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setTabCtx({ x: e.clientX, y: e.clientY, tab: t });
-                }}
-              >
-                <span className="rep-group-dot" style={{ background: color }} title={`Group: ${t.group}`} />
-                {editingTabId === t.id ? (
-                  <input
-                    value={editingName}
-                    autoFocus
-                    style={{ padding: "1px 4px", fontSize: 11, width: 90 }}
-                    onChange={(e) => setEditingName(e.target.value)}
-                    onBlur={() => {
-                      if (editingName.trim()) patch(t.id, { name: editingName.trim() });
-                      setEditingTabId(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        if (editingName.trim()) patch(t.id, { name: editingName.trim() });
-                        setEditingTabId(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget || editingTabId === t.id) return;
+                    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                      e.preventDefault();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setTabCtx({ x: rect.left, y: rect.bottom, tab: t });
+                      return;
+                    }
+                    if (["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) {
+                      e.preventDefault();
+                      const dir = e.key === "ArrowRight" ? 1 : -1;
+                      const nextIdx = e.key === "Home" ? 0 : e.key === "End" ? visibleTabs.length - 1 : (idx + dir + visibleTabs.length) % visibleTabs.length;
+                      const nextTab = visibleTabs[nextIdx];
+                      if (nextTab) {
+                        setActive(nextTab.id);
+                        setShowDiff(false);
+                        const parent = e.currentTarget.parentElement;
+                        const tabEls = parent?.querySelectorAll<HTMLElement>('[role="tab"]');
+                        tabEls?.[nextIdx]?.focus();
                       }
-                    }}
-                  />
-                ) : (
-                  <span>{t.name}</span>
-                )}
-                {t.sending && (
-                  <span className="dim" style={{ fontSize: 9.5, color: "var(--accent)" }}>
-                    sending…
-                  </span>
-                )}
-                {t.response && (
-                  <span
-                    className={`status-pill status-${String(t.response.statusCode || "")[0]}xx`}
-                    style={{ fontSize: 9.5, padding: "0 4px" }}
-                  >
-                    {t.response.statusCode}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="ws-tab-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (e.shiftKey) {
-                      duplicateTabWithPrompt(t);
-                    } else {
-                      duplicateTab(t);
+                    } else if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (e.ctrlKey || e.metaKey || e.shiftKey) { markTab(t.id, e.shiftKey); return; }
+                      setActive(t.id);
+                      setShowDiff(false);
                     }
                   }}
-                  title="Duplicate tab (Ctrl+D, Shift+Click or right-click for batch)"
-                  aria-label={`Duplicate ${t.name}`}
-                >
-                  <Icon name="duplicate" size={12} />
-                </button>
-                <button
-                  type="button"
-                  className="ws-tab-btn close"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    close(t.id);
+                  onDoubleClick={() => {
+                    setEditingTabId(t.id);
+                    setEditingName(t.name);
                   }}
-                  title="Close tab"
-                  aria-label={`Close ${t.name}`}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabCtx({ x: e.clientX, y: e.clientY, tab: t });
+                  }}
                 >
-                  <Icon name="x" size={11} />
-                </button>
+                  <span className="rep-group-dot" style={{ background: color }} title={`Group: ${t.group}`} />
+                  {editingTabId === t.id ? (
+                    <input
+                      value={editingName}
+                      autoFocus
+                      style={{ padding: "1px 4px", fontSize: 11, width: 90 }}
+                      onChange={(e) => setEditingName(e.target.value)}
+                      onBlur={() => {
+                        if (editingName.trim()) patch(t.id, { name: editingName.trim() });
+                        setEditingTabId(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          if (editingName.trim()) patch(t.id, { name: editingName.trim() });
+                          setEditingTabId(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span className="workspace-tab-name">{t.name}</span>
+                  )}
+                  {t.sending && (
+                    <span className="dim" style={{ fontSize: 9.5, color: "var(--accent)" }}>
+                      sending…
+                    </span>
+                  )}
+                  {t.response && (
+                    <span
+                      className={`status-pill status-${String(t.response.statusCode || "")[0]}xx`}
+                      style={{ fontSize: 9.5, padding: "0 4px" }}
+                    >
+                      {t.response.statusCode}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="ws-tab-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (e.shiftKey) {
+                        duplicateTabWithPrompt(t);
+                      } else {
+                        duplicateTab(t);
+                      }
+                    }}
+                    title="Duplicate tab (Ctrl+D, Shift+Click or right-click for batch)"
+                    aria-label={`Duplicate ${t.name}`}
+                  >
+                    <Icon name="duplicate" size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-tab-btn close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      close(t.id);
+                    }}
+                    title="Close tab"
+                    aria-label={`Close ${t.name}`}
+                  >
+                    <Icon name="x" size={11} />
+                  </button>
+                </div>
+              );
+            })}
+          </WorkspaceTabBar>
+          <dialog ref={tabsPicker} className="app-dialog repeater-tab-picker" aria-labelledby="repeater-tab-picker-title">
+            <header className="repeater-tab-picker-header">
+              <div>
+                <h2 id="repeater-tab-picker-title">Repeater tabs</h2>
+                <span className="dim">{visibleTabs.length} in {activeGroup === "All" ? "all groups" : activeGroup}</span>
               </div>
-            );
-          })}
-          <Tooltip content="Create a new blank Repeater tab">
-            <button type="button" className="rep-tab-new" aria-label="New Repeater tab" onClick={() => newTab()}>
-              + Tab
-            </button>
-          </Tooltip>
+              <button type="button" className="icon-btn" aria-label="Close tab picker" title="Close"
+                onClick={() => tabsPicker.current?.close()}><Icon name="x" size={16} /></button>
+            </header>
+            <div className="repeater-tab-picker-search">
+              <input ref={tabSearchInput} type="search" aria-label="Search tabs" placeholder="Search tabs and groups…"
+                value={tabSearch} onChange={(event) => setTabSearch(event.target.value)} />
+            </div>
+            <div className="repeater-tab-picker-selection">
+              <span aria-live="polite">{selectedVisibleIds.length} selected</span>
+              <button type="button" disabled={!matchingPickerTabs.length || matchingPickerTabs.every((tab) => markedTabs.has(tab.id))}
+                onClick={() => setMarkedTabs((prev) => new Set([...prev, ...matchingPickerTabs.map((tab) => tab.id)]))}>
+                {tabSearchQuery ? "Select matches" : "Select all"}
+              </button>
+              <button type="button" disabled={!selectedVisibleIds.length} onClick={() => {
+                setMarkedTabs(new Set());
+                selectionAnchor.current = null;
+              }}>Clear selection</button>
+            </div>
+            <div className="repeater-tab-picker-list">
+              {matchingPickerTabs.map((tab) => (
+                <div key={tab.id} className="repeater-tab-picker-row" data-selected={markedTabs.has(tab.id)}>
+                  <input type="checkbox" aria-label={`Select ${tab.name} from group ${tab.group}`}
+                    checked={markedTabs.has(tab.id)} onChange={() => markTab(tab.id, false)} />
+                  <button type="button" aria-current={active === tab.id ? "true" : undefined} onClick={() => {
+                    setActive(tab.id);
+                    setShowDiff(false);
+                    tabsPicker.current?.close();
+                  }}><span title={tab.name}>{tab.name}</span><small title={tab.group}>{tab.group}</small></button>
+                </div>
+              ))}
+              {!matchingPickerTabs.length && <p className="dim">No tabs match your search.</p>}
+            </div>
+            <footer className="repeater-tab-picker-footer">
+              <label htmlFor="repeater-tab-destination">Move selected tabs to</label>
+              <select id="repeater-tab-destination" aria-label="Destination group" value={moveDestination} onChange={(event) => setMoveDestination(event.target.value)}>
+                <option value="">Choose group</option>
+                {groups.map((group) => <option key={group} value={`group:${group}`}>{group}</option>)}
+                <option value="new">New group…</option>
+              </select>
+              <button type="button" className="primary" disabled={!selectedVisibleIds.length || !moveDestination} onClick={() => {
+                tabsPicker.current?.close();
+                if (moveDestination === "new") void createNewGroup(selectedVisibleIds);
+                else moveTabsToGroup(selectedVisibleIds, moveDestination.slice(6));
+              }}>Move tabs</button>
+            </footer>
+          </dialog>
         </div>
       </div>
 
@@ -1787,6 +1926,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         const hasLeft = ctxIdx > 0;
         const hasRight = ctxIdx >= 0 && ctxIdx < visibleTabs.length - 1;
         const hasOthers = tabs.length > 1;
+        const moveIds = selectedVisibleIds.includes(tabCtx.tab.id) ? selectedVisibleIds : [tabCtx.tab.id];
         return (
           <ContextMenu
             x={tabCtx.x}
@@ -1813,18 +1953,18 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 onClick: () => void duplicateTabWithPrompt(tabCtx.tab),
               },
               {
-                label: "Move to Group",
+                label: moveIds.length > 1 ? `Move ${moveIds.length} Tabs to Group` : "Move to Group",
                 icon: "folder-open",
                 submenu: [
                   ...groups.map((g) => ({
                     label: g === tabCtx.tab.group ? `✓ ${g}` : g,
-                    disabled: g === tabCtx.tab.group,
-                    onClick: () => patch(tabCtx.tab.id, { group: g }),
+                    disabled: moveIds.every((id) => tabs.find((tab) => tab.id === id)?.group === g),
+                    onClick: () => moveTabsToGroup(moveIds, g),
                   })),
                   { separator: true },
                   {
                     label: "+ New Group…",
-                    onClick: () => void createNewGroup(tabCtx.tab),
+                    onClick: () => void createNewGroup(moveIds),
                   },
                 ],
               },

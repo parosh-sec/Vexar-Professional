@@ -9,14 +9,14 @@
 2. [Target Scope & Filtering](#2-target-scope--filtering)
 3. [Repeater & Race Condition Testing](#3-repeater--race-condition-testing)
 4. [Intruder](#4-intruder)
-5. [Scanner & ActiveScan++](#5-scanner--activescan)
+5. [Findings](#5-findings)
 6. [Site Map & Discovery Tree](#6-site-map--discovery-tree)
 7. [Comparer & Differential Analysis](#7-comparer--differential-analysis)
 8. [Decoder & Transformer](#8-decoder--transformer)
 9. [JWT Workbench](#9-jwt-workbench)
 10. [Match & Replace Rules](#10-match--replace-rules)
 11. [WebSocket Frame Inspector & Injection](#11-websocket-frame-inspector--injection)
-12. [Project Persistence & HAR Export](#12-project-persistence--har-export)
+12. [Projects, Performance & Exports](#12-projects-performance--exports)
 13. [Keyboard Shortcuts](#13-keyboard-shortcuts)
 
 ---
@@ -98,24 +98,11 @@ Switching setup tabs leaves Results and the selected exchange visible. The works
 
 ---
 
-## 5. Scanner & ActiveScan++
+## 5. Findings
 
-VEXAR separates passive observations from active scan findings. Treat active findings as leads and review the retained request and response evidence.
+Open **Findings** with **Ctrl+7**. VEXAR inspects captured traffic for observations such as missing security headers and cookie flags. **Run Passive Audit** rechecks retained exchanges without sending requests and shows observations in the list.
 
-### Passive Scanning
-Runs silently in the background against all recorded proxy flows:
-- Missing security headers (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`).
-- Cookie flag analysis (`HttpOnly`, `Secure`, `SameSite`).
-- CORS misconfigurations (`Access-Control-Allow-Origin: *` with credentials).
-- Sensitive information leakage and server version disclosure.
-- DOM-XSS sink and source analysis in client scripts.
-
-### Active Vulnerability Scanning
-Perform targeted active audits from Proxy History or Repeater:
-- **Reflected Cross-Site Scripting (XSS)**: Payload reflection analysis with HTML context detection.
-- **SQL Injection (SQLi)**: Error-based and boolean differential detection.
-- **Server-Side Template Injection (SSTI)**: Expression evaluation checks across Jinja2, Twig, Freemarker, and ERB.
-- **ActiveScan++ Suite**: Extended checks with configurable request budgets and job controls.
+Filter by severity or triage status. Open a finding to review its details and any linked HTTP exchange. Update its status as you investigate, then use **Export CSV** to save the filtered list.
 
 ---
 
@@ -176,14 +163,17 @@ Intercept, inspect, and tamper with RFC 6455 WebSocket traffic:
 
 ---
 
-## 12. Project Persistence, Performance Profiles & HAR Export
+## 12. Projects, Performance & Exports
 
-- **Save Project**: Save the entire testing state (flows, rules, scope, scanner findings, repeater tabs, organizer, BChecks, cookies, OAST payloads, WebSocket sessions, scan jobs, scan traffic, intruder results) to a compressed `.vexar.gz` (default `session.vexar.gz`) or plain `.json` project file.
-- **Performance & Hardware Profiles (`Settings → Performance`)**: Switch between `Low-End / Low RAM (4–8 GB)`, `Balanced (16 GB / i5 12th Gen)`, and `Heavy Automation (250k+)` presets, toggle disk spooling (`~/.vexar/spool`) for cold compressed flow payloads, tune Scanner/Intruder/WebSocket retention limits, or enable **Reduced Effects** under **Settings → Appearance** for zero-lag low-end rendering.
+- **Closing VEXAR** — If the workspace has unsaved changes, choose **Save Project**, **Don’t Save**, or **Cancel**. A fresh launch starts with an empty workspace. Open an explicitly saved project to restore its scope, rules, traffic, and saved OAST payload history. Appearance and interface font size carry over independently.
+- **Save Project**: Save workspace data such as traffic, scope, findings, Repeater tabs, and OAST payload history. The default format is `session.vexar.db`. Compressed `.vexar.gz` and JSON archives are also available.
+- **Performance & Hardware Profiles (`Settings → Performance`)**: Switch between `Low-End / Low RAM (4–8 GB)`, `Balanced (16 GB / i5 12th Gen)`, and `Heavy Automation (250k+)` presets, toggle disk spooling (`~/.vexar/spool`) for cold compressed flow payloads, tune Intruder and WebSocket retention limits, or enable **Reduced Effects** under **Settings → Appearance** to reduce rendering overhead.
 - **Import / Export HAR**: Fully compliant with HTTP Archive (HAR 1.2) standards for interoperability with external tools.
-- **Batch Export**: Select specific flows in Proxy History and export as cURL commands, CSV spreadsheets, raw HTTP, JSON, or HAR archives, and switch table page sizes (`200 / 500 / 1,000 / 2,000` rows/page).
+- **History export** — Open **Export** to choose all matching exchanges, the first N matches in table order, or checked rows. Choose HAR, JSON, HTTP text, cURL requests, CSV summary, or CSV with requests and responses, then pick a destination. Exports can contain credentials and other sensitive data.
 
 ---
+
+For workspace tabs, use **Tabs (N)** to find hidden tabs. In Repeater, the picker supports search and batch moves to groups. Ctrl-click toggles individual tabs, and Shift-click selects a range. Use **Settings → Appearance → Custom** to set interface text from 10 to 24 px. HTTP editor text has its own size setting.
 
 ## 13. Keyboard Shortcuts
 
@@ -191,14 +181,14 @@ VEXAR provides efficient keyboard shortcuts for rapid, high-throughput security 
 
 | Shortcut | Action | Scope / Context |
 | :--- | :--- | :--- |
-| <kbd>Ctrl+R</kbd> | **Send to Repeater** | Proxy History, Intercept, Site Map, Scanner findings |
+| <kbd>Ctrl+R</kbd> | **Send to Repeater** | Proxy History, Intercept, Site Map, Findings |
 | <kbd>Ctrl+I</kbd> | **Send to Intruder** | Proxy History, Intercept, Repeater active tab, Site Map |
 | <kbd>Ctrl+Space</kbd> / <kbd>Ctrl+Enter</kbd> | **Send Request / Forward** | Sends in Repeater; Forwards in Intercept |
 | <kbd>Ctrl+T</kbd> | **Toggle Intercept** | Globally toggles request interception on / off |
 | <kbd>Ctrl+Shift+D</kbd> / <kbd>Alt+D</kbd> | **Drop / Batch Duplicate** | Drops held transaction in Intercept; Batch duplicates in Repeater |
 | <kbd>Ctrl+D</kbd> | **Duplicate Tab** | Clones active Repeater tab |
 | <kbd>Ctrl+W</kbd> | **Close Tab** | Closes active Repeater tab |
-| <kbd>Ctrl+1</kbd> .. <kbd>Ctrl+9</kbd> | **Switch Top Tool** | 1: History, 2: WS, 3: Intercept, 4: Site Map, 5: Repeater, 6: Intruder, 7: Scanner, 8: Decoder, 9: JWT |
+| <kbd>Ctrl+1</kbd> .. <kbd>Ctrl+9</kbd> | **Switch Top Tool** | 1: History, 2: Intercept, 3: WebSocket, 4: Target, 5: Repeater, 6: Intruder, 7: Findings, 8: OAST, 9: Settings |
 | <kbd>Ctrl+K</kbd> | **Focus Search / Filter** | Focuses table search and filter drawers |
 | <kbd>Ctrl+F</kbd> | **Find in Message** | In-message search across headers and bodies |
 | <kbd>?</kbd> | **Shortcuts Cheat Sheet** | Opens keyboard shortcuts modal dialog |

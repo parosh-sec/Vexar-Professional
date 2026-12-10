@@ -99,7 +99,7 @@ function ContextMenuPanel({
       data-depth={depth}
       style={{ left: pos.x, top: pos.y }}
       onMouseEnter={() => onPanelMouseEnter(depth)}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
       {items.map((item, idx) => {
         if ("separator" in item && item.separator) {
@@ -246,7 +246,7 @@ export default function ContextMenu({ x, y, items, onClose, keyboard = true, anc
 
   useEffect(() => {
     focusPanelItem(0, 0);
-  }, [x, y, items, focusPanelItem]);
+  }, [x, y, focusPanelItem]);
 
   useEffect(() => {
     const closeAll = () => {

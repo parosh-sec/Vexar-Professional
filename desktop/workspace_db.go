@@ -58,20 +58,43 @@ func (a *App) setWorkspaceDB(db *storage.DB) {
 		}
 	}
 	if old != nil && old != db {
-		_ = old.Close()
+		closeSessionDB(old)
+	}
+}
+
+func newSessionDBPath() (string, error) {
+	root := filepath.Join(configDir(), "workspaces")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(root, "working-")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "session.vexar.db"), nil
+}
+
+func closeSessionDB(db *storage.DB) {
+	path := db.Path()
+	_ = db.Close()
+	dir := filepath.Dir(path)
+	if filepath.Clean(filepath.Dir(dir)) == filepath.Clean(filepath.Join(configDir(), "workspaces")) &&
+		strings.HasPrefix(filepath.Base(dir), "working-") {
+		_ = os.RemoveAll(dir)
 	}
 }
 
 func (a *App) initWorkspaceDB() {
 	history.CleanupOrphanSpools(filepath.Join(configDir(), "spool"), 0)
-	dbPath := filepath.Join(configDir(), "workspaces", "session.vexar.db")
-	// Start each fresh GUI launch with a clean ephemeral session database so dead SQLite pages
-	// and stale WAL files never accumulate across launches; saved .vexar.db files persist untouched.
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(dbPath + suffix)
-	}
-	db, err := storage.Open(dbPath)
+	path, err := newSessionDBPath()
 	if err != nil {
+		log.Printf("workspace: %v", err)
+		return
+	}
+	db, err := storage.Open(path)
+	if err != nil {
+		_ = os.RemoveAll(filepath.Dir(path))
+		log.Printf("workspace: %v", err)
 		return
 	}
 	a.setWorkspaceDB(db)
@@ -86,7 +109,7 @@ func (a *App) closeWorkspaceDB() {
 		a.store.AttachBackend(nil)
 	}
 	if db != nil {
-		_ = db.Close()
+		closeSessionDB(db)
 	}
 }
 
@@ -147,7 +170,28 @@ func (a *App) saveSQLiteWorkspace(path string) error {
 }
 
 func (a *App) loadSQLiteWorkspace(path string) error {
-	db, err := storage.Open(path)
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	source, err := storage.Open(path)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	workingPath, err := newSessionDBPath()
+	if err != nil {
+		return err
+	}
+	attached := false
+	defer func() {
+		if !attached {
+			_ = os.RemoveAll(filepath.Dir(workingPath))
+		}
+	}()
+	if err := source.ExportSnapshot(workingPath); err != nil {
+		return fmt.Errorf("copy project for editing: %w", err)
+	}
+	db, err := storage.Open(workingPath)
 	if err != nil {
 		return err
 	}
@@ -162,10 +206,6 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 		if err := validatedRules.Replace(metaProj.Rules); err != nil {
 			_ = db.Close()
 			return fmt.Errorf("load project rules: %w", err)
-		}
-		if err := a.restoreScanState(metaProj.ScanState); err != nil {
-			_ = db.Close()
-			return err
 		}
 	}
 	flows, err := db.ListFlowSummaries(500)
@@ -209,6 +249,8 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 		}
 	}
 	a.setWorkspaceDB(db)
+	attached = true
+	a.markProjectClean()
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
 	}

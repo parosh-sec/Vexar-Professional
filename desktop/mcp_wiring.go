@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
 	"github.com/vexar/vexar/internal/har"
@@ -19,11 +18,9 @@ import (
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
-	"github.com/vexar/vexar/internal/pool"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/rules"
-	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/sequencer"
 	"github.com/vexar/vexar/internal/session"
@@ -640,123 +637,9 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			}
 			return out, res.TotalMatched, res.TotalIndexed, nil
 		},
-		StartActiveScan: func(flowID int64, opts mcp.ActiveScanRequest) error {
-			return a.ActiveScanWithOptions(flowID, SingleScanOptions{
-				Aggressive: opts.Aggressive, Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody,
-				SkipJSON: opts.SkipJSON, RateLimitMs: opts.RateLimitMs, MaxRequests: opts.MaxRequests, EnabledChecks: opts.EnabledChecks,
-			})
-		},
-		PauseActiveScan: func(flowID int64, paused bool) error {
-			a.PauseActiveScan(flowID, paused)
-			return nil
-		},
-		StopActiveScan: func(flowID int64) error {
-			a.StopActiveScan(flowID)
-			return nil
-		},
-		GetActiveScanJobs: func() []mcp.ScanJobSummary {
-			src := a.GetActiveScanJobs()
-			out := make([]mcp.ScanJobSummary, len(src))
-			for i, j := range src {
-				out[i] = mcp.ScanJobSummary{
-					ID: j.ID, FlowID: j.FlowID, URL: j.URL, Status: j.Status, Aggressive: j.Aggressive, Plus: j.Plus,
-					Step: j.Step, TotalSteps: j.TotalSteps, Requests: j.Requests, Found: j.Found,
-					Responses: j.Responses, CompletedChecks: j.CompletedChecks,
-					Timeouts: j.Timeouts, ConnectionErrors: j.ConnectionErrors, TLSErrors: j.TLSErrors, TransportErrors: j.TransportErrors,
-					InconclusiveChecks: j.InconclusiveChecks, SkippedChecks: j.SkippedChecks, CircuitOpen: j.CircuitOpen,
-					Current: j.Current, Error: j.Error,
-				}
-			}
-			return out
-		},
-		PlanSiteScan: func(host string, opts mcp.SiteScanRequest) (int, int, error) {
-			p, err := a.PlanSiteScan(host, SiteScanOptions{
-				IncludeUnsafe: opts.IncludeUnsafe, IncludeDelete: opts.IncludeDelete, Aggressive: opts.Aggressive,
-				Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
-				RateLimitMs: opts.RateLimitMs, MaxRequests: opts.MaxRequests, ExcludePaths: opts.ExcludePaths, EnabledChecks: opts.EnabledChecks,
-			})
-			return p.Safe, p.Unsafe, err
-		},
-		StartSiteScan: func(host string, opts mcp.SiteScanRequest) error {
-			return a.ScanSite(host, SiteScanOptions{
-				IncludeUnsafe: opts.IncludeUnsafe, IncludeDelete: opts.IncludeDelete, Aggressive: opts.Aggressive,
-				Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
-				RateLimitMs: opts.RateLimitMs, MaxRequests: opts.MaxRequests, ExcludePaths: opts.ExcludePaths, EnabledChecks: opts.EnabledChecks,
-			})
-		},
-		PauseSiteScan: func(paused bool) error {
-			a.PauseSiteScan(paused)
-			return nil
-		},
-		StopSiteScan: func() error {
-			a.StopSiteScan()
-			return nil
-		},
-		GetSiteScanJob: func() *mcp.SiteScanJobSummary {
-			j := a.GetSiteScanJob()
-			if j == nil {
-				return nil
-			}
-			return &mcp.SiteScanJobSummary{ID: j.ID, Host: j.Host, Status: j.Status, Done: j.Done, Total: j.Total, Found: j.Found, Requests: j.Requests, Errors: j.Errors, Timeouts: j.Timeouts, InconclusiveChecks: j.InconclusiveChecks, Current: j.Current}
-		},
-		GetScanTraffic: func(limit, offset int) []mcp.ScanTrafficSummaryItem {
-			all := a.GetScanTraffic()
-			if offset < len(all) {
-				all = all[offset:]
-			} else {
-				all = nil
-			}
-			if limit > 0 && len(all) > limit {
-				all = all[:limit]
-			}
-			out := make([]mcp.ScanTrafficSummaryItem, len(all))
-			for i, item := range all {
-				out[i] = mcp.ScanTrafficSummaryItem{
-					ID: item.ID, Source: item.Source, JobID: item.JobID, Outcome: item.Outcome, FlowID: item.FlowID, Check: item.Check, Method: item.Method,
-					URL: item.URL, StatusCode: item.StatusCode, DurationMs: item.DurationMs, ResponseBytes: item.ResponseBytes, Error: item.Error,
-				}
-			}
-			return out
-		},
-		GetScanTrafficEntry: func(id int64) (mcp.ScanTrafficDetail, error) {
-			d, err := a.GetScanTrafficEntry(id)
-			if err != nil {
-				return mcp.ScanTrafficDetail{}, err
-			}
-			return mcp.ScanTrafficDetail{
-				ScanTrafficSummaryItem: mcp.ScanTrafficSummaryItem{
-					ID: d.ID, Source: d.Source, JobID: d.JobID, Outcome: d.Outcome, FlowID: d.FlowID, Check: d.Check, Method: d.Method,
-					URL: d.URL, StatusCode: d.StatusCode, DurationMs: d.DurationMs, ResponseBytes: d.ResponseBytes, Error: d.Error,
-				},
-				RequestRaw: d.RequestRaw, ResponseRaw: d.ResponseRaw,
-			}, nil
-		},
 		RunPassiveAudit: func(seedOrHost string) (int, int, error) {
 			res, err := a.RunPassiveAudit(seedOrHost)
 			return res.FlowsInspected, res.NewFindings, err
-		},
-		GetBChecks: func() []mcp.BCheckRule {
-			src := a.GetBChecks()
-			out := make([]mcp.BCheckRule, len(src))
-			for i, r := range src {
-				out[i] = mcp.BCheckRule{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: string(r.Severity), Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex}
-			}
-			return out
-		},
-		SetBChecks: func(rules []mcp.BCheckRule) error {
-			in := make([]activescan.BCheck, len(rules))
-			for i, r := range rules {
-				in[i] = activescan.BCheck{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: scanner.Severity(r.Severity), Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex}
-			}
-			return a.SetBChecks(in)
-		},
-		ParseBCheckYAML: func(yamlSource string) ([]mcp.BCheckRule, error) {
-			parsed, err := a.ParseBCheckYAML(yamlSource)
-			out := make([]mcp.BCheckRule, len(parsed))
-			for i, r := range parsed {
-				out[i] = mcp.BCheckRule{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: string(r.Severity), Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex}
-			}
-			return out, err
 		},
 		PauseIntruderRun: func(runID string, paused bool) error {
 			if runID == "" {
@@ -851,42 +734,6 @@ func (a *App) mcpOptionsFunc() func() mcp.Options {
 // core dependency set. Keeping them in one place makes the capability map in
 // get_capabilities easy to verify.
 func (a *App) attachParityDeps(d *mcp.Deps) {
-	d.StartCrawlAudit = func(req mcp.CrawlAuditRequest) error {
-		cfg := CrawlAuditConfig{
-			TaskID:            req.TaskID,
-			SeedURL:           req.SeedURL,
-			MaxDepth:          req.MaxDepth,
-			MaxPages:          req.MaxPages,
-			Concurrency:       req.Concurrency,
-			RateLimitMs:       req.RateLimitMs,
-			UseBrowser:        req.UseBrowser,
-			AutoBrowser:       req.AutoBrowser,
-			ParseRobots:       req.ParseRobots,
-			SkipStatic:        req.SkipStatic,
-			ExcludePatterns:   req.ExcludePatterns,
-			SubmitForms:       req.SubmitForms,
-			SubmitUnsafeForms: req.SubmitUnsafeForms,
-			SubmitFiles:       req.SubmitFiles,
-			MaxForms:          req.MaxForms,
-			FormMarker:        req.FormMarker,
-			FetchScripts:      req.FetchScripts,
-			MaxScripts:        req.MaxScripts,
-			ResumeURLs:        req.ResumeURLs,
-		}
-		if len(req.SiteOptions) > 0 {
-			_ = json.Unmarshal(req.SiteOptions, &cfg.SiteOpts)
-		}
-		return a.StartCrawlAudit(cfg)
-	}
-	d.PauseCrawlAudit = func(paused bool) mcp.CrawlAuditState {
-		return toMCPCrawlAuditState(a.PauseCrawlAudit(paused))
-	}
-	d.StopCrawlAudit = a.StopCrawlAudit
-	d.GetCrawlAuditState = func() mcp.CrawlAuditState {
-		return toMCPCrawlAuditState(a.GetCrawlAuditState())
-	}
-	d.ProceedCrawlToAudit = a.ProceedCrawlToAudit
-
 	d.RunIDORProbe = a.RunIDORProbe
 	d.JWTCrackHMAC = func(token string, candidates []string) (mcp.JWTCrackResult, error) {
 		res, err := a.JWTCrackHMAC(token, candidates)
@@ -918,16 +765,6 @@ func (a *App) attachParityDeps(d *mcp.Deps) {
 	d.ForwardHeldWSFrame = a.ForwardHeldWSFrame
 	d.DropHeldWSFrame = a.DropHeldWSFrame
 	d.SendWSBatchFuzz = a.SendWSBatchFuzz
-
-	d.SiteScanFromSchema = func(schemaJSON string, isGraphQL bool, endpointURL string, opts json.RawMessage) (int, error) {
-		var o SiteScanOptions
-		if len(opts) > 0 {
-			if err := json.Unmarshal(opts, &o); err != nil {
-				return 0, err
-			}
-		}
-		return a.SiteScanFromSchema(schemaJSON, isGraphQL, endpointURL, o)
-	}
 
 	d.ExportHARToPath = func(path string) error {
 		data, err := har.Marshal(a.store.Snapshot(), appVersion)
@@ -1025,67 +862,6 @@ func (a *App) attachParityDeps(d *mcp.Deps) {
 		b, _ := json.Marshal(out)
 		return b, nil
 	}
-
-	// Scan configuration.
-	d.GetScanProfiles = func() json.RawMessage {
-		b, _ := json.Marshal(a.GetScanProfiles())
-		return b
-	}
-	d.SaveScanProfile = func(raw json.RawMessage) (json.RawMessage, error) {
-		var p ScanProfile
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, err
-		}
-		out, err := a.SaveScanProfile(p)
-		if err != nil {
-			return nil, err
-		}
-		b, _ := json.Marshal(out)
-		return b, nil
-	}
-	d.DeleteScanProfile = func(name string) json.RawMessage {
-		b, _ := json.Marshal(a.DeleteScanProfile(name))
-		return b
-	}
-	d.GetResourcePools = func() json.RawMessage {
-		b, _ := json.Marshal(a.GetResourcePools())
-		return b
-	}
-	d.SetResourcePools = func(raw json.RawMessage) error {
-		var specs []pool.Spec
-		if err := json.Unmarshal(raw, &specs); err != nil {
-			return err
-		}
-		a.SetResourcePools(specs)
-		return nil
-	}
-	d.GetCustomScanRules = func() json.RawMessage {
-		b, _ := json.Marshal(a.GetCustomScanRules())
-		return b
-	}
-	d.SetCustomScanRules = func(raw json.RawMessage) error {
-		var rules []scanner.CustomRule
-		if err := json.Unmarshal(raw, &rules); err != nil {
-			return err
-		}
-		a.SetCustomScanRules(rules)
-		return nil
-	}
-	d.GetScanDefaults = func() json.RawMessage {
-		b, _ := json.Marshal(a.GetScanDefaults())
-		return b
-	}
-	d.SetScanDefaults = func(raw json.RawMessage) (json.RawMessage, error) {
-		var opts SingleScanOptions
-		if err := json.Unmarshal(raw, &opts); err != nil {
-			return nil, err
-		}
-		out := a.SetScanDefaults(opts)
-		b, _ := json.Marshal(out)
-		return b, nil
-	}
-	d.GetScanRetention = a.GetScanRetention
-	d.SetScanRetention = a.SetScanRetention
 
 	// Scripting.
 	d.GetBambdaRules = func() json.RawMessage {
@@ -1212,39 +988,6 @@ func (a *App) attachParityDeps(d *mcp.Deps) {
 	}
 	d.SeqExport = a.SequencerExport
 
-	// Live audit tasks.
-	d.LiveAuditList = func() json.RawMessage {
-		b, _ := json.Marshal(a.GetLiveAuditTasks())
-		return b
-	}
-	d.LiveAuditCreate = func(raw json.RawMessage) (json.RawMessage, error) {
-		var cfg LiveAuditConfig
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return nil, err
-		}
-		view, err := a.CreateLiveAuditTask(cfg)
-		if err != nil {
-			return nil, err
-		}
-		b, _ := json.Marshal(view)
-		return b, nil
-	}
-	d.LiveAuditPause = func(id string, paused bool) error {
-		a.PauseLiveAuditTask(id, paused)
-		return nil
-	}
-	d.LiveAuditStop = func(id string) error {
-		a.StopLiveAuditTask(id)
-		return nil
-	}
-	d.LiveAuditDelete = func(id string) error {
-		a.DeleteLiveAuditTask(id)
-		return nil
-	}
-	d.LiveAuditItems = func(id string) json.RawMessage {
-		b, _ := json.Marshal(a.GetLiveAuditItems(id))
-		return b
-	}
 }
 
 func toMCPCAInfo(in CAInfo) mcp.CAInfo {
@@ -1282,8 +1025,4 @@ func fromMCPNetworkSettings(in mcp.NetworkSettings) NetworkSettings {
 		out.ClientCerts = append(out.ClientCerts, proxy.ClientCertConfig{HostPattern: c.HostPattern, CertPEM: c.CertPEM, KeyPEM: c.KeyPEM})
 	}
 	return out
-}
-
-func toMCPCrawlAuditState(s CrawlAuditState) mcp.CrawlAuditState {
-	return mcp.CrawlAuditState{TaskID: s.TaskID, Stage: s.Stage, SeedURL: s.SeedURL, Host: s.Host, Message: s.Message}
 }

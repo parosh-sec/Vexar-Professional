@@ -16,7 +16,6 @@ import (
 	kjwt "github.com/vexar/vexar/internal/jwt"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/rules"
-	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
 )
@@ -770,31 +769,6 @@ func (s *Server) decodeJWT(args json.RawMessage) toolResult {
 	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	return textResult("%s", string(b))
-}
-
-func (s *Server) exportScanReportTool(args json.RawMessage) toolResult {
-	if s.deps.Scanner == nil {
-		return errorResult("scanner is unavailable")
-	}
-	var a struct {
-		Format string `json:"format"`
-	}
-	_ = json.Unmarshal(args, &a)
-	if a.Format == "" {
-		a.Format = "markdown"
-	}
-	report, err := scanner.ExportReport(s.deps.Scanner.Findings(), a.Format)
-	if err != nil {
-		return errorResult("%s", err.Error())
-	}
-	if s.maskingEnabled() {
-		report = s.secrets.maskPayload(report)
-	}
-	capBytes := 80000
-	if s.opts().FullRaw {
-		capBytes = fullRawMaxBody
-	}
-	return textResult("%s", clip(report, capBytes))
 }
 
 func (s *Server) listOrganizerItemsTool() toolResult {

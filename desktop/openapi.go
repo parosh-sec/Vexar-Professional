@@ -1,7 +1,11 @@
 package main
 
 import (
+	"errors"
+	"net/url"
+
 	"github.com/vexar/vexar/internal/apischema"
+	"github.com/vexar/vexar/internal/proxy"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -58,4 +62,65 @@ func (a *App) createTabsFromSeeds(seeds []apischema.Seed) []RepeaterTabView {
 		wruntime.EventsEmit(a.ctx, "repeater:workspace-changed", nil)
 	}
 	return created
+}
+
+func (a *App) parseSchemaSeeds(schema string, isGraphQL bool, endpointURL string) ([]apischema.Seed, error) {
+	if isGraphQL {
+		return apischema.ParseGraphQL(schema, endpointURL)
+	}
+	return apischema.ParseOpenAPI(schema)
+}
+
+// PreviewAPISchema parses an OpenAPI/Swagger or GraphQL schema and returns discovered endpoint seeds.
+func (a *App) PreviewAPISchema(schema string, isGraphQL bool, endpointURL string) ([]apischema.Seed, error) {
+	return a.parseSchemaSeeds(schema, isGraphQL, endpointURL)
+}
+
+// SeedSiteMapFromSchema imports authorized API schema seeds into Proxy History & Site Map without scanning.
+func (a *App) SeedSiteMapFromSchema(schema string, isGraphQL bool, endpointURL string) (int, error) {
+	seeds, err := a.parseSchemaSeeds(schema, isGraphQL, endpointURL)
+	if err != nil {
+		return 0, err
+	}
+	if len(seeds) == 0 {
+		return 0, errors.New("schema produced zero API request seeds")
+	}
+	return a.seedSchemaFlows(seeds)
+}
+
+func (a *App) seedSchemaFlows(seeds []apischema.Seed) (int, error) {
+	if err := a.checkTarget(seeds[0].Host); err != nil {
+		return 0, err
+	}
+	var seeded int
+	var lastID int64
+	for _, s := range seeds {
+		if a.checkTarget(s.Host) != nil {
+			continue
+		}
+		pathVal := "/"
+		if pu, err := url.Parse(s.URL); err == nil {
+			if reqURI := pu.RequestURI(); reqURI != "" {
+				pathVal = reqURI
+			}
+		}
+		fl := &proxy.Flow{
+			Scheme: s.Scheme,
+			Host:   s.Host,
+			Method: s.Method,
+			URL:    s.URL,
+			Path:   pathVal,
+			Request: proxy.Message{
+				Raw: []byte(s.Raw),
+			},
+		}
+		a.store.Add(fl)
+		lastID = fl.ID
+		seeded++
+	}
+	if seeded == 0 {
+		return 0, errors.New("no schema seeds matched an authorized scope target")
+	}
+	a.emit("history:changed", lastID)
+	return seeded, nil
 }

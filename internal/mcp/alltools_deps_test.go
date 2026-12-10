@@ -281,31 +281,9 @@ func fullFakeDeps() Deps {
 		SearchWordlists: func(root, category, query string) ([]WordlistEntry, int, int, error) {
 			return []WordlistEntry{{Path: "/tmp/wordlist.txt", RelPath: "wordlist.txt", Category: "common"}}, 1, 1, nil
 		},
-		StartActiveScan: func(flowID int64, opts ActiveScanRequest) error { return nil },
-		PauseActiveScan: func(flowID int64, paused bool) error { return nil },
-		StopActiveScan:  func(flowID int64) error { return nil },
-		GetActiveScanJobs: func() []ScanJobSummary {
-			return []ScanJobSummary{{FlowID: 1, Status: "done"}}
-		},
-		PlanSiteScan:  func(host string, opts SiteScanRequest) (int, int, error) { return 1, 0, nil },
-		StartSiteScan: func(host string, opts SiteScanRequest) error { return nil },
-		PauseSiteScan: func(paused bool) error { return nil },
-		StopSiteScan:  func() error { return nil },
-		GetSiteScanJob: func() *SiteScanJobSummary {
-			return &SiteScanJobSummary{Host: "app.target.com", Status: "running"}
-		},
-		GetScanTraffic: func(limit, offset int) []ScanTrafficSummaryItem {
-			return []ScanTrafficSummaryItem{{ID: 1, Method: "GET", URL: "https://app.target.com/", Source: "scanner"}}
-		},
-		GetScanTrafficEntry: func(id int64) (ScanTrafficDetail, error) { return ScanTrafficDetail{}, nil },
 		RunPassiveAudit: func(seedOrHost string) (int, int, error) {
 			return 1, 1, nil
 		},
-		GetBChecks: func() []BCheckRule {
-			return []BCheckRule{{Name: "check", Enabled: true}}
-		},
-		SetBChecks:       func([]BCheckRule) error { return nil },
-		ParseBCheckYAML:  func(yamlSource string) ([]BCheckRule, error) { return []BCheckRule{{Name: "parsed"}}, nil },
 		PauseIntruderRun: func(runID string, paused bool) error { return nil },
 		CloseIntruderRun: func(runID string) error { return nil },
 		FilterIntruderRun: func(runID string, filter IntruderFilterRequest) ([]IntruderResultSummary, error) {
@@ -320,14 +298,7 @@ func fullFakeDeps() Deps {
 		},
 		TamperSetEnabled:     func(enabled bool) {},
 		ExtractTargetSecrets: func() []scanner.DiscoveryItem { return []scanner.DiscoveryItem{{Kind: "endpoint", Value: "/api"}} },
-		StartCrawlAudit:      func(req CrawlAuditRequest) error { return nil },
-		PauseCrawlAudit: func(paused bool) CrawlAuditState {
-			return CrawlAuditState{TaskID: "t1", Stage: "paused"}
-		},
-		StopCrawlAudit:      func() {},
-		GetCrawlAuditState:  func() CrawlAuditState { return CrawlAuditState{TaskID: "t1", Stage: "crawling"} },
-		ProceedCrawlToAudit: func() bool { return true },
-		RunIDORProbe:        func(flowIDs []int64) (int, error) { return 2, nil },
+		RunIDORProbe:         func(flowIDs []int64) (int, error) { return 2, nil },
 		JWTCrackHMAC: func(token string, candidates []string) (JWTCrackResult, error) {
 			return JWTCrackResult{Found: true, Secret: "secret"}, nil
 		},
@@ -356,10 +327,7 @@ func fullFakeDeps() Deps {
 		GetCookieJar: func() []session.StoredCookie {
 			return []session.StoredCookie{{Name: "sid", Value: "abc", Domain: "app.target.com", Path: "/"}}
 		},
-		SetCookieJar: func(cookies []session.StoredCookie) {},
-		SiteScanFromSchema: func(schemaJSON string, isGraphQL bool, endpointURL string, opts json.RawMessage) (int, error) {
-			return 3, nil
-		},
+		SetCookieJar:    func(cookies []session.StoredCookie) {},
 		ExportHARToPath: func(path string) error { return nil },
 		ExportHARData: func() ([]byte, error) {
 			return []byte(`{"log":{"version":"1.2","entries":[]}}`), nil
@@ -407,22 +375,6 @@ func fullFakeDeps() Deps {
 			return json.RawMessage(`{"preset":"` + preset + `"}`), nil
 		},
 
-		GetScanProfiles: func() json.RawMessage { return json.RawMessage(`[{"name":"default"}]`) },
-		SaveScanProfile: func(raw json.RawMessage) (json.RawMessage, error) {
-			return json.RawMessage(`[{"name":"saved"}]`), nil
-		},
-		DeleteScanProfile:  func(name string) json.RawMessage { return json.RawMessage(`[]`) },
-		GetResourcePools:   func() json.RawMessage { return json.RawMessage(`[{"id":"standard"}]`) },
-		SetResourcePools:   func(json.RawMessage) error { return nil },
-		GetCustomScanRules: func() json.RawMessage { return json.RawMessage(`[]`) },
-		SetCustomScanRules: func(json.RawMessage) error { return nil },
-		GetScanDefaults:    func() json.RawMessage { return json.RawMessage(`{"maxParams":20}`) },
-		SetScanDefaults: func(raw json.RawMessage) (json.RawMessage, error) {
-			return raw, nil
-		},
-		GetScanRetention: func() int { return 1000 },
-		SetScanRetention: func(v int) int { return v },
-
 		GetBambdaRules: func() json.RawMessage { return json.RawMessage(`[]`) },
 		SetBambdaRules: func(json.RawMessage) error { return nil },
 		ValidateBambda: func(filterExpr, colExpr string) string { return "" },
@@ -466,12 +418,6 @@ func fullFakeDeps() Deps {
 			return json.RawMessage(`{"collected":1}`), nil
 		},
 		SeqExport:             func(format string) (string, error) { return `{"samples":[]}`, nil },
-		LiveAuditList:         func() json.RawMessage { return json.RawMessage(`[]`) },
-		LiveAuditCreate:       func(raw json.RawMessage) (json.RawMessage, error) { return json.RawMessage(`{"id":"live-1"}`), nil },
-		LiveAuditPause:        func(id string, paused bool) error { return nil },
-		LiveAuditStop:         func(id string) error { return nil },
-		LiveAuditDelete:       func(id string) error { return nil },
-		LiveAuditItems:        func(id string) json.RawMessage { return json.RawMessage(`[]`) },
 		LoadWordlistLines:     func(path string, maxLines int) ([]string, error) { return []string{"admin", "login"}, nil },
 		DetectWordlistFolders: func() []string { return []string{"/tmp/SecLists"} },
 	}

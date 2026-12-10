@@ -278,7 +278,7 @@ export default function WebSocketView() {
               value={connectURL}
               onChange={(e) => setConnectURL(e.target.value)}
               placeholder="ws:// or wss:// endpoint"
-              style={{ width: 220 }}
+              style={{ width: 220, maxWidth: "100%", minWidth: 0 }}
               aria-label="WebSocket endpoint to connect"
             />
             <button
@@ -480,7 +480,7 @@ export default function WebSocketView() {
                     placeholder="Search frames…"
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
-                    style={{ width: 140 }}
+                    style={{ width: 140, maxWidth: "100%", minWidth: 0 }}
                   />
                 </div>
                 <div className="table-scroll-container">

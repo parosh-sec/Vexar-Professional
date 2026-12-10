@@ -117,25 +117,6 @@ func (s *Server) getEngagementSummaryTool(args json.RawMessage) toolResult {
 
 	// Active tasks
 	tasks := map[string]any{}
-	if s.deps.GetActiveScanJobs != nil {
-		jobs := s.deps.GetActiveScanJobs()
-		running := 0
-		for _, j := range jobs {
-			if j.Status == "running" {
-				running++
-			}
-		}
-		tasks["active_scans_running"] = running
-		tasks["active_scans_total"] = len(jobs)
-	}
-	if s.deps.GetSiteScanJob != nil {
-		if job := s.deps.GetSiteScanJob(); job != nil {
-			tasks["site_scan"] = job
-		}
-	}
-	if s.deps.GetCrawlAuditState != nil {
-		tasks["crawl_audit"] = s.deps.GetCrawlAuditState()
-	}
 	if s.deps.ListIntruderRuns != nil {
 		runs := s.deps.ListIntruderRuns()
 		running := 0

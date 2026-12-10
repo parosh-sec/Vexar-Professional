@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
@@ -71,11 +69,6 @@ type cliIntruderRun struct {
 	flowOrder []int
 }
 
-type cliScanJob struct {
-	summary mcp.ScanJobSummary
-	cancel  context.CancelFunc
-}
-
 type cliDiscoveryTask struct {
 	mu      sync.Mutex
 	prog    mcp.DiscoveryTaskProgress
@@ -101,9 +94,6 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 	intrRuns := make(map[string]*cliIntruderRun)
 	var intrOrder []string
 
-	var scanMu sync.Mutex
-	scanJobs := make(map[int64]*cliScanJob)
-
 	var discMu sync.Mutex
 	discTasks := make(map[string]*cliDiscoveryTask)
 
@@ -112,7 +102,6 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 
 	cliOrg := organizer.New()
 	cliSeq := &cliSequencer{}
-	cliLive := &cliLiveManager{tasks: map[string]*cliLiveTask{}}
 
 	getUpstream := func() string {
 		if in.Upstream != nil {
@@ -282,27 +271,6 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 			Middleware:       in.Middleware,
 		})
 	}
-	cliLive.findings = in.Findings
-	cliLive.insecureFn = getInsecure
-	cliLive.upstreamFn = getUpstream
-	cliLive.middleware = in.Middleware
-	cliLive.scopeFunc = func(scheme, authority, path string) bool {
-		if in.ScopeMu == nil || in.ScopeCfg == nil {
-			return false
-		}
-		in.ScopeMu.RLock()
-		m := scope.URLMatcher(in.ScopeCfg.Include, in.ScopeCfg.Exclude)
-		in.ScopeMu.RUnlock()
-		return m != nil && m(scheme, authority, path)
-	}
-	if in.Store != nil {
-		in.Store.Subscribe(func(id int64) {
-			if f, ok := in.Store.Get(id); ok {
-				cliLive.onFlow(f)
-			}
-		})
-	}
-
 	return mcp.NewServer(mcp.Deps{
 		Store:        in.Store,
 		SiteMapRoots: in.SiteMap,
@@ -478,30 +446,7 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 				return "", fmt.Errorf("unsupported export format %q", format)
 			}
 		},
-		LiveAuditList: cliLive.listJSON,
-		LiveAuditCreate: func(raw json.RawMessage) (json.RawMessage, error) {
-			var cfg cliLiveConfig
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				return nil, err
-			}
-			view, err := cliLive.create(cfg)
-			if err != nil {
-				return nil, err
-			}
-			b, _ := json.Marshal(view)
-			return b, nil
-		},
-		LiveAuditPause: func(id string, paused bool) error { cliLive.pause(id, paused); return nil },
-		LiveAuditStop:  func(id string) error { cliLive.stop(id); return nil },
-		LiveAuditDelete: func(id string) error {
-			cliLive.stop(id)
-			cliLive.mu.Lock()
-			delete(cliLive.tasks, id)
-			cliLive.mu.Unlock()
-			return nil
-		},
-		LiveAuditItems: cliLive.itemsJSON,
-		ListRules:      in.RuleSet.List,
+		ListRules: in.RuleSet.List,
 		AddRule: func(rule rules.Rule) error {
 			all := append(in.RuleSet.List(), rule)
 			return in.RuleSet.Replace(all)
@@ -1189,82 +1134,6 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 			delete(crawlTasks, taskID)
 			crawlMu.Unlock()
 		},
-		StartActiveScan: func(flowID int64, opts mcp.ActiveScanRequest) error {
-			fl, ok := in.Store.Get(flowID)
-			if !ok || fl == nil {
-				return fmt.Errorf("flow %d not found", flowID)
-			}
-			if !urlScope(fl.Scheme, fl.Host, fl.Path) {
-				return fmt.Errorf("target %q is not in configured Target Scope", fl.Host)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			scanMu.Lock()
-			if prev := scanJobs[flowID]; prev != nil && prev.cancel != nil {
-				prev.cancel()
-			}
-			scanJobs[flowID] = &cliScanJob{
-				summary: mcp.ScanJobSummary{FlowID: flowID, URL: fl.URL, Status: "running", Aggressive: opts.Aggressive, Plus: opts.Plus},
-				cancel:  cancel,
-			}
-			scanMu.Unlock()
-
-			go func() {
-				defer cancel()
-				var sent int
-				found, serr := activescan.Run(ctx, activescan.Config{
-					Scheme: fl.Scheme, Host: fl.Host, Raw: fl.Request.Raw, FlowID: flowID,
-					InsecureUpstream: getInsecure(), UpstreamProxy: getUpstream(), Middleware: in.Middleware,
-					Aggressive: opts.Aggressive, Plus: opts.Plus, SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody,
-					SkipJSON: opts.SkipJSON, EnabledChecks: opts.EnabledChecks,
-					BeforeSend: func() bool {
-						if opts.RateLimitMs > 0 {
-							time.Sleep(time.Duration(opts.RateLimitMs) * time.Millisecond)
-						}
-						if opts.MaxRequests > 0 {
-							sent++
-							return sent <= opts.MaxRequests
-						}
-						return true
-					},
-				})
-				for _, f := range found {
-					f.FlowID = flowID
-					in.Findings.Add(f)
-				}
-				scanMu.Lock()
-				if job := scanJobs[flowID]; job != nil {
-					job.summary.Found = len(found)
-					if serr != nil {
-						job.summary.Status = "error"
-						job.summary.Error = serr.Error()
-					} else if ctx.Err() != nil {
-						job.summary.Status = "stopped"
-					} else {
-						job.summary.Status = "completed"
-					}
-				}
-				scanMu.Unlock()
-			}()
-			return nil
-		},
-		StopActiveScan: func(flowID int64) error {
-			scanMu.Lock()
-			job := scanJobs[flowID]
-			scanMu.Unlock()
-			if job != nil && job.cancel != nil {
-				job.cancel()
-			}
-			return nil
-		},
-		GetActiveScanJobs: func() []mcp.ScanJobSummary {
-			scanMu.Lock()
-			defer scanMu.Unlock()
-			out := make([]mcp.ScanJobSummary, 0, len(scanJobs))
-			for _, j := range scanJobs {
-				out = append(out, j.summary)
-			}
-			return out
-		},
 		RunPassiveAudit: func(seedOrHost string) (int, int, error) {
 			before := len(in.Findings.Findings())
 			inspected := 0
@@ -1281,41 +1150,6 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 			}
 			after := len(in.Findings.Findings())
 			return inspected, max(0, after-before), nil
-		},
-		GetBChecks: func() []mcp.BCheckRule {
-			src := activescan.GetBChecks()
-			out := make([]mcp.BCheckRule, len(src))
-			for i, b := range src {
-				out[i] = mcp.BCheckRule{
-					ID: b.ID, Name: b.Name, Enabled: b.Enabled, Severity: string(b.Severity),
-					Method: b.Method, PathSuffix: b.PathSuffix, MatchStatus: b.MatchStatus, MatchRegex: b.MatchRegex,
-				}
-			}
-			return out
-		},
-		SetBChecks: func(rules []mcp.BCheckRule) error {
-			conv := make([]activescan.BCheck, len(rules))
-			for i, r := range rules {
-				conv[i] = activescan.BCheck{
-					ID: r.ID, Name: r.Name, Enabled: r.Enabled, Severity: scanner.Severity(r.Severity),
-					Method: r.Method, PathSuffix: r.PathSuffix, MatchStatus: r.MatchStatus, MatchRegex: r.MatchRegex,
-				}
-			}
-			return activescan.SetBChecks(conv)
-		},
-		ParseBCheckYAML: func(yamlSource string) ([]mcp.BCheckRule, error) {
-			parsed, err := activescan.ParseBCheckYAML(yamlSource)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]mcp.BCheckRule, len(parsed))
-			for i, b := range parsed {
-				out[i] = mcp.BCheckRule{
-					ID: b.ID, Name: b.Name, Enabled: b.Enabled, Severity: string(b.Severity),
-					Method: b.Method, PathSuffix: b.PathSuffix, MatchStatus: b.MatchStatus, MatchRegex: b.MatchRegex,
-				}
-			}
-			return out, nil
 		},
 	}, in.Opts)
 }
@@ -1450,348 +1284,4 @@ func (c *cliSequencer) startLive(sender *proxy.Sender, rawReq, protocol string, 
 		wg.Wait()
 	}()
 	return nil
-}
-
-// cliLiveManager is the headless live-audit task manager for the CLI MCP
-// server. It audits captured flows matching each task's scope and records
-// findings into the session scanner (probe traffic stays in desktop scan
-// traffic; the CLI server has no equivalent retained probe store).
-type cliLiveConfig struct {
-	Name         string         `json:"name"`
-	ToolsScope   []string       `json:"toolsScope,omitempty"`
-	URLScopeMode string         `json:"urlScopeMode,omitempty"`
-	CustomHosts  []string       `json:"customHosts,omitempty"`
-	Dedup        bool           `json:"dedup"`
-	Options      cliLiveOptions `json:"options"`
-	PoolID       string         `json:"poolId,omitempty"`
-}
-
-type cliLiveOptions struct {
-	Aggressive    bool     `json:"aggressive"`
-	Plus          bool     `json:"plus"`
-	SkipQuery     bool     `json:"skipQuery"`
-	SkipBody      bool     `json:"skipBody"`
-	SkipJSON      bool     `json:"skipJson"`
-	RateLimitMs   int      `json:"rateLimitMs"`
-	MaxRequests   int      `json:"maxRequests"`
-	EnabledChecks []string `json:"enabledChecks"`
-}
-
-type cliLiveItem struct {
-	FlowID   int64  `json:"flowId"`
-	Method   string `json:"method"`
-	URL      string `json:"url"`
-	Status   string `json:"status"`
-	Requests int    `json:"requests"`
-	Findings int    `json:"findings"`
-	Reason   string `json:"reason,omitempty"`
-}
-
-type cliLiveTask struct {
-	id        string
-	cfg       cliLiveConfig
-	status    string
-	capturing bool
-	createdAt int64
-	cancel    context.CancelFunc
-	queue     chan *proxy.Flow
-	mu        sync.Mutex
-	items     []*cliLiveItem
-	seen      map[string]bool
-	requests  int
-	found     int
-	netErrs   int
-}
-
-type cliLiveManager struct {
-	mu         sync.Mutex
-	tasks      map[string]*cliLiveTask
-	seq        int64
-	findings   *scanner.Scanner
-	scopeFunc  func(scheme, authority, path string) bool
-	insecureFn func() bool
-	upstreamFn func() string
-	middleware *proxy.SenderMiddleware
-}
-
-func (m *cliLiveManager) view(t *cliLiveTask) map[string]any {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	pending, inProg, completed := 0, 0, 0
-	for _, it := range t.items {
-		switch it.Status {
-		case "queued":
-			pending++
-		case "running":
-			inProg++
-		case "completed", "partial":
-			completed++
-		}
-	}
-	tools := t.cfg.ToolsScope
-	if len(tools) == 0 {
-		tools = []string{"proxy"}
-	}
-	mode := t.cfg.URLScopeMode
-	if mode == "" {
-		mode = "scope"
-	}
-	return map[string]any{
-		"id": t.id, "name": t.cfg.Name, "status": t.status, "capturing": t.capturing,
-		"createdAt": t.createdAt, "toolsScope": tools, "urlScopeMode": mode,
-		"dedup": t.cfg.Dedup, "poolId": t.cfg.PoolID,
-		"total": len(t.items), "pending": pending, "inProgress": inProg, "completed": completed,
-		"requests": t.requests, "networkErrors": t.netErrs, "found": t.found,
-	}
-}
-
-func (m *cliLiveManager) listJSON() json.RawMessage {
-	m.mu.Lock()
-	tasks := make([]*cliLiveTask, 0, len(m.tasks))
-	for _, t := range m.tasks {
-		tasks = append(tasks, t)
-	}
-	m.mu.Unlock()
-	views := make([]map[string]any, 0, len(tasks))
-	for _, t := range tasks {
-		views = append(views, m.view(t))
-	}
-	b, _ := json.Marshal(views)
-	return b
-}
-
-func (m *cliLiveManager) create(cfg cliLiveConfig) (map[string]any, error) {
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "Live audit"
-	}
-	if err := activescan.ValidateCheckSelection(cfg.Options.EnabledChecks, cfg.Options.Aggressive, cfg.Options.Plus); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	m.mu.Lock()
-	m.seq++
-	id := fmt.Sprintf("live-%d", m.seq)
-	t := &cliLiveTask{id: id, cfg: cfg, status: "running", capturing: true,
-		createdAt: time.Now().UnixMilli(), cancel: cancel,
-		queue: make(chan *proxy.Flow, 1000), seen: map[string]bool{}}
-	m.tasks[id] = t
-	m.mu.Unlock()
-	go m.run(t, ctx)
-	return m.view(t), nil
-}
-
-func cliLiveDedupKey(f *proxy.Flow) string {
-	path := f.Path
-	if u, err := url.Parse(f.URL); err == nil && u.Path != "" {
-		path = u.Path
-	}
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
-	}
-	return strings.ToUpper(f.Method) + " " + path
-}
-
-func (m *cliLiveManager) inScope(t *cliLiveTask, f *proxy.Flow) bool {
-	switch strings.ToLower(strings.TrimSpace(t.cfg.URLScopeMode)) {
-	case "everything", "":
-		return true
-	case "custom":
-		host := f.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		host = strings.ToLower(host)
-		for _, h := range t.cfg.CustomHosts {
-			h = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(h)), "*.")
-			if host == h || strings.HasSuffix(host, "."+h) {
-				return true
-			}
-		}
-		return false
-	default:
-		return m.scopeFunc != nil && m.scopeFunc(f.Scheme, f.Host, f.Path)
-	}
-}
-
-func (m *cliLiveManager) onFlow(f *proxy.Flow) {
-	if f == nil || f.Error != "" || f.StatusCode == 0 || len(f.Request.Raw) == 0 {
-		return
-	}
-	m.mu.Lock()
-	tasks := make([]*cliLiveTask, 0, len(m.tasks))
-	for _, t := range m.tasks {
-		tasks = append(tasks, t)
-	}
-	m.mu.Unlock()
-	for _, t := range tasks {
-		t.mu.Lock()
-		active := t.status == "running" && t.capturing
-		t.mu.Unlock()
-		if !active || !m.inScope(t, f) {
-			continue
-		}
-		if !t.cfg.Options.Plus {
-			plan, err := activescan.PlanRequest(activescan.Config{
-				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw,
-				SkipQuery: t.cfg.Options.SkipQuery, SkipBody: t.cfg.Options.SkipBody, SkipJSON: t.cfg.Options.SkipJSON,
-			})
-			if err != nil || plan.PointCount == 0 {
-				continue
-			}
-		}
-		t.mu.Lock()
-		if t.cfg.Dedup {
-			key := cliLiveDedupKey(f)
-			if t.seen[key] {
-				t.mu.Unlock()
-				continue
-			}
-			t.seen[key] = true
-		}
-		item := &cliLiveItem{FlowID: f.ID, Method: f.Method, URL: f.URL, Status: "queued"}
-		t.items = append(t.items, item)
-		t.mu.Unlock()
-		cp := *f
-		select {
-		case t.queue <- &cp:
-		default:
-			t.mu.Lock()
-			item.Status, item.Reason = "error", "audit queue full"
-			t.mu.Unlock()
-		}
-	}
-}
-
-func (m *cliLiveManager) run(t *cliLiveTask, ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case f := <-t.queue:
-			t.mu.Lock()
-			var item *cliLiveItem
-			for i := len(t.items) - 1; i >= 0; i-- {
-				if t.items[i].FlowID == f.ID && t.items[i].Status == "queued" {
-					item = t.items[i]
-					break
-				}
-			}
-			t.mu.Unlock()
-			if item == nil {
-				continue
-			}
-			t.mu.Lock()
-			item.Status = "running"
-			t.mu.Unlock()
-			opts := t.cfg.Options
-			maxReq := opts.MaxRequests
-			if maxReq <= 0 {
-				maxReq = 200
-			}
-			var sent int64
-			var sentMu sync.Mutex
-			res, stats, runErr := activescan.RunWithStats(ctx, activescan.Config{
-				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw, FlowID: f.ID,
-				InsecureUpstream: m.insecureFn != nil && m.insecureFn(),
-				UpstreamProxy:    m.upstreamFn(),
-				Middleware:       m.middleware,
-				Aggressive:       opts.Aggressive, Plus: opts.Plus,
-				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
-				EnabledChecks: opts.EnabledChecks,
-				BeforeSend: func() bool {
-					sentMu.Lock()
-					defer sentMu.Unlock()
-					if sent >= int64(maxReq) {
-						return false
-					}
-					sent++
-					return true
-				},
-			})
-			found := 0
-			if m.findings != nil {
-				for _, fnd := range res {
-					fnd.FlowID = f.ID
-					_, inserted, promoted := m.findings.AddDetailed(fnd)
-					if inserted || promoted {
-						found++
-					}
-				}
-			}
-			t.mu.Lock()
-			item.Requests = int(sent)
-			item.Findings = found
-			t.requests += int(sent)
-			t.found += found
-			t.netErrs += int(stats.TransportFailures())
-			switch {
-			case ctx.Err() != nil:
-				item.Status, item.Reason = "skipped", "Live audit task stopped"
-			case runErr != nil:
-				item.Status, item.Reason = "error", runErr.Error()
-			case stats.InconclusiveChecks > 0 || stats.SkippedChecks > 0 || stats.CircuitOpen:
-				item.Status, item.Reason = "partial", fmt.Sprintf("%d inconclusive check(s)", stats.InconclusiveChecks)
-			default:
-				item.Status = "completed"
-			}
-			t.mu.Unlock()
-		}
-	}
-}
-
-func (m *cliLiveManager) pause(id string, paused bool) {
-	m.mu.Lock()
-	t := m.tasks[id]
-	m.mu.Unlock()
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.capturing = !paused
-	if paused {
-		t.status = "paused"
-	} else if t.status == "paused" {
-		t.status = "running"
-	}
-	t.mu.Unlock()
-}
-
-func (m *cliLiveManager) stop(id string) {
-	m.mu.Lock()
-	t := m.tasks[id]
-	m.mu.Unlock()
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	if t.status != "stopped" {
-		t.status, t.capturing = "stopped", false
-		for _, it := range t.items {
-			if it.Status == "queued" {
-				it.Status, it.Reason = "skipped", "Live audit task stopped"
-			}
-		}
-	}
-	cancel := t.cancel
-	t.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (m *cliLiveManager) itemsJSON(id string) json.RawMessage {
-	m.mu.Lock()
-	t := m.tasks[id]
-	m.mu.Unlock()
-	if t == nil {
-		return json.RawMessage(`[]`)
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	items := make([]cliLiveItem, 0, len(t.items))
-	for _, it := range t.items {
-		items = append(items, *it)
-	}
-	b, _ := json.Marshal(items)
-	return b
 }

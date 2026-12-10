@@ -1,7 +1,9 @@
 package main
 
 import (
+	"github.com/vexar/vexar/internal/proxy"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/vexar/vexar/internal/rules"
@@ -19,74 +21,68 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestRulesAndScopePersistAcrossRestarts proves that a restart no longer
-// loses Match & Replace rules or Target Scope.
-func TestRulesAndScopePersistAcrossRestarts(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("VEXAR_DATA_DIR", home)
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-
-	app1, err := NewApp()
-	if err != nil {
-		t.Fatalf("NewApp: %v", err)
+func TestScopeAndRulesRequireProjectSave(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("VEXAR_DATA_DIR", dir)
+	// Old installations may still have global scope and rule files.
+	if err := os.WriteFile(filepath.Join(dir, "target-scope.json"), []byte(`{"hosts":["legacy.example"]}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := app1.SetRules([]rules.Rule{{
-		Name: "persist-me", Enabled: true,
-		Phase: rules.PhaseRequest, Part: rules.PartHeaders,
+	a, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.markProjectClean()
+	assertDirty := func(app *App, want bool) {
+		t.Helper()
+		if dirty, err := app.HasUnsavedProjectChanges(nil); err != nil || dirty != want {
+			t.Fatalf("dirty = %v, want %v (error %v)", dirty, want, err)
+		}
+	}
+	if len(a.GetScope().Hosts) != 0 {
+		t.Fatal("fresh app restored legacy global scope")
+	}
+	assertDirty(a, false)
+	a.AddTarget("project.example")
+	a.AddScopeRule(true, "excluded.example")
+	if err := a.SetRules([]rules.Rule{{
+		Name: "project-rule", Enabled: true, Phase: rules.PhaseRequest, Part: rules.PartHeaders,
 		Match: "X-Test: (.*)", Replace: "X-Test: $1",
 	}}); err != nil {
-		t.Fatalf("SetRules: %v", err)
+		t.Fatal(err)
 	}
-	app1.AddTarget("persist.example")
-	app1.AddScopeRule(true, "excluded.example")
-
-	// Simulate a restart: a brand new app in the same home directory.
-	app2, err := NewApp()
+	assertDirty(a, true)
+	path := filepath.Join(dir, "test.vexar.db")
+	if err := a.saveProjectTo(path); err != nil {
+		t.Fatal(err)
+	}
+	assertDirty(a, false)
+	b, err := NewApp()
 	if err != nil {
-		t.Fatalf("NewApp (restart): %v", err)
+		t.Fatal(err)
 	}
-	gotRules := app2.GetRules()
-	if len(gotRules) != 1 || gotRules[0].Name != "persist-me" {
-		t.Fatalf("rules not restored: %+v", gotRules)
+	if len(b.GetScope().Hosts) != 0 || len(b.GetRules()) != 0 {
+		t.Fatal("fresh app restored project state")
 	}
-	cfg := app2.GetScope()
-	found := false
-	for _, h := range cfg.Hosts {
-		if h == "persist.example" {
-			found = true
-		}
+	if err := b.loadProjectFrom(path); err != nil {
+		t.Fatal(err)
 	}
-	if !found {
-		t.Fatalf("scope host not restored: %+v", cfg.Hosts)
+	assertDirty(b, false)
+	defer b.closeWorkspaceDB()
+	if cfg := b.GetScope(); len(cfg.Hosts) != 1 || cfg.Hosts[0] != "project.example" || len(cfg.Exclude) != 1 {
+		t.Fatalf("project scope not restored: %+v", cfg)
 	}
-	foundExclude := false
-	for _, r := range cfg.Exclude {
-		if r.Host == "excluded.example" {
-			foundExclude = true
-		}
+	if got := b.GetRules(); len(got) != 1 || got[0].Name != "project-rule" {
+		t.Fatalf("project rules not restored: %+v", got)
 	}
-	if !foundExclude {
-		t.Fatalf("exclude rule not restored: %+v", cfg.Exclude)
+	b.AddTarget("unsaved.example")
+	b.store.Add(&proxy.Flow{Scheme: "https", Host: "unsaved.example", Method: "GET", Path: "/"})
+	assertDirty(b, true)
+	b.closeWorkspaceDB()
+	if err := b.loadProjectFrom(path); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestPersistedStateIgnoresCorruptFiles(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-
-	if _, err := NewApp(); err != nil {
-		t.Fatalf("NewApp: %v", err)
-	}
-	if err := writeJSONFile(rulesStatePath(), "not a rule list"); err != nil {
-		t.Fatalf("write corrupt rules: %v", err)
-	}
-	app, err := NewApp()
-	if err != nil {
-		t.Fatalf("NewApp with corrupt rules should not fail: %v", err)
-	}
-	if len(app.GetRules()) != 0 {
-		t.Fatalf("corrupt rules should be ignored, got %+v", app.GetRules())
+	if b.store.Len() != 0 || len(b.GetScope().Hosts) != 1 {
+		t.Fatal("unsaved edits leaked into the saved project")
 	}
 }

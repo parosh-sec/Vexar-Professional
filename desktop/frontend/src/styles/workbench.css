@@ -159,7 +159,21 @@ textarea.payloads {
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-elev-2);
   font-size: var(--fs13);
-  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rep-group-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px;
+}
+
+.rep-group-track > button,
+.rep-group-new {
+  flex-shrink: 0;
 }
 
 .rep-group-label {
@@ -529,16 +543,8 @@ textarea.payloads {
 }
 
 .rep-tabs {
-  display: flex;
-  align-items: center;
-  gap: 5px;
   padding: 5px 10px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.rep-tabs::-webkit-scrollbar {
-  display: none;
+  min-width: 0;
 }
 
 .rep-tab {
@@ -576,9 +582,6 @@ textarea.payloads {
 }
 
 .rep-tab-new {
-  position: sticky;
-  right: 0;
-  z-index: 2;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -595,7 +598,6 @@ textarea.payloads {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: -6px 0 10px var(--bg-elev);
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
@@ -2039,16 +2041,67 @@ td.empty {
   min-width: min(180px, 100%);
 }
 
-.ws-tabstrip {
-  display: inline-flex;
+.workspace-tab-bar {
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
+  flex: 1 1 290px;
+  min-width: min(290px, 100%);
+  max-width: 100%;
+}
+
+.workspace-tab-track {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px;
+}
+
+.workspace-tab-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.workspace-tab-track::-webkit-scrollbar {
+  display: none;
+}
+
+.workspace-tab-arrows {
+  display: flex;
+  gap: 3px;
+}
+
+.workspace-tab-arrows button {
+  padding-inline: 5px;
+}
+
+.workspace-tab-arrows button:first-child svg {
+  transform: rotate(180deg);
+}
+
+.rep-tab.marked {
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.workspace-tab-name {
+  min-width: 0;
+  max-width: clamp(5rem, 16vw, 14rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ws-tab {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   height: 28px;
   border: 1px solid var(--border);
@@ -2109,33 +2162,6 @@ td.empty {
 }
 
 
-
-.scanner-config-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 14px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.scanner-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.scanner-row-label {
-  font-size: var(--fs11);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  color: var(--text-dim);
-  min-width: 68px;
-}
 
 .intruder-section {
   max-width: 880px;
@@ -2324,7 +2350,6 @@ td.empty {
 
 /* Floating surfaces share one frost layer. Lists and editor content stay opaque. */
 .project-menu-popover,
-.history-scan-menu,
 .history-filter-popover,
 .ctx-menu,
 .select-menu-popover,
@@ -2700,6 +2725,7 @@ input[type="number"] {
 }
 .vexar-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
@@ -2716,4 +2742,177 @@ input[type="number"] {
   background: var(--accent);
   color: var(--on-accent);
   border-color: transparent;
+}
+
+.ctx-menu.ctx-menu-panel {
+  background: var(--bg-elev-2);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.app-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: min(var(--app-dialog-width, 480px), calc(100% - 32px));
+  height: fit-content;
+  max-height: min(var(--app-dialog-max-height, 620px), calc(100% - 32px));
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+  color: var(--text);
+  box-shadow: var(--overlay-shadow);
+}
+
+.app-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.app-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.repeater-tab-picker {
+  --app-dialog-width: 640px;
+  padding: 0;
+}
+
+.repeater-tab-picker-header,
+.repeater-tab-picker-selection,
+.repeater-tab-picker-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+}
+
+.repeater-tab-picker-header {
+  justify-content: space-between;
+  padding-block: 14px;
+}
+
+.repeater-tab-picker-header h2 {
+  margin: 0 0 3px;
+  font-size: var(--fs14);
+}
+
+.repeater-tab-picker-search {
+  padding: 0 14px 8px;
+  flex: 0 0 auto;
+}
+
+.repeater-tab-picker-search input {
+  width: 100%;
+}
+
+.repeater-tab-picker-selection {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.repeater-tab-picker-selection span {
+  margin-inline-end: auto;
+}
+
+.repeater-tab-picker-list {
+  overflow-y: auto;
+  min-height: 0;
+  max-height: min(360px, 45dvh);
+  padding: 4px 12px;
+}
+
+.repeater-tab-picker-list > p {
+  margin: 0;
+  padding: 16px 4px;
+}
+
+.repeater-tab-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-inline: 6px;
+  border-radius: var(--radius-sm);
+}
+
+.repeater-tab-picker-row input {
+  flex: 0 0 auto;
+}
+
+.repeater-tab-picker-row button {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+}
+
+.repeater-tab-picker-row button span,
+.repeater-tab-picker-row button small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repeater-tab-picker-row button small {
+  flex: 0 1 40%;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.repeater-tab-picker-row:hover {
+  background: var(--bg-elev);
+}
+
+.repeater-tab-picker-row[data-selected="true"] {
+  background: var(--accent-subtle);
+}
+
+.repeater-tab-picker-row button[aria-current] {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.repeater-tab-picker-footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.repeater-tab-picker-footer select {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.repeater-tab-picker-footer button {
+  margin-inline-start: auto;
+}
+
+.project-close-dialog {
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.project-close-dialog h3,
+.project-close-dialog p {
+  margin: 0;
+}
+
+.project-close-dialog p {
+  color: var(--text-dim);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.project-close-dialog p[role="alert"] {
+  color: var(--err);
+}
+
+.project-close-dialog .vexar-dialog-actions button {
+  white-space: nowrap;
 }

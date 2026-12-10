@@ -13,6 +13,7 @@ interface Props {
   options: SelectOption[];
   onChange: (value: string) => void;
   placeholder?: string;
+  triggerLabel?: string;
   ariaLabel?: string;
   title?: string;
   disabled?: boolean;
@@ -29,6 +30,7 @@ export default function SelectMenu({
   options,
   onChange,
   placeholder,
+  triggerLabel,
   ariaLabel,
   title,
   disabled,
@@ -49,7 +51,7 @@ export default function SelectMenu({
   const wasOpenRef = useRef(false);
 
   const selected = options.find((opt) => opt.value === value);
-  const displayLabel = selected?.label ?? placeholder ?? value ?? "Select…";
+  const displayLabel = triggerLabel ?? selected?.label ?? placeholder ?? value ?? "Select…";
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -152,6 +154,16 @@ export default function SelectMenu({
       document.removeEventListener("keydown", onKey);
     };
   }, [open, options, activeIdx, onChange]);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const option = menu?.querySelectorAll<HTMLElement>('[role="option"]')[activeIdx];
+    if (!open || !menu || !option) return;
+    const panel = menu.getBoundingClientRect();
+    const rect = option.getBoundingClientRect();
+    if (rect.top < panel.top) menu.scrollTop += rect.top - panel.top;
+    else if (rect.bottom > panel.bottom) menu.scrollTop += rect.bottom - panel.bottom;
+  }, [open, activeIdx, pos.maxHeight]);
 
   return (
     <>

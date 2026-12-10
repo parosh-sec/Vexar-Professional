@@ -3,7 +3,6 @@ import { api, copyText, DiscoveryItem, Entry, FlowView, HistoryPage, hostOf, mat
 import { statusClass } from "../lib/httpEditorUtils";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
 import { useWorkbenchActions } from "../lib/workbenchActions";
-import { ScanPlanPanel, ScanStatusBar, useSiteScan } from "./SiteScan";
 import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
@@ -85,7 +84,6 @@ function TreeNode({ node, depth, selectedKey, onSelect, onContext }: TreeProps &
 }
 
 interface Props {
-  onOpenFindings: () => void;
   onSendToRepeater: (flowId: number) => void;
   onSendToIntruder?: (flow: FlowView) => void;
   onOpenIntercept: () => void;
@@ -109,7 +107,7 @@ interface SiteMapContext {
   statusCode?: number;
 }
 
-export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendToIntruder, onOpenIntercept, isVisible = true, focusScopeTrigger }: Props) {
+export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpenIntercept, isVisible = true, focusScopeTrigger }: Props) {
   const actions = useWorkbenchActions();
   const dirtyRef = useRef(false);
   const visibleRef = useRef(isVisible);
@@ -133,7 +131,6 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   });
   const [scope, setScope] = useState<ScopeConfig>({ enabled: false, hosts: [], include: [], exclude: [] });
   const [selection, setSelection] = useState("");
-  const [scanHost, setScanHost] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [list, setList] = useState<{ key: string; data: HistoryPage; error?: string }>();
   const [sortBy, setSortBy] = useState<SiteMapSortKey | "">("");
@@ -142,7 +139,6 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
   const [message, setMessage] = useState<{ id: number; flow?: FlowView; error?: string }>();
   const [layout, setLayout] = useState<MessageLayout>("request");
   const [context, setContext] = useState<SiteMapContext | null>(null);
-  const { progress } = useSiteScan();
 
   const refresh = useCoalescedRefresh(async () => {
     try {
@@ -363,12 +359,6 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
         onClick: () => void armIntercept(context.flowId),
       });
     }
-    extraSendItems.push({
-      label: `Scan Host (${context.host})`,
-      disabled: !!progress,
-      onClick: () => setScanHost(context.host),
-    });
-
     const filterScopeItems: ContextMenuItem[] = [
       {
         label: inHostScope ? `Remove ${bareHost} from Scope` : `Add ${bareHost} to Scope`,
@@ -461,8 +451,6 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
         />
       </div>
       <div className={`tab-panel${subTab === "sitemap" ? " active" : ""}`}>
-          <ScanStatusBar onOpenFindings={onOpenFindings} />
-          {scanHost && <ScanPlanPanel host={scanHost} onClose={() => setScanHost(null)} />}
           <ResizableSplit
             className="sitemap-workspace-split"
             storageKey="sitemap.origins"
@@ -551,7 +539,6 @@ export default function SiteMapView({ onOpenFindings, onSendToRepeater, onSendTo
                     );
                   })()}
                   <button onClick={() => void copyTextWithNotice(selected.url || selectedKey, "URL")}>Copy URL</button>
-                  <button onClick={() => setScanHost(selected.host)} disabled={!!progress}>Scan Host</button>
                 </header>
                 <ResizableSplit
                   direction="vertical"

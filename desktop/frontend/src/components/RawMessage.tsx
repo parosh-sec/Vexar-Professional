@@ -457,13 +457,6 @@ export default function RawMessage({
           }),
       });
     }
-    if (flowId && actions.sendToScanner) {
-      toolTransfers.push({
-        label: "Send to Active Scanner",
-        icon: "search",
-        onClick: () => actions.sendToScanner?.(flowId),
-      });
-    }
     if (actions.sendToDecoder && (selectedText || value)) {
       toolTransfers.push({
         label: selectedText ? "Send Selection to Decoder" : "Send Message to Decoder",

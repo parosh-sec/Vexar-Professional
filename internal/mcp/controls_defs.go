@@ -21,23 +21,6 @@ var controlToolDefs = []tool{
 		}), Annotations: recorder,
 	},
 	{
-		Name: "manage_scan_config", Title: "Manage scan profiles, pools, custom rules and defaults",
-		Description: "Read or write scanner configuration. Actions: profiles, profile_save (profile object with name and options), profile_delete (name), pools_get, pools_set (pools array), rules_get, rules_set (rules array), defaults_get, defaults_set (options object), retention_get, retention_set (retention). Mutations require read-and-test access.",
-		InputSchema: obj(map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{
-				"profiles", "profile_save", "profile_delete",
-				"pools_get", "pools_set", "rules_get", "rules_set",
-				"defaults_get", "defaults_set", "retention_get", "retention_set",
-			}},
-			"name":      map[string]any{"type": "string"},
-			"profile":   map[string]any{"type": "object", "additionalProperties": true, "description": "{\"name\":\"...\",\"options\":{...}}"},
-			"pools":     map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
-			"rules":     map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
-			"options":   map[string]any{"type": "object", "additionalProperties": true, "description": "Scan options: aggressive, plus, skip_query, skip_body, skip_json, max_params, max_requests, time_delay_ms, rate_limit_ms, enabled_checks."},
-			"retention": map[string]any{"type": "integer", "minimum": 1, "maximum": 25000},
-		}), Annotations: recorder,
-	},
-	{
 		Name: "manage_scripts", Title: "Manage Bambda auto-tag rules and the JS tamper engine",
 		Description: "Read or change in-process scripting. Actions: bambda_list, bambda_set (rules array), bambda_validate (filter, columns), tamper_get, tamper_set (script), tamper_enable (enabled), tamper_logs, tamper_clear_logs, tamper_test, library_get, library_set (library array). Mutations require read-and-test access.",
 		InputSchema: obj(map[string]any{
@@ -110,15 +93,6 @@ var controlToolDefs = []tool{
 			"id":          map[string]any{"type": "integer"},
 			"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
 			"in_parallel": map[string]any{"type": "boolean"},
-		}), Annotations: recorder,
-	},
-	{
-		Name: "manage_live_audit", Title: "Create and control live audit tasks over captured traffic",
-		Description: "Live audit tasks continuously audit captured flows matching a tools/URL scope (deduplicated by method+path+parameters when enabled). Actions: list, create (config: name, toolsScope [proxy,repeater,intruder], urlScopeMode [everything,scope,custom], customHosts, dedup, options {aggressive,plus,skipQuery,skipBody,skipJson,rateLimitMs,maxRequests,enabledChecks,poolId}), pause, resume, stop, delete, items. Mutations require read-and-test access.",
-		InputSchema: obj(map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"list", "create", "pause", "resume", "stop", "delete", "items"}},
-			"id":     map[string]any{"type": "string", "description": "Live task ID (live-N)."},
-			"config": map[string]any{"type": "object", "additionalProperties": true},
 		}), Annotations: recorder,
 	},
 }

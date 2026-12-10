@@ -10,7 +10,7 @@ import (
 )
 
 // PerformanceSettings controls memory/disk retention across Proxy History,
-// Scanner traffic, Intruder cache, and WebSocket logs so both 16GB workstations
+// Intruder cache and WebSocket logs so both 16GB workstations
 // and low-RAM systems run without lag.
 type PerformanceSettings struct {
 	Preset            string `json:"preset"`            // low-end | balanced | heavy | custom
@@ -18,8 +18,6 @@ type PerformanceSettings struct {
 	HotHistoryFlows   int    `json:"hotHistoryFlows"`   // 500 .. 20,000
 	MaxCaptureMB      int    `json:"maxCaptureMb"`      // 2 .. 64 MiB per side
 	DiskSpool         bool   `json:"diskSpool"`         // spool cold compressed bodies to ~/.vexar/spool
-	ScanRetention     int    `json:"scanRetention"`     // 500 .. 25,000 probe exchanges
-	ScanActivityLimit int    `json:"scanActivityLimit"` // 400 .. 5,000 activity entries
 	IntruderFlowLimit int    `json:"intruderFlowLimit"` // 100 .. 5,000 raw Intruder flows
 	WSFrameLimit      int    `json:"wsFrameLimit"`      // 1,000 .. 20,000 frames/session
 }
@@ -33,8 +31,6 @@ func presetPerformanceSettings(preset string) PerformanceSettings {
 			HotHistoryFlows:   500,
 			MaxCaptureMB:      4,
 			DiskSpool:         true,
-			ScanRetention:     1000,
-			ScanActivityLimit: 1000,
 			IntruderFlowLimit: 500,
 			WSFrameLimit:      2000,
 		}
@@ -45,8 +41,6 @@ func presetPerformanceSettings(preset string) PerformanceSettings {
 			HotHistoryFlows:   4000,
 			MaxCaptureMB:      32,
 			DiskSpool:         true,
-			ScanRetention:     10000,
-			ScanActivityLimit: 5000,
 			IntruderFlowLimit: 3000,
 			WSFrameLimit:      15000,
 		}
@@ -58,8 +52,6 @@ func presetPerformanceSettings(preset string) PerformanceSettings {
 			HotHistoryFlows:   2000,
 			MaxCaptureMB:      8,
 			DiskSpool:         true,
-			ScanRetention:     2500,
-			ScanActivityLimit: 2000,
 			IntruderFlowLimit: 1000,
 			WSFrameLimit:      5000,
 		}
@@ -93,8 +85,6 @@ func normalizePerformanceSettings(s PerformanceSettings) PerformanceSettings {
 	s.MaxHistoryFlows = clampInt(s.MaxHistoryFlows, 10000, 500000, def.MaxHistoryFlows)
 	s.HotHistoryFlows = min(clampInt(s.HotHistoryFlows, 200, 20000, def.HotHistoryFlows), s.MaxHistoryFlows)
 	s.MaxCaptureMB = clampInt(s.MaxCaptureMB, 1, 64, def.MaxCaptureMB)
-	s.ScanRetention = clampInt(s.ScanRetention, 50, scanTrafficMaxLimit, def.ScanRetention)
-	s.ScanActivityLimit = clampInt(s.ScanActivityLimit, 200, 5000, def.ScanActivityLimit)
 	s.IntruderFlowLimit = clampInt(s.IntruderFlowLimit, 100, 5000, def.IntruderFlowLimit)
 	s.WSFrameLimit = clampInt(s.WSFrameLimit, 500, 20000, def.WSFrameLimit)
 	return s
@@ -160,17 +150,6 @@ func (a *App) applyPerformanceSettings(s PerformanceSettings) {
 	if a.ws != nil {
 		a.ws.SetMaxFrames(s.WSFrameLimit)
 	}
-	a.activeScanMu.Lock()
-	a.scanRetention = s.ScanRetention
-	a.scanActivityLimit = s.ScanActivityLimit
-	if len(a.scanTraffic) > s.ScanRetention {
-		a.scanTraffic = append([]ScanTraffic(nil), a.scanTraffic[len(a.scanTraffic)-s.ScanRetention:]...)
-	}
-	if len(a.scanActivity) > s.ScanActivityLimit {
-		a.scanActivity = append([]ScanActivity(nil), a.scanActivity[len(a.scanActivity)-s.ScanActivityLimit:]...)
-	}
-	a.activeScanMu.Unlock()
-
 	a.intruderResultMu.Lock()
 	a.intruderFlowLimit = s.IntruderFlowLimit
 	for len(a.intruderOrder) > s.IntruderFlowLimit {

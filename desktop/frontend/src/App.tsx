@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyText, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
-import { applyFontSize, FontSize, getFontSize } from "./lib/theme";
+import { applyFontSize, FontSize, getCustomFontSize, getFontSize } from "./lib/theme";
 import { isTypingTarget } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
 import { parseRawHttp } from "./lib/httpMessage";
@@ -16,7 +16,7 @@ const IntruderView = lazy(() => import("./components/IntruderView"));
 const RulesView = lazy(() => import("./components/RulesView"));
 const TamperView = lazy(() => import("./components/TamperView"));
 const OASTView = lazy(() => import("./components/OASTView"));
-const ScannerView = lazy(() => import("./components/ScannerView"));
+const FindingsView = lazy(() => import("./components/FindingsView"));
 const WebSocketView = lazy(() => import("./components/WebSocketView"));
 const SiteMapView = lazy(() => import("./components/SiteMapView"));
 const SettingsView = lazy(() => import("./components/SettingsView"));
@@ -58,7 +58,7 @@ const PRIMARY_NAV: { key: TabKey; label: string; icon: IconName; shortcut?: stri
   { key: "sitemap", label: "Target", icon: "sitemap", shortcut: "Ctrl+4" },
   { key: "repeater", label: "Repeater", icon: "replay", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "crosshair", shortcut: "Ctrl+I" },
-  { key: "findings", label: "Scanner", icon: "search", shortcut: "Ctrl+7" },
+  { key: "findings", label: "Findings", icon: "shield", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST", icon: "radio", shortcut: "Ctrl+8" },
   { key: "settings", label: "Settings", icon: "settings" },
 ];
@@ -72,7 +72,7 @@ const TABS: NavItem<TabKey>[] = [
 
   { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "crosshair", group: "attack", shortcut: "Ctrl+I" },
-  { key: "findings", label: "Scanner", icon: "search", group: "attack", shortcut: "Ctrl+7" },
+  { key: "findings", label: "Findings", icon: "shield", group: "attack", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST Engine", icon: "radio", group: "attack", shortcut: "Ctrl+8" },
 
   { key: "tamper", label: "Tamper Script", icon: "code", group: "automation" },
@@ -116,7 +116,6 @@ export default function App() {
       }
     } catch {}
   }, []);
-  const [scanSeed, setScanSeed] = useState<number | null>(null);
   const [targetScopeTrigger, setTargetScopeTrigger] = useState(0);
   const [status, setStatus] = useState<ProxyStatus>({ running: false, addr: "127.0.0.1:8080" });
   const [addr, setAddr] = useState("127.0.0.1:8080");
@@ -317,7 +316,46 @@ export default function App() {
 
   // Cross-tab hand-offs from History / Findings / Intercept.
   const [repeaterQueue, setRepeaterQueue] = useState<(number | RepeaterTab)[]>([]);
-  const [repeaterWorkspace, setRepeaterWorkspace] = useState<RepeaterTab[]>([]);
+  const [repeaterWorkspace, setRepeaterWorkspace] = useState<RepeaterTab[] | null>(null);
+  const closeDialog = useRef<HTMLDialogElement>(null);
+  const closeChecking = useRef(false);
+  const [closeSaving, setCloseSaving] = useState(false);
+  const [closeError, setCloseError] = useState("");
+  useEffect(() => on("project:close-requested", async () => {
+    if (closeChecking.current || closeDialog.current?.open) return;
+    closeChecking.current = true;
+    try {
+      if (await api.hasUnsavedProjectChanges(repeaterWorkspace)) {
+        setCloseError("");
+        closeDialog.current?.showModal();
+      } else {
+        await api.confirmWindowClose();
+      }
+    } catch (error) {
+      setCloseError(String(error));
+      closeDialog.current?.showModal();
+    } finally {
+      closeChecking.current = false;
+    }
+  }), [repeaterWorkspace]);
+
+  const saveAndClose = async () => {
+    setCloseSaving(true);
+    setCloseError("");
+    try {
+      if (!(await api.saveProjectWithWorkspace(repeaterWorkspace))) return;
+      if (await api.hasUnsavedProjectChanges(repeaterWorkspace)) {
+        setCloseError("The workspace changed while saving. Save again or close without the newer changes.");
+        return;
+      }
+      await api.confirmWindowClose();
+    } catch (error) {
+      setCloseError(String(error));
+    } finally {
+      setCloseSaving(false);
+    }
+  };
+
   const [intruderSeed, setIntruderSeed] = useState<FlowView | null>(null);
   const [focusFlow, setFocusFlow] = useState<number | null>(null);
   const [comparerSeed, setComparerSeed] = useState<{ seq: number; text: string; slot?: "a" | "b" } | null>(null);
@@ -481,10 +519,6 @@ export default function App() {
         mime: "",
       });
     },
-    sendToScanner: (flowId) => {
-      setScanSeed(flowId);
-      setTab("findings");
-    },
     sendToComparer: (text, slot) => {
       setComparerSeed({ seq: Date.now(), text, slot });
       setTab("comparer");
@@ -615,16 +649,16 @@ export default function App() {
         e.preventDefault();
         const cur = getFontSize();
         const order: FontSize[] = ["small", "medium", "large", "xlarge"];
-        const nextIdx = Math.min(order.indexOf(cur) + 1, order.length - 1);
-        applyFontSize(order[nextIdx]);
+        if (cur === "custom") applyFontSize("custom", getCustomFontSize() + 0.5);
+        else applyFontSize(order[Math.min(order.indexOf(cur) + 1, order.length - 1)]);
         return;
       }
       if (mod && (e.key === "-" || e.key === "_")) {
         e.preventDefault();
         const cur = getFontSize();
         const order: FontSize[] = ["small", "medium", "large", "xlarge"];
-        const nextIdx = Math.max(order.indexOf(cur) - 1, 0);
-        applyFontSize(order[nextIdx]);
+        if (cur === "custom") applyFontSize("custom", getCustomFontSize() - 0.5);
+        else applyFontSize(order[Math.max(order.indexOf(cur) - 1, 0)]);
         return;
       }
       if (mod && e.key === "0") {
@@ -647,6 +681,19 @@ export default function App() {
 
   return (
     <WorkbenchActionsContext.Provider value={workbenchActions}>
+      <dialog ref={closeDialog} className="app-dialog project-close-dialog" aria-labelledby="project-close-title" aria-describedby="project-close-description"
+        onCancel={(event) => { if (closeSaving) event.preventDefault(); }}>
+        <h3 id="project-close-title">Save project before closing?</h3>
+        <p id="project-close-description">Save your captured traffic and project settings to reopen them later.</p>
+        {closeError && <p className="err-text" role="alert">{closeError}</p>}
+        <div className="vexar-dialog-actions">
+          <button type="button" autoFocus disabled={closeSaving} onClick={() => closeDialog.current?.close()}>Cancel</button>
+          <button type="button" disabled={closeSaving} onClick={() => void api.confirmWindowClose()}>Don’t Save</button>
+          <button type="button" className="primary" disabled={closeSaving} onClick={() => void saveAndClose()}>
+            {closeSaving ? "Saving…" : "Save Project"}
+          </button>
+        </div>
+      </dialog>
     <div className="app">
       {showStart ? (
         <StartSession defaultAddr={addr} busy={startBusy}
@@ -816,15 +863,15 @@ export default function App() {
             <main className="content">
               <Suspense fallback={<div className="pad dim">Loading workspace module…</div>}>
                 {([
-                  ["history", <HistoryView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenScanner={() => setTab("findings")} onConfigureScan={(flowId) => { setScanSeed(flowId); setTab("findings"); }} focusFlow={focusFlow} clearFocus={() => setFocusFlow(null)} isVisible={tab === "history"} />],
+                  ["history", <HistoryView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenFindings={() => setTab("findings")} focusFlow={focusFlow} clearFocus={() => setFocusFlow(null)} isVisible={tab === "history"} />],
                   ["intercept", <InterceptView intercepting={intercepting} setIntercepting={setIntercepting} onQueueChange={setQueueCount} onSendToRepeater={sendToRepeater} onOpenRepeaterTab={openRepeaterTab} onSendToIntruder={sendToIntruder} isVisible={tab === "intercept"} />],
                   ["repeater", <RepeaterView pending={repeaterQueue} clearPending={() => setRepeaterQueue([])} isVisible={tab === "repeater"} onWorkspaceChange={setRepeaterWorkspace} onSendToIntruder={sendToIntruder} />],
                   ["intruder", <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />],
-                  ["findings", <ScannerView onOpenFlow={openFlow} onOpenScope={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} scanSeed={scanSeed} clearScanSeed={() => setScanSeed(null)} />],
+                  ["findings", <FindingsView onOpenFlow={openFlow} />],
                   ["oast", <OASTView />],
                   ["tamper", <TamperView />],
                   ["websocket", <WebSocketView />],
-                  ["sitemap", <SiteMapView onOpenFindings={() => setTab("findings")} onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />],
+                  ["sitemap", <SiteMapView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />],
                   ["organizer", <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />],
                   ["comparer", <ComparerView seed={comparerSeed} clearSeed={() => setComparerSeed(null)} />],
                   ["jwt", <JwtView seed={jwtSeed} clearSeed={() => setJwtSeed(null)} />],

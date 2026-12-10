@@ -4,6 +4,7 @@ Run `npm run build` in desktop/frontend first. Requires Firefox. No proxy, real
 project, remote host, or user certificate is opened by this script.
 """
 
+import argparse
 import http.server
 import pathlib
 import shutil
@@ -24,7 +25,7 @@ SHOTS = {
     "scope": "08-scope.png",
     "repeater": "11-repeater.png",
     "intruder": "04-intruder.png",
-    "scanner": "05-scanner.png",
+    "findings": "05-findings.png",
     "tamper": "03-tamper.png",
     "decoder": "07-decoder.png",
     "settings": "06-ca-settings.png",
@@ -58,7 +59,6 @@ function flow(id) {
     requestRaw:`${entry.method} ${entry.path} HTTP/1.1\r\nHost: example.test\r\nAccept: text/html\r\nUser-Agent: VEXAR sample\r\n\r\n`,
     responseRaw:`HTTP/1.1 ${entry.statusCode} OK\r\nContent-Type: ${entry.mime}\r\nContent-Length: ${entry.length}\r\n\r\n<html><title>Sample account</title><body>Local sample response</body></html>` };
 }
-const scanOptions = {aggressive:false,plus:false,skipQuery:false,skipBody:false,skipJson:false,maxParams:20,maxRequests:200,timeDelayMs:3000,rateLimitMs:0};
 const intruderConfig = {type:'sniper',scheme:'https',host:'example.test',template:'GET /account?view=§profile§ HTTP/1.1\r\nHost: example.test\r\nAccept: text/html\r\n\r\n',marker:'§',payloads:[['profile','settings','help']],specs:[{list:['profile','settings','help']}],grepMatch:'',extractGrep:'',threads:4,delayMs:100};
 const results = [
   {index:1,payloads:['profile'],statusCode:200,length:384,durationMs:37,matched:false},
@@ -66,10 +66,6 @@ const results = [
   {index:3,payloads:['help'],statusCode:404,length:88,durationMs:20,matched:false},
 ];
 const sampleTime = Date.now();
-const scanTraffic = [
-  {id:1,time:sampleTime,source:'request',flowId:1,check:'Baseline',method:'GET',url:'https://example.test/account',statusCode:200,durationMs:37,requestBytes:87,responseBytes:384},
-  {id:2,time:sampleTime-1200,source:'request',flowId:1,check:'Header comparison',method:'GET',url:'https://example.test/account',statusCode:200,durationMs:42,requestBytes:106,responseBytes:402},
-];
 const oastInteractions = [
   {id:'sample-http',correlationId:'sample-01',protocol:'http',remoteAddr:'192.0.2.10',timestamp:new Date(sampleTime).toISOString(),rawRequest:'GET /callback HTTP/1.1\r\nHost: sample.invalid\r\nUser-Agent: Local fixture\r\n\r\n',rawResponse:'HTTP/1.1 200 OK\r\n\r\n'},
   {id:'sample-dns',correlationId:'sample-01',protocol:'dns',remoteAddr:'192.0.2.53',timestamp:new Date(sampleTime-1500).toISOString(),qName:'sample.invalid',qType:'A',rawQuery:'sample.invalid A'},
@@ -113,20 +109,10 @@ const methods = {
   GetNetworkSettings: () => ({listenerAddr:'127.0.0.1:8080',insecureUpstream:false}),
   GetRootCAPEM: () => '-----BEGIN CERTIFICATE-----\nMIIBkTCB+wIJAKSampleSyntheticPlaceholderOnlyNotARealCert0DQYJKoZI\nhvcNAQELBQAwFjEUMBIGA1UEAwwLVkVYQVIgc2FtcGxlMB4XDTI2MDEwMTAwMDAw\nMFoXDTMwMDEwMTAwMDAwMFowFjEUMBIGA1UEAwwLVkVYQVIgc2FtcGxlMFkwEwYH\n-----END CERTIFICATE-----',
   GetCAInfo: () => ({subject:'VEXAR sample CA',commonName:'VEXAR sample CA',organization:'Sample data',serial:'DEMO-001',fingerprint:'00:11:22:33:44:55:66:77',notBefore:'2026-01-01T00:00:00Z',notAfter:'2030-01-01T00:00:00Z',keyType:'ECDSA P-256',signatureAlgorithm:'SHA-256',path:'Local sample'}),
-  GetScanDefaults: () => scanOptions,
-  GetScanProfiles: () => [],
-  GetScanRetention: () => 500,
-  GetSiteScanJob: () => null,
-  SiteScanStatus: () => null,
-  GetFindings: () => [],
-  GetActiveScanJobs: () => [{flowId:1,url:'https://example.test/account',aggressive:false,plus:false,status:'completed',startedAt:sampleTime-60000,finishedAt:sampleTime,step:4,totalSteps:4,current:'Completed',requests:12,found:0}],
-  GetScanActivity: () => [
-    {id:1,time:sampleTime-2500,source:'request',flowId:1,message:'Baseline response recorded'},
-    {id:2,time:sampleTime-1200,source:'request',flowId:1,message:'Compared response headers'},
-    {id:3,time:sampleTime,source:'request',flowId:1,message:'Scan completed: 12 requests, 0 findings'},
+  GetFindings: () => [
+    {id:1,flowId:1,severity:'low',title:'Review account cache headers',detail:'The captured account response can be reviewed for cache policy.',host:'example.test',url:'https://example.test/account',status:'confirmed',kind:'issue',confidence:'firm',source:'manual'},
+    {id:2,flowId:2,severity:'info',title:'Review response metadata',detail:'Confirm the headers match the expected application policy.',host:'example.test',url:'https://example.test/api/profile',status:'new',kind:'issue',confidence:'tentative',source:'manual'},
   ],
-  GetScanTraffic: () => scanTraffic,
-  GetScanTrafficEntry: id => ({...scanTraffic.find(x => x.id === id),requestRaw:flow(1).requestRaw,responseRaw:flow(1).responseRaw,requestTruncated:false,responseTruncated:false}),
   ListHistoryPage: () => ({entries,total:entries.length}),
   GetSiteMap: () => [{name:'example.test',host:'example.test',scheme:'https',path:'/',count:4,children:[
     {name:'account',host:'example.test',scheme:'https',path:'/account',count:1,flowId:1,children:[]},
@@ -154,7 +140,6 @@ const methods = {
   GetCookieJar: () => [],
   GetCrawlProgress: () => null,
   GetDiscoveryPresets: () => ({common:['admin','api','health','metrics'],actuator:['actuator/env','actuator/health']}),
-  GetBChecks: () => [],
   GetResourcePools: () => [{id:'standard',name:'Standard',concurrency:10,requestsPerSec:0}],
   ValidateBambda: () => '',
   GetExtraListeners: () => [],
@@ -169,7 +154,7 @@ function tick() {
   if (document.querySelector('.start-session-option') && !opened) {
     opened = true; document.querySelector('.start-session-option').click();
   }
-  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',scanner:'Scanner',settings:'Settings',appearance:'Settings',websocket:'WebSocket',decoder:'Decoder'}[shot];
+  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',findings:'Findings',settings:'Settings',appearance:'Settings',websocket:'WebSocket',decoder:'Decoder'}[shot];
   if (!selected && label) {
     if (shot === 'decoder' || shot === 'tamper') {
       const toggle = document.querySelector('.sidebar-toggle-btn');
@@ -204,13 +189,6 @@ function tick() {
   if (shot === 'oast') {
     const row = document.querySelector('.oast-view tbody tr');
     if (row && !row.dataset.sampleSelected) { row.dataset.sampleSelected = '1'; row.click(); }
-  }
-  if (shot === 'scanner') {
-    const probesTab = [...document.querySelectorAll('.scanner-view [role="tab"]')].find(x => x.textContent.trim().startsWith('Active probes'));
-    if (probesTab && probesTab.getAttribute('aria-selected') !== 'true' && !probesTab.dataset.sampleClicked) {
-      probesTab.dataset.sampleClicked = '1';
-      probesTab.click();
-    }
   }
   if (shot === 'mcp' && !selected) {
     const button = document.querySelector('.workspace-mcp-btn');
@@ -259,7 +237,7 @@ function tick() {
     scope: () => document.querySelector('.scope-rules-table')?.textContent.includes('api.example.test'),
     tamper: () => document.querySelector('.tamper-view')?.textContent.includes('X-Demo-Trace'),
     intruder: () => document.querySelector('.intruder-result-payload') && document.querySelector('.intruder-results-table .sel'),
-    scanner: () => document.querySelector('.scan-job-list') && document.querySelectorAll('.scanner-view table tbody tr').length >= 2,
+    findings: () => document.querySelectorAll('.findings-view tbody tr').length >= 2,
     settings: () => document.querySelector('.ca-grid')?.textContent.includes('DEMO-001'),
     decoder: () => document.querySelector('.decoder-pipeline-bar')?.textContent.includes('Base64'),
   }[shot];
@@ -308,15 +286,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--view", action="append", choices=SHOTS, help="Capture only the specified view. Repeat to select several.")
+    args = parser.parse_args()
+    views = args.view or list(SHOTS)
     if not (DIST / "index.html").exists():
         raise SystemExit("Build desktop/frontend first: npm run build")
     if not shutil.which("firefox"):
         raise SystemExit("Firefox is required to capture README screenshots")
     OUT.mkdir(parents=True, exist_ok=True)
-    Handler.ready_events = {name: threading.Event() for name in SHOTS}
+    Handler.ready_events = {name: threading.Event() for name in views}
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        for view, filename in SHOTS.items():
+        for view in views:
+            filename = SHOTS[view]
             with tempfile.TemporaryDirectory(prefix="vexar-doc-browser-") as profile:
                 output = OUT / filename
                 command = ["firefox", "--headless", "--no-remote", "--profile", profile,

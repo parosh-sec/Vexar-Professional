@@ -3,7 +3,6 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"strings"
 )
@@ -43,83 +42,6 @@ func jsonResult(v any) toolResult {
 		Content:           []map[string]string{{"type": "text", "text": string(raw)}},
 		StructuredContent: map[string]any{"result": v},
 	}
-}
-
-func (s *Server) startCrawlAuditTool(args json.RawMessage) toolResult {
-	if s.deps.StartCrawlAudit == nil {
-		return errorResult("Crawl & Audit is unavailable in this session")
-	}
-	if !s.canEdit() {
-		return errorResult("start_crawl_audit requires read-and-test access in VEXAR's AI settings")
-	}
-	var req CrawlAuditRequest
-	if err := json.Unmarshal(args, &req); err != nil {
-		return errorResult("invalid arguments: %v", err)
-	}
-	if strings.TrimSpace(req.SeedURL) == "" {
-		return errorResult("seed_url is required")
-	}
-	u, uerr := url.Parse(strings.TrimSpace(req.SeedURL))
-	if uerr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errorResult("seed_url must be a valid http(s) URL")
-	}
-	if msg, ok := s.allowedURL(u.Scheme, u.Host, u.RequestURI()); !ok {
-		return errorResult("%s", msg)
-	}
-	if msg, ok := s.reserveBudget(10); !ok {
-		return errorResult("%s", msg)
-	}
-	if err := s.deps.StartCrawlAudit(req); err != nil {
-		return errorResult("could not start Crawl & Audit: %v", err)
-	}
-	return textResult("Started Crawl & Audit for %s. Poll get_crawl_audit_state for phase changes.", req.SeedURL)
-}
-
-func (s *Server) controlCrawlAuditTool(args json.RawMessage) toolResult {
-	if !s.canEdit() {
-		return errorResult("control_crawl_audit requires read-and-test access in VEXAR's AI settings")
-	}
-	var a struct {
-		Action string `json:"action"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return errorResult("invalid arguments: %v", err)
-	}
-	switch strings.ToLower(strings.TrimSpace(a.Action)) {
-	case "pause":
-		if s.deps.PauseCrawlAudit == nil {
-			return errorResult("pausing Crawl & Audit is unavailable in this session")
-		}
-		return jsonResult(s.deps.PauseCrawlAudit(true))
-	case "resume":
-		if s.deps.PauseCrawlAudit == nil {
-			return errorResult("resuming Crawl & Audit is unavailable in this session")
-		}
-		return jsonResult(s.deps.PauseCrawlAudit(false))
-	case "stop":
-		if s.deps.StopCrawlAudit == nil {
-			return errorResult("stopping Crawl & Audit is unavailable in this session")
-		}
-		s.deps.StopCrawlAudit()
-		return textResult("Stopped Crawl & Audit.")
-	case "proceed":
-		if s.deps.ProceedCrawlToAudit == nil {
-			return errorResult("proceeding to audit is unavailable in this session")
-		}
-		if s.deps.ProceedCrawlToAudit() {
-			return textResult("Crawl finished; audit phase started.")
-		}
-		return textResult("Crawl is not ready to proceed yet.")
-	default:
-		return errorResult("action must be one of pause, resume, stop, proceed")
-	}
-}
-
-func (s *Server) getCrawlAuditStateTool(args json.RawMessage) toolResult {
-	if s.deps.GetCrawlAuditState == nil {
-		return errorResult("Crawl & Audit state is unavailable in this session")
-	}
-	return jsonResult(s.deps.GetCrawlAuditState())
 }
 
 func (s *Server) runIDORProbeTool(args json.RawMessage) toolResult {
@@ -234,42 +156,6 @@ func (s *Server) sendWSBatchTool(args json.RawMessage) toolResult {
 		return errorResult("WebSocket batch failed: %v", err)
 	}
 	return textResult("Queued %d WebSocket frame(s).", n)
-}
-
-func (s *Server) siteScanFromSchemaTool(args json.RawMessage) toolResult {
-	if s.deps.SiteScanFromSchema == nil {
-		return errorResult("schema-driven site scan is unavailable in this session")
-	}
-	if !s.canEdit() {
-		return errorResult("site_scan_from_schema requires read-and-test access in VEXAR's AI settings")
-	}
-	var a struct {
-		SchemaJSON  string          `json:"schema_json"`
-		IsGraphQL   bool            `json:"is_graphql"`
-		EndpointURL string          `json:"endpoint_url"`
-		Options     json.RawMessage `json:"options,omitempty"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return errorResult("invalid arguments: %v", err)
-	}
-	if strings.TrimSpace(a.SchemaJSON) == "" {
-		return errorResult("schema_json is required")
-	}
-	if strings.TrimSpace(a.EndpointURL) != "" {
-		if u, uerr := url.Parse(strings.TrimSpace(a.EndpointURL)); uerr == nil && u.Host != "" {
-			if msg, ok := s.allowedURL(u.Scheme, u.Host, u.RequestURI()); !ok {
-				return errorResult("%s", msg)
-			}
-		}
-	}
-	if msg, ok := s.reserveBudget(15); !ok {
-		return errorResult("%s", msg)
-	}
-	n, err := s.deps.SiteScanFromSchema(a.SchemaJSON, a.IsGraphQL, a.EndpointURL, a.Options)
-	if err != nil {
-		return errorResult("schema site scan failed: %v", err)
-	}
-	return textResult("Queued %d endpoint(s) from the schema for audit.", n)
 }
 
 // exportHARTool writes captured history as HAR to a path, or returns it inline
