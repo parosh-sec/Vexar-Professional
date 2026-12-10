@@ -537,7 +537,6 @@ matchRegex: propertySources`);
 
   const isObservation = (f: Finding) =>
     f.kind === "observation" ||
-    f.kind === "lead" ||
     (!f.kind &&
       f.source !== "ai" &&
       (f.title.startsWith("Missing ") ||

@@ -341,6 +341,9 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if isWAFBlockedBaseline(baseFlow) {
 		return nil, fmt.Errorf("activescan: baseline blocked by WAF/rate-limit (HTTP %d)", baseFlow.StatusCode)
 	}
+	if baseFlow.StatusCode == 502 || baseFlow.StatusCode == 503 || baseFlow.StatusCode == 504 {
+		return nil, fmt.Errorf("activescan: baseline returned HTTP %d; the target looks unavailable, so nothing was scanned", baseFlow.StatusCode)
+	}
 	r := &runner{
 		ctx:        ctx,
 		sender:     sender,
