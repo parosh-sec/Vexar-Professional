@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "vexar": {
-      "command": "vexar",
-      "args": ["mcp-stdio"]
-    }
-  }
-}
