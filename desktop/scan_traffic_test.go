@@ -37,3 +37,16 @@ func TestScanTrafficKeepsRawProbeAndBoundsPreview(t *testing.T) {
 		t.Fatal("evicted raw exchange remained addressable")
 	}
 }
+
+func TestScanTrafficCarriesJobAndOutcome(t *testing.T) {
+	a := testApp()
+	raw := []byte("GET /probe HTTP/1.1\r\nHost: target.test\r\n\r\n")
+	a.recordScanTrafficForJob("scan-9", "request", 42, "Checking reflection", raw, &proxy.Flow{
+		Method: "GET", URL: "http://target.test/probe", Duration: 50,
+		Error: `Get "http://target.test/probe": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`,
+	})
+	list := a.GetScanTraffic()
+	if len(list) != 1 || list[0].JobID != "scan-9" || list[0].Outcome != "timeout" {
+		t.Fatalf("job/outcome attribution = %+v", list)
+	}
+}

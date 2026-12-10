@@ -227,19 +227,13 @@ func (r *runner) checkSmuggling() {
 		},
 	}
 	for _, p := range probes {
-		if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
-			return
-		}
-		f := r.sender.SendWithOptions(r.ctx, []byte(p.raw), r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{
+		f, _ := r.dispatchExchange([]byte(p.raw), false, proxy.SendOptions{
 			Protocol:   "raw",
 			PreserveCL: true,
 			TimeoutMs:  3500,
 			Tool:       "scanner",
 		})
-		var evID int64
-		if r.cfg.OnExchange != nil {
-			evID = r.cfg.OnExchange(*r.checkLabel, []byte(p.raw), f)
-		}
+		evID := *r.evidenceID
 		if f == nil {
 			continue
 		}

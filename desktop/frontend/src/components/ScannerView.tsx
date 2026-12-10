@@ -144,6 +144,7 @@ export default function ScannerView({ onOpenFlow, onOpenScope, scanSeed, clearSc
   const [trafficStatus, setTrafficStatus] = useState("all");
   const [trafficSort, setTrafficSort] = useState("newest");
   const [trafficFlow, setTrafficFlow] = useState<number | null>(null);
+  const [trafficJob, setTrafficJob] = useState<string>("");
   const [trafficSearch, setTrafficSearch] = useState("");
   const [trafficError, setTrafficError] = useState("");
   const trafficPanel = useRef<HTMLElement>(null);
@@ -200,6 +201,7 @@ matchRegex: propertySources`);
     api.getScanTraffic().then(setTraffic).catch(() => {});
     setTrafficDetail(null);
     setTrafficFlow(null);
+    setTrafficJob("");
   };
 
   useEffect(() => {
@@ -280,7 +282,9 @@ matchRegex: propertySources`);
       }),
       on("scope:changed", (s: ScopeConfig) => setScope(s)),
       on("activescan:job", (job: ActiveScanJob) =>
-        setJobs((current) => [job, ...current.filter((item) => item.flowId !== job.flowId)].sort((a, b) => b.startedAt - a.startedAt))
+        setJobs((current) =>
+          [job, ...current.filter((item) => (job.id ? item.id !== job.id : item.flowId !== job.flowId))].sort((a, b) => b.startedAt - a.startedAt)
+        )
       ),
       on("sitescan:job", (job: SiteScanJob) => setSiteJob(job)),
       on("scan:activity", (entry: ScanActivity) => setActivity((current) => [...current, entry].slice(-2000))),
@@ -461,10 +465,11 @@ matchRegex: propertySources`);
           (entry) =>
             (trafficSource === "all" || entry.source === trafficSource) &&
             (trafficFlow === null || entry.flowId === trafficFlow) &&
+            (!trafficJob || entry.jobId === trafficJob) &&
             (trafficStatus === "all" ||
               (trafficStatus === "error" ? !!entry.error : Math.floor(entry.statusCode / 100) === Number(trafficStatus))) &&
             (!trafficSearch ||
-              `${entry.check} ${entry.method} ${entry.url} ${entry.statusCode} ${entry.error ?? ""}`
+              `${entry.check} ${entry.method} ${entry.url} ${entry.statusCode} ${entry.outcome ?? ""} ${entry.error ?? ""}`
                 .toLowerCase()
                 .includes(trafficSearch.toLowerCase()))
         )
@@ -475,7 +480,7 @@ matchRegex: propertySources`);
           const cmp = typeof av === "string" ? av.localeCompare(String(bv)) : Number(av) - Number(bv);
           return (trafficSortDir === "asc" ? cmp : -cmp) || b.id - a.id;
         }),
-    [traffic, trafficSource, trafficFlow, trafficStatus, trafficSearch, trafficSort, trafficColSort, trafficSortDir]
+    [traffic, trafficSource, trafficFlow, trafficJob, trafficStatus, trafficSearch, trafficSort, trafficColSort, trafficSortDir]
   );
 
   const trafficVirtualizer = useVirtualizer({
@@ -792,7 +797,7 @@ matchRegex: propertySources`);
         <div className="workspace-line-tabs" role="tablist" aria-label="Scanner sections">
           {([
             ["workbench", "Jobs and traffic"],
-            ["findings", `Findings (${visible.length})`],
+            ["findings", `Findings (${shown.length})`],
             ["rules", `Rules & BChecks (${customRules.filter((r) => r.enabled).length + bchecks.filter((b) => b.enabled).length})`],
             ["events", `Events (${activity.length})`],
           ] as const).map(([id, label]) => (
@@ -1016,6 +1021,8 @@ matchRegex: propertySources`);
               {crawlProg?.queued ? <span>{crawlProg.queued} queued</span> : null}
               {crawlProg?.rateLimited ? <span>{crawlProg.rateLimited}× 429</span> : null}
               {siteJob?.errors ? <span>{siteJob.errors} err</span> : null}
+              {siteJob?.timeouts ? <span>{siteJob.timeouts} timeout</span> : null}
+              {siteJob?.inconclusiveChecks ? <span>{siteJob.inconclusiveChecks} inconclusive</span> : null}
             </div>
             {crawlProg?.status === "running" && crawlProg.found > 0 && (
               <progress value={Math.min(crawlProg.visited, crawlProg.found)} max={crawlProg.found} />
@@ -1034,13 +1041,13 @@ matchRegex: propertySources`);
             </div>
             <div className="scan-job-list">
               {jobs.map((job) => (
-                <div className="scan-job" key={`${job.flowId}-${job.startedAt}`}>
+                <div className="scan-job" key={job.id || `${job.flowId}-${job.startedAt}`}>
                   <div className="row wrap">
                     <strong className="mono scan-job-url" title={job.url}>{job.url}</strong>
                     <span className={`scan-job-status ${job.status}`}>{job.status}</span>
                     <span className="dim">{job.aggressive ? "Aggressive" : "Standard"}{job.plus ? " + Ext" : ""}</span>
                     <span className="grow" />
-                    <button onClick={() => { setTrafficFlow(job.flowId); setWorkbenchFeed("probes"); }}>Traffic</button>
+                    <button onClick={() => { setTrafficFlow(job.flowId); setTrafficJob(job.id ?? ""); setWorkbenchFeed("probes"); }}>Traffic</button>
                     <button onClick={() => onOpenFlow(job.flowId)}>History</button>
                     {(job.status === "running" || job.status === "paused") && (
                       <button onClick={() => api.pauseActiveScan(job.flowId, job.status === "running")}>
@@ -1059,6 +1066,12 @@ matchRegex: propertySources`);
                     <span>{job.totalSteps ? `${job.step}/${job.totalSteps} checks` : "Preparing"}</span>
                     <span>{job.requests} requests</span>
                     <span>{job.found} findings</span>
+                    {job.timeouts ? <span>{job.timeouts} timeout</span> : null}
+                    {job.connectionErrors ? <span>{job.connectionErrors} conn</span> : null}
+                    {job.tlsErrors ? <span>{job.tlsErrors} tls</span> : null}
+                    {job.transportErrors ? <span>{job.transportErrors} transport</span> : null}
+                    {job.inconclusiveChecks ? <span>{job.inconclusiveChecks} inconclusive</span> : null}
+                    {job.circuitOpen ? <span>circuit open</span> : null}
                   </div>
                   {job.totalSteps > 0 && <progress value={job.step} max={job.totalSteps} />}
                   {job.error && <div className="err-text">{job.error}</div>}
@@ -1126,6 +1139,7 @@ matchRegex: propertySources`);
                   onChange={(e) => setTrafficSearch(e.target.value)}
                 />
                 {trafficFlow !== null && <button onClick={() => setTrafficFlow(null)}>Flow #{trafficFlow} ×</button>}
+                {trafficJob && <button onClick={() => setTrafficJob("")}>Job {trafficJob} ×</button>}
                 <button disabled={visibleTraffic.length === 0} onClick={exportTraffic}>Export CSV</button>
               </>
             )}
@@ -1143,7 +1157,9 @@ matchRegex: propertySources`);
                   {auditItems.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="dim tac p20">
-                        No endpoints queued for active audit yet. Start a Crawl &amp; Audit or Audit Captured scan to inspect queued targets.
+                        {jobs.length > 0
+                          ? "No site-audit queue: request scans audit one captured flow at a time and their probes appear under Active probes. Start Crawl & Audit or Audit Captured to queue endpoints here."
+                          : "No endpoints queued for active audit yet. Start a Crawl & Audit or Audit Captured scan to inspect queued targets."}
                       </td>
                     </tr>
                   ) : (
@@ -1273,7 +1289,7 @@ matchRegex: propertySources`);
                           <td className="mono">{entry.check}</td>
                           <td className="method">{entry.method || "—"}</td>
                           <td className="mono">{entry.url || "Request failed"}</td>
-                          <td className={statusClass(entry.statusCode, entry.error)}>{entry.error ? "ERR" : entry.statusCode || "—"}</td>
+                          <td className={statusClass(entry.statusCode, entry.error)} title={entry.outcome ? `${entry.outcome}${entry.error ? `: ${entry.error}` : ""}` : entry.error || entry.url}>{entry.error ? (entry.outcome === "timeout" ? "TIMEOUT" : entry.outcome === "tls-error" ? "TLS" : entry.outcome === "connection-error" ? "CONN" : entry.outcome === "skipped" ? "SKIP" : "ERR") : entry.statusCode || "—"}</td>
                           <td className="mono dim">{entry.responseBytes} B</td>
                           <td className="mono dim">{entry.durationMs} ms</td>
                         </tr>
@@ -1295,6 +1311,7 @@ matchRegex: propertySources`);
                 <b>Probe #{trafficDetail.id}</b>
                 <span className="dim mono">{trafficDetail.check}</span>
                 <span className="grow" />
+                {trafficDetail.outcome && <span className="pill mono">{trafficDetail.outcome}</span>}
                 {trafficDetail.error && <span className="err-text">{trafficDetail.error}</span>}
                 <button onClick={() => setTrafficDetail(null)}>Close</button>
               </div>

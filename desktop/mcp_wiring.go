@@ -648,8 +648,11 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			out := make([]mcp.ScanJobSummary, len(src))
 			for i, j := range src {
 				out[i] = mcp.ScanJobSummary{
-					FlowID: j.FlowID, URL: j.URL, Status: j.Status, Aggressive: j.Aggressive, Plus: j.Plus,
-					Step: j.Step, TotalSteps: j.TotalSteps, Requests: j.Requests, Found: j.Found, Current: j.Current, Error: j.Error,
+					ID: j.ID, FlowID: j.FlowID, URL: j.URL, Status: j.Status, Aggressive: j.Aggressive, Plus: j.Plus,
+					Step: j.Step, TotalSteps: j.TotalSteps, Requests: j.Requests, Found: j.Found,
+					Timeouts: j.Timeouts, ConnectionErrors: j.ConnectionErrors, TLSErrors: j.TLSErrors, TransportErrors: j.TransportErrors,
+					InconclusiveChecks: j.InconclusiveChecks, SkippedChecks: j.SkippedChecks, CircuitOpen: j.CircuitOpen,
+					Current: j.Current, Error: j.Error,
 				}
 			}
 			return out
@@ -682,7 +685,7 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			if j == nil {
 				return nil
 			}
-			return &mcp.SiteScanJobSummary{Host: j.Host, Status: j.Status, Done: j.Done, Total: j.Total, Found: j.Found, Requests: j.Requests, Errors: j.Errors, Current: j.Current}
+			return &mcp.SiteScanJobSummary{ID: j.ID, Host: j.Host, Status: j.Status, Done: j.Done, Total: j.Total, Found: j.Found, Requests: j.Requests, Errors: j.Errors, Timeouts: j.Timeouts, InconclusiveChecks: j.InconclusiveChecks, Current: j.Current}
 		},
 		GetScanTraffic: func(limit, offset int) []mcp.ScanTrafficSummaryItem {
 			all := a.GetScanTraffic()
@@ -697,7 +700,7 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			out := make([]mcp.ScanTrafficSummaryItem, len(all))
 			for i, item := range all {
 				out[i] = mcp.ScanTrafficSummaryItem{
-					ID: item.ID, Source: item.Source, FlowID: item.FlowID, Check: item.Check, Method: item.Method,
+					ID: item.ID, Source: item.Source, JobID: item.JobID, Outcome: item.Outcome, FlowID: item.FlowID, Check: item.Check, Method: item.Method,
 					URL: item.URL, StatusCode: item.StatusCode, DurationMs: item.DurationMs, ResponseBytes: item.ResponseBytes, Error: item.Error,
 				}
 			}
@@ -710,7 +713,7 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			}
 			return mcp.ScanTrafficDetail{
 				ScanTrafficSummaryItem: mcp.ScanTrafficSummaryItem{
-					ID: d.ID, Source: d.Source, FlowID: d.FlowID, Check: d.Check, Method: d.Method,
+					ID: d.ID, Source: d.Source, JobID: d.JobID, Outcome: d.Outcome, FlowID: d.FlowID, Check: d.Check, Method: d.Method,
 					URL: d.URL, StatusCode: d.StatusCode, DurationMs: d.DurationMs, ResponseBytes: d.ResponseBytes, Error: d.Error,
 				},
 				RequestRaw: d.RequestRaw, ResponseRaw: d.ResponseRaw,

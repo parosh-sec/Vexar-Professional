@@ -310,15 +310,9 @@ func (r *runner) runBChecks() {
 		}
 		raw := proxy.SerializeRequest(req, body)
 		*r.checkLabel = "BCheck: " + bc.Name
-		if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
-			return
-		}
-		f := r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{Tool: "scanner"})
-		var evID int64
-		if r.cfg.OnExchange != nil {
-			evID = r.cfg.OnExchange("BCheck: "+bc.Name, raw, f)
-		}
-		if f == nil || f.Error != "" {
+		f := r.dispatchWithOptions(raw, false, proxy.SendOptions{Tool: "scanner"}, false)
+		evID := *r.evidenceID
+		if f == nil {
 			continue
 		}
 		matched := false

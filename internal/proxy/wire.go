@@ -41,7 +41,7 @@ func SerializeResponse(resp *http.Response, body []byte) []byte {
 }
 
 // configureUpstreamTransport wires http/https/socks5 upstream proxies onto tr.
-func configureUpstreamTransport(tr *http.Transport, upstream string) error {
+func configureUpstreamTransport(tr *http.Transport, upstream string, dialTimeout time.Duration) error {
 	upstream = strings.TrimSpace(upstream)
 	if upstream == "" {
 		return nil
@@ -55,7 +55,10 @@ func configureUpstreamTransport(tr *http.Transport, upstream string) error {
 		tr.Proxy = http.ProxyURL(u)
 		return nil
 	case "socks5", "socks5h":
-		dialer, err := xproxy.FromURL(u, &net.Dialer{Timeout: 15 * time.Second})
+		if dialTimeout <= 0 {
+			dialTimeout = 15 * time.Second
+		}
+		dialer, err := xproxy.FromURL(u, &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second})
 		if err != nil {
 			return fmt.Errorf("proxy: configure SOCKS5 upstream: %w", err)
 		}
@@ -110,12 +113,18 @@ type Sender struct {
 
 // SenderConfig tunes a Sender.
 type SenderConfig struct {
-	Timeout          time.Duration
-	InsecureUpstream bool
-	UpstreamProxy    string
-	ClientCerts      []ClientCertConfig
-	Tool             string
-	Middleware       *SenderMiddleware
+	Timeout time.Duration
+	// DialTimeout, TLSHandshakeTimeout and ResponseHeaderTimeout bound the
+	// individual transport phases. Zero values derive conservative defaults
+	// from Timeout in buildTransport.
+	DialTimeout           time.Duration
+	TLSHandshakeTimeout   time.Duration
+	ResponseHeaderTimeout time.Duration
+	InsecureUpstream      bool
+	UpstreamProxy         string
+	ClientCerts           []ClientCertConfig
+	Tool                  string
+	Middleware            *SenderMiddleware
 	// FollowRedirects, when false (the default), returns 3xx responses as-is
 	// so the operator sees exactly what the server sent.
 	FollowRedirects bool
@@ -145,11 +154,34 @@ func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry
 	default:
 		nextProtos = []string{"h2", "http/1.1"}
 	}
+	overallTimeout := cfg.Timeout
+	if overallTimeout <= 0 {
+		overallTimeout = 30 * time.Second
+	}
+	dialTimeout := cfg.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = min(10*time.Second, overallTimeout)
+	}
+	tlsTimeout := cfg.TLSHandshakeTimeout
+	if tlsTimeout <= 0 {
+		tlsTimeout = min(15*time.Second, overallTimeout)
+	}
+	headerTimeout := cfg.ResponseHeaderTimeout
+	if headerTimeout < 0 {
+		headerTimeout = 0
+	} else if headerTimeout == 0 {
+		headerTimeout = overallTimeout
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
-		ForceAttemptHTTP2:   proto != "http1",
-		TLSHandshakeTimeout: 15 * time.Second,
-		MaxIdleConns:        64,
-		IdleConnTimeout:     60 * time.Second,
+		ForceAttemptHTTP2:     proto != "http1",
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		ExpectContinueTimeout: min(time.Second, overallTimeout),
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       60 * time.Second,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureUpstream, //nolint:gosec // deliberate for testing
 			MinVersion:         tls.VersionTLS10,
@@ -162,7 +194,7 @@ func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry
 		// Force HTTP/2 ALPN without letting stdlib fallback to HTTP/1.1.
 		_ = http2.ConfigureTransport(tr)
 	}
-	_ = configureUpstreamTransport(tr, cfg.UpstreamProxy)
+	_ = configureUpstreamTransport(tr, cfg.UpstreamProxy, dialTimeout)
 	if len(entries) > 0 {
 		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, entries, proto)
 	}

@@ -49,9 +49,14 @@ type SiteScanDone struct {
 	// errors); ErrorSample holds the first one for display.
 	Errors      int    `json:"errors"`
 	ErrorSample string `json:"errorSample,omitempty"`
+	// Inconclusive counts checks that ran but never received a usable
+	// response (timeouts and other transport failures).
+	Inconclusive int `json:"inconclusive"`
+	Timeouts     int `json:"timeouts"`
 }
 
 type SiteScanJob struct {
+	ID         string `json:"id,omitempty"`
 	Host       string `json:"host"`
 	Status     string `json:"status"`
 	StartedAt  int64  `json:"startedAt"`
@@ -61,7 +66,18 @@ type SiteScanJob struct {
 	Found      int    `json:"found"`
 	Requests   int    `json:"requests"`
 	Errors     int    `json:"errors"`
-	Current    string `json:"current"`
+	// Transport/check outcomes aggregated over items. Kept separate from
+	// Errors (whole-request failures) and Found (findings).
+	Responses          int    `json:"responses"`
+	Timeouts           int    `json:"timeouts"`
+	ConnectionErrors   int    `json:"connectionErrors"`
+	TLSErrors          int    `json:"tlsErrors"`
+	TransportErrors    int    `json:"transportErrors"`
+	SkippedAttempts    int    `json:"skippedAttempts"`
+	InconclusiveChecks int    `json:"inconclusiveChecks"`
+	SkippedChecks      int    `json:"skippedChecks"`
+	CircuitOpen        bool   `json:"circuitOpen"`
+	Current            string `json:"current"`
 }
 
 // SiteAuditItem tracks the live audit status of one endpoint queued in a Site Scan.
@@ -70,7 +86,7 @@ type SiteAuditItem struct {
 	Method     string `json:"method"`
 	URL        string `json:"url"`
 	StatusCode int    `json:"statusCode"`
-	Status     string `json:"status"` // "queued", "running", "completed", "skipped", "skipped-waf", "error"
+	Status     string `json:"status"` // "queued", "running", "completed", "partial", "skipped", "skipped-waf", "error"
 	Requests   int    `json:"requests"`
 	Findings   int    `json:"findings"`
 	Reason     string `json:"reason,omitempty"`
@@ -448,7 +464,8 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 	a.siteScanCancel, a.siteScanStopped, a.siteScanGate = cancel, false, gate
 	a.siteScanItems = items
 	a.siteScanSkipped = make(map[int64]bool)
-	a.siteScanJob = &SiteScanJob{Host: host, Status: "running", StartedAt: time.Now().UnixMilli(), Total: len(flows), Current: "Preparing baseline"}
+	jobID := a.nextScanJobID()
+	a.siteScanJob = &SiteScanJob{ID: jobID, Host: host, Status: "running", StartedAt: time.Now().UnixMilli(), Total: len(flows), Current: "Preparing baseline"}
 	jobHandle := a.siteScanJob
 	initialJob := *a.siteScanJob
 	itemsSnap := make([]SiteAuditItem, len(a.siteScanItems))
@@ -471,6 +488,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			cancel()
 		}()
 		scanned, found, scanErrs := 0, 0, 0
+		var totalStats activescan.RunStats
 		var requests atomic.Int64
 		var wafBlocks atomic.Int64
 		var wafAlerted atomic.Bool
@@ -505,7 +523,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			netCfg := a.GetNetworkSettings()
 			var itemReqs atomic.Int64
 			var lastProgEmit atomic.Int64
-			res, runErr := activescan.Run(ctx, activescan.Config{
+			res, itemStats, runErr := activescan.RunWithStats(ctx, activescan.Config{
 				Scheme: f.Scheme, Host: f.Host, Raw: f.Request.Raw, FlowID: f.ID,
 				InsecureUpstream: netCfg.InsecureUpstream, UpstreamProxy: netCfg.UpstreamProxy,
 				Middleware: a.outboundMiddleware(),
@@ -513,6 +531,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 				Plus:       opts.Plus, PlusHosts: plusHosts,
 				SkipQuery: opts.SkipQuery, SkipBody: opts.SkipBody, SkipJSON: opts.SkipJSON,
 				EnabledChecks: opts.EnabledChecks,
+				PoolLimiter:   a.scannerHostLimiter(f.Host),
 				OASTGenerator: func(id int64, ruleID string) string {
 					if client := a.getOASTClient(); client != nil {
 						return client.GeneratePayload(id, ruleID)
@@ -593,7 +612,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 							wafAlerted.Store(false)
 						}
 					}
-					return a.recordScanTraffic("site", f.ID, check, raw, exchange)
+					return a.recordScanTrafficForJob(jobID, "site", f.ID, check, raw, exchange)
 				},
 			})
 			if !a.isScanGeneration(generation) {
@@ -606,10 +625,23 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 					errSample = runErr.Error()
 				}
 			}
+			totalStats.Attempts += itemStats.Attempts
+			totalStats.Responses += itemStats.Responses
+			totalStats.Timeouts += itemStats.Timeouts
+			totalStats.ConnectionErrors += itemStats.ConnectionErrors
+			totalStats.TLSErrors += itemStats.TLSErrors
+			totalStats.TransportErrors += itemStats.TransportErrors
+			totalStats.SkippedAttempts += itemStats.SkippedAttempts
+			totalStats.InconclusiveChecks += itemStats.InconclusiveChecks
+			totalStats.SkippedChecks += itemStats.SkippedChecks
+			if itemStats.CircuitOpen {
+				totalStats.CircuitOpen = true
+			}
 			itemFound := 0
 			for _, fnd := range res {
 				fnd.FlowID = f.ID
-				if a.scanner.Add(fnd) {
+				_, inserted, promoted := a.scanner.AddDetailed(fnd)
+				if inserted || promoted {
 					found++
 					itemFound++
 				}
@@ -628,6 +660,9 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 				case runErr != nil:
 					a.siteScanItems[idx].Status = "error"
 					a.siteScanItems[idx].Reason = runErr.Error()
+				case itemStats.InconclusiveChecks > 0 || itemStats.SkippedChecks > 0 || itemStats.CircuitOpen:
+					a.siteScanItems[idx].Status = "partial"
+					a.siteScanItems[idx].Reason = fmt.Sprintf("%d inconclusive check(s) (transport failures)", itemStats.InconclusiveChecks)
 				default:
 					a.siteScanItems[idx].Status = "completed"
 				}
@@ -640,7 +675,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 			} else if runErr != nil {
 				a.logScan("site", f.ID, "Request failed: "+runErr.Error())
 			} else {
-				a.logScan("site", f.ID, fmt.Sprintf("Finished %s %s: %d leads", f.Method, f.Path, len(res)))
+				a.logScan("site", f.ID, fmt.Sprintf("Finished %s %s: %d findings, %d inconclusive checks", f.Method, f.Path, itemFound, itemStats.InconclusiveChecks))
 			}
 			scanned++
 			a.setSiteScanProgress(jobHandle, &SiteScanProgress{
@@ -656,6 +691,15 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 		limReached := limited.Load()
 		if a.siteScanJob == jobHandle {
 			a.siteScanJob.Done, a.siteScanJob.Found, a.siteScanJob.Errors = scanned, found, scanErrs
+			a.siteScanJob.Responses = int(totalStats.Responses)
+			a.siteScanJob.Timeouts = int(totalStats.Timeouts)
+			a.siteScanJob.ConnectionErrors = int(totalStats.ConnectionErrors)
+			a.siteScanJob.TLSErrors = int(totalStats.TLSErrors)
+			a.siteScanJob.TransportErrors = int(totalStats.TransportErrors)
+			a.siteScanJob.SkippedAttempts = int(totalStats.SkippedAttempts)
+			a.siteScanJob.InconclusiveChecks = int(totalStats.InconclusiveChecks)
+			a.siteScanJob.SkippedChecks = int(totalStats.SkippedChecks)
+			a.siteScanJob.CircuitOpen = totalStats.CircuitOpen
 			a.siteScanJob.FinishedAt = time.Now().UnixMilli()
 			switch {
 			case stopped:
@@ -664,6 +708,8 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 				a.siteScanJob.Status = "limited"
 			case scanErrs > 0:
 				a.siteScanJob.Status = "completed with errors"
+			case totalStats.InconclusiveChecks > 0 || totalStats.SkippedChecks > 0 || totalStats.CircuitOpen:
+				a.siteScanJob.Status = "partial"
 			default:
 				a.siteScanJob.Status = "completed"
 			}
@@ -691,7 +737,7 @@ func (a *App) runSiteAuditFlows(host string, flows []*proxy.Flow, opts SiteScanO
 		if !a.isScanGeneration(generation) {
 			return
 		}
-		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Limited: limReached, Errors: scanErrs, ErrorSample: errSample})
+		a.emit("sitescan:done", SiteScanDone{Host: host, Scanned: scanned, Found: found, Stopped: stopped, Limited: limReached, Errors: scanErrs, ErrorSample: errSample, Inconclusive: int(totalStats.InconclusiveChecks), Timeouts: int(totalStats.Timeouts)})
 		a.logScan("site", 0, fmt.Sprintf("Audit %s: %d requests, %d findings, %d errors", map[bool]string{true: "stopped", false: "finished"}[stopped], scanned, found, scanErrs))
 	}()
 	return nil

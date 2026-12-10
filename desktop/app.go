@@ -128,6 +128,7 @@ type App struct {
 	scanRetention     int
 	scanActivityLimit int
 	scanGeneration    int64
+	scanJobSeq        int64
 
 	rules   *rules.Set
 	scanner *scanner.Scanner
@@ -943,7 +944,8 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	if opts.RateLimitMs > 5000 {
 		opts.RateLimitMs = 5000
 	}
-	job := &ActiveScanJob{FlowID: flowID, URL: f.URL, Aggressive: opts.Aggressive,
+	jobID := a.nextScanJobID()
+	job := &ActiveScanJob{ID: jobID, FlowID: flowID, URL: f.URL, Aggressive: opts.Aggressive,
 		Plus: opts.Plus, Status: "running", StartedAt: time.Now().UnixMilli(), Current: "Preparing baseline"}
 	var requests atomic.Int64
 	var limitReached atomic.Bool
@@ -967,6 +969,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		SkipBody:         opts.SkipBody,
 		SkipJSON:         opts.SkipJSON,
 		EnabledChecks:    opts.EnabledChecks,
+		PoolLimiter:      a.scannerHostLimiter(f.Host),
 		OASTGenerator: func(id int64, ruleID string) string {
 			if client := a.getOASTClient(); client != nil {
 				return client.GeneratePayload(id, ruleID)
@@ -975,7 +978,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 		},
 		CanaryTracker: a.scanner.TrackCanary,
 		BeforeSend: func() bool {
-			if !a.isScanGeneration(generation) {
+			if !a.isScanGeneration(generation) || !a.isCurrentActiveScanJob(job) {
 				return false
 			}
 			if !gate.BeforeSend(ctx, f.Host, time.Duration(opts.RateLimitMs)*time.Millisecond) {
@@ -991,17 +994,19 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 			return true
 		},
 		OnProgress: func(step, total int, label string) {
-			if !a.isScanGeneration(generation) {
+			if !a.isScanGeneration(generation) || !a.isCurrentActiveScanJob(job) {
 				return
 			}
 			a.updateScanJob(job, func(j *ActiveScanJob) { j.Step, j.TotalSteps, j.Current = step, total, label })
-			a.logScan("request", flowID, label)
+			a.logScanJob("request", flowID, jobID, label)
 		},
 		OnExchange: func(check string, raw []byte, exchange *proxy.Flow) int64 {
-			if !a.isScanGeneration(generation) {
+			if !a.isScanGeneration(generation) || !a.isCurrentActiveScanJob(job) {
 				return 0
 			}
-			return a.recordScanTraffic("request", flowID, check, raw, exchange)
+			id := a.recordScanTrafficForJob(jobID, "request", flowID, check, raw, exchange)
+			a.noteScanExchange(job, exchange)
+			return id
 		},
 	}
 	h := &activeScanHandle{cancel: cancel, gate: gate}
@@ -1021,7 +1026,7 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 	jobSnapshot := *job
 	a.activeScanMu.Unlock()
 	a.emit("activescan:job", jobSnapshot)
-	a.logScan("request", flowID, "Started "+map[bool]string{true: "aggressive", false: "standard"}[opts.Aggressive]+" scan of "+f.URL)
+	a.logScanJob("request", flowID, jobID, "Started "+map[bool]string{true: "aggressive", false: "standard"}[opts.Aggressive]+" scan of "+f.URL)
 	go func() {
 		defer func() {
 			a.activeScanMu.Lock()
@@ -1031,30 +1036,38 @@ func (a *App) ActiveScanWithOptions(flowID int64, opts SingleScanOptions) error 
 			a.activeScanMu.Unlock()
 			cancel()
 		}()
-		findings, err := activescan.Run(ctx, cfg)
-		if !a.isScanGeneration(generation) {
+		findings, stats, err := activescan.RunWithStats(ctx, cfg)
+		if !a.isScanGeneration(generation) || !a.isCurrentActiveScanJob(job) {
 			return
 		}
+		added := 0
 		for _, fnd := range findings {
 			fnd.FlowID = flowID
-			if a.scanner.Add(fnd) {
-				a.logScan("request", flowID, "Finding: "+fnd.Title)
+			stored, inserted, promoted := a.scanner.AddDetailed(fnd)
+			if inserted || promoted {
+				added++
+				a.logScanJob("request", flowID, jobID, "Finding: "+stored.Title)
 			}
 		}
 		a.updateScanJob(job, func(j *ActiveScanJob) {
-			j.Found = len(findings)
+			j.Found = added
+			applyRunStats(j, stats)
 			j.FinishedAt = time.Now().UnixMilli()
-			if ctx.Err() != nil {
+			switch {
+			case ctx.Err() != nil:
 				j.Status, j.Current = "stopped", "Stopped by operator"
-			} else if err != nil {
+			case err != nil:
 				j.Status, j.Current, j.Error = "error", "Scan failed", err.Error()
-			} else if limitReached.Load() {
+			case limitReached.Load():
 				j.Status, j.Current = "limited", "Request budget reached"
-			} else {
+			case stats.CircuitOpen || stats.InconclusiveChecks > 0 || stats.SkippedChecks > 0:
+				j.Status = "partial"
+				j.Current = fmt.Sprintf("Completed with %d inconclusive check(s)", stats.InconclusiveChecks)
+			default:
 				j.Status, j.Current = "completed", "Scan completed"
 			}
 		})
-		a.logScan("request", flowID, fmt.Sprintf("Finished: %d findings, %d requests", len(findings), requests.Load()))
+		a.logScanJob("request", flowID, jobID, fmt.Sprintf("Finished: %d findings, %d requests, %d inconclusive checks", added, requests.Load(), stats.InconclusiveChecks))
 		if a.ctx != nil {
 			msg := ""
 			if err != nil {
@@ -1088,10 +1101,14 @@ func (a *App) PauseActiveScan(flowID int64, paused bool) {
 			j.Status, j.Current = "running", "Resuming scan"
 		}
 	})
+	jobID := ""
+	if job != nil {
+		jobID = job.ID
+	}
 	if paused {
-		a.logScan("request", flowID, "Paused")
+		a.logScanJob("request", flowID, jobID, "Paused")
 	} else {
-		a.logScan("request", flowID, "Resumed")
+		a.logScanJob("request", flowID, jobID, "Resumed")
 	}
 }
 
@@ -1112,8 +1129,18 @@ func (a *App) StopActiveScan(flowID int64) {
 				j.Status, j.Current = "stopping", "Stopping…"
 			}
 		})
-		a.logScan("request", flowID, "Stop requested")
+		a.logScanJob("request", flowID, job.ID, "Stop requested")
 	}
+}
+
+// scannerHostLimiter bounds concurrent request scans against one host across
+// all jobs, instead of giving every job its own full worker pool.
+func (a *App) scannerHostLimiter(host string) *pool.Limiter {
+	if a.poolMgr == nil {
+		return nil
+	}
+	key := "scanner-host:" + strings.ToLower(hostOnlyApp(host))
+	return a.poolMgr.LimiterForKey(key, pool.Spec{ID: key, Name: "Scanner per-host", Concurrency: 8})
 }
 
 // hostOnlyApp strips a port from an authority for scope matching.

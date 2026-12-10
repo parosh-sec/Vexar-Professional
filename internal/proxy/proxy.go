@@ -125,7 +125,7 @@ func New(cfg Config) (*Proxy, error) {
 			MinVersion:         tls.VersionTLS10,
 		},
 	}
-	if err := configureUpstreamTransport(tr, cfg.UpstreamProxy); err != nil {
+	if err := configureUpstreamTransport(tr, cfg.UpstreamProxy, 15*time.Second); err != nil {
 		return nil, err
 	}
 	if len(certEntries) > 0 {

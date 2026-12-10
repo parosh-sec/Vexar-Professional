@@ -600,14 +600,14 @@ export interface SiteScanProgress {
   paused: boolean;
 }
 
-export interface SiteScanJob { host: string; status: string; startedAt: number; finishedAt?: number; done: number; total: number; found: number; requests: number; errors: number; current: string; }
+export interface SiteScanJob { id?: string; host: string; status: string; startedAt: number; finishedAt?: number; done: number; total: number; found: number; requests: number; errors: number; responses?: number; timeouts?: number; connectionErrors?: number; tlsErrors?: number; transportErrors?: number; skippedAttempts?: number; inconclusiveChecks?: number; skippedChecks?: number; circuitOpen?: boolean; current: string; }
 
 export interface SiteAuditItem {
   flowId: number;
   method: string;
   url: string;
   statusCode: number;
-  status: "queued" | "running" | "completed" | "skipped" | "skipped-waf" | "error";
+  status: "queued" | "running" | "completed" | "partial" | "skipped" | "skipped-waf" | "error";
   requests: number;
   findings: number;
   reason?: string;
@@ -652,11 +652,12 @@ export interface SingleScanOptions {
 export interface ScanProfile { name: string; options: SingleScanOptions; }
 
 export interface ActiveScanJob {
+  id?: string;
   flowId: number;
   url: string;
   aggressive: boolean;
   plus: boolean;
-  status: "running" | "paused" | "stopping" | "completed" | "stopped" | "error" | "limited";
+  status: "running" | "paused" | "stopping" | "completed" | "partial" | "stopped" | "error" | "limited";
   startedAt: number;
   finishedAt?: number;
   step: number;
@@ -664,6 +665,17 @@ export interface ActiveScanJob {
   current: string;
   requests: number;
   found: number;
+  responses?: number;
+  timeouts?: number;
+  connectionErrors?: number;
+  tlsErrors?: number;
+  transportErrors?: number;
+  skippedAttempts?: number;
+  completedChecks?: number;
+  inconclusiveChecks?: number;
+  skippedChecks?: number;
+  circuitOpen?: boolean;
+  baselineOutcome?: string;
   error?: string;
 }
 
@@ -671,6 +683,7 @@ export interface ScanActivity {
   id: number;
   time: number;
   source: "request" | "site";
+  jobId?: string;
   flowId?: number;
   message: string;
 }
@@ -679,6 +692,8 @@ export interface ScanTrafficSummary {
   id: number;
   time: number;
   source: "request" | "site";
+  jobId?: string;
+  outcome?: string;
   flowId: number;
   check: string;
   method: string;
@@ -705,6 +720,8 @@ export interface SiteScanDone {
   limited: boolean;
   errors: number;
   errorSample?: string;
+  inconclusive?: number;
+  timeouts?: number;
 }
 
 export interface SiteScanOptions {

@@ -1,13 +1,18 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"time"
+
+	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/proxy"
 )
 
 // ActiveScanJob is a session-local view of one request audit. Status is
 // queued, running, stopping, completed, stopped, or error.
 type ActiveScanJob struct {
+	ID         string `json:"id,omitempty"`
 	FlowID     int64  `json:"flowId"`
 	URL        string `json:"url"`
 	Aggressive bool   `json:"aggressive"`
@@ -20,15 +25,89 @@ type ActiveScanJob struct {
 	Current    string `json:"current"`
 	Requests   int    `json:"requests"`
 	Found      int    `json:"found"`
-	Error      string `json:"error,omitempty"`
+	// Transport/check outcomes. These are operational results, kept separate
+	// from findings so a timeout is never mistaken for a negative check.
+	Responses          int    `json:"responses"`
+	Timeouts           int    `json:"timeouts"`
+	ConnectionErrors   int    `json:"connectionErrors"`
+	TLSErrors          int    `json:"tlsErrors"`
+	TransportErrors    int    `json:"transportErrors"`
+	SkippedAttempts    int    `json:"skippedAttempts"`
+	CompletedChecks    int    `json:"completedChecks"`
+	InconclusiveChecks int    `json:"inconclusiveChecks"`
+	SkippedChecks      int    `json:"skippedChecks"`
+	CircuitOpen        bool   `json:"circuitOpen"`
+	BaselineOutcome    string `json:"baselineOutcome,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 type ScanActivity struct {
 	ID      int64  `json:"id"`
 	Time    int64  `json:"time"`
 	Source  string `json:"source"`
+	JobID   string `json:"jobId,omitempty"`
 	FlowID  int64  `json:"flowId,omitempty"`
 	Message string `json:"message"`
+}
+
+// nextScanJobIDLocked allocates a run ID. Caller must hold activeScanMu.
+func (a *App) nextScanJobIDLocked() string {
+	a.scanJobSeq++
+	return fmt.Sprintf("scan-%d", a.scanJobSeq)
+}
+
+func (a *App) nextScanJobID() string {
+	a.activeScanMu.Lock()
+	defer a.activeScanMu.Unlock()
+	return a.nextScanJobIDLocked()
+}
+
+func (a *App) isCurrentActiveScanJob(job *ActiveScanJob) bool {
+	if job == nil {
+		return false
+	}
+	a.activeScanMu.Lock()
+	defer a.activeScanMu.Unlock()
+	return a.activeScanJobs != nil && a.activeScanJobs[job.FlowID] == job
+}
+
+// applyRunStats copies final engine statistics onto a job snapshot.
+func applyRunStats(j *ActiveScanJob, stats activescan.RunStats) {
+	j.Responses = int(stats.Responses)
+	j.Timeouts = int(stats.Timeouts)
+	j.ConnectionErrors = int(stats.ConnectionErrors)
+	j.TLSErrors = int(stats.TLSErrors)
+	j.TransportErrors = int(stats.TransportErrors)
+	j.SkippedAttempts = int(stats.SkippedAttempts)
+	j.CompletedChecks = int(stats.CompletedChecks)
+	j.InconclusiveChecks = int(stats.InconclusiveChecks)
+	j.SkippedChecks = int(stats.SkippedChecks)
+	j.CircuitOpen = stats.CircuitOpen
+	j.BaselineOutcome = stats.BaselineOutcome
+}
+
+// noteScanExchange folds one live exchange outcome into a running job.
+func (a *App) noteScanExchange(job *ActiveScanJob, exchange *proxy.Flow) {
+	if job == nil {
+		return
+	}
+	outcome := proxy.ClassifyFlowOutcome(exchange)
+	a.updateScanJob(job, func(j *ActiveScanJob) {
+		switch outcome {
+		case proxy.OutcomeResponse:
+			j.Responses++
+		case proxy.OutcomeTimeout:
+			j.Timeouts++
+		case proxy.OutcomeConnectionError:
+			j.ConnectionErrors++
+		case proxy.OutcomeTLSError:
+			j.TLSErrors++
+		case proxy.OutcomeSkipped:
+			j.SkippedAttempts++
+		default:
+			j.TransportErrors++
+		}
+	})
 }
 
 func (a *App) GetActiveScanJobs() []ActiveScanJob {
@@ -67,7 +146,11 @@ func (a *App) updateScanJob(job *ActiveScanJob, change func(*ActiveScanJob)) {
 }
 
 func (a *App) logScan(source string, flowID int64, message string) {
-	entry := ScanActivity{Time: time.Now().UnixMilli(), Source: source, FlowID: flowID, Message: message}
+	a.logScanJob(source, flowID, "", message)
+}
+
+func (a *App) logScanJob(source string, flowID int64, jobID string, message string) {
+	entry := ScanActivity{Time: time.Now().UnixMilli(), Source: source, JobID: jobID, FlowID: flowID, Message: message}
 	a.activeScanMu.Lock()
 	a.scanActivitySeq++
 	entry.ID = a.scanActivitySeq

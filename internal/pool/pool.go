@@ -102,9 +102,10 @@ func (l *Limiter) Release() {
 // Manager stores custom + default pool specs safely and shares active limiters
 // across concurrent callers targeting the same pool ID.
 type Manager struct {
-	mu       sync.RWMutex
-	specs    []Spec
-	limiters map[string]*Limiter
+	mu          sync.RWMutex
+	specs       []Spec
+	limiters    map[string]*Limiter
+	keyLimiters map[string]*Limiter
 }
 
 // NewManager initializes a pool manager with DefaultSpecs.
@@ -133,6 +134,7 @@ func (m *Manager) Replace(in []Spec) {
 	} else {
 		m.specs = append([]Spec(nil), in...)
 	}
+	m.keyLimiters = nil
 	if m.limiters == nil {
 		m.limiters = make(map[string]*Limiter)
 		return
@@ -192,4 +194,27 @@ func (l *Limiter) matchesSpec(s Spec) bool {
 		gap = time.Second / time.Duration(s.RequestsPerSec)
 	}
 	return cap(l.sem) == conc && l.minGap == gap
+}
+
+// LimiterForKey returns a shared limiter for an arbitrary coordination key
+// (for example one scanner host), creating or replacing it when the spec
+// changes. In-flight holders keep their original limiter.
+func (m *Manager) LimiterForKey(key string, s Spec) *Limiter {
+	if m == nil || key == "" {
+		return nil
+	}
+	if s.Concurrency <= 0 {
+		s.Concurrency = 10
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.keyLimiters == nil {
+		m.keyLimiters = make(map[string]*Limiter)
+	}
+	if existing, ok := m.keyLimiters[key]; ok && existing != nil && existing.matchesSpec(s) {
+		return existing
+	}
+	lim := NewLimiter(s)
+	m.keyLimiters[key] = lim
+	return lim
 }

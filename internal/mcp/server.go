@@ -358,33 +358,46 @@ type SiteScanRequest struct {
 }
 
 type ScanJobSummary struct {
-	FlowID     int64  `json:"flow_id"`
-	URL        string `json:"url"`
-	Status     string `json:"status"`
-	Aggressive bool   `json:"aggressive"`
-	Plus       bool   `json:"plus"`
-	Step       int    `json:"step"`
-	TotalSteps int    `json:"total_steps"`
-	Requests   int    `json:"requests"`
-	Found      int    `json:"found"`
-	Current    string `json:"current,omitempty"`
-	Error      string `json:"error,omitempty"`
+	ID                 string `json:"id,omitempty"`
+	FlowID             int64  `json:"flow_id"`
+	URL                string `json:"url"`
+	Status             string `json:"status"`
+	Aggressive         bool   `json:"aggressive"`
+	Plus               bool   `json:"plus"`
+	Step               int    `json:"step"`
+	TotalSteps         int    `json:"total_steps"`
+	Requests           int    `json:"requests"`
+	Found              int    `json:"found"`
+	Timeouts           int    `json:"timeouts,omitempty"`
+	ConnectionErrors   int    `json:"connection_errors,omitempty"`
+	TLSErrors          int    `json:"tls_errors,omitempty"`
+	TransportErrors    int    `json:"transport_errors,omitempty"`
+	InconclusiveChecks int    `json:"inconclusive_checks,omitempty"`
+	SkippedChecks      int    `json:"skipped_checks,omitempty"`
+	CircuitOpen        bool   `json:"circuit_open,omitempty"`
+	Current            string `json:"current,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 type SiteScanJobSummary struct {
-	Host     string `json:"host"`
-	Status   string `json:"status"`
-	Done     int    `json:"done"`
-	Total    int    `json:"total"`
-	Found    int    `json:"found"`
-	Requests int    `json:"requests"`
-	Errors   int    `json:"errors"`
-	Current  string `json:"current,omitempty"`
+	ID                 string `json:"id,omitempty"`
+	Host               string `json:"host"`
+	Status             string `json:"status"`
+	Done               int    `json:"done"`
+	Total              int    `json:"total"`
+	Found              int    `json:"found"`
+	Requests           int    `json:"requests"`
+	Errors             int    `json:"errors"`
+	Timeouts           int    `json:"timeouts,omitempty"`
+	InconclusiveChecks int    `json:"inconclusive_checks,omitempty"`
+	Current            string `json:"current,omitempty"`
 }
 
 type ScanTrafficSummaryItem struct {
 	ID            int64  `json:"id"`
 	Source        string `json:"source"`
+	JobID         string `json:"job_id,omitempty"`
+	Outcome       string `json:"outcome,omitempty"`
 	FlowID        int64  `json:"flow_id"`
 	Check         string `json:"check"`
 	Method        string `json:"method"`

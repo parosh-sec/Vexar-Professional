@@ -102,6 +102,18 @@ type Config struct {
 	// would otherwise turn a real vulnerability into a missed check. 0 keeps the
 	// default of one retry; -1 disables retrying.
 	TimeoutRetries int
+	// RequestTimeout is the overall per-request deadline (default 30s). The
+	// phase timeouts below bound DNS/connect, TLS and waiting for response
+	// headers independently, so a slow phase is diagnosable instead of looking
+	// like a generic failure.
+	RequestTimeout        time.Duration
+	DialTimeout           time.Duration
+	TLSHandshakeTimeout   time.Duration
+	ResponseHeaderTimeout time.Duration
+	// TransportFailureThreshold opens the per-scan circuit breaker after this
+	// many consecutive failed probe outcomes. 0 keeps the default of 8; a
+	// negative value disables the breaker.
+	TransportFailureThreshold int
 }
 
 var checkModes = map[string]string{
@@ -202,8 +214,23 @@ var lfiSignatures = []string{
 // Run executes the probes and returns findings. It stops early on ctx
 // cancellation.
 func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
+	findings, _, err := RunWithStats(ctx, cfg)
+	return findings, err
+}
+
+// RunWithStats is Run plus transport/check outcome statistics. Timeouts and
+// other transport failures are reported there and in the per-exchange traffic,
+// never silently treated as completed negative checks.
+func RunWithStats(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
+	return run(ctx, cfg)
+}
+
+func run(ctx context.Context, cfg Config) ([]scanner.Finding, RunStats, error) {
+	stats := &statsState{}
+	health := newTransportHealth(8)
+	snapshot := func() RunStats { return stats.snapshot(health.isOpen()) }
 	if err := ValidateCheckSelection(cfg.EnabledChecks, cfg.Aggressive, cfg.Plus); err != nil {
-		return nil, err
+		return nil, snapshot(), err
 	}
 	enabled := func(key string) bool {
 		if cfg.EnabledChecks == nil {
@@ -223,9 +250,13 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 	if cfg.TimeoutRetries < 0 {
 		cfg.TimeoutRetries = 0
 	}
+	health = newTransportHealth(cfg.TransportFailureThreshold)
+	if cfg.TransportFailureThreshold == 0 {
+		health = newTransportHealth(8)
+	}
 	baseReq, err := proxy.ParseRawRequest(cfg.Raw, cfg.Scheme, cfg.Host)
 	if err != nil {
-		return nil, fmt.Errorf("activescan: parse base request: %w", err)
+		return nil, snapshot(), fmt.Errorf("activescan: parse base request: %w", err)
 	}
 	baseBody := readBody(baseReq)
 	points := filterPoints(collectPoints(baseReq, baseBody, cfg.MaxParams), cfg.SkipQuery, cfg.SkipBody, cfg.SkipJSON)
@@ -302,18 +333,26 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		cfg.OnProgress(0, total, "Sending baseline request")
 	}
 	sender := proxy.NewSender(proxy.SenderConfig{
-		InsecureUpstream: cfg.InsecureUpstream,
-		UpstreamProxy:    cfg.UpstreamProxy,
-		Tool:             "scanner",
-		Middleware:       cfg.Middleware,
+		Timeout:               cfg.RequestTimeout,
+		DialTimeout:           cfg.DialTimeout,
+		TLSHandshakeTimeout:   cfg.TLSHandshakeTimeout,
+		ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
+		InsecureUpstream:      cfg.InsecureUpstream,
+		UpstreamProxy:         cfg.UpstreamProxy,
+		Tool:                  "scanner",
+		Middleware:            cfg.Middleware,
 	})
 
 	// Baseline response, used to avoid reporting signals that are always present
 	// regardless of input, and as the reference for timing/differential checks.
 	if cfg.BeforeSend != nil && !cfg.BeforeSend() {
-		return nil, errors.New("activescan: request budget exhausted")
+		stats.recordSkippedAttempt()
+		stats.setBaselineOutcome(proxy.OutcomeSkipped)
+		return nil, snapshot(), errors.New("activescan: request budget exhausted")
 	}
 	baseFlow := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host)
+	baselineOutcome := stats.recordFlow(baseFlow)
+	health.recordFailure(baselineOutcome)
 	if cfg.OnExchange != nil {
 		currentTrafficID = cfg.OnExchange(currentCheck, cfg.Raw, baseFlow)
 	}
@@ -322,27 +361,41 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		// Some origins break HTTP/2 negotiation ("unexpected EOF") while
 		// serving HTTP/1.1 normally. Retry the baseline once over HTTP/1.1 and,
 		// if it works, pin every probe to HTTP/1.1 instead of aborting.
-		retry := sender.SendWithOptions(ctx, cfg.Raw, cfg.Scheme, cfg.Host, proxy.SendOptions{Protocol: "http1"})
-		if retry != nil && retry.Error == "" {
-			baseFlow = retry
-			forceHTTP1 = true
+		if cfg.BeforeSend == nil || cfg.BeforeSend() {
+			retry := sender.SendWithOptions(ctx, cfg.Raw, cfg.Scheme, cfg.Host, proxy.SendOptions{Protocol: "http1", Tool: "scanner"})
+			retryOutcome := stats.recordFlow(retry)
+			health.recordFailure(retryOutcome)
 			if cfg.OnExchange != nil {
-				currentTrafficID = cfg.OnExchange(currentCheck+" (HTTP/1.1 fallback)", cfg.Raw, baseFlow)
+				currentTrafficID = cfg.OnExchange(currentCheck+" (HTTP/1.1 fallback)", cfg.Raw, retry)
 			}
+			if retry != nil && retry.Error == "" {
+				baseFlow = retry
+				baselineOutcome = retryOutcome
+				forceHTTP1 = true
+			} else if retry != nil {
+				// Report the fallback's failure: it is the more useful diagnosis
+				// when both protocols fail.
+				baseFlow = retry
+				baselineOutcome = retryOutcome
+			}
+		} else {
+			stats.recordSkippedAttempt()
 		}
 	}
+	stats.setBaselineOutcome(baselineOutcome)
 	if baseFlow == nil || baseFlow.Error != "" {
-		msg := "baseline request failed"
+		msg := "no response"
 		if baseFlow != nil && baseFlow.Error != "" {
 			msg = baseFlow.Error
 		}
-		return nil, errors.New("activescan: " + msg)
+		return nil, snapshot(), fmt.Errorf("activescan: baseline request failed (%s): %s", baselineOutcome, msg)
 	}
+	health.recordSuccess()
 	if isWAFBlockedBaseline(baseFlow) {
-		return nil, fmt.Errorf("activescan: baseline blocked by WAF/rate-limit (HTTP %d)", baseFlow.StatusCode)
+		return nil, snapshot(), fmt.Errorf("activescan: baseline blocked by WAF/rate-limit (HTTP %d)", baseFlow.StatusCode)
 	}
 	if baseFlow.StatusCode == 502 || baseFlow.StatusCode == 503 || baseFlow.StatusCode == 504 {
-		return nil, fmt.Errorf("activescan: baseline returned HTTP %d; the target looks unavailable, so nothing was scanned", baseFlow.StatusCode)
+		return nil, snapshot(), fmt.Errorf("activescan: baseline returned HTTP %d; the target looks unavailable, so nothing was scanned", baseFlow.StatusCode)
 	}
 	r := &runner{
 		ctx:        ctx,
@@ -358,18 +411,27 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		baseDur:    baseFlow.Duration,
 		baselineID: currentTrafficID,
 		forceHTTP1: forceHTTP1,
+		stats:      stats,
+		health:     health,
 	}
 	r.baseLower = strings.ToLower(r.baseBody)
 	r.baseBBody = r.baseBody
 	if cfg.Aggressive && enabled("boolean_sql") {
 		if cfg.BeforeSend == nil || cfg.BeforeSend() {
-			b2 := sender.Send(ctx, cfg.Raw, cfg.Scheme, cfg.Host)
+			b2Opts := proxy.SendOptions{Tool: "scanner"}
+			if forceHTTP1 {
+				b2Opts.Protocol = "http1"
+			}
+			b2 := sender.SendWithOptions(ctx, cfg.Raw, cfg.Scheme, cfg.Host, b2Opts)
+			stats.recordFlow(b2)
 			if cfg.OnExchange != nil {
 				cfg.OnExchange("Baseline stability check (boolean_sql)", cfg.Raw, b2)
 			}
 			if b2 != nil && b2.Error == "" {
 				r.baseBBody = b2.Response.DecodedBodyString()
 			}
+		} else {
+			stats.recordSkippedAttempt()
 		}
 	}
 	progress("Baseline response received")
@@ -498,6 +560,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 
 	taskFindings := make([][]scanner.Finding, len(tasks))
 	var wg sync.WaitGroup
+	launched := 0
 	for idx, t := range tasks {
 		if ctx.Err() != nil {
 			break
@@ -505,20 +568,24 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 		if !lim.Acquire(ctx) {
 			break
 		}
+		launched++
 		wg.Add(1)
 		go func(i int, task scanTask) {
 			defer lim.Release()
 			defer wg.Done()
 			if ctx.Err() != nil {
+				stats.recordSkippedCheck()
 				return
 			}
 			progress(task.label)
 			sub := r.fork(task.label)
 			task.fn(sub)
+			stats.recordCheckOutcome(sub.taskResponses, sub.taskFailures, sub.taskSkipped)
 			taskFindings[i] = sub.findings
 		}(idx, t)
 	}
 	wg.Wait()
+	stats.addSkippedChecks(len(tasks) - launched)
 	for _, list := range taskFindings {
 		for _, f := range list {
 			r.seq++
@@ -526,7 +593,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 			r.findings = append(r.findings, f)
 		}
 	}
-	return dedupeFindings(r.findings), nil
+	return dedupeFindings(r.findings), snapshot(), nil
 }
 
 func isWAFBlockedBaseline(f *proxy.Flow) bool {
@@ -583,6 +650,8 @@ func (r *runner) fork(label string) *runner {
 		baseDur:    r.baseDur,
 		baselineID: r.baselineID,
 		forceHTTP1: r.forceHTTP1,
+		stats:      r.stats,
+		health:     r.health,
 	}
 }
 
@@ -605,10 +674,15 @@ type runner struct {
 	// forceHTTP1 is set when HTTP/2 negotiation failed at the baseline and
 	// HTTP/1.1 worked, so every probe uses the protocol that actually serves.
 	forceHTTP1 bool
+	stats      *statsState
+	health     *transportHealth
 
-	seq         int64
-	skipSession bool
-	findings    []scanner.Finding
+	seq           int64
+	skipSession   bool
+	findings      []scanner.Finding
+	taskResponses int
+	taskFailures  int
+	taskSkipped   int
 }
 
 // dedupeFindings collapses identical findings (same severity, title, URL and
@@ -671,37 +745,91 @@ func (r *runner) send(ip insertionPoint, value string) *proxy.Flow {
 // TimeoutRetries) because one slow response must not silently drop a probe that
 // the baseline already proved reachable.
 func (r *runner) dispatch(raw []byte, pinned bool) *proxy.Flow {
+	return r.dispatchWithOptions(raw, pinned, proxy.SendOptions{}, true)
+}
+
+// dispatchWithOptions is dispatch with explicit sender options. When
+// retryTimeouts is false the probe is sent exactly once (timing-sensitive
+// checks such as BChecks and smuggling rely on that).
+func (r *runner) dispatchWithOptions(raw []byte, pinned bool, opts proxy.SendOptions, retryTimeouts bool) *proxy.Flow {
+	if r.health != nil && r.health.isOpen() {
+		r.recordSkippedAttempt()
+		return nil
+	}
+	retries := 0
+	if retryTimeouts {
+		retries = r.cfg.TimeoutRetries
+	}
 	for attempt := 0; ; attempt++ {
-		f, errMsg := r.dispatchOnce(raw, pinned)
-		if f != nil {
+		f, outcome := r.dispatchExchange(raw, pinned, opts)
+		if f != nil && f.Error == "" {
+			if r.health != nil {
+				r.health.recordSuccess()
+			}
 			return f
 		}
-		if attempt >= r.cfg.TimeoutRetries || !isTimeoutMessage(errMsg) {
-			return nil
+		if attempt < retries && outcome == proxy.OutcomeTimeout {
+			continue
 		}
+		if r.health != nil {
+			r.health.recordFailure(outcome)
+		}
+		return nil
 	}
 }
 
-func (r *runner) dispatchOnce(raw []byte, pinned bool) (*proxy.Flow, string) {
-	if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
-		return nil, "request budget exhausted"
+func (r *runner) recordSkippedAttempt() {
+	r.taskSkipped++
+	if r.stats != nil {
+		r.stats.recordSkippedAttempt()
 	}
-	var f *proxy.Flow
-	switch {
-	case pinned:
-		f = r.sender.SendTo(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
-	case r.forceHTTP1:
-		f = r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{Protocol: "http1", SkipSession: r.skipSession})
-	case r.skipSession:
-		f = r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, proxy.SendOptions{SkipSession: true})
-	default:
-		f = r.sender.Send(r.ctx, raw, r.cfg.Scheme, r.cfg.Host)
+}
+
+// dispatchExchange sends exactly one attempt and returns the flow even when it
+// carries a transport error, so timing probes can inspect the failure. It
+// applies the budget gate, records stats and traffic, and tracks the outcome
+// for the enclosing check. The caller owns circuit-breaker accounting.
+func (r *runner) dispatchExchange(raw []byte, pinned bool, opts proxy.SendOptions) (*proxy.Flow, string) {
+	_ = pinned // the sender always dials cfg.Host; the Host header still goes out unchanged
+	if r.health != nil && r.health.isOpen() {
+		r.recordSkippedAttempt()
+		return nil, proxy.OutcomeSkipped
+	}
+	if r.cfg.BeforeSend != nil && !r.cfg.BeforeSend() {
+		r.recordSkippedAttempt()
+		return nil, proxy.OutcomeSkipped
+	}
+	if opts.Protocol == "" && r.forceHTTP1 {
+		opts.Protocol = "http1"
+	}
+	if opts.Tool == "" {
+		opts.Tool = "scanner"
+	}
+	if r.skipSession {
+		opts.SkipSession = true
+	}
+	f := r.sender.SendWithOptions(r.ctx, raw, r.cfg.Scheme, r.cfg.Host, opts)
+	outcome := proxy.ClassifyFlowOutcome(f)
+	if r.stats != nil {
+		outcome = r.stats.recordFlow(f)
 	}
 	if r.cfg.OnExchange != nil {
 		*r.evidenceID = r.cfg.OnExchange(*r.checkLabel, raw, f)
 	}
+	if f != nil && f.Error == "" {
+		r.taskResponses++
+	} else {
+		r.taskFailures++
+	}
+	return f, outcome
+}
+
+// dispatchOnce is the single-attempt form kept for internal callers that only
+// need a usable flow or nil.
+func (r *runner) dispatchOnce(raw []byte, pinned bool) (*proxy.Flow, string) {
+	f, outcome := r.dispatchExchange(raw, pinned, proxy.SendOptions{})
 	if f == nil {
-		return nil, "no response"
+		return nil, outcome
 	}
 	if f.Error != "" {
 		return nil, f.Error
@@ -711,8 +839,7 @@ func (r *runner) dispatchOnce(raw []byte, pinned bool) (*proxy.Flow, string) {
 
 // isTimeoutMessage recognizes the transport errors worth retrying.
 func isTimeoutMessage(msg string) bool {
-	m := strings.ToLower(msg)
-	return strings.Contains(m, "timeout") || strings.Contains(m, "timed out") || strings.Contains(m, "deadline exceeded")
+	return proxy.ClassifyErrorMessage(msg) == proxy.OutcomeTimeout
 }
 
 // sendRaw issues a probe where value is already URL-encoded and must be placed

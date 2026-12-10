@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/intruder"
+	"github.com/vexar/vexar/internal/proxy"
 )
 
 const maxDecodedScanState = 192 << 20
@@ -128,14 +129,42 @@ func (a *App) restoreScanState(compressed []byte) error {
 	a.activeScanJobs = make(map[int64]*ActiveScanJob, len(state.Jobs))
 	for i := range state.Jobs {
 		job := state.Jobs[i]
+		if job.ID == "" {
+			job.ID = a.nextScanJobIDLocked()
+		}
 		switch job.Status {
 		case "running", "paused", "stopping", "queued":
 			job.Status, job.Current, job.FinishedAt = "stopped", "Interrupted when project was saved", time.Now().UnixMilli()
 		}
 		a.activeScanJobs[job.FlowID] = &job
 	}
+	if state.SiteJob != nil && state.SiteJob.ID == "" {
+		state.SiteJob.ID = a.nextScanJobIDLocked()
+	}
+	// Attribute legacy traffic (no job id) to the restored job for its flow so
+	// per-job filters keep working after a project load.
+	jobByFlow := make(map[int64]string, len(a.activeScanJobs))
+	for flowID, job := range a.activeScanJobs {
+		jobByFlow[flowID] = job.ID
+	}
 	a.scanActivity = append([]ScanActivity{}, state.Activity...)
 	a.scanTraffic = append([]ScanTraffic{}, state.Traffic...)
+	for i := range a.scanTraffic {
+		item := &a.scanTraffic[i]
+		if item.JobID == "" {
+			switch item.Source {
+			case "site":
+				if state.SiteJob != nil {
+					item.JobID = state.SiteJob.ID
+				}
+			default:
+				item.JobID = jobByFlow[item.FlowID]
+			}
+		}
+		if item.Outcome == "" {
+			item.Outcome = proxy.ClassifyFlowOutcome(&proxy.Flow{StatusCode: item.StatusCode, Error: item.Error})
+		}
+	}
 	a.scanDefaults = normalizeScanOptions(state.Defaults)
 	a.scanProfiles = append([]ScanProfile{}, state.Profiles...)
 	a.scanRetention = normalizeScanRetention(state.Retention)

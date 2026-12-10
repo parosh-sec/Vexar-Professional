@@ -196,13 +196,22 @@ func (s *Scanner) Inspect(f *proxy.Flow) {
 // list and fires OnFinding. The finding's ID is assigned here. It returns
 // false when a matching finding (same severity, title, host and URL) already exists.
 func (s *Scanner) Add(f Finding) bool {
+	_, inserted, _ := s.AddDetailed(f)
+	return inserted
+}
+
+// AddDetailed is Add plus the outcome callers need for honest counters: the
+// stored finding and whether it was newly inserted or promoted an existing
+// record (confidence/kind upgraded). A plain duplicate reports neither, so a
+// scan job never counts findings that are not represented in the store.
+func (s *Scanner) AddDetailed(f Finding) (stored Finding, inserted bool, promoted bool) {
 	host := hostOnly(f.Host)
 	key := dedupKey(f.Severity, f.Title, host, f.URL)
 
 	s.mu.Lock()
 	if previous := s.seen[key]; previous != nil {
 		previous.Occurrences++
-		promoted := confidenceRank(f.Confidence) > confidenceRank(previous.Confidence)
+		promoted = confidenceRank(f.Confidence) > confidenceRank(previous.Confidence)
 		if promoted {
 			previous.Confidence, previous.ConfidenceReason, previous.Kind = f.Confidence, f.ConfidenceReason, f.Kind
 			previous.Detail, previous.ScanTrafficID = f.Detail, f.ScanTrafficID
@@ -213,7 +222,7 @@ func (s *Scanner) Add(f Finding) bool {
 		if promoted && cb != nil {
 			cb(updated)
 		}
-		return false
+		return updated, false, promoted
 	}
 	s.seq++
 	f.ID = s.seq
@@ -223,7 +232,7 @@ func (s *Scanner) Add(f Finding) bool {
 	if f.RuleID == "" && f.Source != "ai" {
 		f.RuleID = stableRuleID("active", f.Title)
 	}
-	stored := f
+	stored = f
 	s.seen[key] = &stored
 	s.findings = append(s.findings, &stored)
 	cb := s.onFind
@@ -232,7 +241,7 @@ func (s *Scanner) Add(f Finding) bool {
 	if cb != nil {
 		cb(stored)
 	}
-	return true
+	return stored, true, false
 }
 
 func confidenceRank(value string) int {
