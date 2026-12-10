@@ -25,31 +25,39 @@ import (
 
 // Config configures a crawl job.
 type Config struct {
-	SeedURL          string                     `json:"seedUrl"`
-	MaxDepth         int                        `json:"maxDepth"`
-	MaxPages         int                        `json:"maxPages"`
-	Concurrency      int                        `json:"concurrency"`
-	RateLimitMs      int                        `json:"rateLimitMs,omitempty"`
-	AutoThrottle     bool                       `json:"autoThrottle,omitempty"`
-	ExcludePatterns  []string                   `json:"excludePatterns,omitempty"`
-	SkipStatic       bool                       `json:"skipStatic,omitempty"`
-	ParseRobots      bool                       `json:"parseRobots,omitempty"`
-	PassiveOnly      bool                       `json:"passiveOnly,omitempty"`
-	UseBrowser       bool                       `json:"useBrowser"`
-	AutoBrowser      bool                       `json:"autoBrowser,omitempty"`
-	DisableDOMTaint  bool                       `json:"disableDomTaint,omitempty"`
-	InsecureUpstream bool                       `json:"insecureUpstream"`
-	UpstreamProxy    string                     `json:"upstreamProxy,omitempty"`
-	ProxyAddr        string                     `json:"proxyAddr,omitempty"` // needed for headless Chromium mode
-	CA               *cert.Authority            `json:"-"`
-	Middleware       *proxy.SenderMiddleware    `json:"-"`
-	ScopeInclude     []scope.Rule               `json:"-"`
-	ScopeExclude     []scope.Rule               `json:"-"`
-	AllowedHost      string                     `json:"-"` // fallback same-host bound if no scope rules
-	SeedFlows        []*proxy.Flow              `json:"-"` // captured flows used when PassiveOnly is true
-	BeforeSend       func() bool                `json:"-"`
-	WaitIfPaused     func(context.Context) bool `json:"-"`
-	OnVisit          func(VisitEvent)           `json:"-"`
+	SeedURL           string                     `json:"seedUrl"`
+	MaxDepth          int                        `json:"maxDepth"`
+	MaxPages          int                        `json:"maxPages"`
+	Concurrency       int                        `json:"concurrency"`
+	RateLimitMs       int                        `json:"rateLimitMs,omitempty"`
+	AutoThrottle      bool                       `json:"autoThrottle,omitempty"`
+	ExcludePatterns   []string                   `json:"excludePatterns,omitempty"`
+	SkipStatic        bool                       `json:"skipStatic,omitempty"`
+	ParseRobots       bool                       `json:"parseRobots,omitempty"`
+	PassiveOnly       bool                       `json:"passiveOnly,omitempty"`
+	UseBrowser        bool                       `json:"useBrowser"`
+	AutoBrowser       bool                       `json:"autoBrowser,omitempty"`
+	SubmitForms       bool                       `json:"submitForms,omitempty"`
+	SubmitUnsafeForms bool                       `json:"submitUnsafeForms,omitempty"`
+	SubmitFiles       bool                       `json:"submitFiles,omitempty"`
+	MaxForms          int                        `json:"maxForms,omitempty"`
+	FormMarker        string                     `json:"formMarker,omitempty"`
+	FetchScripts      bool                       `json:"fetchScripts,omitempty"`
+	MaxScripts        int                        `json:"maxScripts,omitempty"`
+	ResumeURLs        []string                   `json:"resumeUrls,omitempty"`
+	DisableDOMTaint   bool                       `json:"disableDomTaint,omitempty"`
+	InsecureUpstream  bool                       `json:"insecureUpstream"`
+	UpstreamProxy     string                     `json:"upstreamProxy,omitempty"`
+	ProxyAddr         string                     `json:"proxyAddr,omitempty"` // needed for headless Chromium mode
+	CA                *cert.Authority            `json:"-"`
+	Middleware        *proxy.SenderMiddleware    `json:"-"`
+	ScopeInclude      []scope.Rule               `json:"-"`
+	ScopeExclude      []scope.Rule               `json:"-"`
+	AllowedHost       string                     `json:"-"` // fallback same-host bound if no scope rules
+	SeedFlows         []*proxy.Flow              `json:"-"` // captured flows used when PassiveOnly is true
+	BeforeSend        func() bool                `json:"-"`
+	WaitIfPaused      func(context.Context) bool `json:"-"`
+	OnVisit           func(VisitEvent)           `json:"-"`
 }
 
 // VisitEvent reports one completed crawler fetch or passive inspection with its full flow.
@@ -66,6 +74,8 @@ type Progress struct {
 	Visited     int    `json:"visited"`
 	Queued      int    `json:"queued"`
 	Found       int    `json:"found"`
+	Forms       int    `json:"forms,omitempty"`
+	Scripts     int    `json:"scripts,omitempty"`
 	RateLimited int    `json:"rateLimited,omitempty"`
 	Current     string `json:"current"`
 	Status      string `json:"status"` // "running", "paused", "completed", "stopped", "error"
@@ -84,10 +94,10 @@ type Result struct {
 	Visited  int          `json:"visited"`
 	URLs     []string     `json:"urls"`
 	Mode     string       `json:"mode"`
+	Forms    int          `json:"formsSubmitted,omitempty"`
+	Scripts  int          `json:"scriptsFetched,omitempty"`
 	Findings []DOMFinding `json:"findings,omitempty"`
 }
-
-var jsEndpointRe = regexp.MustCompile(`(?:["'\x60])((?:https?://|/)[^"'\x60\s<>]{2,140})(?:["'\x60])`)
 
 // Crawl walks target endpoints starting from cfg.SeedURL up to MaxDepth and MaxPages.
 func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress func(Progress)) (Result, error) {
@@ -281,9 +291,41 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	var mu sync.Mutex
 	seen := map[string]bool{seed.String(): true}
 	templateCounts := map[string]int{}
+	formSeen := map[string]bool{}
+	formsSubmitted := 0
+	scriptSeen := map[string]bool{}
+	scriptsFetched := 0
 	queue := []item{{url: seed.String(), depth: 0}}
 	discovered := []string{seed.String()}
+	// Resume a previous crawl by re-enqueueing its frontier. URL matching and
+	// the seen set still apply, so out-of-scope or already-fetched URLs are
+	// dropped when they are pulled.
+	for _, raw := range cfg.ResumeURLs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || seen[raw] || !urlMatcher(raw) {
+			continue
+		}
+		seen[raw] = true
+		queue = append(queue, item{url: raw, depth: 1})
+		discovered = append(discovered, raw)
+	}
 	visited := 0
+
+	if cfg.MaxForms <= 0 {
+		cfg.MaxForms = 25
+	}
+	if cfg.MaxForms > 200 {
+		cfg.MaxForms = 200
+	}
+	if cfg.FormMarker == "" {
+		cfg.FormMarker = "vexar1"
+	}
+	if cfg.MaxScripts <= 0 {
+		cfg.MaxScripts = 20
+	}
+	if cfg.MaxScripts > 200 {
+		cfg.MaxScripts = 200
+	}
 
 	canEnqueue := func(cand string) bool {
 		if cand == "" || seen[cand] || !urlMatcher(cand) {
@@ -304,6 +346,7 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	var backoffUntil time.Time
 	var rateLimited atomic.Int64
 	var consecutive429 atomic.Int64
+	var browserEscalations atomic.Int64
 	effectiveDelay := time.Duration(cfg.RateLimitMs) * time.Millisecond
 	waitTurn := func() bool {
 		for {
@@ -437,6 +480,8 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 			Visited:     visited,
 			Queued:      len(queue),
 			Found:       len(discovered),
+			Forms:       formsSubmitted,
+			Scripts:     scriptsFetched,
 			RateLimited: int(rateLimited.Load()),
 			Current:     cur,
 			Status:      status,
@@ -461,15 +506,15 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	for len(queue) > 0 && visited < cfg.MaxPages {
 		if ctx.Err() != nil {
 			emit("", "stopped")
-			return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, ctx.Err()
+			return Result{Visited: visited, URLs: discovered, Mode: mode, Forms: formsSubmitted, Scripts: scriptsFetched, Findings: drainDOMFindings()}, ctx.Err()
 		}
 		if cfg.WaitIfPaused != nil && !cfg.WaitIfPaused(ctx) {
 			emit("", "stopped")
-			return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, ctx.Err()
+			return Result{Visited: visited, URLs: discovered, Mode: mode, Forms: formsSubmitted, Scripts: scriptsFetched, Findings: drainDOMFindings()}, ctx.Err()
 		}
 		if cfg.AutoThrottle && consecutive429.Load() >= 8 {
 			emit("", "stopped")
-			return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, nil
+			return Result{Visited: visited, URLs: discovered, Mode: mode, Forms: formsSubmitted, Scripts: scriptsFetched, Findings: drainDOMFindings()}, nil
 		}
 
 		cdpMu.Lock()
@@ -557,8 +602,9 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 					}
 				} else {
 					links, visitedFlow = visitViaSenderWithHeaders(ctx, sender, target.url, ck, ua, nil)
-					// Auto-escalate depth-0 HTTP challenges or empty SPA shells to headless Chromium when enabled.
-					if cfg.AutoBrowser && target.depth == 0 && needsBrowserEscalation(visitedFlow, links) {
+					// Auto-escalate HTTP challenges or empty SPA shells to headless Chromium at any
+					// depth, bounded so a hostile site cannot force unlimited browser launches.
+					if cfg.AutoBrowser && needsBrowserEscalation(visitedFlow, links) && browserEscalations.Add(1) <= 10 {
 						cdpMu.Lock()
 						if cdpSession == nil {
 							if b, bErr := startHeadlessCDP(cfg.CA, cfg.ProxyAddr, !cfg.DisableDOMTaint); bErr == nil {
@@ -649,6 +695,134 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 					}
 				}
 				mu.Unlock()
+
+				// Replay HTML forms the way a browser would. This is what surfaces
+				// login, search and API-write endpoints that link extraction alone
+				// never reaches. Destructive forms are gated behind an explicit flag.
+				if cfg.SubmitForms && visitedFlow != nil && visitedFlow.Error == "" {
+					for _, spec := range extractFormsFromFlow(visitedFlow) {
+						if spec.Destructive() && !cfg.SubmitUnsafeForms {
+							continue
+						}
+						pageBase, perr := url.Parse(visitedFlow.URL)
+						if perr != nil {
+							continue
+						}
+						actionURL := resolveFormAction(pageBase, spec.Action)
+						if actionURL == "" || !urlMatcher(actionURL) {
+							continue
+						}
+						key := spec.Key()
+						mu.Lock()
+						if formSeen[key] || formsSubmitted >= cfg.MaxForms {
+							mu.Unlock()
+							continue
+						}
+						formSeen[key] = true
+						mu.Unlock()
+
+						if !waitTurn() {
+							break
+						}
+						if cfg.BeforeSend != nil && !cfg.BeforeSend() {
+							break
+						}
+						ff := submitForm(ctx, sender, spec, visitedFlow.URL, ck, ua, cfg.FormMarker, cfg.SubmitFiles)
+						if ff == nil {
+							continue
+						}
+						recordFlowStatus(ff)
+						if onFlow != nil {
+							onFlow(ff)
+						}
+						mu.Lock()
+						formsSubmitted++
+						mu.Unlock()
+						if cfg.OnVisit != nil {
+							cfg.OnVisit(VisitEvent{URL: actionURL, Method: strings.ToUpper(spec.Method), Kind: "form", Flow: ff})
+						}
+						mu.Lock()
+						fbase := pageBase
+						if ff.URL != "" {
+							if fu, ferr := url.Parse(ff.URL); ferr == nil && fu.Host != "" {
+								fbase = fu
+							}
+						}
+						if target.depth < cfg.MaxDepth {
+							for _, rawLink := range extractLinksFromFlow(ff) {
+								resolved := resolveCandidateURL(fbase, rawLink)
+								if !canEnqueue(resolved) {
+									continue
+								}
+								discovered = append(discovered, resolved)
+								queue = append(queue, item{url: resolved, depth: target.depth + 1})
+							}
+						}
+						mu.Unlock()
+						emit(actionURL, "running")
+					}
+				}
+
+				// Fetch same-origin script bundles and mine them for API routes.
+				// SPA backends are almost never linked in HTML, so without this
+				// a crawl only ever sees the shell page.
+				if cfg.FetchScripts && visitedFlow != nil && visitedFlow.Error == "" {
+					pageBase, perr := url.Parse(visitedFlow.URL)
+					if perr == nil {
+						for _, raw := range extractScriptSrcs(visitedFlow.Response.DecodedBodyString()) {
+							scriptURL := resolveScriptURL(pageBase, raw)
+							if scriptURL == "" || !urlMatcher(scriptURL) {
+								continue
+							}
+							mu.Lock()
+							if scriptSeen[scriptURL] || scriptsFetched >= cfg.MaxScripts {
+								mu.Unlock()
+								continue
+							}
+							scriptSeen[scriptURL] = true
+							mu.Unlock()
+
+							if !waitTurn() {
+								break
+							}
+							if cfg.BeforeSend != nil && !cfg.BeforeSend() {
+								break
+							}
+							sf := fetchSingleURLWithHeaders(ctx, sender, scriptURL, ck, ua, nil)
+							if sf == nil {
+								continue
+							}
+							recordFlowStatus(sf)
+							if onFlow != nil {
+								onFlow(sf)
+							}
+							mu.Lock()
+							scriptsFetched++
+							mu.Unlock()
+							if cfg.OnVisit != nil {
+								cfg.OnVisit(VisitEvent{URL: scriptURL, Method: "GET", Kind: "js", Flow: sf})
+							}
+							if sf.Error == "" {
+								jsBase := pageBase
+								if su, serr := url.Parse(scriptURL); serr == nil {
+									jsBase = su
+								}
+								mu.Lock()
+								for _, rawLink := range extractLinksFromFlow(sf) {
+									resolved := resolveCandidateURL(jsBase, rawLink)
+									if !canEnqueue(resolved) {
+										continue
+									}
+									discovered = append(discovered, resolved)
+									queue = append(queue, item{url: resolved, depth: target.depth + 1})
+								}
+								mu.Unlock()
+							}
+							emit(scriptURL, "running")
+						}
+					}
+				}
+
 				if cfg.OnVisit != nil {
 					kind := "page"
 					if usedCDP {
@@ -667,7 +841,7 @@ func Crawl(ctx context.Context, cfg Config, onFlow func(*proxy.Flow), onProgress
 	}
 
 	emit("", "completed")
-	return Result{Visited: visited, URLs: discovered, Mode: mode, Findings: drainDOMFindings()}, nil
+	return Result{Visited: visited, URLs: discovered, Mode: mode, Forms: formsSubmitted, Scripts: scriptsFetched, Findings: drainDOMFindings()}, nil
 }
 
 func fetchSingleURLWithHeaders(ctx context.Context, sender *proxy.Sender, targetURL, cookieHeader, userAgent string, onFlow func(*proxy.Flow)) *proxy.Flow {
@@ -680,7 +854,7 @@ func fetchSingleURLWithHeaders(ctx context.Context, sender *proxy.Sender, target
 		uri = "/"
 	}
 	if userAgent == "" {
-		userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+		userAgent = defaultCrawlUserAgent
 	}
 	var hdrs strings.Builder
 	fmt.Fprintf(&hdrs, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\n", uri, u.Host, userAgent)
@@ -850,125 +1024,79 @@ func extractRobotsSitemapLinks(body string, seed *url.URL) []string {
 
 func extractHTMLLinks(body string) []string {
 	var out []string
-	var inForm bool
-	var formAction string
-	var formMethod string
-	var formParams []string
-
-	flushForm := func() {
-		if !inForm {
-			return
-		}
-		if len(formParams) > 0 && (formMethod == "" || formMethod == "get") {
-			act := formAction
-			if act == "" {
-				act = "?"
-			}
-			q := url.Values{}
-			for _, name := range formParams {
-				q.Set(name, "1")
-			}
-			sep := "?"
-			if strings.Contains(act, "?") {
-				sep = "&"
-			}
-			if act == "?" {
-				out = append(out, "?"+q.Encode())
-			} else {
-				out = append(out, act+sep+q.Encode())
-			}
-		}
-		inForm = false
-		formAction = ""
-		formMethod = ""
-		formParams = nil
-	}
-
 	tok := html.NewTokenizer(strings.NewReader(body))
 	for {
 		tt := tok.Next()
 		if tt == html.ErrorToken {
 			break
 		}
-		if tt == html.EndTagToken {
-			t := tok.Token()
-			if strings.EqualFold(t.Data, "form") {
-				flushForm()
-			}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken {
 			continue
 		}
-		if tt == html.StartTagToken || tt == html.SelfClosingTagToken {
-			t := tok.Token()
-			tagName := strings.ToLower(t.Data)
-			if tagName == "form" {
-				flushForm()
-				inForm = true
+		t := tok.Token()
+		tagName := strings.ToLower(t.Data)
+		var isMetaRefresh bool
+		var metaContent string
+		for _, a := range t.Attr {
+			key := strings.ToLower(a.Key)
+			val := strings.TrimSpace(a.Val)
+			if val == "" {
+				continue
 			}
-			var isMetaRefresh bool
-			var metaContent string
-			var fieldName string
-			var fieldType string
-			for _, a := range t.Attr {
-				key := strings.ToLower(a.Key)
-				val := strings.TrimSpace(a.Val)
-				if val == "" {
-					continue
-				}
-				switch key {
-				case "href", "src", "action", "data-url", "data-href", "formaction":
-					out = append(out, val)
-					if tagName == "form" && key == "action" {
-						formAction = val
-					}
-				case "method":
-					if tagName == "form" {
-						formMethod = strings.ToLower(val)
-					}
-				case "name":
-					fieldName = val
-				case "type":
-					fieldType = strings.ToLower(val)
-				case "srcset":
-					for _, part := range strings.Split(val, ",") {
-						if u, _, _ := strings.Cut(strings.TrimSpace(part), " "); u != "" {
-							out = append(out, u)
-						}
-					}
-				case "http-equiv":
-					if tagName == "meta" && strings.EqualFold(val, "refresh") {
-						isMetaRefresh = true
-					}
-				case "content":
-					if tagName == "meta" {
-						metaContent = val
-					}
-				}
-			}
-			if inForm && fieldName != "" && (tagName == "input" || tagName == "select" || tagName == "textarea") {
-				if fieldType != "submit" && fieldType != "button" && fieldType != "reset" && fieldType != "image" {
-					formParams = append(formParams, fieldName)
-				}
-			}
-			if isMetaRefresh && metaContent != "" {
-				lower := strings.ToLower(metaContent)
-				if idx := strings.Index(lower, "url="); idx >= 0 {
-					u := strings.Trim(strings.TrimSpace(metaContent[idx+4:]), `"'`)
-					if u != "" {
+			switch key {
+			case "href", "src", "action", "data-url", "data-href", "formaction":
+				out = append(out, val)
+			case "srcset":
+				for _, part := range strings.Split(val, ",") {
+					if u, _, _ := strings.Cut(strings.TrimSpace(part), " "); u != "" {
 						out = append(out, u)
 					}
+				}
+			case "http-equiv":
+				if tagName == "meta" && strings.EqualFold(val, "refresh") {
+					isMetaRefresh = true
+				}
+			case "content":
+				if tagName == "meta" {
+					metaContent = val
+				}
+			}
+		}
+		if isMetaRefresh && metaContent != "" {
+			lower := strings.ToLower(metaContent)
+			if idx := strings.Index(lower, "url="); idx >= 0 {
+				u := strings.Trim(strings.TrimSpace(metaContent[idx+4:]), `"'`)
+				if u != "" {
+					out = append(out, u)
 				}
 			}
 		}
 	}
-	flushForm()
-	return out
-}
 
-func extractJSLinks(body string) []string {
-	var out []string
-	for _, m := range jsEndpointRe.FindAllStringSubmatch(body, 200) {
-		if len(m) >= 2 {
-			out = append(out, m[1])
+	// GET forms are navigable URLs carrying their parameter names, so passive
+	// discovery sees the parameters without submitting anything.
+	for _, f := range extractForms(body) {
+		if f.Method != "get" || len(f.Fields) == 0 {
+			continue
+		}
+		q := url.Values{}
+		for _, fld := range f.Fields {
+			if fld.Name != "" && fld.Type != "submit" && fld.Type != "button" && fld.Type != "image" {
+				q.Set(fld.Name, "1")
+			}
+		}
+		if len(q) == 0 {
+			continue
+		}
+		qenc := q.Encode()
+		act := f.Action
+		switch {
+		case act == "":
+			out = append(out, "?"+qenc)
+		case strings.Contains(act, "?"):
+			out = append(out, act+"&"+qenc)
+		default:
+			out = append(out, act+"?"+qenc)
 		}
 	}
 	return out

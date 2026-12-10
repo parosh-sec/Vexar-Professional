@@ -14,16 +14,19 @@ import (
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
 	"github.com/vexar/vexar/internal/har"
+	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/vexar/vexar/internal/oast"
 	"github.com/vexar/vexar/internal/organizer"
+	"github.com/vexar/vexar/internal/pool"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/scope"
 	"github.com/vexar/vexar/internal/session"
+	"github.com/vexar/vexar/internal/tamper"
 )
 
 func (a *App) newMCPServer() *mcp.Server {
@@ -835,17 +838,25 @@ func (a *App) mcpOptionsFunc() func() mcp.Options {
 func (a *App) attachParityDeps(d *mcp.Deps) {
 	d.StartCrawlAudit = func(req mcp.CrawlAuditRequest) error {
 		cfg := CrawlAuditConfig{
-			TaskID:          req.TaskID,
-			SeedURL:         req.SeedURL,
-			MaxDepth:        req.MaxDepth,
-			MaxPages:        req.MaxPages,
-			Concurrency:     req.Concurrency,
-			RateLimitMs:     req.RateLimitMs,
-			UseBrowser:      req.UseBrowser,
-			AutoBrowser:     req.AutoBrowser,
-			ParseRobots:     req.ParseRobots,
-			SkipStatic:      req.SkipStatic,
-			ExcludePatterns: req.ExcludePatterns,
+			TaskID:            req.TaskID,
+			SeedURL:           req.SeedURL,
+			MaxDepth:          req.MaxDepth,
+			MaxPages:          req.MaxPages,
+			Concurrency:       req.Concurrency,
+			RateLimitMs:       req.RateLimitMs,
+			UseBrowser:        req.UseBrowser,
+			AutoBrowser:       req.AutoBrowser,
+			ParseRobots:       req.ParseRobots,
+			SkipStatic:        req.SkipStatic,
+			ExcludePatterns:   req.ExcludePatterns,
+			SubmitForms:       req.SubmitForms,
+			SubmitUnsafeForms: req.SubmitUnsafeForms,
+			SubmitFiles:       req.SubmitFiles,
+			MaxForms:          req.MaxForms,
+			FormMarker:        req.FormMarker,
+			FetchScripts:      req.FetchScripts,
+			MaxScripts:        req.MaxScripts,
+			ResumeURLs:        req.ResumeURLs,
 		}
 		if len(req.SiteOptions) > 0 {
 			_ = json.Unmarshal(req.SiteOptions, &cfg.SiteOpts)
@@ -920,6 +931,261 @@ func (a *App) attachParityDeps(d *mcp.Deps) {
 
 	d.GetCookieJar = a.GetCookieJar
 	d.SetCookieJar = a.SetCookieJar
+
+	// Intercept arming and conditional rules.
+	d.ArmInterceptForFlow = a.ArmInterceptForFlow
+	d.GetArmedIntercepts = func() []mcp.ArmedInterceptView {
+		armed := a.GetArmedIntercepts()
+		out := make([]mcp.ArmedInterceptView, 0, len(armed))
+		for _, it := range armed {
+			out = append(out, mcp.ArmedInterceptView{Host: it.Host, Path: it.Path, Count: it.Count})
+		}
+		return out
+	}
+	d.CancelArmedIntercept = a.CancelArmedIntercept
+	d.GetInterceptRules = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetInterceptRules())
+		return b
+	}
+	d.SetInterceptRules = func(raw json.RawMessage) error {
+		var rules []proxy.InterceptRule
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return err
+		}
+		return a.SetInterceptRules(rules)
+	}
+	d.SetInterceptResponses = a.SetInterceptResponses
+	d.GetInterceptResponses = a.GetInterceptResponses
+
+	// Proxy appliance: CA, listeners, performance.
+	d.GetCAInfo = func() mcp.CAInfo { return toMCPCAInfo(a.GetCAInfo()) }
+	d.GetTrustStatus = func() mcp.TrustStatus { return toMCPTrustStatus(a.GetTrustStatus()) }
+	d.InstallCA = func() (mcp.TrustStatus, error) {
+		st, err := a.InstallCA()
+		return toMCPTrustStatus(st), err
+	}
+	d.ExportRootCA = a.ExportRootCA
+	d.RegenerateCA = func() (mcp.CAInfo, error) {
+		info, err := a.RegenerateCA()
+		return toMCPCAInfo(info), err
+	}
+	d.GetNetworkSettings = func() mcp.NetworkSettings {
+		return toMCPNetworkSettings(a.GetNetworkSettings())
+	}
+	d.SetNetworkSettings = func(in mcp.NetworkSettings) (mcp.NetworkSettings, error) {
+		out, err := a.SetNetworkSettings(fromMCPNetworkSettings(in))
+		return toMCPNetworkSettings(out), err
+	}
+	d.GetExtraListeners = func() []mcp.ExtraListenerView {
+		items := a.GetExtraListeners()
+		out := make([]mcp.ExtraListenerView, 0, len(items))
+		for _, it := range items {
+			out = append(out, mcp.ExtraListenerView{Addr: it.Addr, InvisibleProxy: it.InvisibleProxy, EnableHTTP2: it.EnableHTTP2})
+		}
+		return out
+	}
+	d.StartExtraListener = a.StartExtraListener
+	d.StopExtraListener = a.StopExtraListener
+	d.GetPerformanceSettings = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetPerformanceSettings())
+		return b
+	}
+	d.SetPerformanceSettings = func(raw json.RawMessage) (json.RawMessage, error) {
+		var in PerformanceSettings
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		out, err := a.SetPerformanceSettings(in)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(out)
+		return b, nil
+	}
+	d.ApplyPerformancePreset = func(preset string) (json.RawMessage, error) {
+		out, err := a.ApplyPerformancePreset(preset)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(out)
+		return b, nil
+	}
+
+	// Scan configuration.
+	d.GetScanProfiles = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetScanProfiles())
+		return b
+	}
+	d.SaveScanProfile = func(raw json.RawMessage) (json.RawMessage, error) {
+		var p ScanProfile
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		out, err := a.SaveScanProfile(p)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(out)
+		return b, nil
+	}
+	d.DeleteScanProfile = func(name string) json.RawMessage {
+		b, _ := json.Marshal(a.DeleteScanProfile(name))
+		return b
+	}
+	d.GetResourcePools = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetResourcePools())
+		return b
+	}
+	d.SetResourcePools = func(raw json.RawMessage) error {
+		var specs []pool.Spec
+		if err := json.Unmarshal(raw, &specs); err != nil {
+			return err
+		}
+		a.SetResourcePools(specs)
+		return nil
+	}
+	d.GetCustomScanRules = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetCustomScanRules())
+		return b
+	}
+	d.SetCustomScanRules = func(raw json.RawMessage) error {
+		var rules []scanner.CustomRule
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return err
+		}
+		a.SetCustomScanRules(rules)
+		return nil
+	}
+	d.GetScanDefaults = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetScanDefaults())
+		return b
+	}
+	d.SetScanDefaults = func(raw json.RawMessage) (json.RawMessage, error) {
+		var opts SingleScanOptions
+		if err := json.Unmarshal(raw, &opts); err != nil {
+			return nil, err
+		}
+		out := a.SetScanDefaults(opts)
+		b, _ := json.Marshal(out)
+		return b, nil
+	}
+	d.GetScanRetention = a.GetScanRetention
+	d.SetScanRetention = a.SetScanRetention
+
+	// Scripting.
+	d.GetBambdaRules = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetBambdaRules())
+		return b
+	}
+	d.SetBambdaRules = func(raw json.RawMessage) error {
+		var rules []history.BambdaRule
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return err
+		}
+		return a.SetBambdaRules(rules)
+	}
+	d.ValidateBambda = a.ValidateBambda
+	d.TamperGetState = func() json.RawMessage {
+		b, _ := json.Marshal(a.TamperGetScript())
+		return b
+	}
+	d.TamperGetLogs = func() json.RawMessage {
+		b, _ := json.Marshal(a.TamperGetLogs())
+		return b
+	}
+	d.TamperClearLogs = a.TamperClearLogs
+	d.TamperTestRun = func() (json.RawMessage, error) {
+		logs, err := a.TamperTestRun()
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(logs)
+		return b, nil
+	}
+	d.TamperGetLibrary = func() json.RawMessage {
+		b, _ := json.Marshal(a.TamperGetLibrary())
+		return b
+	}
+	d.TamperSetLibrary = func(raw json.RawMessage) error {
+		var items []tamper.ScriptItem
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return err
+		}
+		return a.TamperSetLibrary(items)
+	}
+
+	// Local OAST.
+	d.OASTLocalStatus = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetOASTLocalStatus())
+		return b
+	}
+	d.OASTLocalStart = func(raw json.RawMessage) (json.RawMessage, error) {
+		var cfg oast.ResponderConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+		st, err := a.StartOASTLocal(cfg)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(st)
+		return b, nil
+	}
+	d.OASTLocalStop = a.StopOASTLocal
+	d.OASTResponderGet = func() json.RawMessage {
+		b, _ := json.Marshal(a.GetOASTResponder())
+		return b
+	}
+	d.OASTResponderSet = func(raw json.RawMessage) {
+		var cfg oast.ResponderConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return
+		}
+		a.SetOASTResponder(cfg)
+	}
+	d.OASTConfigure = a.OASTConfigure
+
+	// Wordlists.
+	d.GetWordlistPresets = a.GetIntruderWordlistPresets
+	d.LoadWordlistLines = a.LoadWordlistFileLines
+	d.DetectWordlistFolders = a.DetectWordlistsFolders
+}
+
+func toMCPCAInfo(in CAInfo) mcp.CAInfo {
+	return mcp.CAInfo{
+		Subject: in.Subject, CommonName: in.CommonName, Organization: in.Organization,
+		Serial: in.Serial, Fingerprint: in.Fingerprint, NotBefore: in.NotBefore,
+		NotAfter: in.NotAfter, KeyType: in.KeyType, SignatureAlgorithm: in.SignatureAlgorithm,
+		Path: in.Path,
+	}
+}
+
+func toMCPTrustStatus(in TrustStatus) mcp.TrustStatus {
+	return mcp.TrustStatus{Supported: in.Supported, Trusted: in.Trusted, Platform: in.Platform}
+}
+
+func toMCPNetworkSettings(in NetworkSettings) mcp.NetworkSettings {
+	out := mcp.NetworkSettings{
+		ListenerAddr: in.ListenerAddr, InsecureUpstream: in.InsecureUpstream,
+		UpstreamProxy: in.UpstreamProxy, EnableHTTP2: in.EnableHTTP2,
+		InvisibleProxy: in.InvisibleProxy, SSLPassThrough: in.SSLPassThrough,
+	}
+	for _, c := range in.ClientCerts {
+		out.ClientCerts = append(out.ClientCerts, mcp.ClientCert{HostPattern: c.HostPattern, CertPEM: c.CertPEM, KeyPEM: c.KeyPEM})
+	}
+	return out
+}
+
+func fromMCPNetworkSettings(in mcp.NetworkSettings) NetworkSettings {
+	out := NetworkSettings{
+		ListenerAddr: in.ListenerAddr, InsecureUpstream: in.InsecureUpstream,
+		UpstreamProxy: in.UpstreamProxy, EnableHTTP2: in.EnableHTTP2,
+		InvisibleProxy: in.InvisibleProxy, SSLPassThrough: in.SSLPassThrough,
+	}
+	for _, c := range in.ClientCerts {
+		out.ClientCerts = append(out.ClientCerts, proxy.ClientCertConfig{HostPattern: c.HostPattern, CertPEM: c.CertPEM, KeyPEM: c.KeyPEM})
+	}
+	return out
 }
 
 func toMCPCrawlAuditState(s CrawlAuditState) mcp.CrawlAuditState {

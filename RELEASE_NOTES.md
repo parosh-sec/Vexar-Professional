@@ -62,8 +62,10 @@ This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and
 #### 5. Repository Cleanup
 - Removed unused `@codemirror/{commands,language,search}` npm packages, stale `v2.5.2` / Windows build artifacts, and unused CSS selectors (`.brand`, `.brand-badge`), and tidied `go.mod`/`go.sum`.
 
-#### 6. Expanded MCP Completeness (170 Tools) & Settings Persistence
-- Expanded the MCP catalog to **170 tools** with desktop parity for Crawl & Audit control, IDOR probing, JWT cracking and JWKS conversion, root-CA management, HAR/project import-export, browser opening, scan profiles and resource pools, embedded OAST, live Sequencer sessions, WebSocket connect/handshake/batch operations, intercept arming, CSRF proof-of-concept generation, and capability reporting.
+#### 6. MCP Registry, Generated Catalog & Settings Persistence
+- Replaced the four parallel dispatch switches with a single `internal/mcp` registry. Every advertised tool now has exactly one handler, and `TestRegistryHasNoDrift` fails the build if a schema and its handler diverge.
+- The live tool catalog is generated from the registry into `docs/MCP_TOOLS.md` (`go run ./cmd/mcpdoc`), so the documented count always matches the runtime surface.
+- Match & Replace rules and Target Scope persist across restarts.
 - Match & Replace rules and Target Scope are now persisted in the config directory and restored on startup instead of being lost on every restart.
 
 ### Known Limitations
@@ -343,3 +345,14 @@ vexar
 ```bash
 sha256sum -c checksums.txt
 ```
+
+#### 7. Crawler: Form Submission, JS Bundle Analysis, Browser Escalation
+- The crawler now replays HTML forms instead of discarding POST forms: hidden/CSRF fields, selects, checkboxes and textareas are submitted with browser-equivalent values. State-changing forms (delete, logout, payment) are skipped unless `submit_unsafe_forms` is explicitly enabled, and file inputs are opt-in.
+- Same-origin JavaScript bundles are fetched and parsed for `fetch`/`axios`/XHR/WebSocket calls, router paths and source maps, so SPA API routes surface during a crawl.
+- Headless-browser auto-escalation now works at any crawl depth, bounded to 10 escalations.
+- New crawl options are exposed over MCP: `submit_forms`, `submit_unsafe_forms`, `submit_files`, `max_forms`, `form_marker`, `fetch_scripts`, `max_scripts`.
+
+#### 8. Scanner: XML/Raw Insertion Points, Scan Planning
+- XML/SOAP bodies get per-element text and attribute insertion points, and unstructured bodies (text/plain, proprietary formats, GraphQL documents) get a raw-body point.
+- `skip_body` now also suppresses multipart and XML points.
+- New `plan_scan` MCP tool previews insertion points, applicable checks and the estimated request count without sending anything; the estimate shares one implementation with the scan engine.

@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -397,57 +396,4 @@ func (s *Server) loadProjectTool(args json.RawMessage) toolResult {
 		return errorResult("project load failed: %v", err)
 	}
 	return textResult("Loaded project from %s.", safePath)
-}
-
-// handleParityDispatch routes desktop-parity tool names. It returns (result, true)
-// when the name is handled.
-func (s *Server) handleParityDispatch(ctx context.Context, name string, args json.RawMessage) (toolResult, bool) {
-	switch name {
-	case "start_crawl_audit":
-		return s.startCrawlAuditTool(args), true
-	case "control_crawl_audit":
-		return s.controlCrawlAuditTool(args), true
-	case "get_crawl_audit_state":
-		return s.getCrawlAuditStateTool(args), true
-	case "run_idor_probe":
-		return s.runIDORProbeTool(args), true
-	case "jwt_crack_hmac":
-		return s.jwtCrackHMACTool(args), true
-	case "jwks_to_pem":
-		return s.jwksToPEMTool(args), true
-	case "connect_websocket":
-		return s.connectWebSocketTool(args), true
-	case "disconnect_websocket":
-		return s.disconnectWebSocketTool(args), true
-	case "record_login":
-		return s.recordLoginTool(ctx, args), true
-	case "replay_websocket_frame":
-		return s.replayWSFrameTool(args), true
-	case "list_ws_intercept_queue":
-		return s.listWSInterceptQueueTool(args), true
-	case "resolve_ws_intercept":
-		return s.resolveWSInterceptTool(args), true
-	case "send_ws_batch":
-		return s.sendWSBatchTool(args), true
-	case "site_scan_from_schema":
-		return s.siteScanFromSchemaTool(args), true
-	case "export_har":
-		return s.exportHARTool(args), true
-	case "import_har":
-		return s.importHARTool(args), true
-	case "save_project":
-		return s.saveProjectTool(args), true
-	case "load_project":
-		return s.loadProjectTool(args), true
-	case "generate_csrf_poc":
-		return s.generateCSRFPoCTool(args), true
-	case "get_engagement_summary":
-		return s.getEngagementSummaryTool(args), true
-	case "replay_with_role":
-		return s.replayWithRoleTool(ctx, args), true
-	case "fuzz_parameter":
-		return s.fuzzParameterTool(args), true
-	}
-	_ = ctx
-	return toolResult{}, false
 }

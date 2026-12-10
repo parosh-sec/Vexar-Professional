@@ -78,18 +78,26 @@ type SiteAuditItem struct {
 
 // CrawlAuditConfig configures a coordinated crawl followed by active audit.
 type CrawlAuditConfig struct {
-	TaskID          string          `json:"taskId"`
-	SeedURL         string          `json:"seedUrl"`
-	MaxDepth        int             `json:"maxDepth"`
-	MaxPages        int             `json:"maxPages"`
-	Concurrency     int             `json:"concurrency"`
-	RateLimitMs     int             `json:"rateLimitMs"`
-	UseBrowser      bool            `json:"useBrowser"`
-	AutoBrowser     bool            `json:"autoBrowser"`
-	ParseRobots     bool            `json:"parseRobots"`
-	SkipStatic      bool            `json:"skipStatic"`
-	ExcludePatterns []string        `json:"excludePatterns,omitempty"`
-	SiteOpts        SiteScanOptions `json:"siteOpts"`
+	TaskID            string          `json:"taskId"`
+	SeedURL           string          `json:"seedUrl"`
+	MaxDepth          int             `json:"maxDepth"`
+	MaxPages          int             `json:"maxPages"`
+	Concurrency       int             `json:"concurrency"`
+	RateLimitMs       int             `json:"rateLimitMs"`
+	UseBrowser        bool            `json:"useBrowser"`
+	AutoBrowser       bool            `json:"autoBrowser"`
+	ParseRobots       bool            `json:"parseRobots"`
+	SkipStatic        bool            `json:"skipStatic"`
+	ExcludePatterns   []string        `json:"excludePatterns,omitempty"`
+	SubmitForms       bool            `json:"submitForms,omitempty"`
+	SubmitUnsafeForms bool            `json:"submitUnsafeForms,omitempty"`
+	SubmitFiles       bool            `json:"submitFiles,omitempty"`
+	MaxForms          int             `json:"maxForms,omitempty"`
+	FormMarker        string          `json:"formMarker,omitempty"`
+	FetchScripts      *bool           `json:"fetchScripts,omitempty"`
+	MaxScripts        int             `json:"maxScripts,omitempty"`
+	ResumeURLs        []string        `json:"resumeUrls,omitempty"`
+	SiteOpts          SiteScanOptions `json:"siteOpts"`
 }
 
 // CrawlAuditState reports the active stage of a backend Crawl & Audit workflow.
@@ -749,22 +757,30 @@ func (a *App) StartCrawlAudit(cfg CrawlAuditConfig) error {
 	netCfg := a.GetNetworkSettings()
 	sc := a.GetScope()
 	crawlCfg := crawler.Config{
-		SeedURL:          cfg.SeedURL,
-		MaxDepth:         cfg.MaxDepth,
-		MaxPages:         cfg.MaxPages,
-		Concurrency:      cfg.Concurrency,
-		RateLimitMs:      cfg.RateLimitMs,
-		AutoThrottle:     true,
-		UseBrowser:       cfg.UseBrowser,
-		AutoBrowser:      cfg.AutoBrowser,
-		ParseRobots:      cfg.ParseRobots,
-		SkipStatic:       cfg.SkipStatic,
-		ExcludePatterns:  cfg.ExcludePatterns,
-		InsecureUpstream: netCfg.InsecureUpstream,
-		UpstreamProxy:    netCfg.UpstreamProxy,
-		CA:               a.ca,
-		Middleware:       a.outboundMiddleware(),
-		WaitIfPaused:     gate.WaitIfPaused,
+		SeedURL:           cfg.SeedURL,
+		MaxDepth:          cfg.MaxDepth,
+		MaxPages:          cfg.MaxPages,
+		Concurrency:       cfg.Concurrency,
+		RateLimitMs:       cfg.RateLimitMs,
+		AutoThrottle:      true,
+		UseBrowser:        cfg.UseBrowser,
+		AutoBrowser:       cfg.AutoBrowser,
+		ParseRobots:       cfg.ParseRobots,
+		SkipStatic:        cfg.SkipStatic,
+		ExcludePatterns:   cfg.ExcludePatterns,
+		SubmitForms:       cfg.SubmitForms,
+		SubmitUnsafeForms: cfg.SubmitUnsafeForms,
+		SubmitFiles:       cfg.SubmitFiles,
+		MaxForms:          cfg.MaxForms,
+		FormMarker:        cfg.FormMarker,
+		FetchScripts:      cfg.FetchScripts == nil || *cfg.FetchScripts,
+		MaxScripts:        cfg.MaxScripts,
+		ResumeURLs:        cfg.ResumeURLs,
+		InsecureUpstream:  netCfg.InsecureUpstream,
+		UpstreamProxy:     netCfg.UpstreamProxy,
+		CA:                a.ca,
+		Middleware:        a.outboundMiddleware(),
+		WaitIfPaused:      gate.WaitIfPaused,
 	}
 	if pst := a.GetStatus(); pst.Running {
 		crawlCfg.ProxyAddr = pst.Addr

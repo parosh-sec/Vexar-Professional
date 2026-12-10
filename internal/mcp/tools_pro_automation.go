@@ -90,17 +90,25 @@ func (s *Server) startCrawlTaskTool(args json.RawMessage) toolResult {
 		return errorResult("crawler engine is unavailable in this session")
 	}
 	var a struct {
-		TaskID          string   `json:"task_id"`
-		SeedURL         string   `json:"seed_url"`
-		Mode            string   `json:"mode"`
-		MaxDepth        int      `json:"max_depth"`
-		MaxPages        int      `json:"max_pages"`
-		Concurrency     int      `json:"concurrency"`
-		RateLimitMs     int      `json:"rate_limit_ms"`
-		AutoThrottle    *bool    `json:"auto_throttle"`
-		SkipStatic      *bool    `json:"skip_static"`
-		ParseRobots     *bool    `json:"parse_robots"`
-		ExcludePatterns []string `json:"exclude_patterns"`
+		TaskID            string   `json:"task_id"`
+		SeedURL           string   `json:"seed_url"`
+		Mode              string   `json:"mode"`
+		MaxDepth          int      `json:"max_depth"`
+		MaxPages          int      `json:"max_pages"`
+		Concurrency       int      `json:"concurrency"`
+		RateLimitMs       int      `json:"rate_limit_ms"`
+		AutoThrottle      *bool    `json:"auto_throttle"`
+		SkipStatic        *bool    `json:"skip_static"`
+		ParseRobots       *bool    `json:"parse_robots"`
+		ExcludePatterns   []string `json:"exclude_patterns"`
+		SubmitForms       bool     `json:"submit_forms"`
+		SubmitUnsafeForms bool     `json:"submit_unsafe_forms"`
+		SubmitFiles       bool     `json:"submit_files"`
+		MaxForms          int      `json:"max_forms"`
+		FormMarker        string   `json:"form_marker"`
+		FetchScripts      *bool    `json:"fetch_scripts"`
+		MaxScripts        int      `json:"max_scripts"`
+		ResumeURLs        []string `json:"resume_urls"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.SeedURL) == "" {
 		return errorResult("seed_url is required")
@@ -133,17 +141,25 @@ func (s *Server) startCrawlTaskTool(args json.RawMessage) toolResult {
 		taskID = "mcp-crawl"
 	}
 	cfg := crawler.Config{
-		SeedURL:         strings.TrimSpace(a.SeedURL),
-		MaxDepth:        a.MaxDepth,
-		MaxPages:        a.MaxPages,
-		Concurrency:     a.Concurrency,
-		RateLimitMs:     a.RateLimitMs,
-		AutoThrottle:    a.AutoThrottle == nil || *a.AutoThrottle,
-		SkipStatic:      a.SkipStatic == nil || *a.SkipStatic,
-		ParseRobots:     a.ParseRobots == nil || *a.ParseRobots,
-		PassiveOnly:     mode == "passive",
-		UseBrowser:      mode == "browser",
-		ExcludePatterns: a.ExcludePatterns,
+		SeedURL:           strings.TrimSpace(a.SeedURL),
+		MaxDepth:          a.MaxDepth,
+		MaxPages:          a.MaxPages,
+		Concurrency:       a.Concurrency,
+		RateLimitMs:       a.RateLimitMs,
+		AutoThrottle:      a.AutoThrottle == nil || *a.AutoThrottle,
+		SkipStatic:        a.SkipStatic == nil || *a.SkipStatic,
+		ParseRobots:       a.ParseRobots == nil || *a.ParseRobots,
+		PassiveOnly:       mode == "passive",
+		UseBrowser:        mode == "browser",
+		ExcludePatterns:   a.ExcludePatterns,
+		SubmitForms:       a.SubmitForms,
+		SubmitUnsafeForms: a.SubmitUnsafeForms,
+		SubmitFiles:       a.SubmitFiles,
+		MaxForms:          a.MaxForms,
+		FormMarker:        a.FormMarker,
+		FetchScripts:      a.FetchScripts == nil || *a.FetchScripts,
+		MaxScripts:        a.MaxScripts,
+		ResumeURLs:        a.ResumeURLs,
 	}
 	if cfg.MaxPages <= 0 {
 		cfg.MaxPages = 100

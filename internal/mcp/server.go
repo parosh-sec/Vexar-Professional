@@ -199,6 +199,67 @@ type Deps struct {
 	GetPendingWSFrames func() []HeldWSFrameView
 	ForwardHeldWSFrame func(id int64, opcode, dataBase64 string) error
 	DropHeldWSFrame    func(id int64)
+
+	// Intercept arming and conditional rules (extend intercept_control).
+	ArmInterceptForFlow   func(flowID int64) error
+	GetArmedIntercepts    func() []ArmedInterceptView
+	CancelArmedIntercept  func(host, path string)
+	GetInterceptRules     func() json.RawMessage
+	SetInterceptRules     func(json.RawMessage) error
+	SetInterceptResponses func(bool)
+	GetInterceptResponses func() bool
+
+	// Proxy appliance: root CA, listeners, performance.
+	GetCAInfo              func() CAInfo
+	GetTrustStatus         func() TrustStatus
+	InstallCA              func() (TrustStatus, error)
+	ExportRootCA           func() (string, error)
+	RegenerateCA           func() (CAInfo, error)
+	GetNetworkSettings     func() NetworkSettings
+	SetNetworkSettings     func(NetworkSettings) (NetworkSettings, error)
+	GetExtraListeners      func() []ExtraListenerView
+	StartExtraListener     func(addr string, invisible, enableHTTP2 bool) error
+	StopExtraListener      func(addr string) error
+	GetPerformanceSettings func() json.RawMessage
+	SetPerformanceSettings func(json.RawMessage) (json.RawMessage, error)
+	ApplyPerformancePreset func(preset string) (json.RawMessage, error)
+
+	// Scan configuration: profiles, resource pools, custom rules, defaults.
+	GetScanProfiles    func() json.RawMessage
+	SaveScanProfile    func(json.RawMessage) (json.RawMessage, error)
+	DeleteScanProfile  func(name string) json.RawMessage
+	GetResourcePools   func() json.RawMessage
+	SetResourcePools   func(json.RawMessage) error
+	GetCustomScanRules func() json.RawMessage
+	SetCustomScanRules func(json.RawMessage) error
+	GetScanDefaults    func() json.RawMessage
+	SetScanDefaults    func(json.RawMessage) (json.RawMessage, error)
+	GetScanRetention   func() int
+	SetScanRetention   func(int) int
+
+	// Scripting: Bambda auto-tag rules and the JS tamper engine.
+	GetBambdaRules   func() json.RawMessage
+	SetBambdaRules   func(json.RawMessage) error
+	ValidateBambda   func(filterExpr, colExpr string) string
+	TamperGetState   func() json.RawMessage
+	TamperGetLogs    func() json.RawMessage
+	TamperClearLogs  func()
+	TamperTestRun    func() (json.RawMessage, error)
+	TamperGetLibrary func() json.RawMessage
+	TamperSetLibrary func(json.RawMessage) error
+
+	// Local OAST listener and responder.
+	OASTLocalStatus  func() json.RawMessage
+	OASTLocalStart   func(json.RawMessage) (json.RawMessage, error)
+	OASTLocalStop    func()
+	OASTResponderGet func() json.RawMessage
+	OASTResponderSet func(json.RawMessage)
+	OASTConfigure    func(serverURL, token string, autoPoll bool) error
+
+	// Wordlist access.
+	GetWordlistPresets    func() map[string][]string
+	LoadWordlistLines     func(path string, maxLines int) ([]string, error)
+	DetectWordlistFolders func() []string
 }
 
 type IntruderRunSummary struct {
@@ -682,7 +743,7 @@ func (s *Server) HandleMessageCtx(ctx context.Context, msg []byte) ([]byte, bool
 	case "ping":
 		resp.Result = struct{}{}
 	case "tools/list":
-		resp.Result = map[string]any{"tools": toolDefs}
+		resp.Result = map[string]any{"tools": listTools()}
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`

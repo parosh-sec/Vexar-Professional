@@ -368,5 +368,86 @@ func fullFakeDeps() Deps {
 		ImportHARData:       func(data []byte) error { return nil },
 		SaveProjectToPath:   func(path string) error { return nil },
 		LoadProjectFromPath: func(path string) error { return nil },
+
+		ArmInterceptForFlow: func(flowID int64) error { return nil },
+		GetArmedIntercepts: func() []ArmedInterceptView {
+			return []ArmedInterceptView{{Host: "app.target.com", Path: "/admin", Count: 1}}
+		},
+		CancelArmedIntercept:  func(host, path string) {},
+		GetInterceptRules:     func() json.RawMessage { return json.RawMessage(`[{"id":"r1","enabled":true}]`) },
+		SetInterceptRules:     func(json.RawMessage) error { return nil },
+		SetInterceptResponses: func(bool) {},
+		GetInterceptResponses: func() bool { return false },
+
+		GetCAInfo: func() CAInfo {
+			return CAInfo{CommonName: "VEXAR Root CA", Path: "/tmp/ca.pem"}
+		},
+		GetTrustStatus: func() TrustStatus {
+			return TrustStatus{Supported: true, Trusted: true, Platform: "linux"}
+		},
+		InstallCA: func() (TrustStatus, error) {
+			return TrustStatus{Supported: true, Trusted: true, Platform: "linux"}, nil
+		},
+		ExportRootCA: func() (string, error) { return "/tmp/vexar-ca.pem", nil },
+		RegenerateCA: func() (CAInfo, error) { return CAInfo{CommonName: "VEXAR Root CA"}, nil },
+		GetNetworkSettings: func() NetworkSettings {
+			return NetworkSettings{ListenerAddr: "127.0.0.1:8080"}
+		},
+		SetNetworkSettings: func(in NetworkSettings) (NetworkSettings, error) { return in, nil },
+		GetExtraListeners: func() []ExtraListenerView {
+			return []ExtraListenerView{{Addr: "127.0.0.1:8081"}}
+		},
+		StartExtraListener: func(addr string, invisible, enableHTTP2 bool) error { return nil },
+		StopExtraListener:  func(addr string) error { return nil },
+		GetPerformanceSettings: func() json.RawMessage {
+			return json.RawMessage(`{"preset":"balanced"}`)
+		},
+		SetPerformanceSettings: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		ApplyPerformancePreset: func(preset string) (json.RawMessage, error) {
+			return json.RawMessage(`{"preset":"` + preset + `"}`), nil
+		},
+
+		GetScanProfiles: func() json.RawMessage { return json.RawMessage(`[{"name":"default"}]`) },
+		SaveScanProfile: func(raw json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(`[{"name":"saved"}]`), nil
+		},
+		DeleteScanProfile:  func(name string) json.RawMessage { return json.RawMessage(`[]`) },
+		GetResourcePools:   func() json.RawMessage { return json.RawMessage(`[{"id":"standard"}]`) },
+		SetResourcePools:   func(json.RawMessage) error { return nil },
+		GetCustomScanRules: func() json.RawMessage { return json.RawMessage(`[]`) },
+		SetCustomScanRules: func(json.RawMessage) error { return nil },
+		GetScanDefaults:    func() json.RawMessage { return json.RawMessage(`{"maxParams":20}`) },
+		SetScanDefaults: func(raw json.RawMessage) (json.RawMessage, error) {
+			return raw, nil
+		},
+		GetScanRetention: func() int { return 1000 },
+		SetScanRetention: func(v int) int { return v },
+
+		GetBambdaRules: func() json.RawMessage { return json.RawMessage(`[]`) },
+		SetBambdaRules: func(json.RawMessage) error { return nil },
+		ValidateBambda: func(filterExpr, colExpr string) string { return "" },
+		TamperGetState: func() json.RawMessage {
+			return json.RawMessage(`{"script":"// tamper","enabled":true}`)
+		},
+		TamperGetLogs:    func() json.RawMessage { return json.RawMessage(`[]`) },
+		TamperClearLogs:  func() {},
+		TamperTestRun:    func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil },
+		TamperGetLibrary: func() json.RawMessage { return json.RawMessage(`[]`) },
+		TamperSetLibrary: func(json.RawMessage) error { return nil },
+
+		OASTLocalStatus: func() json.RawMessage {
+			return json.RawMessage(`{"running":true,"httpAddr":"127.0.0.1:9999"}`)
+		},
+		OASTLocalStart: func(raw json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(`{"running":true}`), nil
+		},
+		OASTLocalStop:    func() {},
+		OASTResponderGet: func() json.RawMessage { return json.RawMessage(`{"statusCode":200}`) },
+		OASTResponderSet: func(json.RawMessage) {},
+		OASTConfigure:    func(serverURL, token string, autoPoll bool) error { return nil },
+
+		GetWordlistPresets:    func() map[string][]string { return map[string][]string{"xss": {"<script>"}} },
+		LoadWordlistLines:     func(path string, maxLines int) ([]string, error) { return []string{"admin", "login"}, nil },
+		DetectWordlistFolders: func() []string { return []string{"/tmp/SecLists"} },
 	}
 }

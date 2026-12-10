@@ -252,3 +252,34 @@ func TestCrawlRobotsSuppression403AndRedirectsAndFormsAndTemplateCap(t *testing.
 		t.Fatalf("expected >=7 visited pages, got %d", res.Visited)
 	}
 }
+
+func TestCrawlResumeURLsContinuePreviousFrontier(t *testing.T) {
+	var hits sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Store(r.URL.Path, true)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html>ok</html>`))
+	}))
+	defer srv.Close()
+
+	res, err := Crawl(t.Context(), Config{
+		SeedURL:     srv.URL + "/",
+		MaxDepth:    2,
+		MaxPages:    10,
+		Concurrency: 1,
+		ResumeURLs:  []string{srv.URL + "/resumed-a", srv.URL + "/resumed-b", "https://out-of-scope.invalid/x", srv.URL + "/"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Crawl: %v", err)
+	}
+	for _, p := range []string{"/", "/resumed-a", "/resumed-b"} {
+		if _, ok := hits.Load(p); !ok {
+			t.Errorf("expected %s to be fetched, got %v", p, res.URLs)
+		}
+	}
+	for _, u := range res.URLs {
+		if strings.Contains(u, "out-of-scope.invalid") {
+			t.Errorf("out-of-scope resume URL was enqueued: %s", u)
+		}
+	}
+}

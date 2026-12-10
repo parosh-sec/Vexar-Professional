@@ -16,11 +16,13 @@ import (
 // argsFor returns tailored arguments for stateful tools; "" means {}.
 var argsFor = map[string]func(s *Server) string{
 	"get_flow":                fixed(`{"id":1}`),
+	"plan_scan":               fixed(`{"flow_id":1}`),
 	"get_flow_bytes":          fixed(`{"id":1,"part":"request"}`),
 	"compare_flows":           fixed(`{"flow_a":1,"flow_b":2}`),
 	"annotate_flow":           fixed(`{"id":1,"note":"reviewed","color":"blue"}`),
 	"grep_flows":              fixed(`{"pattern":"users"}`),
 	"extract_attack_surface":  fixed(`{}`),
+	"confirm_differential":    fixed(`{"baseline_flow_id":1,"probe_flow_id":2,"pattern":"x"}`),
 	"send_request":            fixed(`{"raw":"GET / HTTP/1.1\r\nHost: app.target.com\r\n\r\n","scheme":"https","host":"app.target.com"}`),
 	"send_race_group":         fixed(`{"targets":[{"raw":"GET / HTTP/1.1\r\nHost: app.target.com\r\n\r\n","scheme":"https","host":"app.target.com"}],"mode":"single_packet"}`),
 	"browser_verify":          fixed(`{"url":"https://app.target.com/"}`),

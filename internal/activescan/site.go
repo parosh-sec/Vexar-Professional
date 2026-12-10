@@ -86,7 +86,7 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 		qualifying := 0
 		for _, p := range points {
 			switch p.where {
-			case "query", "body", "json", "multipart":
+			case "query", "body", "json", "multipart", "xml":
 				qualifying++
 			}
 		}
@@ -99,7 +99,7 @@ func PlanSite(flows []*proxy.Flow, include func(authority string) bool, opts Sit
 		names := make([]string, 0, len(points))
 		for _, p := range points {
 			switch p.where {
-			case "query", "body", "json", "multipart":
+			case "query", "body", "json", "multipart", "xml":
 				names = append(names, p.where+":"+p.label)
 			}
 		}

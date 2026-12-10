@@ -138,7 +138,7 @@ func filterPoints(pts []insertionPoint, skipQuery, skipBody, skipJSON bool) []in
 			if skipQuery {
 				continue
 			}
-		case "body":
+		case "body", "multipart", "xml":
 			if skipBody {
 				continue
 			}
@@ -224,39 +224,7 @@ func Run(ctx context.Context, cfg Config) ([]scanner.Finding, error) {
 			points = append(points, collectExtendedPoints(baseReq, baseBody, rem)...)
 		}
 	}
-	perPoint := 0
-	for _, key := range []string{"reflection", "sql_error", "nosqli", "traversal", "redirect", "ssti", "crlf"} {
-		if enabled(key) {
-			perPoint++
-		}
-	}
-	if cfg.Aggressive {
-		for _, key := range []string{"boolean_sql", "timing", "ssrf", "oast_blind"} {
-			if enabled(key) {
-				perPoint++
-			}
-		}
-	}
-	if cfg.Plus && enabled("plus_param") {
-		perPoint++
-	}
-	total := 1 + len(points)*perPoint
-	for _, key := range []string{"cors", "jwt", "cache_poison", "cache_deception", "graphql", "oauth", "xxe", "ws_cswsh"} {
-		if enabled(key) {
-			total++
-		}
-	}
-	if cfg.Aggressive && enabled("smuggling") {
-		total++
-	}
-	if cfg.Plus {
-		if enabled("plus_host") {
-			total++
-		}
-		if enabled("plus_request") {
-			total++
-		}
-	}
+	total := estimateRequests(cfg, len(points))
 	var (
 		beforeMu sync.Mutex
 		exMu     sync.Mutex
@@ -736,21 +704,41 @@ func (r *runner) checkReflection(ip insertionPoint) {
 		"The value of "+ip.where+" parameter '"+ip.label+"' appears in the response. Reflection alone is not a vulnerability; review its output context.")
 	r.findings[len(r.findings)-1].Kind = "observation"
 	contentType := strings.ToLower(f.Response.Headers.Get("Content-Type"))
-	if strings.Contains(contentType, "text/html") && strings.Contains(body, special) {
-		ctxKind := classifyReflectionContext(body, marker)
-		switch ctxKind {
-		case "script":
-			r.add(scanner.High, "Possible reflected XSS in "+ip.label+" (script context)",
-				"Unencoded quotes and angle brackets from "+ip.where+" parameter '"+ip.label+"' reflected inside a <script> block; verify execution risk.")
-			r.confirm("Unescaped quotes/brackets reflected inside inline script context.", r.baselineID, *r.evidenceID)
-		case "attribute":
-			r.add(scanner.Medium, "Possible reflected XSS in "+ip.label+" (HTML attribute context)",
-				"Unencoded attribute quote/tag delimiters from "+ip.where+" parameter '"+ip.label+"' reflected inside an HTML tag attribute.")
-			r.confirm("Unescaped quote delimiters reflected inside an HTML tag attribute.", r.baselineID, *r.evidenceID)
-		default:
-			r.add(scanner.Low, "Possible reflected XSS in "+ip.label,
-				"Characters < > \" ' injected via "+ip.where+" parameter '"+ip.label+"' appear unescaped in HTML. This is an unverified lead; inspect the output context and test execution.")
+	if !strings.Contains(contentType, "text/html") || !strings.Contains(body, special) {
+		return
+	}
+
+	ctxKind := classifyReflectionContext(body, marker)
+
+	// Escalate the raw-character reflection into a real payload. Only the exact
+	// payload echoed verbatim (not entity-encoded, not inside a comment) counts,
+	// and the probe stops at the first one that survives.
+	for _, cand := range xssBreakoutCandidates(ctxKind) {
+		pf := r.send(ip, cand)
+		if pf == nil {
+			continue
 		}
+		if !payloadSurvivedVerbatim(pf.Response.DecodedBodyString(), cand) {
+			continue
+		}
+		r.add(scanner.High, "Confirmed reflected XSS in "+ip.label+" ("+ctxKind+" context)",
+			"A context-appropriate payload ("+cand+") injected via "+ip.where+" parameter '"+ip.label+"' was echoed verbatim without encoding; verify execution in a browser.")
+		r.confirm("Working XSS payload reflected unencoded in the response.", r.baselineID, *r.evidenceID)
+		return
+	}
+
+	switch ctxKind {
+	case "script":
+		r.add(scanner.High, "Possible reflected XSS in "+ip.label+" (script context)",
+			"Unencoded quotes and angle brackets from "+ip.where+" parameter '"+ip.label+"' reflected inside a <script> block; verify execution risk.")
+		r.confirm("Unescaped quotes/brackets reflected inside inline script context.", r.baselineID, *r.evidenceID)
+	case "attribute":
+		r.add(scanner.Medium, "Possible reflected XSS in "+ip.label+" (HTML attribute context)",
+			"Unencoded attribute quote/tag delimiters from "+ip.where+" parameter '"+ip.label+"' reflected inside an HTML tag attribute.")
+		r.confirm("Unescaped quote delimiters reflected inside an HTML tag attribute.", r.baselineID, *r.evidenceID)
+	default:
+		r.add(scanner.Low, "Possible reflected XSS in "+ip.label,
+			"Characters < > \" ' injected via "+ip.where+" parameter '"+ip.label+"' appear unescaped in HTML. This is an unverified lead; inspect the output context and test execution.")
 	}
 }
 
@@ -1219,6 +1207,12 @@ func collectPoints(baseReq *http.Request, baseBody []byte, max int) []insertionP
 					},
 				})
 			}
+		}
+	case isXMLContentType(ct) && len(baseBody) > 0:
+		pts = append(pts, collectXMLPoints(baseReq, baseBody)...)
+	default:
+		if len(baseBody) > 0 && !hasStructuredBody(ct) {
+			pts = append(pts, rawBodyPoint(baseReq, baseBody))
 		}
 	}
 

@@ -1106,13 +1106,17 @@ func (s *Server) manageSessionRulesTool(args json.RawMessage) toolResult {
 
 func (s *Server) interceptControlTool(args json.RawMessage) toolResult {
 	var a struct {
-		Action             string `json:"action"`
-		ID                 int64  `json:"id"`
-		Raw                string `json:"raw"`
-		RawBase64          string `json:"raw_base64"`
-		PreserveCL         bool   `json:"preserve_cl"`
-		InterceptRequests  *bool  `json:"intercept_requests"`
-		InterceptResponses *bool  `json:"intercept_responses"`
+		Action             string          `json:"action"`
+		ID                 int64           `json:"id"`
+		Raw                string          `json:"raw"`
+		RawBase64          string          `json:"raw_base64"`
+		PreserveCL         bool            `json:"preserve_cl"`
+		InterceptRequests  *bool           `json:"intercept_requests"`
+		InterceptResponses *bool           `json:"intercept_responses"`
+		FlowID             int64           `json:"flow_id"`
+		Host               string          `json:"host"`
+		Path               string          `json:"path"`
+		Rules              json.RawMessage `json:"rules"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errorResult("invalid arguments: %v", err)
@@ -1213,9 +1217,108 @@ func (s *Server) interceptControlTool(args json.RawMessage) toolResult {
 			return errorResult("failed to toggle intercept: %s", err.Error())
 		}
 		return textResult("Updated intercept flags.")
+
+	case "arm":
+		if !s.canEdit() {
+			return errorResult("intercept_control arm requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.ArmInterceptForFlow == nil {
+			return errorResult("Intercept arming is unavailable in this session")
+		}
+		if a.FlowID <= 0 {
+			return errorResult("flow_id is required for arm")
+		}
+		if err := s.deps.ArmInterceptForFlow(a.FlowID); err != nil {
+			return errorResult("arm failed: %s", err.Error())
+		}
+		return textResult("Armed Intercept for the request shape of flow #%d.", a.FlowID)
+
+	case "armed_list":
+		if s.deps.GetArmedIntercepts == nil {
+			return errorResult("Intercept arming is unavailable in this session")
+		}
+		items := s.deps.GetArmedIntercepts()
+		return textResult("Armed intercepts: %d\n%s", len(items), mustJSON(items))
+
+	case "cancel_armed":
+		if !s.canEdit() {
+			return errorResult("intercept_control cancel_armed requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.CancelArmedIntercept == nil {
+			return errorResult("Intercept arming is unavailable in this session")
+		}
+		if strings.TrimSpace(a.Host) == "" || strings.TrimSpace(a.Path) == "" {
+			return errorResult("host and path are required for cancel_armed")
+		}
+		s.deps.CancelArmedIntercept(strings.TrimSpace(a.Host), strings.TrimSpace(a.Path))
+		return textResult("Cancelled armed intercept for %s%s.", a.Host, a.Path)
+
+	case "rules_get":
+		if s.deps.GetInterceptRules == nil {
+			return errorResult("Intercept rules are unavailable in this session")
+		}
+		return textResult("Conditional intercept rules:\n%s", mustJSONIndent(s.deps.GetInterceptRules()))
+
+	case "rules_set":
+		if !s.canEdit() {
+			return errorResult("intercept_control rules_set requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.SetInterceptRules == nil {
+			return errorResult("Intercept rules are unavailable in this session")
+		}
+		if len(a.Rules) == 0 {
+			return errorResult("rules array is required")
+		}
+		if err := s.deps.SetInterceptRules(a.Rules); err != nil {
+			return errorResult("rules rejected: %s", err.Error())
+		}
+		return textResult("Updated conditional intercept rules.")
+
+	case "responses_get":
+		if s.deps.GetInterceptResponses == nil {
+			return errorResult("response interception state is unavailable in this session")
+		}
+		return textResult("Response interception enabled=%v.", s.deps.GetInterceptResponses())
+
+	case "responses_set":
+		if !s.canEdit() {
+			return errorResult("intercept_control responses_set requires read-and-test access in VEXAR's AI settings")
+		}
+		if s.deps.SetInterceptResponses == nil {
+			return errorResult("response interception state is unavailable in this session")
+		}
+		if a.InterceptResponses == nil {
+			return errorResult("intercept_responses is required for responses_set")
+		}
+		s.deps.SetInterceptResponses(*a.InterceptResponses)
+		return textResult("Response interception enabled=%v.", *a.InterceptResponses)
+
 	default:
 		return errorResult("unsupported intercept_control action %q", action)
 	}
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func mustJSONIndent(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "{}"
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return string(raw)
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
 }
 
 func (s *Server) getSessionStateTool() toolResult {
