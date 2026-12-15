@@ -109,6 +109,11 @@ const PAYLOAD_MODE_OPTIONS = [
 ].map(([value, label]) => ({ value, label }));
 
 const PRESET_OPTIONS = [
+  ["quick_test_quick", "Quick Test — Quick (all classes)"],
+  ["quick_test_standard", "Quick Test — Standard (all classes)"],
+  ["quick_test_full", "Quick Test — Full (all classes, aggressive)"],
+  ["blind_xss", "XSS — Blind (OAST)"],
+  ["nosql_auth_bypass", "NoSQL — Auth Bypass"],
   ["sqli_auth_bypass", "SQL Injection — Auth Bypass"],
   ["sqli_polyglots", "SQLi — Polyglots & Time/Union"],
   ["xss_basic", "XSS — Basic Probes"],

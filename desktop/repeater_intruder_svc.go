@@ -17,6 +17,7 @@ import (
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/race"
 	"github.com/vexar/vexar/internal/repeater"
+	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/storage"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -495,6 +496,13 @@ type IntruderConfig struct {
 	Encoder string `json:"encoder,omitempty"`
 	// InsertionContext overrides automatic context detection for a position.
 	InsertionContext string `json:"insertionContext,omitempty"`
+	// PreserveCL skips Content-Length auto-fix (request-smuggling tests).
+	PreserveCL bool `json:"preserveCL,omitempty"`
+	// MatchReplace holds per-attack Match & Replace rules (MCP-driven only;
+	// the desktop UI uses global rules). Applied after global middleware.
+	MatchReplace []rules.Rule `json:"matchReplace,omitempty"`
+	// Name overrides the derived run label when set.
+	Name string `json:"name,omitempty"`
 }
 
 // resolvePayloads expands Specs when present, otherwise returns the literal
@@ -578,6 +586,9 @@ type intruderRunState struct {
 }
 
 func deriveAttackName(seq int, cfg IntruderConfig) string {
+	if strings.TrimSpace(cfg.Name) != "" {
+		return cfg.Name
+	}
 	line, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimLeft(cfg.Template, "\r\n"), "\r\n", "\n"), "\n")
 	parts := strings.Fields(line)
 	label := ""
@@ -1282,6 +1293,14 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 			}
 		}
 	}
+	mw := a.outboundMiddleware()
+	if len(cfg.MatchReplace) > 0 {
+		mrSet := rules.NewSet()
+		if err := mrSet.Replace(cfg.MatchReplace); err != nil {
+			return nil, nil, err
+		}
+		mw = proxy.WrapMiddlewareRules(mw, mrSet)
+	}
 	att, err := intruder.NewAttack(tmpl, intruder.Config{
 		Type:             intruder.AttackType(cfg.Type),
 		Scheme:           cfg.Scheme,
@@ -1306,7 +1325,8 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		Protocol:         cfg.Protocol,
 		IncludeBaseline:  cfg.IncludeBaseline,
 		MaxRequests:      cfg.MaxRequests,
-		Middleware:       a.outboundMiddleware(),
+		PreserveCL:       cfg.PreserveCL,
+		Middleware:       mw,
 		Encoder:          cfg.Encoder,
 		InsertionContext: intruder.PayloadContext(cfg.InsertionContext),
 		PayloadFlags:     cfg.PayloadFlags,

@@ -81,6 +81,77 @@ func TestExpandPayloadRefsBlocksDestructive(t *testing.T) {
 	}
 }
 
+func TestExpandPayloadRefsOffsetAndProcessors(t *testing.T) {
+	sets, _, warnings, _ := expandPayloadRefs(
+		[]PayloadRef{{ID: "xss_basic", Offset: 1, Limit: 2, Processors: []intruder.Processor{intruder.ProcUpper}}},
+		nil, "https", "app.target.com", "aggressive", false, false,
+	)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if len(sets) != 1 || len(sets[0]) != 2 {
+		t.Fatalf("expected 1 set of 2 payloads, got %v", sets)
+	}
+	src := intruder.GetPresetWordlist("xss_basic")
+	for i, want := range src[1:3] {
+		if sets[0][i] != strings.ToUpper(want) {
+			t.Errorf("payload %d = %q, want upper(%q)", i, sets[0][i], want)
+		}
+	}
+}
+
+func TestStartIntruderFullControlPassthrough(t *testing.T) {
+	var captured IntruderAttackRequest
+	s := NewServer(Deps{
+		Store: history.New(10),
+		StartIntruderRun: func(req IntruderAttackRequest) (string, int, error) {
+			captured = req
+			return "7", 1, nil
+		},
+	}, func() Options { return Options{Level: LevelReadWrite, UnlimitedBudget: true, AllowAllScope: true} })
+
+	args := `{"type":"sniper","scheme":"https","host":"app.target.com","name":"my run",` +
+		`"template":"GET /?q=§1§ HTTP/1.1\r\nHost: app.target.com\r\n\r\n",` +
+		`"payloads":[["a","b"]],"threads":3,"delay_ms":50,"pool_id":"gentle","preserve_cl":true,` +
+		`"encoder":"url","insertion_context":"json","max_redirects":99,` +
+		`"extract_rules":[{"name":"tok","type":"regex","regex":"tok=([a-z0-9]+)"},{"name":"sess","type":"delim","startDelim":"s=","endDelim":";"}],` +
+		`"chaining":{"enabled":true,"extractIndex":1,"targetPos":0,"initialValue":"init"},` +
+		`"match_replace":[{"name":"hdr","match":"X-A: 1","replace":"X-A: 2"}]}`
+	res, ok := s.callTool("start_intruder_attack", json.RawMessage(args))
+	if !ok || res.IsError {
+		t.Fatalf("attack failed: %+v", res)
+	}
+	if captured.Name != "my run" || captured.PoolID != "gentle" || !captured.PreserveCL {
+		t.Errorf("name/pool_id/preserve_cl not captured: %+v", captured)
+	}
+	if captured.Encoder != "url" || captured.InsertionContext != "json" {
+		t.Errorf("encoder/insertion_context not captured: %+v", captured)
+	}
+	if len(captured.ExtractRules) != 2 || captured.ExtractRules[1].StartDelim != "s=" {
+		t.Errorf("extract_rules not captured: %+v", captured.ExtractRules)
+	}
+	if captured.Chaining == nil || !captured.Chaining.Enabled || captured.Chaining.ExtractIndex != 1 {
+		t.Errorf("chaining not captured: %+v", captured.Chaining)
+	}
+	if captured.MaxRedirects != 25 {
+		t.Errorf("max_redirects should clamp to 25, got %d", captured.MaxRedirects)
+	}
+	if len(captured.MatchReplace) != 1 {
+		t.Fatalf("match_replace not captured: %+v", captured.MatchReplace)
+	}
+	rule := captured.MatchReplace[0].ToRule()
+	if !rule.Enabled || rule.Phase != "request" || rule.Part != "body" {
+		t.Errorf("match_replace defaults wrong: %+v", rule)
+	}
+
+	// Invalid regex in a per-attack rule must be rejected before launch.
+	res, ok = s.callTool("start_intruder_attack", json.RawMessage(
+		`{"scheme":"https","host":"app.target.com","template":"GET /?q=§1§ HTTP/1.1\r\nHost: app.target.com\r\n\r\n","payloads":[["a"]],"match_replace":[{"match":"[","replace":"x"}]}`))
+	if !ok || !res.IsError {
+		t.Fatalf("expected invalid match_replace regex to be rejected, got %+v", res)
+	}
+}
+
 func TestStartIntruderWithOnlyPayloadRefs(t *testing.T) {
 	var captured IntruderAttackRequest
 	s := NewServer(Deps{

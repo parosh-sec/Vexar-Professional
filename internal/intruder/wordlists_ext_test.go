@@ -46,6 +46,8 @@ func TestExpandedWordlistIntegrity(t *testing.T) {
 		"mcp_attacks", "framework_specific", "virtual_hosts",
 		"insecure_management_interface", "dos_payloads",
 		"request_smuggling_payloads",
+		"blind_xss", "nosql_auth_bypass",
+		"quick_test_quick", "quick_test_standard", "quick_test_full",
 	}
 	for _, key := range required {
 		if _, ok := all[key]; !ok {

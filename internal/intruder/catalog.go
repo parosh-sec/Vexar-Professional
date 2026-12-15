@@ -206,6 +206,7 @@ var wordlistCatalog = map[string]WordlistMeta{
 	"xss_tags":               wm("xss_tags", "XSS — Tags", "XSS", "cross-site-scripting", "HTML tags that execute or load script.", ctxWeb, SafetyIntrusive, FlagXSS|FlagReflection),
 	"xss_vue":                wm("xss_vue", "XSS — Vue", "XSS", "cross-site-scripting", "Vue template injection and directive escapes.", ctxWeb, SafetyIntrusive, FlagXSS|FlagReflection),
 	"xss_waf_bypass":         wm("xss_waf_bypass", "XSS — WAF Bypass", "XSS", "cross-site-scripting", "Encoding and syntax tricks to bypass filters.", ctxWeb, SafetyIntrusive, FlagXSS|FlagReflection),
+	"blind_xss":              wm("blind_xss", "XSS — Blind (OAST)", "XSS", "cross-site-scripting", "Stored/blind XSS probes that call back to an OAST domain with cookie and page data.", ctxWeb, SafetyAggressive, FlagXSS|FlagOOB|FlagReflection),
 
 	// ----------------------------------------------------------- Injection
 	"cmd_injection":                  wm("cmd_injection", "Command Injection — Unix", "Injection", "command-injection", "Shell metacharacter and command chaining payloads.", ctxInj, SafetyIntrusive, FlagCommandInjection),
@@ -219,6 +220,7 @@ var wordlistCatalog = map[string]WordlistMeta{
 	"xpath_injection":                wm("xpath_injection", "XPath Injection", "Injection", "xpath-injection", "XPath boolean and auth-bypass payloads.", ctxQueryForm, SafetyIntrusive, FlagXPath),
 	"nosqli_payloads":                wm("nosqli_payloads", "NoSQL Injection", "Injection", "nosql-injection", "Operator injection and JS execution in queries.", ctxQueryForm, SafetyIntrusive, FlagNoSQLi),
 	"nosql_operators":                wm("nosql_operators", "NoSQL — Operators", "Injection", "nosql-injection", "JSON operator objects ($ne, $gt, $regex, $where).", []PayloadContext{CtxJSON, CtxGraphQL}, SafetyIntrusive, FlagNoSQLi),
+	"nosql_auth_bypass":              wm("nosql_auth_bypass", "NoSQL — Auth Bypass", "Injection", "nosql-injection", "Operator and $where login bypass payloads for JSON/form auth endpoints.", ctxQueryForm, SafetyIntrusive, FlagNoSQLi|FlagAuthBypass),
 	"crlf_header_injection":          wm("crlf_header_injection", "CRLF / Header Injection", "Injection", "crlf-injection", "Carriage-return/line-feed injection for header splitting.", ctxHdr, SafetyIntrusive, FlagCRLF),
 	"email_header_injection":         wm("email_header_injection", "Email Header Injection", "Injection", "email-header-injection", "Bcc/Cc/To injection in mail-sending parameters.", ctxHdr, SafetyIntrusive, FlagCRLF),
 	"host_header_injection":          wm("host_header_injection", "Host Header Injection", "Injection", "host-header-injection", "Host/X-Forwarded-Host overrides for poisoning and SSRF.", ctxHdr, SafetyIntrusive, FlagCRLF|FlagSSRF),
@@ -328,6 +330,11 @@ var wordlistCatalog = map[string]WordlistMeta{
 	// --------------------------------------------------- RCE / error leaks
 	"log4shell_payloads": wm("log4shell_payloads", "Log4Shell / JNDI", "RCE", "log4shell", "JNDI lookup payloads; require an OAST domain.", ctxHdr, SafetyAggressive, FlagCommandInjection|FlagOOB),
 	"orm_leak":           wm("orm_leak", "ORM Leak", "Injection", "orm-error-leak", "Signatures that reveal ORM/stack internals in errors.", ctxInj, SafetyIntrusive, FlagSQLi|FlagReflection),
+
+	// ------------------------------------------------------ Quick test tiers
+	"quick_test_quick":    wm("quick_test_quick", "Quick Test — Quick", "Quick Test", "quick-test", "Pinpoint probes for every class. ~100 requests; start here.", ctxAny, SafetyIntrusive, FlagReflection),
+	"quick_test_standard": wm("quick_test_standard", "Quick Test — Standard", "Quick Test", "quick-test", "Quick probes plus a depth pass over every class. A few hundred requests.", ctxAny, SafetyIntrusive, FlagReflection),
+	"quick_test_full":     wm("quick_test_full", "Quick Test — Full", "Quick Test", "quick-test", "Deep pass including time-based and blind sources. Slow; aggressive only.", ctxAny, SafetyAggressive, FlagReflection|FlagTimeBased),
 }
 
 // catalogPlaceholders declares OAST-dependent tokens for lists that otherwise
@@ -351,6 +358,8 @@ var catalogPlaceholders = map[string][]string{
 	"xss_basic":              {"{{OAST}}"},
 	"argument_injection":     {"{{OAST}}"},
 	"jwt_payloads":           {"{{OAST}}"},
+	"blind_xss":              {"{{OAST}}"},
+	"oauth_fuzz_params":      {"{{ATTACKER_HOST}}"},
 }
 
 func init() {
@@ -471,6 +480,8 @@ func normalizeTaxonomy(id, rawCat, vulnClass string) (string, string) {
 		default:
 			return "AI & Automation", "Prompt Injection"
 		}
+	case "Quick Test":
+		return "Quick Test", "All Classes"
 	case "Resource":
 		if vulnClass == "race-condition" {
 			return "Resource & DoS", "Race Condition"

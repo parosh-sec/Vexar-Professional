@@ -151,6 +151,12 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 				payloads = append(payloads, sp.Generate())
 			}
 		}
+		mw := in.Middleware
+		if mrSet, merr := mcp.BuildRuleSet(req.MatchReplace); merr != nil {
+			return "", 0, merr
+		} else if mrSet != nil {
+			mw = proxy.WrapMiddlewareRules(mw, mrSet)
+		}
 		att, err := intruder.NewAttack(tmpl, intruder.Config{
 			Type:             intruder.AttackType(req.Type),
 			Scheme:           req.Scheme,
@@ -161,15 +167,22 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 			GrepMatch:        req.GrepMatch,
 			ExtractGrep:      req.ExtractGrep,
 			ExtractGreps:     req.ExtractGreps,
+			ExtractRules:     req.ExtractRules,
+			Chaining:         req.Chaining,
 			FollowRedirects:  req.FollowRedirects,
 			RedirectPolicy:   req.RedirectPolicy,
+			MaxRedirects:     req.MaxRedirects,
 			RetryOnRateLimit: req.RetryOnRateLimit,
 			Protocol:         req.Protocol,
 			IncludeBaseline:  req.IncludeBaseline,
 			MaxRequests:      req.MaxRequests,
+			PreserveCL:       req.PreserveCL,
+			Encoder:          req.Encoder,
+			InsertionContext: intruder.PayloadContext(req.InsertionContext),
+			PayloadFlags:     req.PayloadFlags,
 			InsecureUpstream: getInsecure(),
 			UpstreamProxy:    getUpstream(),
-			Middleware:       in.Middleware,
+			Middleware:       mw,
 			ScopeCheck:       urlScope,
 		})
 		if err != nil {
@@ -179,9 +192,13 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 		intrMu.Lock()
 		intrSeq++
 		runID := fmt.Sprintf("%d", intrSeq)
+		runName := req.Name
+		if runName == "" {
+			runName = fmt.Sprintf("Attack #%d — %s", intrSeq, req.Host)
+		}
 		run := &cliIntruderRun{
 			id:        runID,
-			name:      fmt.Sprintf("Attack #%d — %s", intrSeq, req.Host),
+			name:      runName,
 			status:    "running",
 			planned:   att.Count(),
 			startedAt: time.Now().UnixMilli(),
@@ -212,8 +229,9 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 					run.results = append(run.results, mcp.IntruderResultSummary{
 						Index: res.Index, Payloads: res.Payloads, StatusCode: res.StatusCode,
 						Length: res.Length, DurationMs: res.DurationMs, Matched: res.Matched,
-						Extracted: res.Extracted, ExtractedVals: res.ExtractedValues,
+						Extracted: res.Extracted, ExtractedVals: res.ExtractedValues, ExtractedMap: res.ExtractedMap,
 						LengthDelta: res.LengthDelta, StatusChanged: res.StatusChanged, Error: res.Error,
+						Signals: res.Signals, Confidence: res.Confidence, Confirmed: res.Confirmed, SentPayloads: res.SentPayloads,
 					})
 				}
 				if res.Flow != nil {

@@ -361,6 +361,77 @@ type ProxyConfigUpdate struct {
 type PayloadRef struct {
 	ID    string `json:"id"`
 	Limit int    `json:"limit,omitempty"`
+	// Offset skips the first Offset payloads of the list (paging).
+	Offset int `json:"offset,omitempty"`
+	// Processors ("url", "base64", "lower", ...) are applied to every
+	// payload in the set, in order, after placeholder resolution.
+	Processors []intruder.Processor `json:"processors,omitempty"`
+	// ProcessorSteps are ordered parameterized transforms/skip rules.
+	ProcessorSteps []intruder.ProcessorStep `json:"processor_steps,omitempty"`
+}
+
+// MatchReplaceRule is a per-attack Match & Replace rule. Unlike the global
+// rules managed by add_rule, these apply only to this attack's traffic.
+// Phase defaults to "request" and Part to "body" when omitted; Enabled
+// defaults to true.
+type MatchReplaceRule struct {
+	Name    string `json:"name,omitempty"`
+	Phase   string `json:"phase,omitempty"`
+	Part    string `json:"part,omitempty"`
+	Match   string `json:"match"`
+	Replace string `json:"replace"`
+	Host    string `json:"host,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
+}
+
+// ToRule converts to a compiled-ready rules.Rule with MCP defaults applied.
+func (r MatchReplaceRule) ToRule() rules.Rule {
+	phase := r.Phase
+	if phase == "" {
+		phase = string(rules.PhaseRequest)
+	}
+	part := r.Part
+	if part == "" {
+		part = string(rules.PartBody)
+	}
+	enabled := true
+	if r.Enabled != nil {
+		enabled = *r.Enabled
+	}
+	return rules.Rule{
+		Name:    r.Name,
+		Enabled: enabled,
+		Phase:   rules.Phase(phase),
+		Part:    rules.Part(part),
+		Match:   r.Match,
+		Replace: r.Replace,
+		Host:    r.Host,
+	}
+}
+
+// MatchReplaceToRules converts a per-attack rule list for engine configs.
+func MatchReplaceToRules(in []MatchReplaceRule) []rules.Rule {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]rules.Rule, 0, len(in))
+	for _, r := range in {
+		out = append(out, r.ToRule())
+	}
+	return out
+}
+
+// BuildRuleSet compiles per-attack rules into a rules.Set ready to apply.
+func BuildRuleSet(in []MatchReplaceRule) (*rules.Set, error) {
+	rulesList := MatchReplaceToRules(in)
+	if len(rulesList) == 0 {
+		return nil, nil
+	}
+	set := rules.NewSet()
+	if err := set.Replace(rulesList); err != nil {
+		return nil, err
+	}
+	return set, nil
 }
 
 // IntruderVars supplies runtime values for {{TOKEN}} placeholder resolution.
@@ -374,35 +445,41 @@ type IntruderVars struct {
 }
 
 type IntruderAttackRequest struct {
-	FromFlowID       int64                  `json:"from_flow_id,omitempty"`
-	Selections       []string               `json:"selections,omitempty"`
-	Type             string                 `json:"type"`
-	Scheme           string                 `json:"scheme"`
-	Host             string                 `json:"host"`
-	Template         string                 `json:"template"`
-	Marker           string                 `json:"marker,omitempty"`
-	Payloads         [][]string             `json:"payloads,omitempty"`
-	Specs            []intruder.PayloadSpec `json:"specs,omitempty"`
-	PayloadRefs      []PayloadRef           `json:"payload_refs,omitempty"`
-	PayloadFlags     []intruder.PayloadFlag `json:"payload_flags,omitempty"`
-	Vars             *IntruderVars          `json:"vars,omitempty"`
-	SafetyMax        string                 `json:"safety_max,omitempty"`
-	AllowDestructive bool                   `json:"allow_destructive,omitempty"`
-	AllowDOS         bool                   `json:"allow_dos,omitempty"`
-	GrepMatch        string                 `json:"grep_match,omitempty"`
-	ExtractGrep      string                 `json:"extract_grep,omitempty"`
-	ExtractGreps     []string               `json:"extract_greps,omitempty"`
-	FollowRedirects  bool                   `json:"follow_redirects,omitempty"`
-	RedirectPolicy   string                 `json:"redirect_policy,omitempty"`
-	MaxRedirects     int                    `json:"max_redirects,omitempty"`
-	RetryOnRateLimit bool                   `json:"retry_on_rate_limit,omitempty"`
-	Protocol         string                 `json:"protocol,omitempty"`
-	IncludeBaseline  bool                   `json:"include_baseline,omitempty"`
-	MaxRequests      int                    `json:"max_requests,omitempty"`
-	Threads          int                    `json:"threads,omitempty"`
-	DelayMs          int                    `json:"delay_ms,omitempty"`
-	Encoder          string                 `json:"encoder,omitempty"`
-	InsertionContext string                 `json:"insertion_context,omitempty"`
+	FromFlowID       int64                    `json:"from_flow_id,omitempty"`
+	Selections       []string                 `json:"selections,omitempty"`
+	Type             string                   `json:"type"`
+	Scheme           string                   `json:"scheme"`
+	Host             string                   `json:"host"`
+	Template         string                   `json:"template"`
+	Marker           string                   `json:"marker,omitempty"`
+	Payloads         [][]string               `json:"payloads,omitempty"`
+	Specs            []intruder.PayloadSpec   `json:"specs,omitempty"`
+	PayloadRefs      []PayloadRef             `json:"payload_refs,omitempty"`
+	PayloadFlags     []intruder.PayloadFlag   `json:"payload_flags,omitempty"`
+	Vars             *IntruderVars            `json:"vars,omitempty"`
+	SafetyMax        string                   `json:"safety_max,omitempty"`
+	AllowDestructive bool                     `json:"allow_destructive,omitempty"`
+	AllowDOS         bool                     `json:"allow_dos,omitempty"`
+	GrepMatch        string                   `json:"grep_match,omitempty"`
+	ExtractGrep      string                   `json:"extract_grep,omitempty"`
+	ExtractGreps     []string                 `json:"extract_greps,omitempty"`
+	ExtractRules     []intruder.ExtractRule   `json:"extract_rules,omitempty"`
+	Chaining         *intruder.RecursiveChain `json:"chaining,omitempty"`
+	PoolID           string                   `json:"pool_id,omitempty"`
+	PreserveCL       bool                     `json:"preserve_cl,omitempty"`
+	Name             string                   `json:"name,omitempty"`
+	MatchReplace     []MatchReplaceRule       `json:"match_replace,omitempty"`
+	FollowRedirects  bool                     `json:"follow_redirects,omitempty"`
+	RedirectPolicy   string                   `json:"redirect_policy,omitempty"`
+	MaxRedirects     int                      `json:"max_redirects,omitempty"`
+	RetryOnRateLimit bool                     `json:"retry_on_rate_limit,omitempty"`
+	Protocol         string                   `json:"protocol,omitempty"`
+	IncludeBaseline  bool                     `json:"include_baseline,omitempty"`
+	MaxRequests      int                      `json:"max_requests,omitempty"`
+	Threads          int                      `json:"threads,omitempty"`
+	DelayMs          int                      `json:"delay_ms,omitempty"`
+	Encoder          string                   `json:"encoder,omitempty"`
+	InsertionContext string                   `json:"insertion_context,omitempty"`
 }
 
 type IntruderResultSummary struct {
@@ -414,6 +491,7 @@ type IntruderResultSummary struct {
 	Matched       bool              `json:"matched"`
 	Extracted     string            `json:"extracted,omitempty"`
 	ExtractedVals []string          `json:"extractedValues,omitempty"`
+	ExtractedMap  map[string]string `json:"extractedMap,omitempty"`
 	LengthDelta   int               `json:"lengthDelta,omitempty"`
 	StatusChanged bool              `json:"statusChanged,omitempty"`
 	Error         string            `json:"error,omitempty"`

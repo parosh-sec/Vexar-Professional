@@ -21,12 +21,24 @@ func init() {
 		encodingWordlists,
 		finalWordlists,
 		researchWordlists,
+		expandedXSSWordlists,
+		expandedWebWordlists,
+		expandedInfraWordlists,
+		expandedAuthWordlists,
+		expandedClientWordlists,
+		expandedMiscWordlists,
+		expandedAPIWordlists,
+		expandedMoreWordlists,
+		expandedLabWordlists,
 	} {
 		for key, list := range m {
 			presetWordlists[key] = append(presetWordlists[key], list...)
 		}
 	}
 	for key, list := range generatedWordlists() {
+		presetWordlists[key] = append(presetWordlists[key], list...)
+	}
+	for key, list := range buildQuickTestWordlists(presetWordlists) {
 		presetWordlists[key] = append(presetWordlists[key], list...)
 	}
 	for key, list := range presetWordlists {

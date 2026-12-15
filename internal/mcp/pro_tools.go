@@ -326,6 +326,17 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 	if a.DelayMs < 0 {
 		a.DelayMs = 0
 	}
+	if a.MaxRedirects < 0 {
+		a.MaxRedirects = 0
+	} else if a.MaxRedirects > 25 {
+		a.MaxRedirects = 25
+	}
+	if a.Chaining != nil && a.Chaining.Enabled && a.Chaining.TargetPos < 0 {
+		return errorResult("chaining.targetPos must be >= 0")
+	}
+	if _, err := BuildRuleSet(a.MatchReplace); err != nil {
+		return errorResult("invalid match_replace rule: %s", err.Error())
+	}
 	if a.Scheme == "" {
 		a.Scheme = "https"
 	}
@@ -358,6 +369,10 @@ func (s *Server) startIntruderAttack(args json.RawMessage) toolResult {
 		for j := range a.Specs[i].List {
 			a.Specs[i].List[j] = s.secrets.unmask(a.Specs[i].List[j])
 		}
+	}
+	for i := range a.MatchReplace {
+		a.MatchReplace[i].Replace = s.secrets.unmask(a.MatchReplace[i].Replace)
+		a.MatchReplace[i].Match = s.secrets.unmask(a.MatchReplace[i].Match)
 	}
 
 	effective := a.Payloads

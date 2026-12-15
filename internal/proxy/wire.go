@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/rules"
 	"golang.org/x/net/http2"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -97,6 +98,47 @@ type SenderMiddleware struct {
 	PrepareRequestCtx func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error)
 	OnResponse        func(tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow) *Flow
 	OnResponseCtx     func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow, skipSession bool) *Flow
+}
+
+// WrapMiddlewareRules layers a per-attack rules.Set on top of an existing
+// SenderMiddleware (which may be nil) without mutating global rules.
+func WrapMiddlewareRules(base *SenderMiddleware, extra *rules.Set) *SenderMiddleware {
+	if extra == nil {
+		return base
+	}
+	return &SenderMiddleware{
+		PrepareRequestCtx: func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error) {
+			cur := raw
+			if base != nil {
+				var drop bool
+				var err error
+				switch {
+				case base.PrepareRequestCtx != nil:
+					cur, drop, err = base.PrepareRequestCtx(ctx, tool, scheme, host, cur, skipSession)
+				case base.PrepareRequest != nil:
+					cur, drop, err = base.PrepareRequest(tool, scheme, host, cur)
+				}
+				if err != nil || drop {
+					return cur, drop, err
+				}
+			}
+			return extra.Apply(rules.PhaseRequest, host, cur), false, nil
+		},
+		OnResponseCtx: func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow, skipSession bool) *Flow {
+			if base != nil {
+				switch {
+				case base.OnResponseCtx != nil:
+					f = base.OnResponseCtx(ctx, tool, scheme, host, reqRaw, f, retryFn, skipSession)
+				case base.OnResponse != nil:
+					f = base.OnResponse(tool, scheme, host, reqRaw, f, retryFn)
+				}
+			}
+			if f != nil && len(f.Response.Raw) > 0 {
+				f.Response.Raw = extra.Apply(rules.PhaseResponse, host, f.Response.Raw)
+			}
+			return f
+		},
+	}
 }
 
 // Sender issues one-off requests outside the intercepting listener, used by

@@ -122,12 +122,23 @@ func expandPayloadRefs(refs []PayloadRef, vars *IntruderVars, scheme, host, safe
 			continue
 		}
 		list := intruder.GetPresetWordlist(id)
+		if ref.Offset > 0 {
+			if ref.Offset >= len(list) {
+				warnings = append(warnings, fmt.Sprintf("%s: offset %d beyond list length %d", id, ref.Offset, len(list)))
+				continue
+			}
+			list = list[ref.Offset:]
+		}
 		if ref.Limit > 0 && len(list) > ref.Limit {
 			list = list[:ref.Limit]
 		}
 		res := intruder.ResolveList(list, rv)
-		if len(res.Payloads) > 0 {
-			sets = append(sets, res.Payloads)
+		payloads := res.Payloads
+		if len(payloads) > 0 && (len(ref.Processors) > 0 || len(ref.ProcessorSteps) > 0) {
+			payloads = (intruder.PayloadSpec{List: payloads, Processors: ref.Processors, ProcessorSteps: ref.ProcessorSteps}).Generate()
+		}
+		if len(payloads) > 0 {
+			sets = append(sets, payloads)
 			flags = append(flags, meta.Flags)
 		}
 		if res.Skipped > 0 {
@@ -150,15 +161,17 @@ func sortedKeys(m map[string]int) []string {
 // listIntruderPayloadsTool browses the payload catalog without dumping bodies.
 func (s *Server) listIntruderPayloadsTool(args json.RawMessage) toolResult {
 	var a struct {
-		Category    string `json:"category"`
-		Subcategory string `json:"subcategory"`
-		Context     string `json:"context"`
-		SafetyMax   string `json:"safety_max"`
-		Query       string `json:"query"`
-		Limit       int    `json:"limit"`
+		Category         string `json:"category"`
+		Subcategory      string `json:"subcategory"`
+		Context          string `json:"context"`
+		SafetyMax        string `json:"safety_max"`
+		AllowDestructive bool   `json:"allow_destructive"`
+		AllowDOS         bool   `json:"allow_dos"`
+		Query            string `json:"query"`
+		Limit            int    `json:"limit"`
 	}
 	_ = json.Unmarshal(args, &a)
-	allowed, _ := parseSafetyLimit(a.SafetyMax, false, false)
+	allowed, _ := parseSafetyLimit(a.SafetyMax, a.AllowDestructive, a.AllowDOS)
 	ctx := intruder.CtxAny
 	if strings.TrimSpace(a.Context) != "" {
 		ctx = intruder.PayloadContext(strings.ToLower(strings.TrimSpace(a.Context)))

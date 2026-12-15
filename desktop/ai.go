@@ -456,9 +456,12 @@ func mcpIntruderConfig(req mcp.IntruderAttackRequest) IntruderConfig {
 		Marker:           marker,
 		Payloads:         req.Payloads,
 		Specs:            req.Specs,
+		PayloadFlags:     req.PayloadFlags,
 		GrepMatch:        req.GrepMatch,
 		ExtractGrep:      req.ExtractGrep,
 		ExtractGreps:     req.ExtractGreps,
+		ExtractRules:     req.ExtractRules,
+		Chaining:         req.Chaining,
 		FollowRedirects:  req.FollowRedirects,
 		RedirectPolicy:   req.RedirectPolicy,
 		MaxRedirects:     req.MaxRedirects,
@@ -468,6 +471,12 @@ func mcpIntruderConfig(req mcp.IntruderAttackRequest) IntruderConfig {
 		MaxRequests:      req.MaxRequests,
 		Threads:          req.Threads,
 		DelayMs:          req.DelayMs,
+		PoolID:           req.PoolID,
+		Encoder:          req.Encoder,
+		InsertionContext: req.InsertionContext,
+		PreserveCL:       req.PreserveCL,
+		MatchReplace:     mcp.MatchReplaceToRules(req.MatchReplace),
+		Name:             req.Name,
 	}
 }
 
@@ -483,9 +492,14 @@ func mapIntruderResults(in []intruder.Result) []mcp.IntruderResultSummary {
 			Matched:       r.Matched,
 			Extracted:     r.Extracted,
 			ExtractedVals: r.ExtractedValues,
+			ExtractedMap:  r.ExtractedMap,
 			LengthDelta:   r.LengthDelta,
 			StatusChanged: r.StatusChanged,
 			Error:         r.Error,
+			Signals:       r.Signals,
+			Confidence:    r.Confidence,
+			Confirmed:     r.Confirmed,
+			SentPayloads:  r.SentPayloads,
 		})
 	}
 	return out
