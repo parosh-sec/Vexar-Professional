@@ -1,19 +1,42 @@
-import { useEffect, useState } from "react";
-import { api, copyText, downloadFile, HeldWSView, on, WSFrameView, WSSession } from "../lib/api";
-import { decodeProtobufWire, toHexDump } from "../lib/codec";
-import { notify } from "../lib/toast";
+import { useEffect, useMemo, useState } from "react";
+import { api, copyText, downloadFile, HeldWSView, hostOf, matchesTarget, on, WSFrameView, WSSession } from "../lib/api";
+import { base64Encode, decodeProtobufWire, toHexDump } from "../lib/codec";
+import { promptDialog } from "../lib/dialogs";
+import { notify, runToast } from "../lib/toast";
+import { useWorkbenchActions } from "../lib/workbenchActions";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
+import SortableTh from "./SortableTh";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
 import Tooltip from "./Tooltip";
 
+const wsPathOf = (rawUrl: string) => {
+  try { return new URL(rawUrl).pathname; } catch { return rawUrl; }
+};
+const wsTime = (at?: string) => {
+  if (!at) return "—";
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleTimeString();
+};
+
 export default function WebSocketView() {
+  const actions = useWorkbenchActions();
   const [sessions, setSessions] = useState<WSSession[]>([]);
   const [selId, setSelId] = useState<number | null>(null);
   const [selFrameId, setSelFrameId] = useState<number | null>(null);
+  const [sessionFilter, setSessionFilter] = useState("");
+  const [sessionSort, setSessionSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "id", dir: "desc" });
+  const [frameCtx, setFrameCtx] = useState<{ x: number; y: number; frame: WSFrameView } | null>(null);
   const [filter, setFilter] = useState("");
+  const [filterRegex, setFilterRegex] = useState(false);
+  const [filterNeg, setFilterNeg] = useState(false);
+  const [filterCase, setFilterCase] = useState(false);
+  const [annotationFilter, setAnnotationFilter] = useState<"all" | "highlighted" | "noted">("all");
+  const [inScopeOnly, setInScopeOnly] = useState(false);
+  const [scopeHosts, setScopeHosts] = useState<string[]>([]);
   const [dirFilter, setDirFilter] = useState<"all" | "client" | "server">("all");
   const [opcodeFilter, setOpcodeFilter] = useState<"all" | "text" | "binary" | "control">("all");
   const [formatView, setFormatView] = useState<"text" | "json" | "protocol" | "hex" | "protobuf">("text");
@@ -35,6 +58,9 @@ export default function WebSocketView() {
   const [hexPatchDraft, setHexPatchDraft] = useState("");
   const [showHandshake, setShowHandshake] = useState(false);
   const [connectURL, setConnectURL] = useState("");
+  const [connectOptsOpen, setConnectOptsOpen] = useState(false);
+  const [connectSubprotocol, setConnectSubprotocol] = useState("");
+  const [connectHeadersText, setConnectHeadersText] = useState("");
   const [connecting, setConnecting] = useState(false);
 
   const refresh = async () => {
@@ -46,6 +72,7 @@ export default function WebSocketView() {
     refresh();
     api.getWSIntercept().then(setWsIntercept).catch(() => {});
     api.getPendingWSFrames().then(setHeldFrames).catch(() => {});
+    api.getScope().then((sc) => setScopeHosts(sc.hosts || [])).catch(() => {});
     const offs = ["ws:open", "ws:frame", "ws:close"].map((ev) =>
       on(ev, () => refresh())
     );
@@ -73,6 +100,29 @@ export default function WebSocketView() {
   const sel = sessions.find((s) => s.id === selId) ?? null;
   const selFrame: WSFrameView | null = sel && selFrameId !== null ? (sel.frames?.find((f) => f.id === selFrameId) ?? null) : null;
 
+  const visibleSessions = useMemo(() => {
+    const q = sessionFilter.trim().toLowerCase();
+    const list = sessions.filter((s) => {
+      if (inScopeOnly && scopeHosts.length > 0 && !matchesTarget(hostOf(s.host), scopeHosts)) return false;
+      if (q && !`${s.id} ${s.host} ${s.url}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const dir = sessionSort.dir === "asc" ? 1 : -1;
+    list.sort((a, b) => {
+      switch (sessionSort.key) {
+        case "host": return a.host.localeCompare(b.host) * dir;
+        case "path": return wsPathOf(a.url).localeCompare(wsPathOf(b.url)) * dir;
+        case "state": return (Number(a.open) - Number(b.open)) * dir;
+        case "frames": return ((a.frames?.length ?? 0) - (b.frames?.length ?? 0)) * dir;
+        default: return (a.id - b.id) * dir;
+      }
+    });
+    return list;
+  }, [sessions, sessionFilter, sessionSort, inScopeOnly, scopeHosts]);
+
+  const toggleSessionSort = (key: string) =>
+    setSessionSort((p) => (p.key === key ? { key, dir: p.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+
   useEffect(() => {
     if (!keepalive || !sel?.open) return;
     const t = setInterval(() => {
@@ -82,15 +132,30 @@ export default function WebSocketView() {
   }, [keepalive, sel?.id, sel?.open]);
 
   // Filter frames
+  const compiledRegex = useMemo(() => {
+    if (!filter || !filterRegex) return null;
+    try { return new RegExp(filter, filterCase ? "" : "i"); } catch { return null; }
+  }, [filter, filterRegex, filterCase]);
+
   const frames = (sel?.frames ?? []).filter((f) => {
     if (dirFilter === "client" && f.direction !== "client->server") return false;
     if (dirFilter === "server" && f.direction !== "server->client") return false;
     if (opcodeFilter === "text" && f.opcode !== "text") return false;
     if (opcodeFilter === "binary" && f.opcode !== "binary") return false;
     if (opcodeFilter === "control" && f.opcode !== "ping" && f.opcode !== "pong" && f.opcode !== "close") return false;
+    if (annotationFilter === "highlighted" && !f.highlight) return false;
+    if (annotationFilter === "noted" && !f.note) return false;
     if (!filter) return true;
-    const q = filter.toLowerCase();
-    return (f.text || "").toLowerCase().includes(q) || f.opcode.toLowerCase().includes(q) || (f.note || "").toLowerCase().includes(q);
+    const hay = `${f.text || ""}\n${f.opcode}\n${f.note || ""}`;
+    let hit = false;
+    if (filterRegex) {
+      hit = compiledRegex ? compiledRegex.test(hay) : false;
+    } else if (filterCase) {
+      hit = hay.includes(filter);
+    } else {
+      hit = hay.toLowerCase().includes(filter.toLowerCase());
+    }
+    return filterNeg ? !hit : hit;
   });
 
   const copyPayload = async (text: string) => {
@@ -119,9 +184,8 @@ export default function WebSocketView() {
 
   const encodeComposerPayload = () => {
     if (replayOpcode === "text") {
-      const bytes = new TextEncoder().encode(replayPayload);
-      if (bytes.length > 65536) throw new Error("Payload exceeds 64 KiB");
-      return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+      if (new TextEncoder().encode(replayPayload).length > 65536) throw new Error("Payload exceeds 64 KiB");
+      return base64Encode(replayPayload);
     }
     const encoded = replayPayload.replace(/\s/g, "");
     if (encoded.length > 90000) throw new Error("Payload exceeds 64 KiB");
@@ -129,27 +193,23 @@ export default function WebSocketView() {
     return encoded;
   };
 
-  const sendReplay = async () => {
+  const dispatchReplay = async (burst: boolean) => {
     if (!sel || !sel.open || replayBusy) return;
-    try {
+    setReplayBusy(true);
+    await runToast(async () => {
       const encoded = encodeComposerPayload();
-      setReplayBusy(true);
-      await api.sendWSFrame(sel.id, replayOpcode, encoded);
-      notify("Frame sent to server.", "ok");
-    } catch (error) { notify(String(error), "error"); }
-    finally { setReplayBusy(false); }
+      if (burst) {
+        const sent = await api.sendWSBurst(sel.id, replayOpcode, encoded, burstCount);
+        notify(`Race burst sent ${sent}/${burstCount} concurrent frames.`, "ok");
+      } else {
+        await api.sendWSFrame(sel.id, replayOpcode, encoded);
+        notify("Frame sent to server.", "ok");
+      }
+    });
+    setReplayBusy(false);
   };
-
-  const sendBurst = async () => {
-    if (!sel || !sel.open || replayBusy) return;
-    try {
-      const encoded = encodeComposerPayload();
-      setReplayBusy(true);
-      const sent = await api.sendWSBurst(sel.id, replayOpcode, encoded, burstCount);
-      notify(`Race burst sent ${sent}/${burstCount} concurrent frames.`, "ok");
-    } catch (error) { notify(String(error), "error"); }
-    finally { setReplayBusy(false); }
-  };
+  const sendReplay = () => dispatchReplay(false);
+  const sendBurst = () => dispatchReplay(true);
 
   const renderFormattedPayload = (frame: WSFrameView) => {
     const text = frame.text || "";
@@ -203,48 +263,32 @@ export default function WebSocketView() {
     return frame.isText ? text : `[Binary frame: ${frame.length} bytes${frame.truncated ? ", first 64 KiB captured" : ""}. Select Hex or export the session for base64 data.]`;
   };
 
-  const forwardHeldWS = async () => {
-    if (!currentHeld) return;
-    let b64: string;
-    if (heldOpcode === "text") {
-      const bytes = new TextEncoder().encode(heldDraft);
-      b64 = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
-    } else {
-      b64 = heldDraft.replace(/\s/g, "");
-    }
-    try {
+  const forwardHeldWS = () => {
+    if (!currentHeld) return Promise.resolve();
+    const b64 = heldOpcode === "text" ? base64Encode(heldDraft) : heldDraft.replace(/\s/g, "");
+    return runToast(async () => {
       await api.forwardHeldWSFrame(currentHeld.id, heldOpcode, b64);
       setHeldFrames((prev) => prev.slice(1));
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    }
+    });
   };
 
-  const dropHeldWS = async () => {
-    if (!currentHeld) return;
-    try {
-      await api.dropHeldWSFrame(currentHeld.id);
-      setHeldFrames((prev) => prev.slice(1));
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    }
-  };
+  const dropHeldWS = () => !currentHeld ? Promise.resolve() : runToast(async () => {
+    await api.dropHeldWSFrame(currentHeld.id);
+    setHeldFrames((prev) => prev.slice(1));
+  });
 
   const sendWSFuzzBatch = async () => {
     if (!sel || !sel.open || fuzzBusy) return;
-    const list = fuzzList.split(/\r?\n/).filter((x) => x.length > 0);
-    if (list.length === 0) return;
+    const list = fuzzList.split(/\r?\n/).filter(Boolean);
+    if (!list.length) return;
     setFuzzBusy(true);
-    try {
+    await runToast(async () => {
       const count = fuzzTemplateMode
         ? await api.sendWSBatchFuzz(sel.id, replayOpcode, fuzzTemplate, list, fuzzDelay)
         : await api.sendWSBatch(sel.id, replayOpcode, list, fuzzDelay);
       notify(`Sent ${count} WebSocket frames.`, "ok");
-    } catch (e: any) {
-      notify(`WS fuzz failed: ${e?.message ?? e}`, "error");
-    } finally {
-      setFuzzBusy(false);
-    }
+    });
+    setFuzzBusy(false);
   };
 
   const applyHexPatchToComposer = () => {
@@ -257,13 +301,14 @@ export default function WebSocketView() {
     for (let i = 0; i < bytes.length; i++) {
       bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
     }
-    const b64 = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+    const b64 = base64Encode(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
     setReplayOpcode("binary");
     setReplayPayload(b64);
     notify(`Loaded ${bytes.length} patched binary bytes into Composer.`, "ok");
   };
 
   return (
+    <>
     <ResizableSplit
       direction="horizontal"
       storageKey="ws.main"
@@ -282,19 +327,36 @@ export default function WebSocketView() {
               aria-label="WebSocket endpoint to connect"
             />
             <button
+              className={connectOptsOpen ? "primary" : ""}
+              onClick={() => setConnectOptsOpen((v) => !v)}
+              title="Custom upgrade headers and Sec-WebSocket-Protocol"
+            >
+              Headers
+            </button>
+            <button
               disabled={!connectURL.trim() || connecting}
               onClick={async () => {
                 setConnecting(true);
-                try {
-                  const id = await api.connectWebSocket(connectURL.trim(), {});
-                  notify(`Connected: WebSocket session #${id}`, "ok");
+                await runToast(async () => {
+                  const hdrs: Record<string, string> = {};
+                  for (const line of connectHeadersText.split(/\r?\n/)) {
+                    const i = line.indexOf(":");
+                    if (i > 0) {
+                      const k = line.slice(0, i).trim();
+                      const v = line.slice(i + 1).trim();
+                      if (k && v) hdrs[k] = v;
+                    }
+                  }
+                  if (connectSubprotocol.trim()) {
+                    hdrs["Sec-WebSocket-Protocol"] = connectSubprotocol.trim();
+                  }
+                  const id = await api.connectWebSocket(connectURL.trim(), hdrs);
                   setConnectURL("");
+                  setConnectOptsOpen(false);
                   await refresh();
-                } catch (e: any) {
-                  notify(String(e?.message ?? e), "error");
-                } finally {
-                  setConnecting(false);
-                }
+                  notify(`Connected: WebSocket session #${id}`, "ok");
+                });
+                setConnecting(false);
               }}
               title="Open a VEXAR-initiated WebSocket connection to this endpoint"
             >
@@ -317,9 +379,49 @@ export default function WebSocketView() {
               Clear
             </button>
             </div>
+            <button
+              className={inScopeOnly ? "primary" : ""}
+              onClick={() => setInScopeOnly((v) => !v)}
+              title="Show only WebSocket sessions matching active Target Scope"
+            >
+              In-Scope
+            </button>
+            <input
+              type="search"
+              placeholder="Filter sessions…"
+              value={sessionFilter}
+              onChange={(e) => setSessionFilter(e.target.value)}
+              style={{ width: 150, maxWidth: "100%", minWidth: 90 }}
+              aria-label="Filter WebSocket sessions"
+            />
           </div>
+          {connectOptsOpen && (
+            <div className="pad col g6 bb bg-e2" style={{ flexShrink: 0 }}>
+              <div className="row wrap g8">
+                <label className="field grow">
+                  Sec-WebSocket-Protocol
+                  <input
+                    className="mono"
+                    value={connectSubprotocol}
+                    onChange={(e) => setConnectSubprotocol(e.target.value)}
+                    placeholder="e.g. graphql-ws, json"
+                  />
+                </label>
+              </div>
+              <label className="field">
+                Custom Upgrade Headers (Name: Value per line)
+                <textarea
+                  rows={3}
+                  className="mono"
+                  value={connectHeadersText}
+                  onChange={(e) => setConnectHeadersText(e.target.value)}
+                  placeholder={"Authorization: Bearer ...\nCookie: session=...\nOrigin: https://target.example"}
+                />
+              </label>
+            </div>
+          )}
           {heldFrames.length > 1 && (
-            <div className="pane pad col g4 bb bg-e2" style={{ maxHeight: 150, overflow: "auto" }}>
+            <div className="pad col g4 bb bg-e2" style={{ maxHeight: 150, overflow: "auto", flexShrink: 0 }}>
               <b className="fs11">Held queue ({heldFrames.length})</b>
               {heldFrames.map((h) => (
                 <div key={h.id} className="row g6 fs11">
@@ -327,13 +429,13 @@ export default function WebSocketView() {
                     #{h.id} {h.direction} · {h.opcode} · {h.sessionId}
                   </span>
                   <button className="fs11" onClick={() => { setHeldFrames((prev) => [h, ...prev.filter((x) => x.id !== h.id)]); }}>Edit</button>
-                  <button className="fs11" onClick={async () => { try { await api.dropHeldWSFrame(h.id); setHeldFrames((prev) => prev.filter((x) => x.id !== h.id)); } catch (e: any) { notify(String(e?.message ?? e), "error"); } }}>Drop</button>
+                  <button className="fs11" onClick={() => void runToast(async () => { await api.dropHeldWSFrame(h.id); setHeldFrames((prev) => prev.filter((x) => x.id !== h.id)); })}>Drop</button>
                 </div>
               ))}
             </div>
           )}
           {currentHeld && (
-            <div className="pane pad col g6 bb bg-e2">
+            <div className="pad col g6 bb bg-e2" style={{ flexShrink: 0 }}>
               <div className="row wrap row-bet g6">
                 <strong className="fs115">Held WS Frame ({currentHeld.direction}) [{heldFrames.length}]</strong>
                 <SelectMenu
@@ -365,16 +467,22 @@ export default function WebSocketView() {
           )}
           <div className="table-scroll-container">
             <table className="hist-table ws-sessions-table w100 mw0" style={{ tableLayout: "fixed" }}>
+              <colgroup>
+                <col style={{ width: "36%" }} />
+                <col />
+                <col style={{ width: 72 }} />
+                <col style={{ width: 78 }} />
+              </colgroup>
               <thead>
                 <tr>
-                  <th className="oh" style={{ textOverflow: "ellipsis" }}>Host</th>
-                  <th style={{ width: 120 }}>Path</th>
-                  <th className="tac" style={{ width: 62 }}>State</th>
-                  <th className="tar" style={{ width: 56 }}>Frames</th>
+                  <SortableTh label="Host" active={sessionSort.key === "host"} sortDir={sessionSort.dir} onClick={() => toggleSessionSort("host")} />
+                  <SortableTh label="Path" active={sessionSort.key === "path"} sortDir={sessionSort.dir} onClick={() => toggleSessionSort("path")} />
+                  <SortableTh label="State" active={sessionSort.key === "state"} sortDir={sessionSort.dir} onClick={() => toggleSessionSort("state")} />
+                  <SortableTh label="Frames" active={sessionSort.key === "frames"} sortDir={sessionSort.dir} onClick={() => toggleSessionSort("frames")} alignRight />
                 </tr>
               </thead>
               <tbody>
-                {sessions.map((s) => (
+                {visibleSessions.map((s) => (
                   <tr
                     key={s.id}
                     className={selId === s.id ? "sel" : ""}
@@ -384,17 +492,19 @@ export default function WebSocketView() {
                     }}
                   >
                     <td className="trunc" title={s.url}>#{s.id} {s.host}</td>
-                    <td className="mono trunc dim" title={s.url}>{(() => { try { return new URL(s.url).pathname; } catch { return s.url; } })()}</td>
-                    <td className={`${s.open ? "status-2" : "dim"} tac`}>{s.open ? "open" : "closed"}</td>
-                    <td className="dim mono tar">{s.frames?.length ?? 0}</td>
+                    <td className="mono trunc dim" title={s.url}>{wsPathOf(s.url)}</td>
+                    <td className={`${s.open ? "status-2" : "dim"} tac nw`}>{s.open ? "open" : "closed"}</td>
+                    <td className="dim mono tar nw">{s.frames?.length ?? 0}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {sessions.length === 0 && (
+            {visibleSessions.length === 0 && (
               <div className="table-empty-fill">
                 <EmptyState icon="radio" title="No WebSocket Traffic">
-                  Connect to a WebSocket endpoint through the proxy to inspect frames live.
+                  {sessions.length === 0
+                    ? "Connect to a WebSocket endpoint through the proxy to inspect frames live."
+                    : "No WebSocket sessions match the current filter."}
                 </EmptyState>
               </div>
             )}
@@ -416,15 +526,10 @@ export default function WebSocketView() {
                   </span>
                   <button onClick={() => exportSession(sel)}>Export Frames</button>
                   <button
-                    onClick={async () => {
-                      try {
-                        await api.disconnectWebSocket(sel.id);
-                        notify(`Disconnected WebSocket session #${sel.id}`, "ok");
-                        await refresh();
-                      } catch (e: any) {
-                        notify(String(e?.message ?? e), "error");
-                      }
-                    }}
+                    onClick={() => void runToast(async () => {
+                      await api.disconnectWebSocket(sel.id);
+                      await refresh();
+                    }, `Disconnected WebSocket session #${sel.id}`)}
                     title="Close this connection if VEXAR opened it"
                   >
                     Disconnect
@@ -471,26 +576,44 @@ export default function WebSocketView() {
                   </button>
                   <button
                     disabled={!sel.open}
-                    onClick={() => void api.sendWSFrame(sel.id, "ping", "").then(() => notify("Ping sent.", "ok")).catch((e: any) => notify(String(e?.message ?? e), "error"))}
+                    onClick={() => void runToast(() => api.sendWSFrame(sel.id, "ping", ""), "Ping sent.")}
                     title="Send a single WebSocket Ping frame"
                   >
                     Ping
                   </button>
+                  <Tooltip content="Filter annotations">
+                    <SelectMenu
+                      ariaLabel="Filter annotations"
+                      value={annotationFilter}
+                      onChange={(val) => setAnnotationFilter(val as "all" | "highlighted" | "noted")}
+                      options={[
+                        { value: "all", label: "All frames" },
+                        { value: "highlighted", label: "Highlighted" },
+                        { value: "noted", label: "Has Note" },
+                      ]}
+                    />
+                  </Tooltip>
                   <input
-                    placeholder="Search frames…"
+                    placeholder={filterRegex ? "Regex pattern…" : "Search frames…"}
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
                     style={{ width: 140, maxWidth: "100%", minWidth: 0 }}
                   />
+                  <div className="seg-control" role="group" aria-label="Frame search mode">
+                    <button type="button" className={filterRegex ? "active" : ""} onClick={() => setFilterRegex((v) => !v)} title="Regular expression search">.*</button>
+                    <button type="button" className={filterCase ? "active" : ""} onClick={() => setFilterCase((v) => !v)} title="Case sensitive">Aa</button>
+                    <button type="button" className={filterNeg ? "active" : ""} onClick={() => setFilterNeg((v) => !v)} title="Negative search (exclude matches)">!Not</button>
+                  </div>
                 </div>
                 <div className="table-scroll-container">
                   <table className="results-table w100" style={{ tableLayout: "fixed" }}>
                     <thead>
                       <tr>
-                        <th style={{ width: 40 }}>#</th>
+                        <th style={{ width: 42 }}>#</th>
+                        <th style={{ width: 88 }}>Time</th>
                         <th style={{ width: 100 }}>Direction</th>
-                        <th style={{ width: 130 }}>Opcode</th>
-                        <th className="tar" style={{ width: 60 }}>Bytes</th>
+                        <th style={{ width: 120 }}>Opcode</th>
+                        <th className="tar" style={{ width: 64 }}>Bytes</th>
                         <th className="oh" style={{ textOverflow: "ellipsis" }}>Payload</th>
                       </tr>
                     </thead>
@@ -498,10 +621,16 @@ export default function WebSocketView() {
                       {frames.map((f, i) => (
                         <tr
                           key={f.id || i}
-                          className={`cp${selFrame?.id === f.id ? " sel" : ""}`}
+                          className={`cp${selFrame?.id === f.id ? " sel" : ""}${f.highlight ? ` history-highlight-${f.highlight}` : ""}`}
                           onClick={() => setSelFrameId(f.id)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setSelFrameId(f.id);
+                            setFrameCtx({ x: e.clientX, y: e.clientY, frame: f });
+                          }}
                         >
                           <td className="dim mono nw">{f.id || i}</td>
+                          <td className="dim mono nw">{wsTime(f.at)}</td>
                           <td className="fw6 nw" style={{ color: f.direction === "client->server" ? "var(--accent)" : "var(--ok)" }}>
                             {f.direction === "client->server" ? "To Server" : "From Server"}
                           </td>
@@ -517,7 +646,7 @@ export default function WebSocketView() {
                       ))}
                       {frames.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="empty">
+                          <td colSpan={6} className="empty">
                             No frames matched the filter.
                           </td>
                         </tr>
@@ -533,6 +662,19 @@ export default function WebSocketView() {
                   <div className="msg-head row g8">
                     <span>WebSocket Handshake (#{sel.id})</span>
                     <span className="grow" />
+                    {actions.sendToRepeater && (
+                      <button
+                        className="btn-xs"
+                        disabled={!sel.handshakeRequest}
+                        onClick={() => actions.sendToRepeater?.({
+                          raw: sel.handshakeRequest || "",
+                          scheme: sel.url.startsWith("wss") ? "https" : "http",
+                          host: sel.host,
+                        })}
+                      >
+                        Send to Repeater
+                      </button>
+                    )}
                     <button
                       className="btn-xs"
                       disabled={!sel.handshakeRequest}
@@ -557,13 +699,11 @@ export default function WebSocketView() {
                           return;
                         }
                         const scheme = sel.url.startsWith("wss") ? "wss" : "ws";
-                        api
-                          .connectWebSocket(`${scheme}://${hostHeader}${target[1]}`, headers)
-                          .then(async (id) => {
-                            notify(`Connected: WebSocket session #${id}`, "ok");
-                            await refresh();
-                          })
-                          .catch((e: any) => notify(String(e?.message ?? e), "error"));
+                        void runToast(async () => {
+                          const id = await api.connectWebSocket(`${scheme}://${hostHeader}${target[1]}`, headers);
+                          await refresh();
+                          notify(`Connected: WebSocket session #${id}`, "ok");
+                        });
                       }}
                     >
                       Reconnect with this request
@@ -571,9 +711,9 @@ export default function WebSocketView() {
                     <button className="btn-xs" onClick={() => setShowHandshake(false)}>Close</button>
                   </div>
                   <div className="toolbar bg-e2"><b>Request - as sent upstream (after Match &amp; Replace)</b></div>
-                  <pre className="m0 p8 fs11 pre-wrap wb-all" style={{ maxHeight: "35%", overflow: "auto" }}>{sel.handshakeRequest || "(not captured for this session - it predates handshake logging)"}</pre>
+                  <pre className="m0 p8 fs11 pre-wrap wb-all ova" style={{ maxHeight: "35%" }}>{sel.handshakeRequest || "(not captured for this session - it predates handshake logging)"}</pre>
                   <div className="toolbar bg-e2 bt"><b>Server response</b></div>
-                  <pre className="m0 p8 fs11 pre-wrap wb-all" style={{ maxHeight: "35%", overflow: "auto" }}>{sel.handshakeResponse || "(not captured)"}</pre>
+                  <pre className="m0 p8 fs11 pre-wrap wb-all ova" style={{ maxHeight: "35%" }}>{sel.handshakeResponse || "(not captured)"}</pre>
                 </div>
               ) : selFrame ? (
                 <div className="split-v msg wh100">
@@ -602,21 +742,11 @@ export default function WebSocketView() {
                     <button
                       disabled={selFrame.truncated || !sel?.open}
                       title={sel?.open ? "Send this frame exactly as captured" : "Session is closed"}
-                      onClick={async () => {
-                        try {
-                          let b64 = selFrame.dataBase64 || "";
-                          if (selFrame.compressed && selFrame.isText && selFrame.text) {
-                            const bytes = new TextEncoder().encode(selFrame.text);
-                            b64 = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
-                          } else if (!b64 && selFrame.text) {
-                            const bytes = new TextEncoder().encode(selFrame.text);
-                            b64 = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
-                          }
-                          const op = selFrame.opcode === "ping" || selFrame.opcode === "pong" ? selFrame.opcode : selFrame.isText ? "text" : "binary";
-                          await api.sendWSFrame(sel!.id, op, b64);
-                          notify("Captured frame replayed.", "ok");
-                        } catch (e: any) { notify(String(e?.message ?? e), "error"); }
-                      }}
+                      onClick={() => void runToast(async () => {
+                        const b64 = (selFrame.compressed || !selFrame.dataBase64) && selFrame.text ? base64Encode(selFrame.text) : (selFrame.dataBase64 || "");
+                        const op = selFrame.opcode === "ping" || selFrame.opcode === "pong" ? selFrame.opcode : selFrame.isText ? "text" : "binary";
+                        await api.sendWSFrame(sel!.id, op, b64);
+                      }, "Captured frame replayed.")}
                     >
                       Replay Frame
                     </button>
@@ -769,5 +899,96 @@ export default function WebSocketView() {
         )
       }
     />
+    {frameCtx && sel && (
+      <ContextMenu
+        x={frameCtx.x}
+        y={frameCtx.y}
+        onClose={() => setFrameCtx(null)}
+        items={(() => {
+          const f = frameCtx.frame;
+          const payloadText = f.isText ? f.text : (f.dataBase64 || "");
+          const items: ContextMenuItem[] = [
+            {
+              label: "Replay Frame Now",
+              icon: "replay",
+              disabled: !sel.open,
+              onClick: () => void runToast(
+                () => api.sendWSFrame(sel.id, f.opcode === "binary" ? "binary" : "text", f.isText ? base64Encode(f.text) : (f.dataBase64 || "")).then(refresh),
+                `Replayed frame #${f.id}`
+              ),
+            },
+            {
+              label: "Edit & Resend in Composer",
+              icon: "code",
+              onClick: () => {
+                setFuzzerOpen(false);
+                setReplayOpcode(f.opcode === "binary" ? "binary" : "text");
+                setReplayPayload(payloadText);
+              },
+            },
+            {
+              label: "Fuzz with Payload Template",
+              icon: "crosshair",
+              onClick: () => {
+                setFuzzerOpen(true);
+                setFuzzTemplateMode(true);
+                setFuzzTemplate(f.isText ? f.text : "{{PAYLOAD}}");
+              },
+            },
+            { separator: true },
+            ...(actions.sendToDecoder
+              ? [{ label: "Send to Decoder", icon: "decoder" as const, onClick: () => actions.sendToDecoder?.(payloadText) }]
+              : []),
+            ...(actions.sendToComparer
+              ? [
+                  {
+                    label: "Send to Comparer",
+                    icon: "compare" as const,
+                    submenu: [
+                      { label: "Set as Item A", onClick: () => actions.sendToComparer?.(payloadText, "a") },
+                      { label: "Set as Item B", onClick: () => actions.sendToComparer?.(payloadText, "b") },
+                    ],
+                  },
+                ]
+              : []),
+            { separator: true },
+            {
+              label: "Add / Edit Note…",
+              icon: "info",
+              onClick: () => {
+                void promptDialog(`Note for WS frame #${f.id}:`, f.note || "", { title: "Frame Note" }).then((note) => {
+                  if (note !== null) {
+                    void runToast(() => api.annotateWSFrame(sel.id, f.id, note.trim(), f.highlight || "").then(refresh), "Frame note updated.");
+                  }
+                });
+              },
+            },
+            {
+              label: "Highlight",
+              submenu: [
+                { label: "Clear Highlight", onClick: () => void runToast(() => api.annotateWSFrame(sel.id, f.id, f.note || "", "").then(refresh), "Highlight cleared.") },
+                { separator: true },
+                ...(["red", "orange", "yellow", "green", "blue", "purple"] as const).map((c) => ({
+                  label: c[0].toUpperCase() + c.slice(1),
+                  checked: f.highlight === c,
+                  onClick: () => void runToast(() => api.annotateWSFrame(sel.id, f.id, f.note || "", c).then(refresh), `Highlighted ${c}.`),
+                })),
+              ],
+            },
+            { separator: true },
+            {
+              label: "Copy Payload",
+              icon: "copy",
+              onClick: () => void copyText(payloadText).then((ok) => ok && notify("Copied payload.", "ok")),
+            },
+            ...(f.dataBase64
+              ? [{ label: "Copy Base64", icon: "copy" as const, onClick: () => void copyText(f.dataBase64!).then((ok) => ok && notify("Copied base64.", "ok")) }]
+              : []),
+          ];
+          return items;
+        })()}
+      />
+    )}
+    </>
   );
 }

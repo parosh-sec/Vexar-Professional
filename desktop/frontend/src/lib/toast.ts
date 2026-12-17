@@ -42,3 +42,15 @@ export function notify(text: string, kind: ToastKind = "info", ttlMs?: number): 
   if (ttl > 0) setTimeout(() => dismissToast(id), ttl);
   return id;
 }
+
+/** runToast executes fn and shows an optional ok toast or an error toast on failure. */
+export async function runToast<T>(fn: () => Promise<T>, okText?: string): Promise<T | undefined> {
+  try {
+    const res = await fn();
+    if (okText) notify(okText, "ok");
+    return res;
+  } catch (e: unknown) {
+    notify(e instanceof Error ? e.message : String(e), "error");
+    return undefined;
+  }
+}

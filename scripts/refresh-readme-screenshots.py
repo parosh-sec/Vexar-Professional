@@ -33,19 +33,22 @@ SHOTS = {
     "appearance": "12-appearance.png",
     "mcp": "13-mcp.png",
     "websocket": "14-websocket.png",
+    "scanner": "15-scanner.png",
 }
 
 # This mock is injected before Vite's module script. The application itself
 # renders every screenshot; no image is composited or manually retouched.
 FIXTURE = r"""<script>
-localStorage.setItem('vexar.theme', 'dark');
+const shot = new URLSearchParams(location.search).get('view');
+const themeCfg = { mode: 'light', appearance: { interfaceStyle: 'solid', surfaceFinish: 'solid', accent: 'blue' } };
+localStorage.setItem('vexar.theme', themeCfg.mode);
+localStorage.setItem('vexar.appearance', JSON.stringify(themeCfg.appearance));
 localStorage.setItem('vexar.intruder.layout', 'side-by-side');
 window.runtime = {
   EventsOnMultiple() { return () => {}; },
   EventsOn() { return () => {}; },
   EventsOff() {},
 };
-const shot = new URLSearchParams(location.search).get('view');
 const entries = [
   {id:1,method:'GET',scheme:'https',host:'example.test',path:'/account',statusCode:200,length:384,mime:'text/html',durationMs:37},
   {id:2,method:'POST',scheme:'https',host:'example.test',path:'/api/profile',statusCode:200,length:128,mime:'application/json',durationMs:54},
@@ -145,6 +148,38 @@ const methods = {
   GetExtraListeners: () => [],
   GetOASTLocalStatus: () => ({running:false,httpAddr:'127.0.0.1:0',dnsAddr:'',count:0}),
   GetOASTResponder: () => ({statusCode:200,contentType:'text/plain',body:'ok',headers:{}}),
+  GetActiveScanChecks: () => [
+    {id:'sqli',title:'SQL injection',vulnClass:'Injection',severity:'high',maxLevel:3,contexts:['query','form'],locations:['query','form','json']},
+    {id:'xss',title:'Cross-site scripting (reflected)',vulnClass:'XSS',severity:'high',maxLevel:2,contexts:['query','form'],locations:['query','form']},
+  ],
+  GetActiveScanPresets: () => [
+    {id:'lightweight',name:'Lightweight',maxLevel:1},
+    {id:'balanced',name:'Balanced',maxLevel:2},
+    {id:'thorough',name:'Thorough',maxLevel:3},
+  ],
+  ListActiveScans: () => [{
+    id:'1',name:'Scan #1 — example.test',target:'example.test',scanType:'audit_messages',
+    status:'done',stage:'completed',preset:'balanced',done:4,total:4,findings:1,
+    counters:{checksSelected:1,checksStarted:1,checksCompleted:1,auditItemsTotal:1,auditItemsProcessed:1,pointsDiscovered:2,pointsInScope:1,requestsDispatched:4,responsesReceived:4,avgResponseMs:32},
+  }],
+  GetActiveScanDetail: () => ({
+    task:{id:'1',name:'Scan #1 — example.test',target:'example.test',scanType:'audit_messages',status:'done',stage:'completed',preset:'balanced',done:4,total:4,findings:1,
+      counters:{checksSelected:1,checksStarted:1,checksCompleted:1,auditItemsTotal:1,auditItemsProcessed:1,pointsDiscovered:2,pointsInScope:1,requestsDispatched:4,responsesReceived:4,avgResponseMs:32}},
+    config:{preset:'balanced',poolId:'standard',checks:['sqli']},
+    auditItems:[{id:'item-1',taskId:'1',flowId:1,method:'GET',url:'https://example.test/account?id=1',host:'example.test',scheme:'https',rawRequest:flow(1).requestRaw,baseStatus:200,status:'completed',points:[{id:'pt-0',location:'query',name:'id',baseValue:'1',selected:true,mutable:true}]}],
+    events:[{id:1,taskId:'1',timestamp:sampleTime,kind:'task_completed',level:'info',message:'Scan completed cleanly'}],
+    auditLog:[{id:1,taskId:'1',timestamp:sampleTime,action:'finding_created',findingRuleId:'active-sqli',title:'SQL injection',severity:'high',confidence:'firm',txId:2}],
+  }),
+  ListScanTransactions: () => ({
+    total:2,
+    items:[
+      {txId:1,taskId:'1',auditItemId:'item-1',timestamp:sampleTime-200,method:'GET',url:'https://example.test/account?id=1',host:'example.test',checkId:'sqli',checkTitle:'SQL injection',phase:'baseline',rawRequest:flow(1).requestRaw,rawResponse:flow(1).responseRaw,status:200,durationMs:24,state:'received'},
+      {txId:2,taskId:'1',auditItemId:'item-1',timestamp:sampleTime,method:'GET',url:'https://example.test/account?id=1%27',host:'example.test',checkId:'sqli',checkTitle:'SQL injection',pointId:'pt-0',pointType:'query',pointName:'id',payload:"'",phase:'active',rawRequest:'GET /account?id=1%27 HTTP/1.1\r\nHost: example.test\r\n\r\n',rawResponse:'HTTP/1.1 500 Internal Server Error\r\n\r\nSQL syntax error',status:500,durationMs:38,state:'received'},
+    ],
+  }),
+  GetScanTransaction: (_id, txId) => ({
+    txId,taskId:'1',auditItemId:'item-1',timestamp:sampleTime,method:'GET',url:'https://example.test/account?id=1%27',host:'example.test',checkId:'sqli',checkTitle:'SQL injection',pointId:'pt-0',pointType:'query',pointName:'id',payload:"'",phase:'active',rawRequest:'GET /account?id=1%27 HTTP/1.1\r\nHost: example.test\r\n\r\n',rawResponse:'HTTP/1.1 500 Internal Server Error\r\n\r\nSQL syntax error',status:500,durationMs:38,state:'received',
+  }),
 };
 window.go = {main:{App:new Proxy(methods,{get:(target,key)=>async (...args)=>
   Object.prototype.hasOwnProperty.call(target,key) ? target[key](...args) : []})}};
@@ -154,7 +189,7 @@ function tick() {
   if (document.querySelector('.start-session-option') && !opened) {
     opened = true; document.querySelector('.start-session-option').click();
   }
-  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',findings:'Findings',settings:'Settings',appearance:'Settings',websocket:'WebSocket',decoder:'Decoder'}[shot];
+  const label = {history:'History',intercept:'Intercept',repeater:'Repeater',oast:'OAST',sitemap:'Target',scope:'Target',tamper:'Tamper Script',intruder:'Intruder',findings:'Scanner',scanner:'Scanner',settings:'Settings',appearance:'Settings',websocket:'WebSocket',decoder:'Decoder'}[shot];
   if (!selected && label) {
     if (shot === 'decoder' || shot === 'tamper') {
       const toggle = document.querySelector('.sidebar-toggle-btn');
@@ -184,6 +219,14 @@ function tick() {
   }
   if (shot === 'intruder') {
     const row = document.querySelector('.intruder-result-payload');
+    if (row && !row.dataset.sampleSelected) { row.dataset.sampleSelected = '1'; row.click(); }
+  }
+  if (shot === 'findings') {
+    const fBtn = [...document.querySelectorAll('.seg-control button')].find(x => x.textContent.trim() === 'Findings');
+    if (fBtn && !fBtn.classList.contains('active')) fBtn.click();
+  }
+  if (shot === 'scanner') {
+    const row = document.querySelector('.tbl tbody tr');
     if (row && !row.dataset.sampleSelected) { row.dataset.sampleSelected = '1'; row.click(); }
   }
   if (shot === 'oast') {
@@ -238,6 +281,7 @@ function tick() {
     tamper: () => document.querySelector('.tamper-view')?.textContent.includes('X-Demo-Trace'),
     intruder: () => document.querySelector('.intruder-result-payload') && document.querySelector('.intruder-results-table .sel'),
     findings: () => document.querySelectorAll('.findings-view tbody tr').length >= 2,
+    scanner: () => document.querySelector('.tbl tbody tr.sel') && document.querySelector('.msg'),
     settings: () => document.querySelector('.ca-grid')?.textContent.includes('DEMO-001'),
     decoder: () => document.querySelector('.decoder-pipeline-bar')?.textContent.includes('Base64'),
   }[shot];

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
@@ -122,6 +123,19 @@ type Deps struct {
 	GetIntruderRunResult func(runID string, offset, limit int) (status string, total int, results []IntruderResultSummary)
 	GetIntruderFlow      func(runID string, index int) (*proxy.Flow, error)
 	VerifyBrowser        func(ctx context.Context, req crawler.VerifyRequest) (*crawler.VerifyResult, error)
+
+	// Active Scanner (insertion-point audit over seeds; findings land in the
+	// shared Findings store).
+	StartActiveScan      func(cfg activescan.Config) (runID string, err error)
+	ListActiveScans      func() []activescan.Task
+	PauseActiveScan      func(runID string, paused bool) error
+	StopActiveScan       func(runID string) error
+	SetLiveScanTarget    func(t activescan.LiveScanTarget) error
+	RemoveLiveScanTarget func(host string) error
+	ListLiveScanTargets  func() []activescan.LiveScanTarget
+	SaveScanConfig       func(name string, cfg activescan.Config) (activescan.SavedConfig, error)
+	ListScanConfigs      func() ([]activescan.SavedConfig, error)
+	DeleteScanConfig     func(name string) error
 
 	// Crawler & Content Discovery parity
 	StartCrawlTask    func(taskID string, cfg crawler.Config) error

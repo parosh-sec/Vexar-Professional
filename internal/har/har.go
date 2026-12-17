@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -291,8 +292,15 @@ func Unmarshal(data []byte) ([]*proxy.Flow, error) {
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, fmt.Errorf("har: parse: %w", err)
 	}
+	if d.Log.Entries == nil || d.Log.Version == "" {
+		return nil, fmt.Errorf("har: expected a HAR log with a version and entries array")
+	}
 	out := make([]*proxy.Flow, 0, len(d.Log.Entries))
 	for i := range d.Log.Entries {
+		r := d.Log.Entries[i].Request
+		if strings.TrimSpace(r.Method) == "" || strings.TrimSpace(r.URL) == "" {
+			return nil, fmt.Errorf("har: invalid request in entry %d", i+1)
+		}
 		f, err := entryToFlow(int64(i+1), &d.Log.Entries[i])
 		if err != nil {
 			return nil, fmt.Errorf("har: entry %d: %w", i, err)
@@ -442,4 +450,32 @@ func orDefault(s, def string) string {
 		return def
 	}
 	return s
+}
+
+// Write emits one exchange at a time, preserving the selection order.
+func Write(w io.Writer, version string, ids []int64, lookup func(int64) (*proxy.Flow, bool)) error {
+	metadata, err := json.Marshal(build(nil, version).Log.Creator)
+	if err != nil {
+		return err
+	}
+	if _, err = fmt.Fprintf(w, `{"log":{"version":"1.2","creator":%s,"entries":[`, metadata); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(w)
+	for i, id := range ids {
+		flow, ok := lookup(id)
+		if !ok || flow == nil {
+			return fmt.Errorf("history exchange #%d is no longer available", id)
+		}
+		if i > 0 {
+			if _, err = io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		if err = enc.Encode(buildEntry(flow)); err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(w, "]}}")
+	return err
 }

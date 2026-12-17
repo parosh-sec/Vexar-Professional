@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   copyText,
@@ -92,11 +92,17 @@ export default function FindingsView({ onOpenFlow }: Props) {
   const [auditBusy, setAuditBusy] = useState(false);
   const [findingCtx, setFindingCtx] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
+  const [stale, setStale] = useState(false);
+  const sequence = useRef(0);
   const refresh = async () => {
+    const request = ++sequence.current;
     try {
-      setFindings(await api.getFindings());
+      const next = await api.getFindings();
+      if (request !== sequence.current) return;
+      setFindings(next);
+      setStale(false);
     } catch {
-      /* keep the last list on transient bridge errors */
+      if (request === sequence.current) setStale(true);
     }
   };
 
@@ -196,15 +202,23 @@ export default function FindingsView({ onOpenFlow }: Props) {
     return acc;
   }, {});
 
-  const setStatus = async (f: Finding, status: FindingStatus) => {
+  const runStatus = async (prefix: string, setBusy: ((b: boolean) => void) | null, fn: () => Promise<void>) => {
     setStatusErr("");
+    setBusy?.(true);
     try {
-      await api.setFindingStatus(f.id, status);
-      void refresh();
+      await fn();
     } catch (e: any) {
-      setStatusErr("Set status failed: " + (e?.message ?? e));
+      setStatusErr(`${prefix}: ${e?.message ?? e}`);
+    } finally {
+      setBusy?.(false);
     }
   };
+
+  const setStatus = (f: Finding, status: FindingStatus) =>
+    runStatus("Set status failed", null, async () => {
+      await api.setFindingStatus(f.id, status);
+      void refresh();
+    });
 
   const toggleFindingSort = (col: FindingSortCol) => {
     if (findingSortCol === col) setFindingSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -214,59 +228,31 @@ export default function FindingsView({ onOpenFlow }: Props) {
     }
   };
 
-  const runPassiveAudit = async () => {
-    setAuditBusy(true);
-    setStatusErr("");
-    try {
+  const runPassiveAudit = () =>
+    runStatus("Passive audit failed", setAuditBusy, async () => {
       const res = await api.runPassiveAudit("");
       setShowObservations(true);
       await refresh();
-      notify(
-        `Passive audit inspected ${res.flowsInspected} flow(s), added ${res.newFindings} finding(s).`,
-        "ok"
-      );
-    } catch (e: any) {
-      setStatusErr("Passive audit failed: " + (e?.message ?? e));
-    } finally {
-      setAuditBusy(false);
-    }
-  };
+      notify(`Passive audit inspected ${res.flowsInspected} flow(s), added ${res.newFindings} finding(s).`, "ok");
+    });
 
-  const exportFindings = async () => {
-    if (exportBusy || visible.length === 0) return;
-    setExportBusy(true);
-    setStatusErr("");
+  const exportFindings = () => {
+    if (exportBusy || !visible.length) return Promise.resolve();
     const cols = ["id", "ruleId", "severity", "confidence", "status", "kind", "occurrences", "title", "host", "url", "detail", "flowId", "source"];
-    try {
-      const path = await api.saveFindingsCSV(toCsv(
-        cols,
-        visible.map((f) => [
-          f.id,
-          f.ruleId ?? "",
-          f.severity,
-          f.confidence ?? "",
-          statusOf(f),
-          f.kind ?? "issue",
-          f.occurrences ?? 1,
-          f.title,
-          f.host,
-          f.url,
-          f.detail,
-          f.flowId,
-          f.source ?? "",
-        ])
-      ));
+    return runStatus("CSV export failed", setExportBusy, async () => {
+      const path = await api.saveFindingsCSV(
+        toCsv(
+          cols,
+          visible.map((f) => [f.id, f.ruleId ?? "", f.severity, f.confidence ?? "", statusOf(f), f.kind ?? "issue", f.occurrences ?? 1, f.title, f.host, f.url, f.detail, f.flowId, f.source ?? ""])
+        )
+      );
       if (path) notify(`Saved Findings CSV to ${path}`, "ok");
-    } catch (error) {
-      setStatusErr(`CSV export failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      setExportBusy(false);
-    }
+    });
   };
 
   return (
     <div className="split-v findings-view">
-      <div className="toolbar wrap bb" style={{ gap: 7, padding: "7px 14px" }}>
+      <div className="toolbar wrap bb">
         <b>Findings</b>
         <span className="dim">
           {visible.length} shown · {displaySet.length} available
@@ -278,6 +264,7 @@ export default function FindingsView({ onOpenFlow }: Props) {
             </span>
           ) : null
         )}
+        {stale && <span role="alert">Refresh failed. Showing the last available results. <button onClick={() => void refresh()}>Retry</button></span>}
         {statusErr && <span className="err-text">{statusErr}</span>}
         <span className="grow" />
         <input
@@ -324,7 +311,7 @@ export default function FindingsView({ onOpenFlow }: Props) {
         <button type="button" onClick={() => void runPassiveAudit()} disabled={auditBusy}>
           {auditBusy ? "Auditing…" : "Run Passive Audit"}
         </button>
-        <button type="button" onClick={() => void exportFindings()} disabled={exportBusy || visible.length === 0}>
+        <button type="button" onClick={() => void exportFindings()} disabled={stale || exportBusy || visible.length === 0}>
           {exportBusy ? "Exporting…" : "Export CSV"}
         </button>
         <button
@@ -380,6 +367,13 @@ export default function FindingsView({ onOpenFlow }: Props) {
                   <tr
                     key={f.id}
                     className={selectedFindingId === f.id ? "sel" : ""}
+                    tabIndex={0}
+                    aria-selected={selectedFindingId === f.id}
+                    onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+                      event.preventDefault();
+                      setSelectedFindingId(selectedFindingId === f.id ? null : f.id);
+                    }}
                     onClick={() => setSelectedFindingId(selectedFindingId === f.id ? null : f.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -428,7 +422,7 @@ export default function FindingsView({ onOpenFlow }: Props) {
                         className="w100"
                         options={(["new", "confirmed", "resolved", "false-positive"] as FindingStatus[]).map((s) => ({
                           value: s,
-                          label: STATUS_LABEL[s],
+                          label: STATUS_LABEL[s][0].toUpperCase() + STATUS_LABEL[s].slice(1),
                         }))}
                       />
                     </td>
@@ -441,7 +435,7 @@ export default function FindingsView({ onOpenFlow }: Props) {
                 ))}
               </tbody>
             </table>
-            {visible.length === 0 && (
+            {!stale && visible.length === 0 && (
               <div className="table-empty-fill">
                 <EmptyState icon="shield" title="No Findings">
                   {targets.length === 0

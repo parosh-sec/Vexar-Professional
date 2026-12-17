@@ -9,8 +9,12 @@ Thank you for your interest in contributing to **VEXAR Professional**! This docu
 The root Go module owns reusable packages in `internal/` and command entry points in `cmd/`. The separate `desktop/` module uses those packages through the root `go.work` workspace. Wails binds desktop methods to `desktop/frontend/src/lib/api.ts`.
 
 - Keep protocol parsing and storage in the shared Go packages. Keep native dialogs and window lifecycle in the desktop module.
-- Keep Wails-bound method names stable when moving code between desktop files. Use feature names for files, such as `passive_audit.go`, with tests beside the implementation.
-- Keep shared React controls in `desktop/frontend/src/components/` and feature-specific controls in their feature directory when several files belong together.
+- Keep Wails-bound method names stable when moving code between desktop files. Use clear feature-descriptive names for files and tests (for example `checks_injection_test.go`, `runner_sqli_pool_test.go`, `passive_audit.go`, `activescan_persistence_test.go`) — never temporary milestone or phase names (`phase_a_*`).
+- Module layout:
+  - `internal/`: Core packages (`activescan`, `scanner`, `intruder`, `proxy`, `history`, `storage`, `pool`, `mcp`, `oast`, `jwt`, `crawler`, `scope`, `sequencer`, `tamper`, `rules`, `sitemap`, `diff`, `apischema`, `authcompare`, `discovery`).
+  - `cmd/vexar/`: CLI entrypoint and subcommands.
+  - `desktop/`: Wails backend bindings, window/project lifecycle, and `desktop/frontend/` (React + TypeScript + Vite).
+- Keep shared React controls (`RawMessage`, `DiffLines`, `SortableTh`, `ContextMenu`, `SelectMenu`, `WorkspaceTabStrip`, `ResizableSplit`) in `desktop/frontend/src/components/` rather than reimplementing ad-hoc tables or menus.
 - Keep saved workspace data separate from app preferences. Changes to an open project should go to its working copy until the user saves.
 
 ---

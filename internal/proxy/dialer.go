@@ -170,7 +170,8 @@ func certificatesForHost(entries []clientCertEntry, host string) []tls.Certifica
 }
 
 // DialTLSContextHost builds a per-host mTLS DialTLSContext function if client certificates exist.
-func newMTLSDialFunc(upstream string, insecureUpstream bool, entries []clientCertEntry, protocol string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+// When rec is non-nil, every handshake's ConnectionState is recorded by host.
+func newMTLSDialFunc(upstream string, insecureUpstream bool, entries []clientCertEntry, protocol string, rec *tlsRecorder) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := DialUpstreamContext(ctx, addr, upstream, 15*time.Second)
 		if err != nil {
@@ -194,6 +195,9 @@ func newMTLSDialFunc(upstream string, insecureUpstream bool, entries []clientCer
 		if err := tconn.HandshakeContext(ctx); err != nil {
 			_ = conn.Close()
 			return nil, err
+		}
+		if rec != nil {
+			rec.record(addr, tconn.ConnectionState())
 		}
 		return tconn, nil
 	}

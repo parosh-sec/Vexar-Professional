@@ -5,7 +5,7 @@ import {
   BambdaRule,
   copyText,
   exportFlowsToCSV,
-  exportFlowsToJSON,
+  redactedCSVBatch,
   exportFlowsToRawHTTP,
   hostOf,
   matchesTarget,
@@ -25,7 +25,7 @@ import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import HistoryTable from "./history/HistoryTable";
 import { HistoryFilterPopover, HistoryQueryBars } from "./history/HistoryFilterBar";
 import EmptyState from "./EmptyState";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import { confirmDialog, promptDialog } from "../lib/dialogs";
 import { useCoalescedRefresh } from "../lib/coalesce";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
@@ -48,8 +48,9 @@ function loadPageSize(): number {
 }
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
-type ExportFormat = "har" | "curl" | "csv" | "csv-full" | "raw" | "json";
+type ExportFormat = "summary" | "har" | "curl" | "csv" | "csv-full" | "raw" | "json";
 const EXPORT_FORMATS: [ExportFormat, string, string][] = [
+  ["summary", "Redacted CSV · ID, status, bytes, duration only", ".csv"],
   ["har", "HAR archive", ".har"],
   ["json", "JSON with requests and responses", ".json"],
   ["raw", "HTTP requests and responses", ".txt"],
@@ -120,6 +121,7 @@ function storePresets(next: FilterPreset[]) {
 interface Props {
   onSendToRepeater: (flowId: number) => void;
   onSendToIntruder: (flow: FlowView) => void;
+  onSendToScanner?: (flows: FlowView | FlowView[]) => void;
   onOpenFindings: () => void;
   focusFlow?: number | null;
   clearFocus?: () => void;
@@ -129,6 +131,7 @@ interface Props {
 export default function HistoryView({
   onSendToRepeater,
   onSendToIntruder,
+  onSendToScanner,
   onOpenFindings,
   focusFlow,
   clearFocus,
@@ -211,10 +214,11 @@ export default function HistoryView({
   // Export menus & busy state
   const [exportMenuPos, setExportMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [batchExportPos, setBatchExportPos] = useState<{ x: number; y: number } | null>(null);
-  const [toolbarMore, setToolbarMore] = useState(false);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
   const batchExportBtnRef = useRef<HTMLButtonElement>(null);
   const [exportBusy, setExportBusy] = useState(false);
+  const cancelExport = useRef(false);
+  useEffect(() => () => { cancelExport.current = true; }, []);
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
 
   const filterInput = useRef<HTMLInputElement>(null);
@@ -364,8 +368,17 @@ export default function HistoryView({
   const runExport = async (ids: number[] | null, format: ExportFormat, limit?: number) => {
     setExportMenuPos(null);
     setBatchExportPos(null);
+    if (exportBusy) return;
+    cancelExport.current = false;
     setExportBusy(true);
+    let token = "";
     try {
+      if (format !== "summary" && !(await confirmDialog(
+        format === "csv" ? "This file includes hosts, paths and notes. Choose Redacted CSV to share only numeric fields."
+          : "This file can include private messages, cookies and credentials. Choose Redacted CSV to share only numeric fields.",
+        { title: "Export sensitive data?", confirmLabel: "Choose location…" },
+      ))) return;
+      if (cancelExport.current) return;
       const entries = ids !== null
         ? await api.historyEntriesByID(ids)
         : limit !== undefined && limit <= 10000
@@ -378,30 +391,50 @@ export default function HistoryView({
       if (ids !== null && entries.length !== ids.length) {
         throw new Error("Some selected exchanges are no longer available. Refresh History and select them again.");
       }
+      if (cancelExport.current) return;
       let path: string;
       if (format === "har") {
         path = await api.saveHistoryHAR(entries.map((entry) => entry.id));
-      } else if (format === "csv") {
-        path = await api.saveHistoryExport("csv", exportFlowsToCSV(entries));
       } else {
-        const flows: FlowView[] = [];
+        token = await api.beginHistoryFile(format);
+        if (!token) return;
+        const full = format !== "csv" && format !== "summary";
+        const batchSize = full ? 4 : 500;
         setExportProgress({ done: 0, total: entries.length });
-        for (const entry of entries) {
-          flows.push(await api.getFlow(entry.id));
-          if (flows.length % 25 === 0 || flows.length === entries.length) {
-            setExportProgress({ done: flows.length, total: entries.length });
+        for (let offset = 0; offset < entries.length; offset += batchSize) {
+          if (cancelExport.current) return;
+          const batch = entries.slice(offset, offset + batchSize);
+          const flows: FlowView[] = [];
+          if (full) {
+            for (const entry of batch) {
+              if (cancelExport.current) return;
+              flows.push(await api.getFlow(entry.id));
+            }
           }
+          const end = offset + batch.length;
+          let chunk: string;
+          if (format === "summary") {
+            chunk = redactedCSVBatch(batch, offset === 0);
+          } else if (format === "csv" || format === "csv-full") {
+            chunk = exportFlowsToCSV(batch, full ? flows : undefined, offset === 0) + "\r\n";
+          } else if (format === "json") {
+            chunk = (offset ? ",\n" : "[\n") + flows.map(flow => JSON.stringify(flow, null, 2)).join(",\n") +
+              (end === entries.length ? "\n]" : "");
+          } else {
+            chunk = (offset ? "\n\n" : "") + (format === "raw" ? exportFlowsToRawHTTP(flows) : exportFlowsToCurl(flows));
+          }
+          await api.appendHistoryFile(token, chunk);
+          setExportProgress({ done: end, total: entries.length });
         }
-        const content = format === "csv-full" ? exportFlowsToCSV(entries, flows)
-          : format === "raw" ? exportFlowsToRawHTTP(flows)
-          : format === "json" ? exportFlowsToJSON(flows)
-          : exportFlowsToCurl(flows);
-        path = await api.saveHistoryExport(format === "csv-full" ? "csv" : format, content);
+        if (cancelExport.current) return;
+        path = await api.finishHistoryFile(token, true);
+        token = "";
       }
       if (path) notify(`Saved History export to ${path}`, "ok");
     } catch (e: any) {
       notify(`Export failed: ${e?.message ?? e}`, "error");
     } finally {
+      if (token) await api.finishHistoryFile(token, false).catch(() => {});
       setExportBusy(false);
       setExportProgress(null);
     }
@@ -471,8 +504,8 @@ export default function HistoryView({
       if (!rect) return;
       const panelW = Math.min(440, window.innerWidth - 24);
       const left = Math.max(12, Math.min(rect.right - panelW, window.innerWidth - panelW - 12));
-      const top = rect.bottom + 7;
-      const maxHeight = Math.max(260, Math.min(680, window.innerHeight - top - 16));
+      const top = Math.max(8, Math.min(rect.bottom + 7, window.innerHeight - 276));
+      const maxHeight = Math.max(0, Math.min(680, window.innerHeight - top - 8));
       setFilterPos({ top, left, maxHeight });
     };
     place();
@@ -636,15 +669,13 @@ export default function HistoryView({
     storePresets(next);
   };
 
-  const saveAnnotation = async () => {
-    if (view == null) return;
-    try {
-      await api.annotateFlow(view.id, comment, highlight);
-      refresh();
-    } catch (e: any) {
-      notify("Save note failed: " + (e?.message ?? e), "error");
-    }
-  };
+  const saveAnnotation = () =>
+    view == null
+      ? Promise.resolve()
+      : runToast(async () => {
+          await api.annotateFlow(view.id, comment, highlight);
+          refresh();
+        });
 
   const buildCSRFPoC = (f: FlowView): string => {
     const esc = (s: string) =>
@@ -689,47 +720,31 @@ export default function HistoryView({
     return responsePreview(body, flow.mime, Boolean(flow.isBinaryResp), flow.respRawBase64, flow.url, flow.previewNote);
   }, open);
 
-  const copyFromFlow = async (id: number, kind: "url" | "curl") => {
-    try {
+  const copyFromFlow = (id: number, kind: "url" | "curl") =>
+    runToast(async () => {
       const f = await api.getFlow(id);
       const text = kind === "url" ? f.url : requestToCurl(f.requestRaw, f.url);
-      if (await copyText(text)) {
-        notify(kind === "url" ? "URL copied." : "cURL command copied.", "ok");
-      } else {
-        notify("Copy failed — select the text manually.", "error");
-      }
-    } catch (e: any) {
-      notify(`Could not read the request: ${e?.message ?? e}`, "error");
-    }
-  };
+      if (await copyText(text)) notify(kind === "url" ? "URL copied." : "cURL command copied.", "ok");
+      else notify("Copy failed — select the text manually.", "error");
+    });
 
-  const copyRaw = async (id: number, part: "request" | "response" | "body") => {
-    try {
+  const copyRaw = (id: number, part: "request" | "response" | "body") =>
+    runToast(async () => {
       const f = await api.getFlow(id);
-      let text = f.requestRaw;
-      if (part === "response") text = f.responseRaw;
-      else if (part === "body") {
+      let text = part === "response" ? f.responseRaw : f.requestRaw;
+      if (part === "body") {
         const sep = f.responseRaw.indexOf("\r\n\r\n");
         text = sep !== -1 ? f.responseRaw.slice(sep + 4) : f.responseRaw;
       }
-      if (await copyText(text)) {
-        notify(`Copied ${part} to clipboard.`, "ok");
-      }
-    } catch (e: any) {
-      notify(`Copy failed: ${e?.message ?? e}`, "error");
-    }
-  };
+      if (await copyText(text)) notify(`Copied ${part} to clipboard.`, "ok");
+    });
 
-  const saveToFile = async (id: number, part: "request" | "response") => {
-    try {
+  const saveToFile = (id: number, part: "request" | "response") =>
+    runToast(async () => {
       const f = await api.getFlow(id);
-      const text = part === "request" ? f.requestRaw : f.responseRaw;
-      const path = await api.saveHistoryExport(part, text);
+      const path = await api.saveHistoryExport(part, part === "request" ? f.requestRaw : f.responseRaw);
       if (path) notify(`Saved to ${path}`, "ok");
-    } catch (e: any) {
-      notify(`Save failed: ${e?.message ?? e}`, "error");
-    }
-  };
+    });
 
   const setHighlightColor = async (id: number, color: string) => {
     const targetIds = selectedIds.has(id) ? Array.from(selectedIds) : [id];
@@ -747,22 +762,13 @@ export default function HistoryView({
     const row = rows.find((r) => r.id === id);
     const text = await promptDialog("Enter note/comment for flow #" + id + ":", row?.comment ?? "", { title: "Flow Note" });
     if (text === null) return;
-    try {
+    await runToast(async () => {
       await api.annotateFlow(id, text.trim(), row?.highlight ?? "");
       refresh();
-      notify("Comment updated.", "ok");
-    } catch (e: any) {
-      notify(`Failed to update comment: ${e?.message ?? e}`, "error");
-    }
+    }, "Comment updated.");
   };
 
-  const sendFlowToIntruder = async (id: number) => {
-    try {
-      onSendToIntruder(await api.getFlow(id));
-    } catch (e: any) {
-      notify(`Could not open the request: ${e?.message ?? e}`, "error");
-    }
-  };
+  const sendFlowToIntruder = (id: number) => runToast(() => api.getFlow(id).then(onSendToIntruder));
 
   const ctxRow = ctx ? rows.find((r) => r.id === ctx.id) : undefined;
   const ctxHost = ctxRow?.host;
@@ -791,32 +797,54 @@ export default function HistoryView({
         },
         onSendToIntruder: () => void sendFlowToIntruder(ctx.id),
         extraSendItems: [
+          ...(onSendToScanner
+            ? [
+                {
+                  label: isMulti ? `Scan Selected (${selectedIds.size})…` : "Scan in Active Scanner…",
+                  icon: "shield" as const,
+                  onClick: () => {
+                    const ids = isMulti ? Array.from(selectedIds) : [ctx.id];
+                    void runToast(() => Promise.all(ids.map((id) => api.getFlow(id))).then(onSendToScanner));
+                  },
+                },
+                {
+                  label: isMulti ? `Active Audit (${selectedIds.size})` : "Active Audit Now (Balanced)",
+                  icon: "play" as const,
+                  onClick: () => {
+                    const flowIds = isMulti ? Array.from(selectedIds) : [ctx.id];
+                    void runToast(
+                      () => api.startActiveScan({ flowIds, scanType: "audit_messages", preset: "balanced", poolId: "standard" }),
+                      `Started active audit for ${flowIds.length} flow(s).`
+                    );
+                  },
+                },
+                {
+                  label: isMulti ? `Passive Analysis (${selectedIds.size})` : "Passive Analysis Now",
+                  icon: "search" as const,
+                  onClick: () => {
+                    const flowIds = isMulti ? Array.from(selectedIds) : [ctx.id];
+                    void runToast(
+                      () => api.startActiveScan({ flowIds, scanType: "passive_analysis", preset: "lightweight", poolId: "standard" }),
+                      `Started passive analysis for ${flowIds.length} flow(s).`
+                    );
+                  },
+                },
+              ]
+            : []),
           { separator: true },
           {
             label: "Organizer",
             icon: "check",
-            onClick: async () => {
-              try {
-                await api.organizerAddFlow(ctx.id, "", "medium");
-                notify(`Added flow #${ctx.id} to Organizer.`, "ok");
-              } catch (e: any) {
-                notify(`Organizer failed: ${e?.message ?? e}`, "error");
-              }
-            },
+            onClick: () => void runToast(() => api.organizerAddFlow(ctx.id, "", "medium"), `Added flow #${ctx.id} to Organizer.`),
           },
           {
             label: "Flag for AI Review",
             icon: "bot",
-            onClick: async () => {
-              try {
-                await api.organizerAddFlow(ctx.id, "AI Review", "high");
-                await api.annotateFlow(ctx.id, "Flagged for AI review", "orange");
-                refresh();
-                notify(`Flagged flow #${ctx.id} for AI review in Organizer.`, "ok");
-              } catch (e: any) {
-                notify(`Flag for AI failed: ${e?.message ?? e}`, "error");
-              }
-            },
+            onClick: () => void runToast(async () => {
+              await api.organizerAddFlow(ctx.id, "AI Review", "high");
+              await api.annotateFlow(ctx.id, "Flagged for AI review", "orange");
+              refresh();
+            }, `Flagged flow #${ctx.id} for AI review in Organizer.`),
           },
         ],
         extraCopyItems: [
@@ -867,51 +895,23 @@ export default function HistoryView({
                 ? {
                     label: `Remove ${ctxBare} from scope`,
                     icon: "trash",
-                    onClick: async () => {
-                      try {
-                        await api.removeTarget(ctxBare);
-                        notify(`${ctxBare} removed from scope.`, "ok");
-                      } catch (e: any) {
-                        notify(`Remove target failed: ${e?.message ?? e}`, "error");
-                      }
-                    },
+                    onClick: () => void runToast(() => api.removeTarget(ctxBare), `${ctxBare} removed from scope.`),
                   }
                 : {
                     label: `Add ${ctxBare} to scope`,
                     icon: "shield",
-                    onClick: async () => {
-                      try {
-                        await api.addTarget(ctxBare);
-                        notify(`${ctxBare} added to scope.`, "ok");
-                      } catch (e: any) {
-                        notify(`Add target failed: ${e?.message ?? e}`, "error");
-                      }
-                    },
+                    onClick: () => void runToast(() => api.addTarget(ctxBare), `${ctxBare} added to scope.`),
                   },
               {
                 label: `Exclude ${ctxBare} from scope`,
                 icon: "x",
-                onClick: async () => {
-                  try {
-                    await api.addScopeRule(true, ctxBare);
-                    notify(`Excluded ${ctxBare} from scope.`, "ok");
-                  } catch (e: any) {
-                    notify(`Exclude host failed: ${e?.message ?? e}`, "error");
-                  }
-                },
+                onClick: () => void runToast(() => api.addScopeRule(true, ctxBare), `Excluded ${ctxBare} from scope.`),
               },
               ...(ctxRow?.path && ctxRow.path !== "/"
                 ? [{
                     label: `Exclude ${(ctxRow.path || "/").split("?")[0]} from scope`,
                     icon: "x" as const,
-                    onClick: async () => {
-                      try {
-                        await api.addScopeRule(true, ctxBranchRule);
-                        notify(`Excluded ${ctxBranchRule} from scope.`, "ok");
-                      } catch (e: any) {
-                        notify(`Exclude path failed: ${e?.message ?? e}`, "error");
-                      }
-                    },
+                    onClick: () => void runToast(() => api.addScopeRule(true, ctxBranchRule), `Excluded ${ctxBranchRule} from scope.`),
                   }]
                 : []),
             ]
@@ -1000,6 +1000,8 @@ export default function HistoryView({
     },
   };
 
+  const layoutLabel = layout === "vertical" ? "Switch to side by side" : "Switch to top and bottom";
+
   return (
     <div className="split-v h100">
       <div className="toolbar history-toolbar">
@@ -1077,36 +1079,31 @@ export default function HistoryView({
             </>
           )}
         </div>
-        <div className="responsive-toolbar-actions" data-expanded={toolbarMore}>
-          <button type="button" className="toolbar-more" aria-expanded={toolbarMore}
-            aria-controls="history-secondary-actions" onClick={() => {
-              if (toolbarMore) setExportMenuPos(null);
-              setToolbarMore(!toolbarMore);
-            }}>
-            <Icon name="more" size={14} /> More
-          </button>
-          <div id="history-secondary-actions" className="row wrap toolbar-secondary">
+        <div id="history-secondary-actions" className="row wrap toolbar-secondary">
             <span className="history-toolbar-divider" aria-hidden="true" />
             <button type="button" className="history-action" onClick={onOpenFindings}>
-              <Icon name="shield" size={14} /> Open Findings
+              <Icon name="shield" size={14} /> Findings
             </button>
             <button
-              className="history-action"
-              title={layout === "vertical" ? "Switch to Side-by-Side view" : "Switch to Top/Bottom view"}
+              type="button"
+              className="history-action toolbar-icon"
+              aria-label={layoutLabel}
+              title={layoutLabel}
               onClick={() => {
                 const next = layout === "vertical" ? "horizontal" : "vertical";
                 setLayout(next);
                 try { localStorage.setItem("vexar.history.layout", next); } catch {}
               }}
             >
-              <Icon name={layout === "vertical" ? "layout" : "columns"} size={14} />
-              {layout === "vertical" ? "Top/Bottom" : "Side-by-Side"}
+              <Icon name={layout === "vertical" ? "columns" : "layout"} size={16} />
             </button>
             <button
-              className="history-action"
-              title="Remove all Proxy History entries"
+              type="button"
+              className="history-action toolbar-icon"
+              aria-label="Clear history"
+              title="Clear history"
               onClick={async () => {
-                if (await confirmDialog("Clear all Proxy History? This cannot be undone.", { title: "Clear History", confirmLabel: "Clear All", danger: true })) {
+                if (await confirmDialog("Clear all Proxy History? This cannot be undone.", { title: "Clear history", confirmLabel: "Clear all", danger: true })) {
                   void api.clearHistory().then(() => {
                     setSelectedIds(new Set());
                     setSelected(null);
@@ -1116,7 +1113,7 @@ export default function HistoryView({
                 }
               }}
             >
-              <Icon name="trash" size={14} /> Clear History
+              <Icon name="trash" size={16} />
             </button>
             <div className="export-dropdown">
               <button
@@ -1141,6 +1138,7 @@ export default function HistoryView({
                 <Icon name="download" size={13} />
                 <span>{exportProgress ? `Exporting ${exportProgress.done}/${exportProgress.total}` : "Export ▾"}</span>
               </button>
+              {exportProgress && <button type="button" onClick={() => { cancelExport.current = true; }}>Cancel export</button>}
               {exportMenuPos && (
                 <ContextMenu
                   x={exportMenuPos.x}
@@ -1167,7 +1165,6 @@ export default function HistoryView({
               )}
             </div>
           </div>
-        </div>
         {(() => {
           const chips: [string, () => void, boolean?][] = [
             ...(method ? [[`Method: ${method}`, () => setMethod("")] as [string, () => void]] : []),
@@ -1204,6 +1201,12 @@ export default function HistoryView({
             <Icon name="repeat" size={12} />
             Send to Repeater ({selectedIds.size})
           </button>
+          {onSendToScanner && (
+            <button onClick={() => void runToast(() => Promise.all(Array.from(selectedIds).map((id) => api.getFlow(id))).then(onSendToScanner))}>
+              <Icon name="shield" size={12} />
+              Scan Selected ({selectedIds.size})
+            </button>
+          )}
           <div className="export-dropdown">
             <button
               ref={batchExportBtnRef}
@@ -1277,6 +1280,12 @@ export default function HistoryView({
                   <Icon name="crosshair" size={13} />
                   Intruder
                 </button>
+                {onSendToScanner && (
+                  <button onClick={() => onSendToScanner(view)} title="Send to active Scanner (audit this request)">
+                    <Icon name="shield" size={13} />
+                    Scanner
+                  </button>
+                )}
                 <button
                   onClick={() => setPoc((p) => (p == null ? buildCSRFPoC(view) : null))}
                   title="Generate an auto-submitting HTML form PoC for this request"

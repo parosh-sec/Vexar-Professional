@@ -7,7 +7,7 @@ import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 import CheckPill from "./CheckPill";
 import SelectMenu from "./SelectMenu";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 
 interface Props {
   intercepting: boolean;
@@ -83,18 +83,15 @@ export default function InterceptView({
     });
   };
 
-  const forward = async () => {
+  const forward = () => {
     if (!current) return;
-    try {
-      if (current.direction === "request" && holdThisResponse) {
-        await api.forwardHeldWithResponseIntercept(current.id, draft !== current.raw ? draft : "");
-      } else {
-        await api.forwardHeld(current.id, draft !== current.raw ? draft : "");
-      }
+    return runToast(async () => {
+      const changed = draft !== current.raw ? draft : "";
+      await (current.direction === "request" && holdThisResponse
+        ? api.forwardHeldWithResponseIntercept(current.id, changed)
+        : api.forwardHeld(current.id, changed));
       pop();
-    } catch (e: any) {
-      notify(`Could not forward: ${e?.message ?? e}`, "error");
-    }
+    });
   };
 
   const drop = () => {
@@ -114,20 +111,13 @@ export default function InterceptView({
     api.setIntercept(v);
   };
 
-  const sendHeldToRepeater = async () => {
+  const sendHeldToRepeater = () => {
     if (!current) return;
-    try {
-      const scheme = current.url.startsWith("http://") ? "http" : "https";
-      const created = await api.repeaterNewTab(scheme, current.host, draft || current.raw);
-      if (onOpenRepeaterTab) {
-        onOpenRepeaterTab(created);
-      } else if (onSendToRepeater) {
-        onSendToRepeater(-1);
-      }
-      notify(`Intercepted request to ${current.host} sent to Repeater.`, "ok");
-    } catch (e: any) {
-      notify(`Could not send to Repeater: ${e?.message ?? e}`, "error");
-    }
+    return runToast(async () => {
+      const created = await api.repeaterNewTab(current.url.startsWith("http://") ? "http" : "https", current.host, draft || current.raw);
+      if (onOpenRepeaterTab) onOpenRepeaterTab(created);
+      else onSendToRepeater?.(-1);
+    }, `Intercepted request to ${current.host} sent to Repeater.`);
   };
 
   const sendHeldToIntruder = () => {

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
@@ -34,6 +35,11 @@ import (
 	"github.com/vexar/vexar/internal/sitemap"
 	"github.com/vexar/vexar/internal/tamper"
 )
+
+// cliLiveHook, when non-nil, is invoked for every captured flow by the
+// proxy OnFlow hook in main.go; the MCP builder installs the live-scan
+// enqueue logic here once the CLI server is constructed.
+var cliLiveHook func(f *proxy.Flow)
 
 type cliMCPParams struct {
 	Proxy      *proxy.Proxy
@@ -254,6 +260,278 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 			intrMu.Unlock()
 		}()
 		return runID, run.planned, nil
+	}
+
+	// CLI active-scan manager (mirrors desktop scan runs).
+	type cliScanRun struct {
+		task   activescan.Task
+		cancel context.CancelFunc
+		runner *activescan.Runner
+	}
+	var (
+		scanMu    sync.Mutex
+		scanRuns  = map[string]*cliScanRun{}
+		scanOrder []string
+		scanSeq   int
+	)
+	var launchCLIScan func(cfg activescan.Config) (string, error)
+	scanConfigPath := os.Getenv("VEXAR_SCAN_CONFIGS_FILE")
+	if scanConfigPath == "" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			scanConfigPath = filepath.Join(dir, "vexar", "scan-configs.json")
+		} else {
+			scanConfigPath = "scan-configs.json"
+		}
+	}
+	scanConfigStore := &activescan.ConfigStore{Path: scanConfigPath}
+	// CLI live-scan manager: opt-in per-host automatic auditing of captured
+	// flows, shape-deduplicated, single worker. Targets are in-memory for
+	// the CLI server process lifetime (set via MCP tools).
+	var (
+		liveMu      sync.Mutex
+		liveTargets = map[string]activescan.LiveScanTarget{}
+		liveSeen    = map[string]bool{}
+		liveCh      = make(chan int64, 8)
+	)
+	go func() {
+		for fid := range liveCh {
+			fl, ok := in.Store.Get(fid)
+			if !ok {
+				continue
+			}
+			liveMu.Lock()
+			target, enabled := liveTargets[activescan.HostKey(fl.Host)]
+			liveMu.Unlock()
+			if !enabled {
+				continue
+			}
+			_, _ = launchCLIScan(activescan.Config{
+				FlowIDs: []int64{fid}, Preset: target.Preset, Checks: target.Checks,
+				PoolID: target.PoolID, Concurrency: target.Concurrency,
+				RequestsPerSec: target.RequestsPerSec, Name: "Live scan — " + fl.Host,
+			})
+		}
+	}()
+	cliLiveHook = func(f *proxy.Flow) {
+		if f == nil || f.Error != "" || len(f.Request.Raw) == 0 {
+			return
+		}
+		liveMu.Lock()
+		_, ok := liveTargets[activescan.HostKey(f.Host)]
+		if !ok {
+			liveMu.Unlock()
+			return
+		}
+		fp := activescan.ScanFingerprint(f.Method, f.Host, f.Path, activescan.DiscoverPoints(f.Request.Raw))
+		if liveSeen[fp] {
+			liveMu.Unlock()
+			return
+		}
+		if len(liveSeen) >= 8192 {
+			liveSeen = map[string]bool{}
+		}
+		liveSeen[fp] = true
+		liveMu.Unlock()
+		select {
+		case liveCh <- f.ID:
+		default:
+		}
+	}
+
+	launchCLIScan = func(cfg activescan.Config) (string, error) {
+		var seeds []activescan.SeedRequest
+		// Crawl & Audit seeds from a crawl task's captured requests.
+		if strings.TrimSpace(cfg.CrawlTaskID) != "" {
+			maxSeeds := cfg.MaxSeeds
+			if maxSeeds <= 0 {
+				maxSeeds = 100
+			}
+			crawlMu.Lock()
+			t := crawlTasks[cfg.CrawlTaskID]
+			crawlMu.Unlock()
+			if t == nil {
+				return "", fmt.Errorf("crawl task %q not found", cfg.CrawlTaskID)
+			}
+			t.mu.Lock()
+			entries := append([]mcp.TaskFlowSummary(nil), t.entries...)
+			details := make(map[int64]mcp.TaskFlowDetail, len(t.details))
+			for id, d := range t.details {
+				details[id] = d
+			}
+			t.mu.Unlock()
+			for _, e := range entries {
+				if len(seeds) >= maxSeeds {
+					break
+				}
+				d, ok := details[e.ID]
+				if !ok || d.RequestRaw == "" {
+					continue
+				}
+				scheme, host := "https", ""
+				if u, err := url.Parse(e.URL); err == nil && u.Host != "" {
+					scheme, host = u.Scheme, u.Host
+				}
+				flowID := e.FlowID
+				if flowID == 0 {
+					flowID = d.FlowID
+				}
+				seeds = append(seeds, activescan.SeedRequest{FlowID: flowID, Scheme: scheme, Host: host, URL: e.URL, Raw: []byte(d.RequestRaw)})
+			}
+			if len(seeds) == 0 {
+				return "", fmt.Errorf("crawl task %q has no usable entries", cfg.CrawlTaskID)
+			}
+		}
+		for _, fid := range cfg.FlowIDs {
+			fl, ok := in.Store.Get(fid)
+			if !ok {
+				return "", fmt.Errorf("flow #%d not found", fid)
+			}
+			seeds = append(seeds, activescan.SeedRequest{FlowID: fl.ID, Scheme: fl.Scheme, Host: fl.Host, URL: fl.URL, Raw: append([]byte(nil), fl.Request.Raw...)})
+		}
+		if strings.TrimSpace(cfg.RawRequest) != "" {
+			scheme := cfg.Scheme
+			if scheme == "" {
+				scheme = "https"
+			}
+			seeds = append(seeds, activescan.SeedRequest{Scheme: scheme, Host: cfg.Host, Raw: []byte(cfg.RawRequest)})
+		}
+		if len(seeds) == 0 {
+			return "", fmt.Errorf("no seed requests: provide flow_ids or raw_request")
+		}
+		for _, seed := range seeds {
+			if err := activescan.ValidateForcedPoints(seed.Raw, cfg.ForcedPoints); err != nil {
+				return "", err
+			}
+		}
+		scanMu.Lock()
+		scanSeq++
+		id := fmt.Sprintf("%d", scanSeq)
+		name := cfg.Name
+		if name == "" {
+			name = fmt.Sprintf("Scan #%d — %s", scanSeq, seeds[0].Host)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		run := &cliScanRun{task: activescan.Task{ID: id, Name: name, Status: "queued", Preset: cfg.Preset, StartedAt: time.Now().UnixMilli()}, cancel: cancel}
+		scanRuns[id] = run
+		scanOrder = append(scanOrder, id)
+		for len(scanOrder) > 24 {
+			oldest := scanOrder[0]
+			if scanRuns[oldest].task.Status == "running" {
+				break
+			}
+			delete(scanRuns, oldest)
+			scanOrder = scanOrder[1:]
+		}
+		scanMu.Unlock()
+		oastDomain := cfg.OASTDomain
+		if in.OASTClient != nil {
+			_ = in.OASTClient.Start()
+			if oastDomain == "" {
+				oastDomain = in.OASTClient.GeneratePayload(0, "activescan")
+			}
+		}
+		attackerHost := cfg.AttackerHost
+		if attackerHost == "" {
+			attackerHost = oastDomain
+		}
+		seenInteractions := map[string]bool{}
+		if in.OASTClient != nil {
+			for _, in2 := range in.OASTClient.Store().List() {
+				seenInteractions[in2.ID] = true
+			}
+		}
+		var blindMu sync.Mutex
+		var blindProbes []string
+		runner := &activescan.Runner{
+			Sender: proxy.NewSender(proxy.SenderConfig{
+				InsecureUpstream: getInsecure(), UpstreamProxy: getUpstream(),
+				Tool: "activescan", Middleware: in.Middleware,
+			}),
+			OASTDomain:   oastDomain,
+			AttackerHost: attackerHost,
+			BrowserVerifier: func(ctx context.Context, url string) (*crawler.VerifyResult, error) {
+				if in.CA == nil {
+					return nil, fmt.Errorf("no CA configured for browser verification")
+				}
+				return crawler.VerifyInBrowser(ctx, in.CA, "", crawler.VerifyRequest{URL: url, WaitMs: 1500})
+			},
+			OnBlindProbe: func(resolved string, pt activescan.InsertionPoint) {
+				blindMu.Lock()
+				blindProbes = append(blindProbes, resolved+" @ "+pt.Location+" '"+pt.Name+"'")
+				blindMu.Unlock()
+			},
+			OnCanary: func(token, sourceURL, param string) {
+				if in.Findings != nil {
+					in.Findings.TrackCanary(token, sourceURL, param)
+				}
+			},
+			OnFinding: func(f scanner.Finding) {
+				if in.Findings != nil {
+					in.Findings.AddDetailed(f)
+				}
+			},
+			OnProgress: func(t activescan.Task) {
+				scanMu.Lock()
+				if cur, ok := scanRuns[id]; ok {
+					cur.task = t
+				}
+				scanMu.Unlock()
+			},
+		}
+		scanMu.Lock()
+		run.runner = runner
+		initialTask := run.task
+		scanMu.Unlock()
+		go func() {
+			defer cancel()
+			runner.Run(ctx, &initialTask, cfg, seeds)
+			scanMu.Lock()
+			if cur, ok := scanRuns[id]; ok {
+				cur.task = initialTask
+			}
+			scanMu.Unlock()
+			// Blind SSRF correlation: poll OAST briefly for callbacks
+			// from this run's embedded domain.
+			blindMu.Lock()
+			probes := append([]string(nil), blindProbes...)
+			blindMu.Unlock()
+			if len(probes) > 0 && in.OASTClient != nil && in.Findings != nil {
+				for attempt := 0; attempt < 3; attempt++ {
+					_ = in.OASTClient.PollOnce()
+					done := false
+					for _, in2 := range in.OASTClient.Store().List() {
+						if seenInteractions[in2.ID] || in2.RuleID != "activescan" {
+							continue
+						}
+						title, ruleID := "Server-side request forgery (blind, OAST)", "active-ssrf-blind"
+						if strings.Contains(probes[0], "<!DOCTYPE") {
+							title, ruleID = "XML external entity injection (blind, OAST)", "active-xxe-blind"
+						} else if kind := activescan.BlindJWTHeaderKind(probes[0]); kind != "" {
+							title, ruleID = "JWT "+kind+" header injection (blind, OAST)", "active-jwt-"+kind
+						}
+						f := scanner.Finding{
+							RuleID: ruleID, Severity: scanner.High,
+							Title:  title,
+							Detail: "OAST callback " + in2.CorrelationID + " matched blind probe " + probes[0] + ".",
+							Host:   seeds[0].Host, URL: seeds[0].URL, FlowID: seeds[0].FlowID,
+							Confidence: "certain", ConfidenceReason: "Out-of-band callback received for embedded OAST domain.", Kind: "active",
+						}
+						if _, inserted, _ := in.Findings.AddDetailed(f); inserted {
+							scanMu.Lock()
+							run.task.Findings++
+							scanMu.Unlock()
+						}
+						done = true
+						break
+					}
+					if done {
+						break
+					}
+					time.Sleep(time.Second)
+				}
+			}
+		}()
+		return id, nil
 	}
 
 	getCLIIntruderPage := func(runID string, offset, limit int) (string, int, []mcp.IntruderResultSummary) {
@@ -773,6 +1051,82 @@ func buildCLIMCPServer(in cliMCPParams) *mcp.Server {
 			return total, err
 		},
 		StartIntruderRun: launchCLIIntruder,
+		StartActiveScan:  launchCLIScan,
+		ListActiveScans: func() []activescan.Task {
+			scanMu.Lock()
+			defer scanMu.Unlock()
+			out := make([]activescan.Task, 0, len(scanOrder))
+			for i := len(scanOrder) - 1; i >= 0; i-- {
+				if run, ok := scanRuns[scanOrder[i]]; ok {
+					out = append(out, run.task)
+				}
+			}
+			return out
+		},
+		PauseActiveScan: func(runID string, paused bool) error {
+			scanMu.Lock()
+			run, ok := scanRuns[runID]
+			if !ok {
+				scanMu.Unlock()
+				return fmt.Errorf("scan %q not found", runID)
+			}
+			runner := run.runner
+			status := run.task.Status
+			scanMu.Unlock()
+			if status == "done" || status == "stopped" || status == "failed" {
+				return fmt.Errorf("scan %q already finished (%s)", runID, status)
+			}
+			if runner == nil {
+				return fmt.Errorf("scan %q runner not active", runID)
+			}
+			runner.SetPaused(paused)
+			return nil
+		},
+		StopActiveScan: func(runID string) error {
+			scanMu.Lock()
+			defer scanMu.Unlock()
+			run, ok := scanRuns[runID]
+			if !ok {
+				return fmt.Errorf("scan %q not found", runID)
+			}
+			run.cancel()
+			return nil
+		},
+		SetLiveScanTarget: func(t activescan.LiveScanTarget) error {
+			if strings.TrimSpace(t.Host) == "" {
+				return fmt.Errorf("live scan target host is required")
+			}
+			liveMu.Lock()
+			defer liveMu.Unlock()
+			t.Host = activescan.HostKey(t.Host)
+			liveTargets[t.Host] = t
+			return nil
+		},
+		RemoveLiveScanTarget: func(host string) error {
+			liveMu.Lock()
+			defer liveMu.Unlock()
+			delete(liveTargets, activescan.HostKey(host))
+			return nil
+		},
+		ListLiveScanTargets: func() []activescan.LiveScanTarget {
+			liveMu.Lock()
+			defer liveMu.Unlock()
+			out := make([]activescan.LiveScanTarget, 0, len(liveTargets))
+			for _, t := range liveTargets {
+				out = append(out, t)
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+			return out
+		},
+		SaveScanConfig: func(name string, cfg activescan.Config) (activescan.SavedConfig, error) {
+			return scanConfigStore.Save(name, cfg)
+		},
+		ListScanConfigs: func() ([]activescan.SavedConfig, error) {
+			return scanConfigStore.List()
+		},
+		DeleteScanConfig: func(name string) error {
+			return scanConfigStore.Delete(name)
+		},
 		ListIntruderRuns: func() []mcp.IntruderRunSummary {
 			intrMu.Lock()
 			defer intrMu.Unlock()

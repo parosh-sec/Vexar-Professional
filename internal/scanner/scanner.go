@@ -6,12 +6,17 @@
 package scanner
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/vexar/vexar/internal/proxy"
 )
@@ -76,6 +81,24 @@ type Scanner struct {
 	canaries    map[string]trackedCanary
 	canaryOrder []string
 	customRules []CustomRule
+	// variants tracks prior responses per host+path for cross-flow
+	// comparison checks (Referer/UA/XFF-dependent responses).
+	variants     map[string][]variantObs
+	variantOrder []string
+	// passwords tracks submitted password values (hash -> plaintext, bounded)
+	// so a later response leaking one can be flagged.
+	passwords    map[string]string
+	passwordKeys []string
+	// httpsHosts records hosts ever seen over HTTPS (downgrade check).
+	httpsHosts map[string]bool
+}
+
+type variantObs struct {
+	referer string
+	ua      string
+	xff     string
+	status  int
+	bodyLen int
 }
 
 const maxTrackedCanaries = 4096
@@ -158,6 +181,9 @@ func (s *Scanner) Inspect(f *proxy.Flow) {
 			s.mu.Unlock()
 		}
 	}
+	cands = append(cands, s.variantCandidates(f)...)
+	cands = append(cands, s.statefulCandidates(f)...)
+
 	if len(cands) == 0 {
 		return
 	}
@@ -451,6 +477,37 @@ func runChecks(f *proxy.Flow) []candidate {
 		out = append(out, candidate{Medium, "Missing HSTS",
 			"HTTPS response has no Strict-Transport-Security header."})
 	}
+	// Upstream TLS certificate observations (captured at handshake time).
+	if isHTTPS && f.TLS != nil {
+		t := f.TLS
+		now := f.Started
+		if now.IsZero() {
+			now = time.Now()
+		}
+		switch {
+		case !t.NotAfter.IsZero() && now.After(t.NotAfter):
+			out = append(out, candidate{High, "TLS certificate expired",
+				"Upstream certificate expired at " + t.NotAfter.Format(time.RFC3339) + " (subject " + t.Subject + ", serial " + t.Serial + ")."})
+		case !t.NotBefore.IsZero() && now.Before(t.NotBefore):
+			out = append(out, candidate{Medium, "TLS certificate is not yet valid",
+				"Upstream certificate is not valid before " + t.NotBefore.Format(time.RFC3339) + " (subject " + t.Subject + ")."})
+		case !t.NotAfter.IsZero() && t.NotAfter.Sub(now) < 14*24*time.Hour:
+			out = append(out, candidate{Low, "TLS certificate expires soon",
+				"Upstream certificate expires at " + t.NotAfter.Format(time.RFC3339) + " (subject " + t.Subject + ")."})
+		}
+		if t.Subject != "" && t.Subject == t.Issuer {
+			out = append(out, candidate{Medium, "TLS certificate is self-signed",
+				"Upstream certificate for " + t.Subject + " is self-signed (issuer equals subject)."})
+		}
+		if host := hostOnly(f.Host); host != "" && !certMatchesHost(t, host) {
+			out = append(out, candidate{Medium, "TLS certificate does not match host",
+				"Upstream certificate SANs do not cover " + host + " (subject " + t.Subject + ")."})
+		}
+		if t.Version == "TLS 1.0" || t.Version == "TLS 1.1" || t.Version == "SSL 3.0" {
+			out = append(out, candidate{Low, "Obsolete TLS protocol version",
+				"Upstream negotiated obsolete protocol " + t.Version + "."})
+		}
+	}
 	for _, c := range (&http.Response{Header: h}).Cookies() {
 		if !c.HttpOnly {
 			out = append(out, candidate{Low, "Cookie without HttpOnly",
@@ -492,9 +549,472 @@ func runChecks(f *proxy.Flow) []candidate {
 				hdr + " header reveals software version: " + v})
 		}
 	}
+	// --- Extended passive checks ---
+	bodyStr := ""
+	bodyLoaded := false
+	responseBody := func() string {
+		if !bodyLoaded {
+			bodyStr = f.Response.DecodedBodyString()
+			bodyLoaded = true
+		}
+		return bodyStr
+	}
+	pathOnly := f.Path
+	if i := strings.IndexByte(pathOnly, '?'); i >= 0 {
+		pathOnly = pathOnly[:i]
+	}
+	lowerPath := strings.ToLower(pathOnly)
+
+	// CORS: reflected arbitrary origin (ACAO echoes the request Origin of a
+	// different host). Wildcard ACAO is handled above.
+	if origin := f.Request.Headers.Get("Origin"); origin != "" {
+		if acao := h.Get("Access-Control-Allow-Origin"); acao == origin && !strings.Contains(origin, hostOnly(f.Host)) {
+			sev := Medium
+			if strings.EqualFold(strings.TrimSpace(h.Get("Access-Control-Allow-Credentials")), "true") {
+				sev = High
+			}
+			out = append(out, candidate{sev, "Cross-origin resource sharing: arbitrary origin trusted",
+				"Response reflects arbitrary Origin " + origin + " in Access-Control-Allow-Origin" + map[bool]string{true: " with credentials allowed", false: ""}[sev == High] + "."})
+		}
+	}
+	// Dangerous methods observed in captured traffic.
+	if strings.EqualFold(f.Method, "TRACE") {
+		out = append(out, candidate{Info, "HTTP TRACE method is enabled (observed)", "TRACE requests were observed; TRACE can enable XST against HttpOnly cookies."})
+	}
+	if strings.EqualFold(f.Method, "PUT") {
+		out = append(out, candidate{Medium, "HTTP PUT method is enabled (observed)", "PUT requests were observed for this host/path; verify write access is intended."})
+	}
+	// ASP.NET tracing endpoint served successfully.
+	if strings.Contains(lowerPath, "trace.axd") && f.StatusCode == http.StatusOK {
+		out = append(out, candidate{High, "ASP.NET tracing enabled", "trace.axd returned 200; ASP.NET tracing may disclose request/response details."})
+	}
+	// ASP.NET debug error pages and Web.config disclosure.
+	if aspNetDebugRE.MatchString(responseBody()) {
+		out = append(out, candidate{Medium, "ASP.NET debugging enabled",
+			"Response is an ASP.NET error page revealing framework/stack details; verify <compilation debug> is disabled in production."})
+	}
+	if strings.HasSuffix(lowerPath, "web.config") && f.StatusCode == http.StatusOK {
+		out = append(out, candidate{Medium, "Web.config file disclosed",
+			"Web.config served successfully; configuration may disclose credentials and debug settings."})
+	}
+	// Cleartext password submission over HTTP.
+	if f.Scheme == "http" && f.Request.Body != nil {
+		reqBody := string(f.Request.Body)
+		if cleartextPasswordRE.MatchString(reqBody) {
+			out = append(out, candidate{High, "Cleartext submission of password", "Password submitted over unencrypted HTTP; credentials are exposed on the wire."})
+		}
+	}
+	// Password value in URL query string + SQL statements in parameters.
+	if u, err := url.Parse(f.Path); err == nil {
+		q := u.Query()
+		for name, vals := range q {
+			lname := strings.ToLower(name)
+			if (lname == "password" || lname == "passwd" || lname == "pwd") && len(vals) > 0 && vals[0] != "" {
+				out = append(out, candidate{Low, "Password value in URL query string", "Password parameter '" + name + "' appears in the URL query string."})
+			}
+			for _, v := range vals {
+				if sqlStatementRE.MatchString(v) {
+					out = append(out, candidate{Medium, "SQL statement in request parameter", "Request parameter '" + name + "' contains what appears to be a SQL statement."})
+					break
+				}
+			}
+		}
+	}
+	// Duplicate cookies, parent-domain scoping, password cookies.
+	{
+		seenNames := map[string]int{}
+		host := hostOnly(f.Host)
+		for _, c := range (&http.Response{Header: h}).Cookies() {
+			seenNames[strings.ToLower(c.Name)]++
+			if c.Domain != "" && strings.HasSuffix(host, "."+c.Domain) && host != c.Domain {
+				out = append(out, candidate{Low, "Cookie scoped to parent domain",
+					"Set-Cookie '" + c.Name + "' is scoped to parent domain " + c.Domain + "."})
+			}
+			if c.Value != "" && strings.Contains(strings.ToLower(c.Name), "pass") {
+				out = append(out, candidate{Medium, "Password value set in cookie", "Cookie '" + c.Name + "' appears to store a password value."})
+			}
+		}
+		for name, n := range seenNames {
+			if n > 1 {
+				out = append(out, candidate{Info, "Duplicate cookies set", "Cookie '" + name + "' was set " + fmt.Sprint(n) + " times in one response."})
+			}
+		}
+	}
+	// Body-based observations (only computed when a rule needs them).
+	if strings.Contains(responseBody(), "Index of /") {
+		out = append(out, candidate{Low, "Directory listing", "Response appears to be a directory listing."})
+	}
+	if isHTTPS {
+		if strings.Contains(strings.ToLower(h.Get("Cache-Control")), "public") {
+			out = append(out, candidate{Info, "Cacheable HTTPS response", "HTTPS response carries Cache-Control: public; verify it does not vary by user."})
+		}
+		if isHTML && mixedContentRE.MatchString(responseBody()) {
+			out = append(out, candidate{Info, "Mixed content", "HTTPS page references insecure http:// subresources."})
+		}
+	}
+	if isHTML && !strings.Contains(strings.ToLower(h.Get("Content-Type")), "charset=") {
+		body := responseBody()
+		if len(body) > 2048 {
+			body = body[:2048]
+		}
+		// Only flag when non-ASCII bytes make interpretation charset-
+		// dependent; pure-ASCII pages render identically either way and
+		// flagging them is noise (existing hardened-response behaviour).
+		hasNonASCII := false
+		for i := 0; i < len(body); i++ {
+			if body[i] >= 0x80 {
+				hasNonASCII = true
+				break
+			}
+		}
+		if hasNonASCII && !charsetMetaRE.MatchString(body) {
+			out = append(out, candidate{Info, "HTML does not specify charset", "HTML response with non-ASCII content declares no charset; sniffing/encoding attacks may be possible."})
+		}
+	}
+	// GraphQL / OpenAPI discovery (passive observations).
+	if f.StatusCode == http.StatusOK {
+		if strings.Contains(lowerPath, "graphql") {
+			out = append(out, candidate{Info, "GraphQL endpoint found", "GraphQL endpoint responded successfully at " + pathOnly + "."})
+			if f.Request.Body != nil && strings.Contains(string(f.Request.Body), "__schema") {
+				out = append(out, candidate{Low, "GraphQL introspection enabled", "GraphQL introspection query observed in request body."})
+			}
+		}
+		if strings.Contains(lowerPath, "jwks") && strings.Contains(lowerPath, ".json") {
+			out = append(out, candidate{Info, "Json Web Key Set disclosed", "JWKS document served at " + pathOnly + "; public keys are intended to be public, but verify no private material is exposed."})
+		}
+		if strings.Contains(lowerPath, "private") && (strings.HasSuffix(lowerPath, ".pem") || strings.HasSuffix(lowerPath, ".key")) {
+			out = append(out, candidate{High, "JWT private key disclosed", "Private key material appears fetchable at " + pathOnly + "."})
+		}
+		for _, p := range []string{"/v2/api-docs", "/v3/api-docs", "/swagger.json", "/openapi.json", "/swagger-ui"} {
+			if strings.Contains(lowerPath, p) {
+				out = append(out, candidate{Info, "OpenAPI definition found (passive scan check)", "OpenAPI/Swagger definition served at " + pathOnly + "."})
+				break
+			}
+		}
+	}
+	// JWT with alg=none observed in captured traffic.
+	if auth := f.Request.Headers.Get("Authorization"); auth != "" {
+		token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		token = strings.TrimSpace(strings.TrimPrefix(token, "bearer "))
+		if parts := strings.Split(token, "."); len(parts) == 3 {
+			if raw, err := base64.RawURLEncoding.DecodeString(parts[0]); err == nil {
+				var hdr map[string]any
+				if json.Unmarshal(raw, &hdr) == nil {
+					if alg, _ := hdr["alg"].(string); strings.EqualFold(alg, "none") || strings.EqualFold(alg, "null") {
+						out = append(out, candidate{High, "JWT none algorithm supported", "Captured JWT uses alg=" + alg + "; verify the server rejects unsigned tokens."})
+					}
+				}
+			}
+		}
+	}
+
+	// --- Passive long tail (single-flow observations) ---
+	if loc := h.Get("Location"); len(loc) > 1000 {
+		out = append(out, candidate{Info, "Long redirection response",
+			"Location header is unusually long (" + fmt.Sprint(len(loc)) + " bytes); verify it does not embed sensitive data."})
+	}
+	if len(h.Values("Content-Type")) > 1 {
+		out = append(out, candidate{Info, "Multiple content types specified",
+			"Response carries multiple Content-Type headers, which may confuse downstream parsers."})
+	}
+	if ct := h.Get("Content-Type"); strings.Contains(strings.ToLower(ct), "json") {
+		body := strings.TrimSpace(responseBody())
+		if body != "" && !strings.HasPrefix(body, "{") && !strings.HasPrefix(body, "[") {
+			out = append(out, candidate{Low, "Content type incorrectly stated",
+				"Content-Type claims JSON but the body does not look like JSON."})
+		}
+	}
+	if isHTML {
+		if m := charsetParamRE.FindStringSubmatch(h.Get("Content-Type")); m != nil {
+			if !knownCharsets[strings.ToLower(m[1])] {
+				out = append(out, candidate{Info, "HTML uses unrecognized charset",
+					"Content-Type declares unrecognized charset '" + m[1] + "'."})
+			}
+		}
+	}
+	if lowerPath == "/robots.txt" && f.StatusCode == http.StatusOK {
+		out = append(out, candidate{Info, "Robots.txt file", "robots.txt is served; review Disallow entries for sensitive paths."})
+	}
+	if u, err := url.Parse(f.Path); err == nil {
+		for name, vals := range u.Query() {
+			for _, v := range vals {
+				if looksBase64Text(v) {
+					out = append(out, candidate{Info, "Base64-encoded data in parameter",
+						"Parameter '" + name + "' contains Base64-encoded printable data; verify it does not carry sensitive values."})
+					break
+				}
+			}
+		}
+	}
+	if isHTML && f.Scheme == "https" {
+		for _, m := range crossDomainScriptRE.FindAllStringSubmatch(responseBody(), -1) {
+			if !strings.Contains(strings.ToLower(m[1]), hostOnly(f.Host)) {
+				out = append(out, candidate{Info, "Cross-domain script include",
+					"Page includes script from another origin: " + m[1] + "."})
+				break
+			}
+		}
+	}
+	if strings.EqualFold(f.Method, "POST") {
+		if origin := f.Request.Headers.Get("Origin"); origin != "" && !strings.Contains(origin, hostOnly(f.Host)) {
+			out = append(out, candidate{Info, "Cross-domain POST",
+				"POST received with cross-origin Origin " + origin + "; verify CSRF protections."})
+		}
+	}
+	// Referer leakage: token-bearing URL redirecting cross-domain.
+	if f.StatusCode >= 300 && f.StatusCode < 400 {
+		if loc := h.Get("Location"); loc != "" && urlTokenRe.MatchString(f.Path) {
+			if lh := redirectHost(loc); lh != "" && !strings.EqualFold(lh, hostOnly(f.Host)) {
+				out = append(out, candidate{Low, "Cross-domain Referer leakage",
+					"Token-bearing URL redirects cross-domain to " + lh + "; the Referer header will leak the token URL."})
+			}
+		}
+	}
+
 	out = append(out, domXSS(f)...)
+	out = append(out, domPassiveExtras(f)...)
 	out = append(out, checkCSRF(f)...)
+	out = append(out, phaseECandidates(f)...)
 	return out
+}
+
+var (
+	charsetParamRE      = regexp.MustCompile(`(?i)charset=([^\s;]+)`)
+	crossDomainScriptRE = regexp.MustCompile(`(?i)<script[^>]+src\s*=\s*["']https?://([^"/'\s]+)`)
+	base64TextRE        = regexp.MustCompile(`^[A-Za-z0-9+/=_-]{20,}$`)
+	jsonPasswordValueRE = regexp.MustCompile(`(?i)"(?:password|passwd|pwd)"\s*:\s*"([^"]{3,})"`)
+	formPasswordValueRE = regexp.MustCompile(`(?i)(?:password|passwd|pwd)=([^&\s]{3,})`)
+)
+
+var knownCharsets = map[string]bool{
+	"utf-8": true, "utf8": true, "utf-16": true, "utf-16le": true, "utf-16be": true,
+	"iso-8859-1": true, "iso-8859-2": true, "windows-1252": true, "us-ascii": true,
+	"ascii": true, "shift_jis": true, "euc-jp": true, "gb2312": true, "gbk": true,
+	"iso-2022-jp": true, "koi8-r": true, "x-user-defined": true,
+}
+
+// looksBase64Text reports whether v decodes (std or raw-url base64) to
+// printable ASCII text of reasonable length.
+func looksBase64Text(v string) bool {
+	if !base64TextRE.MatchString(v) {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(v, "="))
+		if err != nil {
+			return false
+		}
+	}
+	if len(raw) < 8 {
+		return false
+	}
+	for _, b := range raw {
+		if b < 0x20 || b > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func redirectHost(loc string) string {
+	if u, err := url.Parse(loc); err == nil {
+		return u.Hostname()
+	}
+	return ""
+}
+
+// extractPasswordValues pulls password-ish values from form or JSON bodies.
+func extractPasswordValues(body []byte) []string {
+	s := string(body)
+	var out []string
+	for _, m := range jsonPasswordValueRE.FindAllStringSubmatch(s, -1) {
+		out = append(out, m[1])
+	}
+	for _, m := range formPasswordValueRE.FindAllStringSubmatch(s, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+const maxTrackedPasswords = 128
+
+// statefulCandidates implements cross-flow passive checks: password values
+// returned in later responses, and HTTP use for a host previously seen
+// over HTTPS.
+func (s *Scanner) statefulCandidates(f *proxy.Flow) []candidate {
+	if f == nil || f.Error != "" || f.StatusCode == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passwords == nil {
+		s.passwords = map[string]string{}
+		s.httpsHosts = map[string]bool{}
+	}
+	host := hostOnly(f.Host)
+	var out []candidate
+
+	if f.Scheme == "https" {
+		s.httpsHosts[host] = true
+	} else if s.httpsHosts[host] {
+		out = append(out, candidate{Info, "Unencrypted communications",
+			"Host " + host + " was previously seen over HTTPS but this request used cleartext HTTP."})
+	}
+
+	// Password returned in a later response (not the submitting flow).
+	respBody := f.Response.DecodedBodyString()
+	leaked := false
+	for _, val := range s.passwords {
+		if val != "" && strings.Contains(respBody, val) {
+			leaked = true
+			break
+		}
+	}
+	if leaked {
+		out = append(out, candidate{Medium, "Password returned in later response",
+			"A previously submitted password value appears in this response body."})
+	}
+	// Track passwords submitted by this flow for later leak checks.
+	for _, val := range extractPasswordValues(f.Request.Body) {
+		key := fmt.Sprintf("%x", sha256.Sum256([]byte(val)))
+		if _, exists := s.passwords[key]; !exists {
+			if len(s.passwordKeys) >= maxTrackedPasswords {
+				oldest := s.passwordKeys[0]
+				s.passwordKeys = s.passwordKeys[1:]
+				delete(s.passwords, oldest)
+			}
+			s.passwordKeys = append(s.passwordKeys, key)
+		}
+		s.passwords[key] = val
+	}
+	return out
+}
+
+// variantCandidates compares this GET/HEAD response against prior captures
+// of the same host+path. Large structural differences correlated with a
+// changed Referer/User-Agent/X-Forwarded-For header indicate dependent
+// responses and spoofable-client-IP behaviour.
+// Dynamic-content noise (timestamps, ads) is limited by requiring a status
+// change or a >20% body-length change, GET/HEAD only.
+func (s *Scanner) variantCandidates(f *proxy.Flow) []candidate {
+	if f == nil || f.Error != "" || f.StatusCode == 0 || f.StatusCode == http.StatusSwitchingProtocols {
+		return nil
+	}
+	method := strings.ToUpper(f.Method)
+	if method != "GET" && method != "HEAD" {
+		return nil
+	}
+	pathOnly := f.Path
+	if i := strings.IndexByte(pathOnly, '?'); i >= 0 {
+		pathOnly = pathOnly[:i]
+	}
+	if pathOnly == "" {
+		pathOnly = "/"
+	}
+	obs := variantObs{
+		referer: strings.TrimSpace(f.Request.Headers.Get("Referer")),
+		ua:      strings.TrimSpace(f.Request.Headers.Get("User-Agent")),
+		xff:     strings.TrimSpace(f.Request.Headers.Get("X-Forwarded-For")),
+		status:  f.StatusCode,
+		bodyLen: len(f.Response.DecodedBody()),
+	}
+	key := hostOnly(f.Host) + "|" + pathOnly
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.variants == nil {
+		s.variants = map[string][]variantObs{}
+	}
+	prev := s.variants[key]
+	var out []candidate
+	differs := func(o variantObs) bool {
+		if obs.status != o.status {
+			return true
+		}
+		diff := obs.bodyLen - o.bodyLen
+		if diff < 0 {
+			diff = -diff
+		}
+		bigger := obs.bodyLen
+		if o.bodyLen > bigger {
+			bigger = o.bodyLen
+		}
+		return bigger >= 64 && diff > bigger/5
+	}
+	seenKinds := map[string]bool{}
+	for _, o := range prev {
+		if !differs(o) {
+			continue
+		}
+		if obs.referer != o.referer && !seenKinds["referer"] {
+			seenKinds["referer"] = true
+			out = append(out, candidate{Info, "Referer-dependent response",
+				"Responses for the same URL vary with the Referer header; verify this is intended (may affect caching and access decisions)."})
+		}
+		if obs.ua != o.ua && !seenKinds["ua"] {
+			seenKinds["ua"] = true
+			out = append(out, candidate{Info, "User agent-dependent response",
+				"Responses for the same URL vary with the User-Agent header; verify this is intended."})
+		}
+		if obs.xff != o.xff && !seenKinds["xff"] {
+			seenKinds["xff"] = true
+			out = append(out, candidate{Info, "Spoofable client IP address",
+				"Responses for the same URL vary with X-Forwarded-For; if access decisions trust this header, clients can spoof their IP."})
+		}
+	}
+	// Record this observation (bounded per key and globally).
+	if _, exists := s.variants[key]; !exists {
+		if len(s.variantOrder) >= maxVariantKeys {
+			evict := s.variantOrder[0]
+			s.variantOrder = s.variantOrder[1:]
+			delete(s.variants, evict)
+		}
+		s.variantOrder = append(s.variantOrder, key)
+	}
+	prev = append(prev, obs)
+	if len(prev) > 4 {
+		prev = prev[len(prev)-4:]
+	}
+	s.variants[key] = prev
+	return out
+}
+
+const maxVariantKeys = 4096
+
+var (
+	aspNetDebugRE       = regexp.MustCompile(`Server Error in '/' Application|An unhandled exception occurred.{0,80}Microsoft \.NET Framework`)
+	cleartextPasswordRE = regexp.MustCompile(`(?i)(password|passwd|pwd)["']?\s*[:=]\s*["']?[^"'\s&]{3,}`)
+	sqlStatementRE      = regexp.MustCompile(`(?i)\b(select\s+.+\s+from|insert\s+into|update\s+\w+\s+set|delete\s+from)\b`)
+	mixedContentRE      = regexp.MustCompile(`(?i)(src|href)\s*=\s*["']http://`)
+	charsetMetaRE       = regexp.MustCompile(`(?i)<meta[^>]+charset\s*=`)
+)
+
+// certMatchesHost reports whether the certificate SANs cover host
+// (exact DNS/IP match or single-label wildcard).
+func certMatchesHost(t *proxy.TLSInfo, host string) bool {
+	host = strings.ToLower(host)
+	for _, ip := range t.IPAddresses {
+		if strings.EqualFold(ip, host) {
+			return true
+		}
+	}
+	for _, name := range t.DNSNames {
+		name = strings.ToLower(name)
+		if name == host {
+			return true
+		}
+		if strings.HasPrefix(name, "*.") {
+			suffix := name[1:] // ".example.com"
+			if strings.HasSuffix(host, suffix) {
+				label := strings.TrimSuffix(host, suffix)
+				if label != "" && !strings.Contains(label, ".") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func hostOnly(authority string) string {

@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**100 tools** — every one has a handler and is covered by the registry contract test.
+**110 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -23,6 +23,7 @@
 | `correlate_intruder_oast` | read | Join an Intruder run's payloads with collected OAST interactions. When a callback host or correlation ID appears in a payload, the target executed that payload out of band — the strongest confirmation for blind SSRF, XXE, SQLi and Log4Shell. Poll OAST first; interactions may take a few seconds. |
 | `create_repeater_tab` | write | Copy a captured in-scope request into a Repeater tab. Requires read-and-test access. |
 | `decode_jwt` | read | Decode a JWT header, payload claims, algorithm, and signature presence. |
+| `delete_scan_config` | write | Remove a configuration from the library by name. |
 | `disconnect_websocket` | write | Close a connection opened with connect_websocket. |
 | `export_har` | read | Write every captured flow as a HAR archive to path, or return the HAR document inline when path is omitted (bounded by max_bytes). |
 | `extract_attack_surface` | read | Deterministically parse HTML forms (action, method, inputs, CSRF indicators), URL/JSON/form parameters, JS fetch/axios/XHR API routes, and secret indicators from captured flows. |
@@ -58,12 +59,16 @@
 | `jwt_crack_hmac` | write | Test candidate secrets against an HS256/384/512 token. Pair with jwt_attack_variants and jwt_sign to demonstrate full token forgery. |
 | `jwt_sign` | read | Build and sign a JWT from raw JSON header/payload objects using HS256, HS384, HS512, or unsigned alg=none. |
 | `jwt_verify` | read | Verify an HS256/HS384/HS512 JSON Web Token signature against a candidate secret. |
+| `list_active_scan_checks` | read | Return the active check catalog (id, title, severity, depth levels) and scan presets (lightweight/fast/balanced/deep). |
+| `list_active_scans` | read | List recent active scan tasks with status, progress and finding counts. |
 | `list_findings` | read | List tested issues and active scan leads by default (excluding passive observations). Set kind to issue, lead, observation, or all to filter explicitly. Results are paginated and include severity, status, occurrence count and flow ID. |
 | `list_flows` | read | List HTTP(S) transactions captured by VEXAR, newest first: ID, method, URL, status, size and type. Use filter to narrow by method, host or path (and bodies with search_bodies). |
 | `list_intruder_payloads` | read | Browse the built-in payload catalog with metadata: category, subcategory, vuln class, supported contexts, safety tier, required placeholders and payload count. Filter by category/subcategory/context/safety/query. Does not return full payload bodies. |
+| `list_live_scan_targets` | read | List hosts configured for automatic active auditing. |
 | `list_organizer_items` | read | List flows and endpoints bookmarked into VEXAR's Organizer with status, priority, and tester notes. |
 | `list_repeater_tabs` | read | Show open Repeater tabs, their targets and send counts. |
 | `list_rules` | read | Inspect all active and disabled HTTP Match & Replace rules applied by the proxy and outbound tools. |
+| `list_scan_configs` | read | List configurations in the scan configuration library. |
 | `list_websocket_sessions` | read | List captured WebSocket connections, their state, and frame counts. |
 | `list_ws_intercept_queue` | read | Return frames currently held by WebSocket Intercept, with ids for resolve_ws_intercept. |
 | `load_project` | write | Replace the current workspace with a saved project. Destructive to unsaved state: requires confirm=true. |
@@ -81,6 +86,7 @@
 | `oast_poll` | read | Trigger an immediate OAST poll, inspect OAST configuration/status, or list generated OAST callback domains. |
 | `preview_payload_resolution` | read | Expand payload_refs exactly as start_intruder_attack would: reports payload counts, resolved samples, skipped payloads and unresolved placeholders before anything is sent. |
 | `record_login` | write | Fetch a login page, fill its form with the given credentials (hidden CSRF fields are preserved), submit it, and store the resulting cookies in the Cookie Jar. After this, crawler, scanner, Intruder and Repeater requests are authenticated. Field names are auto-detected unless supplied. |
+| `remove_live_scan_target` | write | Stop automatic auditing for the host (queued scans in flight are unaffected). |
 | `replay_websocket_frame` | write | Send-to-Repeater for WebSockets: replay one captured frame into its live session, optionally with edited text/data or a replace_from/replace_to substitution. Use it to test a captured message under modified input. |
 | `replay_with_role` | write | Replay a captured flow with replaced Cookie/Authorization/headers or strip_auth=true and return status, byte delta, JSON key diff, and access-control suspicion. |
 | `resolve_ws_intercept` | write | Forward a held frame (optionally edited via text/data_base64/opcode) or drop it. |
@@ -89,6 +95,7 @@
 | `run_passive_audit` | read | Analyze captured traffic against passive checks and custom rules, optionally extracting secrets/endpoints. |
 | `run_session_macro` | write | Run a sequence of HTTP macro steps, extract response variables, and substitute them into an optional target HTTP request. |
 | `save_project` | write | Persist flows, rules, findings, scope and scan state to a .vexar.db (SQLite), .vexar.gz or .json project at path. |
+| `save_scan_config` | write | Persist a reusable scan configuration (preset, checks, pool, forced points, OAST/JWT settings) to the configuration library. |
 | `search_history` | read | Page captured exchanges using method, HTTPQL query, JavaScript Bambda expression, custom columns, deduplication, scope, text, status, length, duration, MIME, extension, parameter, and annotation filters. Returns structured entries with stable flow IDs. |
 | `search_wordlists` | read | Inspect built-in Content Discovery presets or search local SecLists wordlist files. |
 | `send_race_group` | write | Dispatch multiple HTTP requests simultaneously to exploit race conditions, TOCTOU vulnerabilities, or limit overruns. Supports HTTP/2 single-packet attack (multiplexed streams with synchronized final TCP frames) and HTTP/1.1 barrier synchronization. Each target is scope-checked and counts against the request budget. |
@@ -99,11 +106,14 @@
 | `sequencer_analyze` | read | Analyze token samples (provided directly or extracted from Proxy History flow_ids) for Shannon entropy, duplicates, charset, monobit/runs balance, and chi-squared uniformity with explicit sample-size confidence and limitations. |
 | `set_cookie_jar` | write | Toggle VEXAR's shared Cookie Jar injection/capture, write cookies into it (authenticated crawling/scanning), or clear it. Requires read-and-test access. |
 | `set_finding_status` | write | Set a finding to new, confirmed, resolved, or false positive. Requires read-and-test access. |
+| `set_live_scan_target` | write | Live audit task: automatically audit captured flows for this host (deduplicated by request shape) using the given preset/checks/pool. Persistent across restarts in desktop mode. |
 | `set_tamper_enabled` | write | Toggle the JS Tamper hook on or off cleanly. |
 | `set_tamper_script` | write | Configure or update the JavaScript tamper script. The script can inspect and modify request/response headers, body, or drop requests. Compiles and validates syntax before saving. |
+| `start_active_scan` | write | Run active checks against captured flows (flow_ids) or one raw request. Insertion points (query/path/form/JSON values) are detected automatically; findings land in the shared Findings store. Configure checks[], preset (lightweight=detect only, fast/balanced=confirm, deep=+time/OOB), pool_id or concurrency+requests_per_sec for throttling. |
 | `start_crawl_task` | write | Launch HTTP Spider, headless Browser (CDP) crawl, or zero-request Passive History crawl against an in-scope seed URL. |
 | `start_discovery_task` | write | Run soft-404 calibrated directory & endpoint discovery using built-in presets, SecLists paths, or custom paths. |
-| `start_intruder_attack` | write | Full Intruder control: either supply raw template with marker pairs (default '§') OR pass from_flow_id (+ optional selections substrings to wrap in '§...§'), configure payload lists or generator specs (numbers/char_blocks/brute_force/processors), threads, delay, grep_match/extract_grep, and launch against an in-scope target. Syncs live to VEXAR Intruder UI. |
+| `start_intruder_attack` | write | Full Intruder control: either supply raw template with marker pairs (default '§') OR pass from_flow_id (+ optional selections substrings to wrap in '§...§'), configure payload lists (payload_refs with offset/processors, literal payloads, or generator specs), threads/delay/pool_id, encoder/insertion_context, grep_match/extract_grep(s)/extract_rules, recursive chaining, per-attack match_replace rules, preserve_cl, redirects/protocol/baseline/max_requests, and launch against an in-scope target. Syncs live to VEXAR Intruder UI. |
+| `stop_active_scan` | write | Stop (default), pause, or resume an active scan by run_id. |
 | `transform_data` | read | Losslessly run chained encoding, compression, or hashing transformations (url_encode, url_decode, base64_encode, base64_decode, base64url_encode, base64url_decode, hex_encode, hex_decode, html_encode, html_decode, gzip_compress, gzip_decompress, md5, sha1, sha256, hmac_sha256, json_escape, unicode_escape). |
 | `update_repeater_request` | write | Replace a tab's raw request and optionally its target. Sending is separate. Requires read-and-test access. |
 | `verify_intruder_result` | write | Replay one Intruder result request in VEXAR's headless browser and report dialogs, DOM-XSS findings, console errors and CSP violations. A dialog or DOM finding upgrades a reflected payload to a confirmed XSS. Cookies and form fields are carried over from the captured request. |

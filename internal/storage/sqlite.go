@@ -238,7 +238,7 @@ CREATE TABLE IF NOT EXISTS workspace_blobs (
 	} else if _, err2 := d.sql.Exec(`CREATE VIRTUAL TABLE IF NOT EXISTS flows_fts USING fts5(url, req_text, resp_text, comment);`); err2 == nil {
 		d.ftsReady = true
 	}
-	return nil
+	return d.initScanSchema()
 }
 
 // SetOnWriteError registers a callback invoked when background WAL persistence fails.
@@ -764,8 +764,7 @@ func (d *DB) ExportSnapshot(dstPath string) error {
 	if _, err := d.sql.Exec(fmt.Sprintf("VACUUM INTO '%s';", escaped)); err != nil {
 		return fmt.Errorf("storage: export snapshot: %w", err)
 	}
-	_ = os.Chmod(tmp, 0o600)
-	return os.Rename(tmp, dstPath)
+	return ReplaceSnapshot(tmp, dstPath)
 }
 
 // GetFlow loads a single flow from SQLite by ID after flushing pending writes.

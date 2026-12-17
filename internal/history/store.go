@@ -61,11 +61,12 @@ type StoreStats struct {
 
 // Store is a ring buffer of flows keyed by ID with a fast index for retrieval.
 type Store struct {
-	mu      sync.RWMutex
-	max     int
-	order   []int64
-	records []*flowRecord
-	byID    map[int64]*flowRecord
+	revision uint64
+	mu       sync.RWMutex
+	max      int
+	order    []int64
+	records  []*flowRecord
+	byID     map[int64]*flowRecord
 	// monotonicIDs lets paged reads avoid sorting normal capture traffic.
 	monotonicIDs bool
 
@@ -81,6 +82,16 @@ type Store struct {
 	// listeners are notified (id) whenever a flow is added.
 	listeners  []func(int64)
 	autoTagger *AutoTagger
+}
+
+// Backend returns the underlying FlowBackend, if configured.
+func (s *Store) Backend() FlowBackend {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.backend
 }
 
 // New returns a store that retains at most max flows (0 or negative defaults
@@ -141,6 +152,7 @@ func (s *Store) Configure(maxFlows, hotFlows int, spoolDir string) {
 		}
 		delete(s.byID, oldest)
 		pruned = true
+		s.revision++
 	}
 	s.demoteColdLocked()
 	s.compactSpoolLocked()
@@ -321,6 +333,7 @@ func (s *Store) AddBacked(f *proxy.Flow) {
 		spoolOff:   -1,
 	}
 	s.mu.Lock()
+	s.revision++
 	if prev, exists := s.byID[f.ID]; !exists {
 		if len(s.order) > 0 && f.ID < s.order[len(s.order)-1] {
 			s.monotonicIDs = false
@@ -364,6 +377,7 @@ func (s *Store) Add(f *proxy.Flow) {
 	var maxCap int
 	var snap *proxy.Flow
 	s.mu.Lock()
+	s.revision++
 	// IDs must stay positive and JS-safe: the desktop UI receives them as
 	// JSON numbers and silently fails to select a row whose ID was rounded.
 	// Reassigning here protects the store from any producer that mints its
@@ -654,6 +668,7 @@ func (s *Store) Len() int {
 // Clear discards all retained flows and resets disk spool storage.
 func (s *Store) Clear() {
 	s.mu.Lock()
+	s.revision++
 	s.order = nil
 	s.records = nil
 	s.byID = make(map[int64]*flowRecord, 1024)
@@ -676,6 +691,9 @@ func (s *Store) Annotate(id int64, comment, highlight string) bool {
 	if !ok || rec == nil || rec.flow == nil {
 		s.mu.Unlock()
 		return false
+	}
+	if rec.flow.Comment != comment || rec.flow.Highlight != highlight {
+		s.revision++
 	}
 	rec.flow.Comment, rec.flow.Highlight = comment, highlight
 	rec.entry.Comment, rec.entry.Highlight = comment, highlight
@@ -1361,4 +1379,19 @@ func hostOnly(authority string) string {
 		}
 	}
 	return authority
+}
+
+// Revision tracks persisted history mutations without enumerating rows or
+// reading message bodies. Display filters and storage tier changes are neutral.
+func (s *Store) Revision() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.revision
+}
+
+// IDs captures export order without materializing any response bodies.
+func (s *Store) IDs() []int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.order)
 }

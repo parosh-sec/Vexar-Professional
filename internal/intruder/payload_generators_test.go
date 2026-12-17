@@ -52,3 +52,27 @@ func TestProcessorStepsAndGenerators(t *testing.T) {
 		t.Fatalf("char blocks = %v", blocks)
 	}
 }
+
+func TestExtendedPayloadProcessors(t *testing.T) {
+	cases := []struct {
+		op   string
+		in   string
+		want string
+	}{
+		{"double_url", "<", "%253C"},
+		{"base64url", "a?>", "YT8-"},
+		{"html_dec", "<", "&#60;"},
+		{"html_hex", "<", "&#x3c;"},
+		{"unicode_u", "<", `\u003c`},
+		{"unicode_pct_u", "<", "%u003c"},
+	}
+	for _, tc := range cases {
+		got := (PayloadSpec{
+			List:           []string{tc.in},
+			ProcessorSteps: []ProcessorStep{{Op: tc.op}},
+		}).Generate()
+		if len(got) != 1 || got[0] != tc.want {
+			t.Fatalf("op=%s in=%q got=%v want=%q", tc.op, tc.in, got, tc.want)
+		}
+	}
+}

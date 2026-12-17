@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import Modal from "./Modal";
 import Icon from "./Icon";
 import { SHORTCUTS } from "../lib/shortcuts";
 
@@ -8,26 +8,10 @@ interface Props {
 }
 
 export default function ShortcutsHelp({ open, onClose }: Props) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   return (
-    <div className="modal-scrim modal-backdrop" onClick={onClose}>
-      <div
-        className="modal-card modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Keyboard shortcuts"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal label="Keyboard shortcuts" onClose={onClose}>
         <div className="modal-head">
           <div className="row">
             <Icon name="terminal" size={16} />
@@ -50,11 +34,10 @@ export default function ShortcutsHelp({ open, onClose }: Props) {
           ))}
         </div>
         <div className="modal-foot">
-          <p className="dim" style={{ margin: 0, fontSize: 11.5 }}>
-            Shortcuts are ignored while typing in fields. Press <kbd>?</kbd> anywhere to toggle this cheat sheet.
+          <p className="dim" style={{ margin: 0, fontSize: "var(--fs115)" }}>
+            Shortcuts are ignored while typing in fields. Press <kbd>Esc</kbd> to close.
           </p>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

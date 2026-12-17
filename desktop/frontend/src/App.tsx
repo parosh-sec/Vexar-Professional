@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyText, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
 import { applyFontSize, FontSize, getCustomFontSize, getFontSize } from "./lib/theme";
-import { isTypingTarget } from "./lib/shortcuts";
+import { isTypingTarget, workspaceShortcut } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
 import { parseRawHttp } from "./lib/httpMessage";
 import { WorkbenchActions, WorkbenchActionsContext } from "./lib/workbenchActions";
@@ -17,6 +17,7 @@ const RulesView = lazy(() => import("./components/RulesView"));
 const TamperView = lazy(() => import("./components/TamperView"));
 const OASTView = lazy(() => import("./components/OASTView"));
 const FindingsView = lazy(() => import("./components/FindingsView"));
+const ScannerView = lazy(() => import("./components/ScannerView"));
 const WebSocketView = lazy(() => import("./components/WebSocketView"));
 const SiteMapView = lazy(() => import("./components/SiteMapView"));
 const SettingsView = lazy(() => import("./components/SettingsView"));
@@ -29,7 +30,7 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import ShortcutsHelp from "./components/ShortcutsHelp";
 import Toaster from "./components/Toaster";
 import StartSession from "./components/StartSession";
-import { DialogHost } from "./lib/dialogs";
+import { confirmDialog, DialogHost } from "./lib/dialogs";
 import ContextMenu, { ContextMenuItem } from "./components/ContextMenu";
 
 type TabKey =
@@ -40,6 +41,7 @@ type TabKey =
   | "organizer"
   | "repeater"
   | "intruder"
+  | "scanner"
   | "findings"
   | "decoder"
   | "jwt"
@@ -58,9 +60,9 @@ const PRIMARY_NAV: { key: TabKey; label: string; icon: IconName; shortcut?: stri
   { key: "sitemap", label: "Target", icon: "sitemap", shortcut: "Ctrl+4" },
   { key: "repeater", label: "Repeater", icon: "replay", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "crosshair", shortcut: "Ctrl+I" },
-  { key: "findings", label: "Findings", icon: "shield", shortcut: "Ctrl+7" },
+  { key: "scanner", label: "Scanner", icon: "shield" },
   { key: "oast", label: "OAST", icon: "radio", shortcut: "Ctrl+8" },
-  { key: "settings", label: "Settings", icon: "settings" },
+  { key: "settings", label: "Settings", icon: "settings", shortcut: "Ctrl+9" },
 ];
 
 const TABS: NavItem<TabKey>[] = [
@@ -72,6 +74,7 @@ const TABS: NavItem<TabKey>[] = [
 
   { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "crosshair", group: "attack", shortcut: "Ctrl+I" },
+  { key: "scanner", label: "Active Scanner", icon: "shield", group: "attack" },
   { key: "findings", label: "Findings", icon: "shield", group: "attack", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST Engine", icon: "radio", group: "attack", shortcut: "Ctrl+8" },
 
@@ -83,7 +86,7 @@ const TABS: NavItem<TabKey>[] = [
   { key: "sequencer", label: "Sequencer", icon: "code", group: "tools" },
   { key: "jwt", label: "JWT Editor", icon: "key", group: "tools" },
 
-  { key: "settings", label: "Settings", icon: "settings", group: "system" },
+  { key: "settings", label: "Settings", icon: "settings", shortcut: "Ctrl+9", group: "system" },
   { key: "ai", label: "AI Agent (MCP)", icon: "bot", group: "system" },
 ];
 
@@ -321,46 +324,83 @@ export default function App() {
   const closeChecking = useRef(false);
   const [closeSaving, setCloseSaving] = useState(false);
   const [closeError, setCloseError] = useState("");
-  useEffect(() => on("project:close-requested", async () => {
+  const [projectEpoch, setProjectEpoch] = useState(0);
+  type Transition = "close" | "open" | "import" | "recover";
+  const [pendingAction, setPendingAction] = useState<Transition>("close");
+
+  const completeTransition = async (action: Transition) => {
+    if (action === "close") await api.confirmWindowClose();
+    else if (action === "open") await api.loadProject();
+    else if (action === "recover") {
+      if (await api.recoverWorkspace()) notify("History recovered. Save a new project to keep it.", "ok");
+    } else await api.importHAR();
+  };
+
+  const requestTransition = async (action: Transition) => {
+    projectMenuRef.current?.removeAttribute("open");
     if (closeChecking.current || closeDialog.current?.open) return;
     closeChecking.current = true;
     try {
       if (await api.hasUnsavedProjectChanges(repeaterWorkspace)) {
+        setPendingAction(action);
         setCloseError("");
         closeDialog.current?.showModal();
       } else {
-        await api.confirmWindowClose();
+        await completeTransition(action);
       }
     } catch (error) {
-      setCloseError(String(error));
-      closeDialog.current?.showModal();
+      notify(String(error), "error");
     } finally {
       closeChecking.current = false;
     }
-  }), [repeaterWorkspace]);
+  };
+  useEffect(() => on("project:close-requested", () => void requestTransition("close")), [repeaterWorkspace]);
 
-  const saveAndClose = async () => {
+  const finishTransition = async (save: boolean) => {
+    if (closeChecking.current) return;
+    closeChecking.current = true;
     setCloseSaving(true);
     setCloseError("");
     try {
-      if (!(await api.saveProjectWithWorkspace(repeaterWorkspace))) return;
-      if (await api.hasUnsavedProjectChanges(repeaterWorkspace)) {
-        setCloseError("The workspace changed while saving. Save again or close without the newer changes.");
-        return;
+      if (save) {
+        if (!(await api.saveProjectWithWorkspace(repeaterWorkspace))) return;
+        if (await api.hasUnsavedProjectChanges(repeaterWorkspace)) {
+          setCloseError("The workspace changed during the save. Save again or discard the newer changes.");
+          return;
+        }
       }
-      await api.confirmWindowClose();
+      await completeTransition(pendingAction);
+      closeDialog.current?.close();
     } catch (error) {
       setCloseError(String(error));
     } finally {
+      closeChecking.current = false;
       setCloseSaving(false);
     }
   };
 
   const [intruderSeed, setIntruderSeed] = useState<FlowView | null>(null);
+  const [scannerSeeds, setScannerSeeds] = useState<FlowView[]>([]);
+  const [scannerFindingsTick, setScannerFindingsTick] = useState(0);
   const [focusFlow, setFocusFlow] = useState<number | null>(null);
   const [comparerSeed, setComparerSeed] = useState<{ seq: number; text: string; slot?: "a" | "b" } | null>(null);
   const [decoderSeed, setDecoderSeed] = useState<{ seq: number; text: string } | null>(null);
   const [jwtSeed, setJwtSeed] = useState<{ seq: number; token: string; flowId?: number } | null>(null);
+
+  // Numeric row IDs can repeat across projects. Discard per-workspace
+  // selections, deferred handoffs and outstanding view callbacks together.
+  useEffect(() => on("project:loaded", () => {
+    setProjectEpoch(epoch => epoch + 1);
+    setGlobalCtx(null);
+    setFocusFlow(null);
+    setRepeaterQueue([]);
+    setRepeaterWorkspace(null);
+    setIntruderSeed(null);
+    setScannerSeeds([]);
+    setDecoderSeed(null);
+    setComparerSeed(null);
+    setJwtSeed(null);
+  }), []);
 
   useEffect(() => {
     api.getMCPStatus().then(setAi).catch(() => { });
@@ -445,6 +485,14 @@ export default function App() {
     await run(label, fn);
   };
 
+  const exportWorkspaceHAR = async () => {
+    projectMenuRef.current?.removeAttribute("open");
+    if (await confirmDialog(
+      "This archive contains the entire history and may include cookies, credentials and private messages. For a numeric summary, use Redacted CSV in History.",
+      { title: "Export all history?", confirmLabel: "Choose location…" },
+    )) await run("Export HAR", api.exportHAR);
+  };
+
   const sendToRepeater = useCallback((flowId: number) => {
     setRepeaterQueue((q) => [...q, flowId]);
     setTab("repeater");
@@ -461,6 +509,10 @@ export default function App() {
   const sendToIntruder = useCallback((flow: FlowView) => {
     setIntruderSeed(flow);
     setTab("intruder");
+  }, []);
+  const sendToScanner = useCallback((flows: FlowView | FlowView[]) => {
+    setScannerSeeds(Array.isArray(flows) ? flows : [flows]);
+    setTab("scanner");
   }, []);
   const openFlow = useCallback((flowId: number) => {
     setFocusFlow(flowId);
@@ -593,7 +645,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]')) return;
       const state = shortcutStateRef.current;
       const mod = e.metaKey || e.ctrlKey;
       if (e.key === "?" && !mod && !isTypingTarget(e.target)) {
@@ -668,7 +720,14 @@ export default function App() {
       }
       const n = Number(e.key);
       if (!e.shiftKey && Number.isInteger(n) && n >= 1 && n <= 9) {
-        const match = PRIMARY_NAV.find((p) => p.shortcut === `Ctrl+${n}`) || PRIMARY_NAV[n - 1];
+        const targetKey = workspaceShortcut(n);
+        if (targetKey === "findings") {
+          e.preventDefault();
+          setScannerFindingsTick((c) => c + 1);
+          setTab("scanner");
+          return;
+        }
+        const match = PRIMARY_NAV.find((p) => p.key === targetKey);
         if (match) {
           e.preventDefault();
           setTab(match.key);
@@ -683,14 +742,14 @@ export default function App() {
     <WorkbenchActionsContext.Provider value={workbenchActions}>
       <dialog ref={closeDialog} className="app-dialog project-close-dialog" aria-labelledby="project-close-title" aria-describedby="project-close-description"
         onCancel={(event) => { if (closeSaving) event.preventDefault(); }}>
-        <h3 id="project-close-title">Save project before closing?</h3>
-        <p id="project-close-description">Save your captured traffic and project settings to reopen them later.</p>
+        <h3 id="project-close-title">{pendingAction === "close" ? "Save project before closing?" : pendingAction === "open" ? "Save before opening another project?" : "Save before replacing this workspace?"}</h3>
+        <p id="project-close-description">{pendingAction === "recover" ? "Recovery replaces this workspace with saved history only. Project settings are excluded." : pendingAction === "import" ? "Importing a HAR replaces this workspace with the imported history. Save your project to keep your current work." : "Save your changes to reopen this workspace later."}</p>
         {closeError && <p className="err-text" role="alert">{closeError}</p>}
         <div className="vexar-dialog-actions">
           <button type="button" autoFocus disabled={closeSaving} onClick={() => closeDialog.current?.close()}>Cancel</button>
-          <button type="button" disabled={closeSaving} onClick={() => void api.confirmWindowClose()}>Don’t Save</button>
-          <button type="button" className="primary" disabled={closeSaving} onClick={() => void saveAndClose()}>
-            {closeSaving ? "Saving…" : "Save Project"}
+          <button type="button" disabled={closeSaving} onClick={() => void finishTransition(false)}>Don’t save</button>
+          <button type="button" className="primary" disabled={closeSaving} onClick={() => void finishTransition(true)}>
+            {closeSaving ? "Working…" : "Save project"}
           </button>
         </div>
       </dialog>
@@ -749,7 +808,19 @@ export default function App() {
                   </span>
                 </button>
               )}
-              <div className="app-header-quick-tabs" ref={quickTabsRef}>
+              <div
+                className="app-header-quick-tabs"
+                ref={quickTabsRef}
+                onWheel={(e) => {
+                  const el = quickTabsRef.current;
+                  if (!el || el.scrollWidth <= el.clientWidth) return;
+                  const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+                  if (delta !== 0) {
+                    el.scrollLeft += delta;
+                    e.preventDefault();
+                  }
+                }}
+              >
                 {PRIMARY_NAV.map((p) => {
                   const isAct = tab === p.key;
                   return (
@@ -830,10 +901,11 @@ export default function App() {
                 <summary title="Project and workspace actions" aria-label="Project menu"><Icon name="more" size={18} /></summary>
                 <div className="project-menu-popover">
                   <strong>Project</strong>
-                  <button onClick={() => void projectAction("Open project", api.loadProject)}><Icon name="folder-open" size={14} />Open project</button>
+                  <button onClick={() => void requestTransition("open")}><Icon name="folder-open" size={14} />Open project</button>
+                  <button onClick={() => void requestTransition("recover")} title="Open a copy of history left after an unexpected shutdown"><Icon name="history" size={14} />Recover session history…</button>
                   <button onClick={() => void projectAction("Save project", () => api.saveProjectWithWorkspace(repeaterWorkspace))}><Icon name="save" size={14} />Save project</button>
-                  <button onClick={() => void projectAction("Import HAR", api.importHAR)}><Icon name="upload" size={14} />Import HAR</button>
-                  <button onClick={() => void projectAction("Export HAR", api.exportHAR)}><Icon name="download" size={14} />Export HAR</button>
+                  <button onClick={() => void requestTransition("import")}><Icon name="upload" size={14} />Replace workspace from HAR…</button>
+                  <button onClick={() => void exportWorkspaceHAR()}><Icon name="download" size={14} />Export HAR</button>
                   <div className="project-menu-divider" />
                   <label htmlFor="workspace-listener">Proxy listener</label>
                   <input id="workspace-listener" className="mono" value={addr} disabled={status.running}
@@ -860,13 +932,14 @@ export default function App() {
               onClose={() => setSidebarOpen(false)}
               onOpenHelp={() => setHelpOpen(true)}
             />
-            <main className="content">
+            <main className="content" key={projectEpoch}>
               <Suspense fallback={<div className="pad dim">Loading workspace module…</div>}>
                 {([
-                  ["history", <HistoryView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenFindings={() => setTab("findings")} focusFlow={focusFlow} clearFocus={() => setFocusFlow(null)} isVisible={tab === "history"} />],
+                  ["history", <HistoryView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onSendToScanner={sendToScanner} onOpenFindings={() => { setScannerFindingsTick((c) => c + 1); setTab("scanner"); }} focusFlow={focusFlow} clearFocus={() => setFocusFlow(null)} isVisible={tab === "history"} />],
                   ["intercept", <InterceptView intercepting={intercepting} setIntercepting={setIntercepting} onQueueChange={setQueueCount} onSendToRepeater={sendToRepeater} onOpenRepeaterTab={openRepeaterTab} onSendToIntruder={sendToIntruder} isVisible={tab === "intercept"} />],
                   ["repeater", <RepeaterView pending={repeaterQueue} clearPending={() => setRepeaterQueue([])} isVisible={tab === "repeater"} onWorkspaceChange={setRepeaterWorkspace} onSendToIntruder={sendToIntruder} />],
                   ["intruder", <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />],
+                  ["scanner", <ScannerView seedFlows={scannerSeeds} clearSeeds={() => setScannerSeeds([])} focusFindingsTick={scannerFindingsTick} onSendTxToRepeater={(tx) => openRepeaterTab({ id: tx.txId, name: `Scan #${tx.txId}`, scheme: tx.url.startsWith("http://") ? "http" : "https", host: tx.host, raw: tx.rawRequest, group: "Scanner" })} onOpenFlow={(fid) => { setFocusFlow(fid); setTab("history"); }} />],
                   ["findings", <FindingsView onOpenFlow={openFlow} />],
                   ["oast", <OASTView />],
                   ["tamper", <TamperView />],

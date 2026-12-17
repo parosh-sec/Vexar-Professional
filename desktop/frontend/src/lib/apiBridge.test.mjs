@@ -7,7 +7,7 @@ const source = await readFile(new URL("./api.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { api, exportFlowsToCSV } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { api, exportFlowsToCSV, redactedCSVBatch } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 
 test("Wails null slices become empty frontend lists", async () => {
   globalThis.window = { go: { main: { App: {
@@ -42,4 +42,16 @@ test("History CSV optionally includes both messages and quotes multiline content
   assert.match(csv, /Request,Response,Request Base64,Response Base64,Capture Note/);
   assert.ok(csv.includes('"GET / HTTP/1.1\r\nHost: example.test"'));
   assert.ok(csv.includes('"HTTP/1.1 200 OK\r\n\r\n""hello""",,aGVsbG8='));
+});
+
+test("redacted batches have one header and no free text", () => {
+  const entry = { id: 1, host: "private", statusCode: 200, length: 48, durationMs: 1.5, comment: "private" };
+  const csv = redactedCSVBatch([entry], true) + redactedCSVBatch([{ ...entry, id: 2, length: "private" }], false);
+  assert.equal(csv, "ID,Status,Bytes,Duration(ms)\r\n1,200,48,1.5\r\n2,200,,1.5\r\n");
+});
+
+test("streamed CSV keeps multiline fields in order without repeated headers", () => {
+  const rows = [{ id: 7, comment: "a\r\nb" }, { id: 2, comment: "c,d" }];
+  const batches = rows.map((row, index) => exportFlowsToCSV([row], undefined, index === 0));
+  assert.equal(batches.join("\r\n"), exportFlowsToCSV(rows));
 });

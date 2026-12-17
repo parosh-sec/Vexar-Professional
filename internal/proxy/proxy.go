@@ -59,6 +59,7 @@ type Proxy struct {
 	interceptor *Interceptor
 	transport   *http.Transport
 	certEntries []clientCertEntry
+	tlsRec      *tlsRecorder
 
 	mu        sync.Mutex
 	listener  net.Listener
@@ -128,13 +129,12 @@ func New(cfg Config) (*Proxy, error) {
 	if err := configureUpstreamTransport(tr, cfg.UpstreamProxy, 15*time.Second); err != nil {
 		return nil, err
 	}
-	if len(certEntries) > 0 {
-		protoMode := "auto"
-		if !cfg.EnableHTTP2 {
-			protoMode = "http1"
-		}
-		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, certEntries, protoMode)
+	rec := newTLSRecorder()
+	protoMode := "auto"
+	if !cfg.EnableHTTP2 {
+		protoMode = "http1"
 	}
+	tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, certEntries, protoMode, rec)
 	p := &Proxy{
 		cfg:           cfg,
 		ca:            cfg.CA,
@@ -142,6 +142,7 @@ func New(cfg Config) (*Proxy, error) {
 		wsInterceptor: newWSInterceptor(),
 		transport:     tr,
 		certEntries:   certEntries,
+		tlsRec:        rec,
 	}
 	return p, nil
 }
@@ -721,6 +722,9 @@ func (p *Proxy) roundTrip(scheme, authority string, req *http.Request) *Flow {
 
 	outReq := prepareOutbound(req)
 	resp, err := p.transport.RoundTrip(outReq)
+	if p.tlsRec != nil && scheme == "https" {
+		f.TLS = p.tlsRec.snapshot(authority)
+	}
 	if err != nil {
 		if f.Error != "" {
 			f.Error += "; transport: " + err.Error()

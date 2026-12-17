@@ -165,11 +165,22 @@ Intercept, inspect, and tamper with RFC 6455 WebSocket traffic:
 
 ## 12. Projects, Performance & Exports
 
-- **Closing VEXAR** — If the workspace has unsaved changes, choose **Save Project**, **Don’t Save**, or **Cancel**. A fresh launch starts with an empty workspace. Open an explicitly saved project to restore its scope, rules, traffic, and saved OAST payload history. Appearance and interface font size carry over independently.
-- **Save Project**: Save workspace data such as traffic, scope, findings, Repeater tabs, and OAST payload history. The default format is `session.vexar.db`. Compressed `.vexar.gz` and JSON archives are also available.
+### Saving and switching projects
+
+In the development version, **Save project** writes a SQLite workspace by default. You can also choose a compressed archive or JSON. Treat all three as private. They can include messages, cookies, notes and project settings. Compression does not encrypt the data.
+
+When you close, open another project, replace from HAR or recover session history, VEXAR checks for unsaved changes. Choose **Save project** to keep them, **Don’t save** to continue without saving, or **Cancel** to stay. Canceling the file chooser leaves the current workspace open. If a project exceeds the history limit, increase the limit before trying again. A fresh launch keeps appearance preferences separately.
+
+### Recovering history
+
+After an unexpected shutdown, close other instances. In the project menu choose **Recover session history…**. The picker starts in the workspaces directory under the application data folder. Select **session.vexar.db** in the previous **working-…** directory. Use the modification time to identify the session. Recovery copies the history that reached disk. It excludes project settings and unsaved editor text. Save the recovered copy as a new project. The original stays in place. A normal exit removes the temporary session.
+
+### Capacity and exports
+
 - **Performance & Hardware Profiles (`Settings → Performance`)**: Switch between `Low-End / Low RAM (4–8 GB)`, `Balanced (16 GB / i5 12th Gen)`, and `Heavy Automation (250k+)` presets, toggle disk spooling (`~/.vexar/spool`) for cold compressed flow payloads, tune Intruder and WebSocket retention limits, or enable **Reduced Effects** under **Settings → Appearance** to reduce rendering overhead.
-- **Import / Export HAR**: Fully compliant with HTTP Archive (HAR 1.2) standards for interoperability with external tools.
-- **History export** — Open **Export** to choose all matching exchanges, the first N matches in table order, or checked rows. Choose HAR, JSON, HTTP text, cURL requests, CSV summary, or CSV with requests and responses, then pick a destination. Exports can contain credentials and other sensitive data.
+- **Replace workspace from HAR…** opens the imported history in a fresh workspace. Save first if you need your current notes, settings or history. **Export HAR** in the project menu includes all history.
+- **History → Export** lets you choose all matching rows, the first N matches in table order or a checked selection. **Redacted CSV** includes only ID, status, byte count and duration. **CSV summary** includes free text such as hosts and notes. Full CSV, JSON, HTTP text and HAR can contain private message data.
+- Choose a destination in the native save dialog. For batched History exports, **Cancel export** discards the temporary output. HAR can be canceled at the chooser. Once writing begins, wait for completion.
 
 ---
 

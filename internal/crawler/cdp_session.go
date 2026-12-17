@@ -23,7 +23,7 @@ import (
 // inside headless Chromium via instrumented DOM sources/sinks or postMessage hooks.
 type DOMFinding struct {
 	Severity string `json:"severity"`
-	Kind     string `json:"kind"` // "dom_xss" | "postmessage" | "prototype_pollution"
+	Kind     string `json:"kind"` // "dom_xss" | "postmessage" | "prototype_pollution" | "dom_*"
 	Title    string `json:"title"`
 	Detail   string `json:"detail"`
 	URL      string `json:"url"`
@@ -59,12 +59,25 @@ const domTaintBootstrapJS = `(function(){
     history.replaceState = function(s, t, u) { if (u) pushRoute(String(u)); return origRepl.apply(this, arguments); };
     window.addEventListener("hashchange", function(){ pushRoute(location.href); });
     var origFetch = window.fetch;
-    if (origFetch) {
-      window.fetch = function(input) {
-        try { pushRoute(typeof input === "string" ? input : (input && input.url) || ""); } catch(_){}
-        return origFetch.apply(this, arguments);
-      };
-    }
+      if (origFetch) {
+        window.fetch = function(input, init) {
+          try {
+            var fu = typeof input === "string" ? input : (input && input.url) || "";
+            pushRoute(fu);
+            if (typeof fu === "string" && (fu.indexOf("file:") === 0 || fu.indexOf("/etc/passwd") !== -1)) {
+              checkSinkKind("dom_local_path", "high", "Local file path manipulation", "fetch", fu);
+            }
+            if (init && init.headers) {
+              if (typeof init.headers.forEach === "function") {
+                init.headers.forEach(function(hv, hk) { checkSinkKind("dom_ajax_header", "low", "Ajax request header manipulation", "fetch.headers", String(hk) + ":" + String(hv)); });
+              } else if (typeof init.headers === "object") {
+                Object.keys(init.headers).forEach(function(hk) { checkSinkKind("dom_ajax_header", "low", "Ajax request header manipulation", "fetch.headers", String(hk) + ":" + String(init.headers[hk])); });
+              }
+            }
+          } catch(_){}
+          return origFetch.apply(this, arguments);
+        };
+      }
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(m, u) {
       try { if (typeof u === "string") pushRoute(u); } catch(_){}
@@ -75,18 +88,32 @@ const domTaintBootstrapJS = `(function(){
   var sourceTokens = function() {
     var vals = [];
     try {
-      if (location.search) vals.push({ src: "location.search", raw: location.search });
-      if (location.hash) vals.push({ src: "location.hash", raw: location.hash });
+      if (location.search) {
+        vals.push({ src: "location.search", raw: location.search });
+        try { var ds = decodeURIComponent(location.search); if (ds && ds !== location.search) vals.push({ src: "location.search(decoded)", raw: ds }); } catch (_) {}
+      }
+      if (location.hash) {
+        vals.push({ src: "location.hash", raw: location.hash });
+        try { var dh = decodeURIComponent(location.hash); if (dh && dh !== location.hash) vals.push({ src: "location.hash(decoded)", raw: dh }); } catch (_) {}
+      }
+      if (location.pathname && location.pathname.length >= 4 && location.pathname !== "/") {
+        vals.push({ src: "location.pathname", raw: location.pathname });
+      }
       if (document.referrer) vals.push({ src: "document.referrer", raw: document.referrer });
       if (window.name) vals.push({ src: "window.name", raw: window.name });
       var sp = new URLSearchParams(location.search);
-      sp.forEach(function(v, k) { if (v && v.length >= 4) vals.push({ src: "query:" + k, raw: v }); });
+      sp.forEach(function(v, k) {
+        if (v && v.length >= 4) {
+          vals.push({ src: "query:" + k, raw: v });
+          try { var dv = decodeURIComponent(v); if (dv && dv !== v) vals.push({ src: "query:" + k + "(decoded)", raw: dv }); } catch (_) {}
+        }
+      });
     } catch (_) {}
     vals.push({ src: "canary", raw: "vxdom771" });
     return vals;
   };
 
-  var checkSinkValue = function(sink, val) {
+  var checkSinkKind = function(kind, sev, title, sink, val) {
     if (typeof val !== "string" || !val) return;
     var sources = sourceTokens();
     for (var i = 0; i < sources.length; i++) {
@@ -95,10 +122,10 @@ const domTaintBootstrapJS = `(function(){
         var st = "";
         try { st = String((new Error()).stack || "").split("\n").slice(1, 4).join(" | "); } catch (_) {}
         report({
-          severity: "high",
-          kind: "dom_xss",
-          title: "Runtime DOM-XSS source-to-sink flow (" + s.src + " -> " + sink + ")",
-          detail: "Tainted client data from " + s.src + " flowed directly into " + sink + ".",
+          severity: sev,
+          kind: kind,
+          title: title + " (" + s.src + " -> " + sink + ")",
+          detail: "Tainted client data from " + s.src + " flowed into " + sink + ".",
           url: location.href,
           source: s.src,
           sink: sink,
@@ -107,6 +134,10 @@ const domTaintBootstrapJS = `(function(){
         break;
       }
     }
+  };
+
+  var checkSinkValue = function(sink, val) {
+    checkSinkKind("dom_xss", "high", "Runtime DOM-XSS source-to-sink flow", sink, val);
   };
 
   try {
@@ -210,6 +241,113 @@ const domTaintBootstrapJS = `(function(){
       try { delete Object.prototype[hitKey]; } catch (_) {}
     }
   };
+
+  try {
+    var ckDesc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+    if (ckDesc && ckDesc.set) {
+      Object.defineProperty(Document.prototype, "cookie", {
+        configurable: true, enumerable: true, get: ckDesc.get,
+        set: function(v) { checkSinkKind("dom_cookie", "low", "DOM cookie manipulation", "document.cookie", String(v)); return ckDesc.set.call(this, v); }
+      });
+    }
+    var domDesc = Object.getOwnPropertyDescriptor(Document.prototype, "domain");
+    if (domDesc && domDesc.set) {
+      Object.defineProperty(Document.prototype, "domain", {
+        configurable: true, enumerable: true, get: domDesc.get,
+        set: function(v) { checkSinkKind("dom_domain", "medium", "Document domain manipulation", "document.domain", String(v)); return domDesc.set.call(this, v); }
+      });
+    }
+    if (typeof Storage !== "undefined" && Storage.prototype && Storage.prototype.setItem) {
+      var origSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(k, v) {
+        checkSinkKind("dom_storage", "info", "HTML5 storage manipulation", "Storage.setItem", String(k) + "=" + String(v));
+        return origSetItem.apply(this, arguments);
+      };
+    }
+    if (typeof window.WebSocket === "function") {
+      var origWS = window.WebSocket;
+      window.WebSocket = function(u, p) {
+        checkSinkKind("dom_websocket", "high", "WebSocket URL poisoning", "WebSocket", String(u));
+        return p !== undefined ? new origWS(u, p) : new origWS(u);
+      };
+      window.WebSocket.prototype = origWS.prototype;
+    }
+    if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype.setRequestHeader) {
+      var origSetHdr = XMLHttpRequest.prototype.setRequestHeader;
+      XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
+        checkSinkKind("dom_ajax_header", "low", "Ajax request header manipulation", "XHR.setRequestHeader", String(k) + ":" + String(v));
+        return origSetHdr.apply(this, arguments);
+      };
+    }
+    if (typeof JSON !== "undefined" && JSON.parse) {
+      var origJSONParse = JSON.parse;
+      JSON.parse = function(s) {
+        checkSinkKind("dom_json", "low", "Client-side JSON injection", "JSON.parse", String(s));
+        return origJSONParse.apply(this, arguments);
+      };
+    }
+    if (typeof document.evaluate === "function") {
+      var origEvalXPath = document.evaluate;
+      document.evaluate = function(expr) {
+        checkSinkKind("dom_xpath", "low", "Client-side XPath injection", "document.evaluate", String(expr));
+        return origEvalXPath.apply(this, arguments);
+      };
+    }
+    var origWinOpen = window.open;
+    if (origWinOpen) {
+      window.open = function(u) {
+        if (typeof u === "string") checkSinkKind("dom_open_redirect", "low", "DOM open redirection", "window.open", u);
+        return origWinOpen.apply(this, arguments);
+      };
+    }
+    if (typeof HTMLAnchorElement !== "undefined") {
+      var hrefDesc = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "href");
+      if (hrefDesc && hrefDesc.set) {
+        Object.defineProperty(HTMLAnchorElement.prototype, "href", {
+          configurable: true, enumerable: true, get: hrefDesc.get,
+          set: function(v) { checkSinkKind("dom_link", "low", "DOM link manipulation", "HTMLAnchorElement.href", String(v)); return hrefDesc.set.call(this, v); }
+        });
+      }
+    }
+    if (Element.prototype.setAttribute) {
+      var origSetAttr = Element.prototype.setAttribute;
+      Element.prototype.setAttribute = function(k, v) {
+        if (String(k).toLowerCase() === "href") {
+          checkSinkKind("dom_link", "low", "DOM link manipulation", "Element.setAttribute(href)", String(v));
+        } else if (String(k).toLowerCase() === "data" || String(k).toLowerCase() === "value") {
+          checkSinkKind("dom_data", "info", "DOM data manipulation", "Element.setAttribute(" + k + ")", String(v));
+        }
+        return origSetAttr.apply(this, arguments);
+      };
+    }
+    var origRegExp = window.RegExp;
+    if (origRegExp) {
+      window.RegExp = function(p, f) {
+        if (typeof p === "string") checkSinkKind("dom_dos", "low", "DOM ReDoS / RegExp injection", "RegExp", p);
+        return new origRegExp(p, f);
+      };
+      window.RegExp.prototype = origRegExp.prototype;
+    }
+    var origFunc = window.Function;
+    if (origFunc) {
+      window.Function = function() {
+        for (var i = 0; i < arguments.length; i++) {
+          if (typeof arguments[i] === "string") checkSinkKind("dom_js_injection", "high", "DOM JavaScript injection", "Function", arguments[i]);
+        }
+        return origFunc.apply(this, arguments);
+      };
+      window.Function.prototype = origFunc.prototype;
+    }
+    var origXhrOpen = XMLHttpRequest.prototype.open;
+    if (origXhrOpen) {
+      XMLHttpRequest.prototype.open = function(m, u) {
+        if (typeof u === "string" && (u.indexOf("file:") === 0 || u.indexOf("/etc/passwd") !== -1 || u.indexOf("..\\") !== -1)) {
+          checkSinkKind("dom_local_path", "high", "Local file path manipulation", "XHR.open", u);
+        }
+        return origXhrOpen.apply(this, arguments);
+      };
+    }
+  } catch (_) {}
 })();`
 
 type cdpEnvelope struct {

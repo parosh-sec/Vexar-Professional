@@ -781,8 +781,258 @@ export interface IntruderPayloadMeta {
   count: number;
 }
 
+export interface ActiveScanCheckMeta {
+  id: string;
+  title: string;
+  vulnClass: string;
+  severity: string;
+  groups: number;
+  maxLevel: number;
+  contexts: string[];
+  locations?: string[];
+  requiresBrowser?: boolean;
+  requiresOast?: boolean;
+  intrusive?: boolean;
+}
+
+export interface ActiveScanPreset {
+  id: string;
+  label: string;
+  description: string;
+  maxLevel: number;
+  defaultChecks?: string[];
+}
+
+export interface TaskCounters {
+  checksSelected: number;
+  checksApplicable: number;
+  checksStarted: number;
+  checksCompleted: number;
+  checksSkipped: number;
+  checksFailed: number;
+  auditItemsTotal: number;
+  auditItemsProcessed: number;
+  auditItemsSkipped: number;
+  pointsDiscovered: number;
+  pointsInScope: number;
+  pointsAudited: number;
+  pointsCompleted: number;
+  pointsSkipped: number;
+  pointsFailed: number;
+  requestsDispatched: number;
+  responsesReceived: number;
+  networkFailures: number;
+  timeouts: number;
+  retries: number;
+  inFlight: number;
+  maxObservedConcurrency: number;
+  currentRps: number;
+  avgResponseMs: number;
+  bytesSent: number;
+  bytesReceived: number;
+}
+
+export interface ActiveScanTask {
+  id: string;
+  projectId?: string;
+  name: string;
+  target?: string;
+  scanType?: string;
+  status: string;
+  stage?: string;
+  preset: string;
+  poolId?: string;
+  poolName?: string;
+  maxConcurrency?: number;
+  requestsPerSec?: number;
+  minDelayMs?: number;
+  total: number;
+  done: number;
+  findings: number;
+  createdAt?: number;
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+  warnings?: string[];
+  counters?: TaskCounters;
+}
+
+export interface PointSelector {
+  name: string;
+  location: string;
+  start: number;
+  end: number;
+}
+
+export interface InsertionPoint {
+  id?: string;
+  name: string;
+  location: string;
+  start: number;
+  end: number;
+  baseValue: string;
+  context: string;
+  selected: boolean;
+  mutable: boolean;
+  encoding?: string;
+}
+
+export interface SkippedCheckReason {
+  checkId: string;
+  title: string;
+  reason: string;
+}
+
+export interface AuditItem {
+  id: string;
+  taskId: string;
+  flowId?: number;
+  method: string;
+  url: string;
+  host: string;
+  scheme: string;
+  rawRequest: string;
+  baseStatus: number;
+  baseResponseRaw?: string;
+  points: InsertionPoint[];
+  pointsScanned: number;
+  checksCompleted: number;
+  applicableChecks?: string[];
+  skippedChecks?: SkippedCheckReason[];
+  status: string;
+  error?: string;
+  createdAt: number;
+}
+
+export interface ScanTransaction {
+  txId: number;
+  taskId: string;
+  auditItemId?: string;
+  timestamp: number;
+  method: string;
+  url: string;
+  host: string;
+  checkId?: string;
+  checkTitle?: string;
+  pointId?: string;
+  pointType?: string;
+  pointName?: string;
+  payload?: string;
+  phase: string;
+  rawRequest: string;
+  rawResponse?: string;
+  responseTruncated?: boolean;
+  status: number;
+  durationMs: number;
+  error?: string;
+  retries?: number;
+  state: string;
+  bytesSent: number;
+  bytesRecv: number;
+}
+
+export interface ScanTxPage {
+  items: ScanTransaction[];
+  total: number;
+}
+
+export interface ScanEvent {
+  id: number;
+  taskId: string;
+  timestamp: number;
+  kind: string;
+  level: string;
+  message: string;
+  detail?: string;
+  checkId?: string;
+  auditItemId?: string;
+  txId?: number;
+}
+
+export interface ScanAuditEntry {
+  id: number;
+  taskId: string;
+  timestamp: number;
+  action: string;
+  findingRuleId: string;
+  title: string;
+  severity: string;
+  confidence: string;
+  detail?: string;
+  txId?: number;
+  auditItemId?: string;
+}
+
+export interface TaskSnapshot {
+  task: ActiveScanTask;
+  config: ActiveScanConfig;
+  auditItems?: AuditItem[];
+  events?: ScanEvent[];
+  auditLog?: ScanAuditEntry[];
+}
+
+export interface ActiveScanConfig {
+  checks?: string[];
+  preset?: string;
+  poolId?: string;
+  concurrency?: number;
+  requestsPerSec?: number;
+  minDelayMs?: number;
+  jitterMs?: number;
+  scanType?: string;
+  flowIds?: number[];
+  rawRequest?: string;
+  scheme?: string;
+  host?: string;
+  name?: string;
+  forcedPoints?: string[];
+  includePointTypes?: string[];
+  excludeParams?: string[];
+  selectedPoints?: PointSelector[];
+  oastDomain?: string;
+  attackerHost?: string;
+  jwtPublicKeyPem?: string;
+  jwksUrl?: string;
+  crawlTaskId?: string;
+  maxSeeds?: number;
+}
+
+export interface SavedScanConfig {
+  name: string;
+  config: ActiveScanConfig;
+  savedAt: string;
+}
+
+export interface LiveScanTarget {
+  host: string;
+  preset?: string;
+  checks?: string[];
+  poolId?: string;
+  concurrency?: number;
+  requestsPerSec?: number;
+}
+
 interface WailsBackend {
   GetIntruderPayloadCatalog(): Promise<IntruderPayloadMeta[]>;
+  SaveScanConfig(name: string, cfg: ActiveScanConfig): Promise<SavedScanConfig>;
+  ListScanConfigs(): Promise<SavedScanConfig[]>;
+  DeleteScanConfig(name: string): Promise<void>;
+  SetLiveScanTarget(t: LiveScanTarget): Promise<void>;
+  RemoveLiveScanTarget(host: string): Promise<void>;
+  ListLiveScanTargets(): Promise<LiveScanTarget[]>;
+  StartActiveScan(cfg: ActiveScanConfig): Promise<string>;
+  ListActiveScans(): Promise<ActiveScanTask[]>;
+  GetActiveScanDetail(id: string): Promise<TaskSnapshot>;
+  ListScanTransactions(id: string, search: string, host: string, method: string, checkID: string, phase: string, state: string, statusCode: number, limit: number, offset: number): Promise<ScanTxPage>;
+  GetScanTransaction(id: string, txID: number, unmask: boolean): Promise<ScanTransaction>;
+  PreviewScanPoints(rawRequest: string, flowIDs: number[], cfg: ActiveScanConfig): Promise<AuditItem[]>;
+  SetActiveScanPool(id: string, poolID: string): Promise<void>;
+  ConsolidateScanFlows(flowIDs: number[]): Promise<number[]>;
+  AddFlowsToScan(taskID: string, flowIDs: number[]): Promise<string>;
+  PauseActiveScan(id: string, paused: boolean): Promise<void>;
+  StopActiveScan(id: string): Promise<void>;
+  GetActiveScanChecks(): Promise<ActiveScanCheckMeta[]>;
+  GetActiveScanPresets(): Promise<ActiveScanPreset[]>;
   GetIntruderPayloadList(id: string): Promise<string[]>;
   ConnectWebSocket(url: string, headers: Record<string, string>): Promise<number>;
   DisconnectWebSocket(id: number): Promise<void>;
@@ -835,6 +1085,9 @@ interface WailsBackend {
   ClearFindings(): Promise<void>;
   ExportHAR(): Promise<void>;
   SaveFindingsCSV(csv: string): Promise<string>;
+  BeginHistoryFile(format: string): Promise<string>;
+  AppendHistoryFile(token: string, chunk: string): Promise<void>;
+  FinishHistoryFile(token: string, commit: boolean): Promise<string>;
   SaveHistoryExport(format: string, content: string): Promise<string>;
   SaveHistoryHAR(ids: number[]): Promise<string>;
   SaveProject(): Promise<void>;
@@ -842,6 +1095,7 @@ interface WailsBackend {
   HasUnsavedProjectChanges(workspace: RepeaterTab[] | null): Promise<boolean>;
   ConfirmWindowClose(): Promise<void>;
   LoadProject(): Promise<boolean>;
+  RecoverWorkspace(): Promise<boolean>;
   MigrateLegacyProjectToSQLite(legacyPath: string): Promise<string>;
   GetWSSessions(): Promise<WSSession[]>;
   SendWSFrame(sessionId: number, opcode: string, dataBase64: string): Promise<void>;
@@ -1169,6 +1423,13 @@ const LIST_METHODS = new Set([
   "parseJWKSToPEM",
   "getIntruderPayloadCatalog",
   "getIntruderPayloadList",
+  "listActiveScans",
+  "consolidateScanFlows",
+  "previewScanPoints",
+  "listLiveScanTargets",
+  "listScanConfigs",
+  "getActiveScanChecks",
+  "getActiveScanPresets",
 ]);
 
 const PAGE_METHODS = new Set(["listHistoryPage", "getSiteMapEntries"]);
@@ -1284,7 +1545,17 @@ export function downloadFile(filename: string, content: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
-export function exportFlowsToCSV(entries: Entry[], flows?: FlowView[]): string {
+// Keep shared summaries on an explicit numeric allowlist. Never fall back
+// to stringifying an unexpected bridge value or the entire entry.
+export function redactedCSVBatch(entries: Entry[], first: boolean): string {
+  const header = first ? "ID,Status,Bytes,Duration(ms)\r\n" : "";
+  const rows = entries.map(({ id, statusCode, length, durationMs }) =>
+    [id, statusCode, length, durationMs].map(n => Number.isFinite(n) ? n : "").join(",") + "\r\n"
+  );
+  return header + rows.join("");
+}
+
+export function exportFlowsToCSV(entries: Entry[], flows?: FlowView[], includeHeader = true): string {
   const headers = ["#", "Method", "Host", "Path", "Status", "Length", "Duration(ms)", "MIME", "Comment", "Highlight"];
   if (flows) headers.push("Request", "Response", "Request Base64", "Response Base64", "Capture Note");
   const byId = new Map(flows?.map((f) => [f.id, f]));
@@ -1314,7 +1585,7 @@ export function exportFlowsToCSV(entries: Entry[], flows?: FlowView[]): string {
       byId.get(e.id)?.previewNote,
     ] : []),
   ].map(escapeCsv).join(","));
-  return [headers.join(","), ...rows].join("\r\n");
+  return (includeHeader ? [headers.join(","), ...rows] : rows).join("\r\n");
 }
 
 export function exportFlowsToRawHTTP(flows: FlowView[]): string {
@@ -1324,10 +1595,6 @@ export function exportFlowsToRawHTTP(flows: FlowView[]): string {
       return `${banner}\n\n--- REQUEST ---\n${f.requestRaw}\n\n--- RESPONSE ---\n${f.responseRaw || (f.error ? `Error: ${f.error}` : "(No response received)")}\n`;
     })
     .join("\n\n");
-}
-
-export function exportFlowsToJSON(flows: FlowView[]): string {
-  return JSON.stringify(flows, null, 2);
 }
 
 // ---- Enterprise OAST and Tampering -----------------------------------------

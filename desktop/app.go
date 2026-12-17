@@ -42,7 +42,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "2.6.1"
+const appVersion = "2.6.2"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -50,15 +50,18 @@ type App struct {
 	snapshots snapshotServer
 	ctx       context.Context
 
-	ca                *cert.Authority
-	store             *history.Store
-	siteMap           *sitemap.Index
-	dbMu              sync.Mutex
-	db                *storage.DB
-	rep               *repeater.Repeater
-	projectBaselineMu sync.Mutex
-	projectBaseline   [32]byte
-	allowWindowClose  atomic.Bool
+	ca                  *cert.Authority
+	store               *history.Store
+	siteMap             *sitemap.Index
+	dbMu                sync.Mutex
+	db                  *storage.DB
+	rep                 *repeater.Repeater
+	workspaceFiles      sync.Mutex
+	workspaceGeneration atomic.Uint64
+	historyExport       pendingExport
+	projectBaselineMu   sync.Mutex
+	projectBaseline     [32]byte
+	allowWindowClose    atomic.Bool
 
 	mu               sync.Mutex
 	perfMu           sync.Mutex
@@ -93,6 +96,18 @@ type App struct {
 	intruderRuns       map[int64]*intruderRunState
 	intruderRunOrder   []int64
 	intruderRunSeq     int
+
+	scanMu    sync.Mutex
+	scanRuns  map[string]*scanRunState
+	scanOrder []string
+	scanSeq   int
+
+	liveMu            sync.Mutex
+	liveTargets       map[string]LiveScanTarget
+	liveSeen          map[string]bool
+	liveLoaded        bool
+	liveCh            chan int64
+	liveWorkerStarted bool
 
 	scopeMu       sync.Mutex
 	scopeEnabled  bool // record only target traffic
@@ -210,6 +225,7 @@ func NewApp() (*App, error) {
 
 // shutdown stops active proxies, scanners, crawlers, OAST listeners, and storage on exit.
 func (a *App) shutdown(ctx context.Context) {
+	a.historyExport.abort()
 	a.crawlMu.Lock()
 	crawlIDs := make([]string, 0, len(a.crawlTasks))
 	for id := range a.crawlTasks {
@@ -284,6 +300,7 @@ func (a *App) startup(ctx context.Context) {
 				wruntime.EventsEmit(a.ctx, "proxy:flow", toEntryView(f))
 			}
 			a.scanner.Inspect(f)
+			a.maybeLiveScan(f)
 		}
 	})
 	a.scanner.OnFinding(func(fnd scanner.Finding) {

@@ -7,7 +7,7 @@ import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import HttpExchangeSplit from "./HttpExchangeSplit";
 import SortableTh from "./SortableTh";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
@@ -273,25 +273,20 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
     setExchange({ node: selectedKey, id: entry.id });
   };
 
-  const armIntercept = async (id: number) => {
-    try {
+  const armIntercept = (id: number) =>
+    runToast(async () => {
       await api.armInterceptForFlow(id);
       notify("The next matching live request will pause in Intercept.", "ok");
       onOpenIntercept();
-    } catch (error) {
-      notify(String(error), "error");
-    }
-  };
+    });
 
-  const sendFlowToIntruder = async (id: number) => {
-    if (!onSendToIntruder) return;
-    try {
-      onSendToIntruder(await api.getFlow(id));
-      notify(`Exchange #${id} sent to Intruder.`, "ok");
-    } catch (error) {
-      notify(String(error), "error");
-    }
-  };
+  const sendFlowToIntruder = (id: number) =>
+    onSendToIntruder
+      ? runToast(async () => {
+          onSendToIntruder(await api.getFlow(id));
+          notify(`Exchange #${id} sent to Intruder.`, "ok");
+        })
+      : Promise.resolve();
 
   const sendFlowToRepeater = (id: number) => {
     onSendToRepeater(id);
@@ -321,16 +316,10 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
     notify(copied ? `${label} copied.` : "Copy failed.", copied ? "ok" : "error");
   };
 
-  const addHostToScope = async (authority: string) => {
+  const setHostScope = async (authority: string, add: boolean) => {
     const host = hostOf(authority);
-    await api.addTarget(host);
-    notify(`Added ${host} to scope.`, "ok");
-  };
-
-  const removeHostFromScope = async (authority: string) => {
-    const host = hostOf(authority);
-    await api.removeTarget(host);
-    notify(`Removed ${host} from scope.`, "ok");
+    await (add ? api.addTarget(host) : api.removeTarget(host));
+    notify(`${add ? "Added" : "Removed"} ${host} ${add ? "to" : "from"} scope.`, "ok");
   };
 
   const addRuleToScope = async (exclude: boolean, rawUrl: string, label: string) => {
@@ -362,7 +351,7 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
     const filterScopeItems: ContextMenuItem[] = [
       {
         label: inHostScope ? `Remove ${bareHost} from Scope` : `Add ${bareHost} to Scope`,
-        onClick: () => void (inHostScope ? removeHostFromScope(context.host) : addHostToScope(context.host)),
+        onClick: () => void setHostScope(context.host, !inHostScope),
       },
       {
         label: `Include Exact Prefix in Scope`,
@@ -530,7 +519,7 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
                       <div className="row wrap">
                       <span className="pill">{inHostScope ? "In scope" : "Outside scope"}</span>
                       <button
-                        onClick={() => void (inHostScope ? removeHostFromScope(selected.host) : addHostToScope(selected.host))}
+                        onClick={() => void setHostScope(selected.host, !inHostScope)}
                       >
                         <Icon name="shield" size={13} />
                         {inHostScope ? "Remove from scope" : "Add to scope"}

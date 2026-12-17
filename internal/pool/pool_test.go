@@ -1,6 +1,9 @@
 package pool
 
 import (
+	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,5 +52,54 @@ func TestManagerSharedLimiterAndReplace(t *testing.T) {
 	}
 	if mgr.Limiter("standard") == lStd {
 		t.Fatal("changed pool spec should replace cached limiter")
+	}
+}
+
+func TestLimiterConcurrencyBackoffDelayAndCancel(t *testing.T) {
+	lim := NewLimiter(Spec{ID: "c", Concurrency: 3, MinDelayMs: 15, JitterMs: 10})
+	var inFlight, maxObserved atomic.Int64
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !lim.Acquire(t.Context()) {
+				return
+			}
+			cur := inFlight.Add(1)
+			for {
+				prev := maxObserved.Load()
+				if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+			inFlight.Add(-1)
+			lim.Release()
+		}()
+	}
+	wg.Wait()
+	if got := maxObserved.Load(); got > 3 || got < 2 {
+		t.Fatalf("maxObserved concurrency = %d, want 2..3", got)
+	}
+
+	// Backoff enforcement
+	start := time.Now()
+	lim.NotifyRateLimited(120 * time.Millisecond)
+	if !lim.Acquire(t.Context()) {
+		t.Fatal("acquire after backoff failed")
+	}
+	lim.Release()
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("expected >=100ms backoff delay, got %v", elapsed)
+	}
+
+	// Cancellation aborts waiting acquire
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	lim.NotifyRateLimited(500 * time.Millisecond)
+	if lim.Acquire(ctx) {
+		lim.Release()
+		t.Fatal("expected canceled acquire to return false")
 	}
 }

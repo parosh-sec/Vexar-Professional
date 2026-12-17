@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface ConfirmRequest {
   kind: "confirm";
@@ -107,7 +107,7 @@ export function DialogHost() {
   const [req, setReq] = useState<DialogRequest | null>(active);
   const [value, setValue] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     const listener: Listener = (next) => {
@@ -122,32 +122,18 @@ export function DialogHost() {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!req) return;
-    const t = setTimeout(() => {
-      if (req.kind === "prompt") {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      } else {
-        confirmBtnRef.current?.focus();
-      }
-    }, 10);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        finish(req.kind === "confirm" ? false : null);
-      } else if (e.key === "Enter" && req.kind === "prompt") {
-        e.preventDefault();
-        e.stopPropagation();
-        finish(inputRef.current?.value ?? "");
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener("keydown", onKey, true);
-    };
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    if (req.kind === "prompt") {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    } else {
+      dialog.querySelector<HTMLButtonElement>(req.danger ? ".btn-cancel" : ".btn-primary")?.focus();
+    }
+    return () => dialog.close();
   }, [req]);
 
   if (!req) return null;
@@ -155,18 +141,18 @@ export function DialogHost() {
   const cancelValue = req.kind === "confirm" ? false : null;
 
   return (
-    <div
-      className="modal-backdrop vexar-dialog-backdrop"
-      role="presentation"
-      onClick={() => finish(cancelValue)}
+    <dialog
+      ref={dialogRef}
+      className="app-dialog vexar-dialog-card"
+      aria-labelledby="vexar-dialog-title"
+      onCancel={(event) => { event.preventDefault(); finish(cancelValue); }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && req.kind === "prompt" && event.target === inputRef.current && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          finish(value);
+        }
+      }}
     >
-      <div
-        className="modal-card vexar-dialog-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="vexar-dialog-title"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="vexar-dialog-header">
           <h3 id="vexar-dialog-title" className="vexar-dialog-title">
             {req.title}
@@ -178,6 +164,7 @@ export function DialogHost() {
         {req.kind === "prompt" && (
           <input
             ref={inputRef}
+            aria-labelledby="vexar-dialog-title"
             className="input vexar-dialog-input"
             type="text"
             value={value}
@@ -188,13 +175,12 @@ export function DialogHost() {
         <div className="vexar-dialog-actions">
           <button
             type="button"
-            className="btn"
+            className="btn btn-cancel"
             onClick={() => finish(cancelValue)}
           >
             {req.cancelLabel ?? "Cancel"}
           </button>
           <button
-            ref={confirmBtnRef}
             type="button"
             className={`btn ${req.kind === "confirm" && req.danger ? "btn-danger" : "btn-primary"}`}
             onClick={() => finish(req.kind === "confirm" ? true : value)}
@@ -202,7 +188,6 @@ export function DialogHost() {
             {req.confirmLabel ?? (req.kind === "confirm" ? "Confirm" : "OK")}
           </button>
         </div>
-      </div>
-    </div>
+    </dialog>
   );
 }

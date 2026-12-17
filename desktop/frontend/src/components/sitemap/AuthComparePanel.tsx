@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, AuthCompareRow, AuthRoleSpec } from "../../lib/api";
-import { notify } from "../../lib/toast";
+import { notify, runToast } from "../../lib/toast";
 
 interface Props {
   scopeHosts: string[];
@@ -38,8 +38,8 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
           />
         </label>
         <button
-          onClick={async () => {
-            try {
+          onClick={() =>
+            void runToast(async () => {
               const res = await api.listHistoryPage({
                 text: "", methods: [], searchBodies: false, hideStatus: [],
                 scopeHosts, inScopeOnly: scopeHosts.length > 0,
@@ -51,10 +51,8 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
               const ids = (res.entries || []).map((e) => e.id).join(", ");
               if (ids) setAuthFlowIds(ids);
               else notify("No 2xx flows captured yet to fill.", "info");
-            } catch (e: any) {
-              notify(String(e?.message ?? e), "error");
-            }
-          }}
+            })
+          }
           title="Populate from latest 10 captured 2xx requests"
         >
           Load Recent Flows
@@ -88,23 +86,19 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                 const colon = line.indexOf(":");
                 if (colon > 0) {
                   const k = line.slice(0, colon).trim();
-                  const v = line.slice(colon + 1).trim();
-                  if (k) hdrMap[k] = v;
+                  if (k) hdrMap[k] = line.slice(colon + 1).trim();
                 }
               }
               return { ...r, headers: Object.keys(hdrMap).length > 0 ? hdrMap : undefined };
             });
             setAuthBusy(true);
             setAuthInspect(null);
-            try {
+            await runToast(async () => {
               const res = await api.runAuthCompare(preparedRoles, ids);
               setAuthResults(res);
               notify(`Completed Auth Compare on ${res.length} flows.`, "ok");
-            } catch (e: any) {
-              notify(`Auth Compare error: ${e?.message ?? e}`, "error");
-            } finally {
-              setAuthBusy(false);
-            }
+            });
+            setAuthBusy(false);
           }}
         >
           {authBusy ? "Comparing..." : "Run Auth Matrix"}
@@ -138,13 +132,13 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
       <div className="rule-list">
         {authRoles.map((role, idx) => (
           <div key={idx} className="rule-card" style={{ alignItems: "flex-start" }}>
-            <div className="col" style={{ gap: 4, width: 160 }}>
+            <div className="col g4" style={{ width: 160 }}>
               <input
                 value={role.name}
                 placeholder="Role name"
                 onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
               />
-              <label className="row" style={{ gap: 5, fontSize: 11.5 }}>
+              <label className="row fs115 g5">
                 <input
                   type="checkbox"
                   checked={Boolean(role.unauthenticated)}
@@ -153,7 +147,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                 Strip all auth
               </label>
             </div>
-            <div className="col grow" style={{ gap: 6 }}>
+            <div className="col grow g6">
               <div className="row g6">
                 <input
                   className="mono grow"

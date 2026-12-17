@@ -1,3 +1,4 @@
+import Modal from "./Modal";
 import { useCallback, useEffect, useState } from "react";
 import { api, copyText, on, ScopeConfig, ScopeRule, ScopeTestResult } from "../lib/api";
 import { notify } from "../lib/toast";
@@ -530,8 +531,7 @@ export default function ScopeEditor() {
 
       {/* Add / Edit Scope Rule Dialog */}
       {dialog && (
-        <div className="modal-scrim" onClick={() => setDialog(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <Modal label="Scope rule" onClose={() => setDialog(null)}>
             <div className="modal-head">
               <h3>
                 {dialog.index === null ? "Add" : "Edit"} {dialog.target === "include" ? "Include" : "Exclude"} Scope Rule
@@ -614,8 +614,7 @@ export default function ScopeEditor() {
                 {dialog.index === null ? "Add Rule" : "Save Rule"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

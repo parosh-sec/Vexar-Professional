@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     target: "es2022",
+    cssTarget: ["chrome111", "safari16.4"],
     outDir: "dist",
     emptyOutDir: true,
     rolldownOptions: {

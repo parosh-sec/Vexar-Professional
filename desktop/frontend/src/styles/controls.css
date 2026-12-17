@@ -79,9 +79,13 @@ input[type="radio"] { accent-color: var(--accent); }
 .mcp-log td.empty { white-space: normal; }
 button.btn-tertiary { background: transparent; border-color: transparent; color: var(--text-dim); box-shadow: none; }
 button.btn-tertiary:hover:not(:disabled) { color: var(--text); background: var(--hover-bg); border-color: var(--border); }
-:where(.toolbar, .msg-head) button:has(> svg:only-child) {
-  min-width: var(--ui-control-h);
-  padding-inline: .4rem;
+/* Text nodes do not count for :only-child. Use explicit icon buttons
+   so actions with an SVG and a text label keep both gutters. */
+button.toolbar-icon {
+  flex: none;
+  width: var(--ui-control-h);
+  min-height: var(--ui-control-h);
+  padding-inline: 0;
 }
 input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--on-accent); }
 .select-menu-trigger:disabled, .num-stepper input:disabled, select:disabled { color: var(--text-muted); }
@@ -129,14 +133,10 @@ input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(-
 }
 
 
-.history-toolbar { container-type: inline-size; }
-.responsive-toolbar-actions { min-inline-size: 0; }
-.responsive-toolbar-actions > .toolbar-more { display: none; }
-@container (max-width: 68rem) {
-  .responsive-toolbar-actions > .toolbar-more { display: inline-flex; }
-  .responsive-toolbar-actions[data-expanded="false"] > .toolbar-secondary { display: none; }
-  .responsive-toolbar-actions[data-expanded="true"] > .toolbar-secondary { margin-block-start: 6px; }
-  .toolbar-secondary > .history-toolbar-divider { display: none; }
+.toolbar-secondary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Use the same gutters and control edges across workspaces. */
@@ -173,9 +173,33 @@ summary:focus-visible {
 /* Individual controls need a visible edge even inside a grouped toolbar. */
 :is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace) button {
   border-color: var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.workbench-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+:is(.toolbar, .workbench-bar) :is(button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), .pill) {
+  min-height: var(--ui-control-h);
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+}
+.msg-head :is(button, select, .pill) {
+  min-height: 24px;
+  padding-block: 2px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
 }
 :is(.msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch) {
-  gap: 3px;
+  gap: var(--ui-action-gap);
+  min-width: 0;
+  flex-wrap: wrap;
 }
 :is(.msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch) button {
   border: 1px solid var(--border);
@@ -183,6 +207,15 @@ summary:focus-visible {
 :is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace, .msg-seg, .seg-control, .workbench-views, .repeater-scheme-switch)
 button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
   border-color: var(--accent);
+}
+
+/* Groups on a toolbar align with ordinary actions. Embedded editors
+   retain the compact size for their own view controls. */
+:is(.toolbar, .workbench-bar) :is(.seg-control, .workbench-views) > button {
+  min-height: var(--ui-control-h);
+  padding: 3px var(--ui-action-pad-x);
+  border-color: var(--border-strong);
+  border-radius: var(--radius);
 }
 
 /* The button itself supplies the edge. Group containers supply spacing. */
@@ -193,8 +226,8 @@ button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
   padding: 0;
 }
 :root:not([data-appearance="brutalist"]) button:not(:disabled):focus-visible {
-  outline: none;
-  border-color: var(--focus-ink, var(--text));
+  outline: 2px solid var(--focus-ink, var(--text));
+  outline-offset: -2px;
 }
 :is(.toolbar, .msg-head, .msg-footer, .workbench-bar, .mcp-settings, .mcp-workspace) button {
   box-shadow: none;
@@ -239,36 +272,6 @@ button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
 }
 
 .performance-layout { align-items: start; }
-.scanner-setup-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
-  gap: 10px;
-  max-inline-size: 58rem;
-}
-.workspace-line-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  min-inline-size: 0;
-}
-.workspace-line-tabs button[role="tab"] {
-  background: transparent;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  box-shadow: none;
-  padding: 6px 9px;
-  color: var(--text-dim);
-}
-.workspace-line-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--text);
-  font-weight: 650;
-}
-.workspace-line-tabs button:focus-visible {
-  outline: 1px solid var(--text);
-  outline-offset: -2px;
-}
 
 :root[data-text-emphasis="stronger"] {
   --text-dim: color-mix(in srgb, var(--theme-text-dim) 65%, var(--text));
@@ -302,14 +305,13 @@ button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
 }
 
 :root {
-  --ui-compact-control-h: calc(var(--ui-control-h) - 4px);
   --ui-toolbar-pad-y: 6px;
 }
 :root[data-density="compact"] { --ui-toolbar-pad-y: 4px; }
 :root[data-density="comfortable"] { --ui-toolbar-pad-y: 8px; }
 [data-density] :is(.toolbar, .msg-head, .workbench-bar) .check-pill {
-  min-block-size: var(--ui-compact-control-h);
-  border-radius: var(--radius-sm);
+  min-block-size: var(--ui-control-h);
+  border-radius: var(--radius);
 }
 .theme-picker {
   display: flex;
@@ -329,6 +331,6 @@ button:is(.active, .primary, [aria-pressed="true"], [aria-selected="true"]) {
 }
 .theme-choice-hint { font-size: .85em; }
 
-/* Match top-level navigation and workspace actions at each density. */
-:root { --ui-action-pad-x: 9px; }
 .settings-content { scrollbar-gutter: stable; }
+
+.findings-view tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

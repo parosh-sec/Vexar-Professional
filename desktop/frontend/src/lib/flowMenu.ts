@@ -149,6 +149,13 @@ export function buildHttpFlowMenu({
             icon: "copy" as const,
             onClick: () => void copyText(reqRaw).then((ok) => ok && notify("Copied HTTP request.", "ok")),
           },
+          ...(respRaw
+            ? [{
+                label: "Copy HTTP Response",
+                icon: "copy" as const,
+                onClick: () => void copyText(respRaw).then((ok) => ok && notify("Copied HTTP response.", "ok")),
+              }]
+            : []),
         ]
       : []),
     ...(respRaw

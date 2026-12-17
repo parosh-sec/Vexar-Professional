@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
@@ -289,7 +290,25 @@ func fullFakeDeps() Deps {
 		FilterIntruderRun: func(runID string, filter IntruderFilterRequest) ([]IntruderResultSummary, error) {
 			return []IntruderResultSummary{sampleSummary(0)}, nil
 		},
-		OASTPoll: func() (int, error) { return 1, nil },
+		StartActiveScan: func(cfg activescan.Config) (string, error) { return "1", nil },
+		ListActiveScans: func() []activescan.Task {
+			return []activescan.Task{{ID: "1", Name: "scan", Status: "done", Findings: 1}}
+		},
+		StopActiveScan:       func(runID string) error { return nil },
+		PauseActiveScan:      func(runID string, paused bool) error { return nil },
+		SetLiveScanTarget:    func(t activescan.LiveScanTarget) error { return nil },
+		RemoveLiveScanTarget: func(host string) error { return nil },
+		ListLiveScanTargets: func() []activescan.LiveScanTarget {
+			return []activescan.LiveScanTarget{{Host: "app.target.com", Preset: "balanced"}}
+		},
+		SaveScanConfig: func(name string, cfg activescan.Config) (activescan.SavedConfig, error) {
+			return activescan.SavedConfig{Name: name, Config: cfg}, nil
+		},
+		ListScanConfigs: func() ([]activescan.SavedConfig, error) {
+			return []activescan.SavedConfig{{Name: "nightly"}}, nil
+		},
+		DeleteScanConfig: func(name string) error { return nil },
+		OASTPoll:         func() (int, error) { return 1, nil },
 		OASTGetStatus: func() map[string]any {
 			return map[string]any{"running": true, "server_url": "oast.live", "count": 1}
 		},

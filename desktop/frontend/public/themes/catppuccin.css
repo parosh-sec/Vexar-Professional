@@ -246,6 +246,6 @@
 [data-flavor] .topbar .ai-on { border-color: var(--ok); }
 [data-flavor] button.danger { border-color: var(--err); }
 [data-flavor] button.danger:hover:not(:disabled) { background: var(--err-subtle); }
-[data-flavor] ::-webkit-scrollbar-thumb { background: var(--border-strong); }
-[data-flavor] ::-webkit-scrollbar-thumb:hover { background: var(--ctp-overlay0); }
-[data-flavor] * { scrollbar-color: var(--border-strong) transparent; }
+[data-flavor] ::-webkit-scrollbar-thumb { background: var(--ctp-overlay0); min-height: 28px; }
+[data-flavor] ::-webkit-scrollbar-thumb:hover { background: var(--ctp-overlay1); }
+[data-flavor] * { scrollbar-color: var(--ctp-overlay0) transparent; }

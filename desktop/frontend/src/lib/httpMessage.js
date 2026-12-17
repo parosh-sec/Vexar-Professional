@@ -513,6 +513,26 @@ export function convertHttpMethod(raw) {
   return serializeRawHttp(msg, { rebuildTarget: true });
 }
 
+export function setHttpMethod(raw, targetMethod) {
+  const next = String(targetMethod || "").trim().toUpperCase();
+  if (!next) return raw;
+  const msg = parseRawHttp(raw);
+  const cur = msg.method.toUpperCase();
+  if (cur === next) return raw;
+  if ((cur === "GET" || cur === "HEAD") && ["POST", "PUT", "PATCH"].includes(next)) {
+    const converted = parseRawHttp(convertHttpMethod(raw));
+    converted.method = next;
+    return serializeRawHttp(converted);
+  }
+  if ((next === "GET" || next === "HEAD") && msg.body.trim()) {
+    const converted = parseRawHttp(convertHttpMethod(raw));
+    converted.method = next;
+    return serializeRawHttp(converted, { rebuildTarget: true });
+  }
+  msg.method = next;
+  return serializeRawHttp(msg);
+}
+
 export function convertBodyFormat(raw, targetFormat) {
   const msg = parseRawHttp(raw);
   const next = targetFormat || (msg.bodyFormat === "json" ? "urlencoded" : "json");
@@ -556,6 +576,24 @@ export function convertBodyFormat(raw, targetFormat) {
     const serialized = serializeMultipartBody(pairs, msg.multipartBoundary, msg.lineEnding);
     msg.body = serialized.body;
     setOrReplaceHeader(msg.headers, "Content-Type", `multipart/form-data; boundary=${serialized.boundary}`);
+  } else if (next === "xml") {
+    const pairs = extractPairs();
+    const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const tag = (n) => String(n).replace(/[^a-zA-Z0-9_-]/g, "_") || "param";
+    const body = pairs.map((p) => `  <${tag(p.name)}>${esc(p.value)}</${tag(p.name)}>`).join("\n");
+    msg.body = `<?xml version="1.0" encoding="UTF-8"?>\n<request>\n${body}\n</request>`;
+    setOrReplaceHeader(msg.headers, "Content-Type", "application/xml");
+  } else if (next === "graphql") {
+    const vars = {};
+    for (const p of extractPairs()) {
+      if (p.name) vars[p.name] = p.value;
+    }
+    msg.body = JSON.stringify({ query: "query { __typename }", variables: vars }, null, 2);
+    setOrReplaceHeader(msg.headers, "Content-Type", "application/json");
+  } else if (next === "plain") {
+    const pairs = extractPairs();
+    msg.body = pairs.length ? pairs.map((p) => `${p.name}=${p.value}`).join("\n") : msg.body;
+    setOrReplaceHeader(msg.headers, "Content-Type", "text/plain");
   } else {
     msg.body = encodeQueryParams(extractPairs());
     setOrReplaceHeader(msg.headers, "Content-Type", "application/x-www-form-urlencoded");

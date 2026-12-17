@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vexar/vexar/internal/activescan"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
 	"github.com/vexar/vexar/internal/har"
@@ -697,7 +698,21 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			a.intruderResultMu.Unlock()
 			return mapIntruderResults(matched), nil
 		},
-		OASTPoll: a.OASTPoll,
+		StartActiveScan: func(cfg activescan.Config) (string, error) { return a.StartActiveScan(cfg) },
+		ListActiveScans: func() []activescan.Task { return a.ListActiveScans() },
+		PauseActiveScan: func(runID string, paused bool) error { return a.PauseActiveScan(runID, paused) },
+		StopActiveScan:  func(runID string) error { return a.StopActiveScan(runID) },
+		SetLiveScanTarget: func(t activescan.LiveScanTarget) error {
+			return a.SetLiveScanTarget(t)
+		},
+		RemoveLiveScanTarget: func(host string) error { return a.RemoveLiveScanTarget(host) },
+		ListLiveScanTargets:  func() []activescan.LiveScanTarget { return a.ListLiveScanTargets() },
+		SaveScanConfig: func(name string, cfg activescan.Config) (activescan.SavedConfig, error) {
+			return a.SaveScanConfig(name, cfg)
+		},
+		ListScanConfigs:  func() ([]activescan.SavedConfig, error) { return a.ListScanConfigs() },
+		DeleteScanConfig: func(name string) error { return a.DeleteScanConfig(name) },
+		OASTPoll:         a.OASTPoll,
 		OASTGetStatus: func() map[string]any {
 			st := a.OASTGetStatus()
 			return map[string]any{

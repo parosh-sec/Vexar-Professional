@@ -27,7 +27,7 @@ import {
   ResourceMode,
 } from "../lib/intruderSessions";
 import { setRequestHttpVersion } from "../lib/httpMessage";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import {
   api,
   on,
@@ -67,12 +67,28 @@ const PROC_OP_OPTIONS = [
   { value: "suffix", label: "Add Suffix" },
   { value: "replace", label: "Match & Replace" },
   { value: "regex_replace", label: "Regex Replace" },
-  { value: "hmac_sha256", label: "HMAC-SHA256" },
   { value: "skip_regex", label: "Skip if Regex Matches" },
   { value: "url_key", label: "URL Encode Key Chars" },
   { value: "url_all", label: "URL Encode All Bytes" },
+  { value: "url", label: "URL Encode (Query)" },
+  { value: "double_url", label: "Double URL Encode" },
+  { value: "urldecode", label: "URL Decode" },
   { value: "base64", label: "Base64 Encode" },
-  { value: "sha256", label: "SHA-256" },
+  { value: "base64url", label: "Base64URL Encode" },
+  { value: "base64decode", label: "Base64 Decode" },
+  { value: "html_dec", label: "HTML Entities (Decimal)" },
+  { value: "html_hex", label: "HTML Entities (Hex)" },
+  { value: "unicode_u", label: "Unicode Escape (\\uXXXX)" },
+  { value: "unicode_pct_u", label: "IIS Unicode (%uXXXX)" },
+  { value: "hex", label: "Hex Encode" },
+  { value: "hexdecode", label: "Hex Decode" },
+  { value: "lower", label: "Lowercase" },
+  { value: "upper", label: "Uppercase" },
+  { value: "reverse", label: "Reverse" },
+  { value: "md5", label: "MD5 Hash" },
+  { value: "sha1", label: "SHA-1 Hash" },
+  { value: "sha256", label: "SHA-256 Hash" },
+  { value: "hmac_sha256", label: "HMAC-SHA256" },
 ];
 const ALL_PROCESSORS: Processor[] = [
   "url",
@@ -88,7 +104,6 @@ const ALL_PROCESSORS: Processor[] = [
   "sha1",
   "sha256",
 ];
-
 const ATTACKS: { value: AttackType; label: string; hint: string }[] = [
   { value: "sniper", label: "Sniper", hint: "one set, one position at a time" },
   { value: "battering_ram", label: "Battering ram", hint: "same payload in all positions" },
@@ -356,14 +371,19 @@ export default function IntruderView({ seed, clearSeed }: Props) {
 
   const presetCategories = useMemo(() => {
     const seen = new Set<string>();
-    const out: { value: string; label: string }[] = [{ value: "All", label: "All categories" }];
+    const cats: string[] = [];
     for (const m of presetCatalog) {
       if (!seen.has(m.category)) {
         seen.add(m.category);
-        out.push({ value: m.category, label: m.category });
+        cats.push(m.category);
       }
     }
-    return out;
+    cats.sort((a, b) => {
+      const aq = a.toLowerCase().includes("quick") ? 0 : 1;
+      const bq = b.toLowerCase().includes("quick") ? 0 : 1;
+      return aq !== bq ? aq - bq : a.localeCompare(b);
+    });
+    return [{ value: "All", label: "All categories" }, ...cats.map((c) => ({ value: c, label: c }))];
   }, [presetCatalog]);
 
   const presetSubcategories = useMemo(() => {
@@ -395,9 +415,23 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       }));
   }, [presetCategory, presetSubcategory, presetCatalog, presetOptions]);
 
+  const [preSortSnapshot, setPreSortSnapshot] = useState<{ setIndex: number; list: string; mode: string } | null>(null);
+
   const sortActiveList = (mode: string) => {
+    if (mode === "undo") {
+      if (preSortSnapshot && preSortSnapshot.setIndex === activeSetIndex) {
+        patchSet(activeSetIndex, { list: preSortSnapshot.list });
+        setPreSortSnapshot(null);
+      }
+      return;
+    }
     const lines = activeSet.list.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (lines.length === 0) return;
+    setPreSortSnapshot((prev) =>
+      prev && prev.setIndex === activeSetIndex
+        ? { ...prev, mode }
+        : { setIndex: activeSetIndex, list: activeSet.list, mode }
+    );
     switch (mode) {
       case "az":
         lines.sort((a, b) => a.localeCompare(b));
@@ -713,6 +747,34 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     patchActive({ template: el.value });
   };
 
+  const autoMarkParameters = () => {
+    const m = activeMarker || "§";
+    const raw = activeSession.template;
+    const sepIdx = raw.search(/\r?\n\r?\n/);
+    const head = sepIdx >= 0 ? raw.slice(0, sepIdx) : raw;
+    const body = sepIdx >= 0 ? raw.slice(sepIdx) : "";
+    const firstNl = head.search(/\r?\n/);
+    const reqLine = firstNl >= 0 ? head.slice(0, firstNl) : head;
+    const restHead = firstNl >= 0 ? head.slice(firstNl) : "";
+    const markVal = (v: string) => (v.includes(m) ? v : `${m}${v}${m}`);
+    const newReqLine = reqLine.replace(/([?&][^=\s&]+=)([^&\s]*)/g, (_, k, v) => `${k}${markVal(v)}`);
+    let newBody = body;
+    if (body.trim()) {
+      if (/"[^"]+"\s*:/.test(body)) {
+        newBody = body.replace(/("[^"]+"\s*:\s*)"([^"]*)"/g, (_, k, v) => `${k}"${markVal(v)}"`);
+      } else if (/[^=\s&]+=[^&\s]*/.test(body)) {
+        newBody = body.replace(/(^|[&\n])([^=\s&]+=)([^&\r\n]*)/g, (_, p, k, v) => `${p}${k}${markVal(v)}`);
+      }
+    }
+    const updated = newReqLine + restHead + newBody;
+    if (updated === raw) {
+      notify("No unmarked query, form, or JSON parameters found.", "warn");
+      return;
+    }
+    patchActive({ template: updated });
+    notify("Auto-marked request parameters.", "ok");
+  };
+
   const clearMarkers = () => {
     if (!activeMarker) return;
     const el = templateRef.current;
@@ -765,7 +827,22 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         disabled: !activeSession.marker,
         onClick: () => markSelection({ start, end }),
       },
+      {
+        label: "Auto-Mark Parameters (§)",
+        disabled: !activeSession.marker,
+        onClick: autoMarkParameters,
+      },
       { label: "Clear Markers", disabled: markerHits === 0, onClick: clearMarkers },
+      { separator: true },
+      {
+        label: "Duplicate Attack Tab",
+        icon: "copy",
+        onClick: () => {
+          const copy = duplicateIntruderSession(activeSession, seqRef.current++);
+          setSessions((prev) => [...prev, copy]);
+          setActiveSessionId(copy.id);
+        },
+      },
       { separator: true },
       { label: "Use HTTP", icon: activeSession.scheme === "http" ? "check" : "globe", disabled: activeSession.scheme === "http", onClick: () => patchActive({ scheme: "http" }) },
       { label: "Use HTTPS", icon: activeSession.scheme === "https" ? "check" : "globe", disabled: activeSession.scheme === "https", onClick: () => patchActive({ scheme: "https" }) },
@@ -820,13 +897,16 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     };
   };
 
+  const setRunErr = (fn: () => Promise<void>) =>
+    fn().catch((e: any) => setError(String(e?.message ?? e)));
+
   const start = async () => {
     const config = buildConfigFromSession(activeSession);
     if (!config) return;
     setStarting(true);
     setError("");
     const targetTabId = activeSession.id;
-    try {
+    await setRunErr(async () => {
       const meta = await api.startIntruderAttack(config);
       setRuns((prev) => [
         ...prev,
@@ -842,34 +922,21 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         },
       ]);
       updateSession(targetTabId, (cur) => ({ ...cur, runId: meta.id, subView: "results" }));
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
-    } finally {
-      setStarting(false);
-    }
+    });
+    setStarting(false);
   };
 
-  const pauseRun = async (runId: number, paused: boolean) => {
-    try {
-      if (runId > 0) await api.pauseIntruderRun(runId, paused);
-      else await api.pauseIntruder(paused);
-      setRuns((prev) =>
-        prev.map((r) => (r.meta.id === runId ? { ...r, meta: { ...r.meta, status: paused ? "paused" : "running" } } : r))
-      );
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
-    }
-  };
+  const pauseRun = (runId: number, paused: boolean) =>
+    setRunErr(async () => {
+      await (runId > 0 ? api.pauseIntruderRun(runId, paused) : api.pauseIntruder(paused));
+      setRuns((prev) => prev.map((r) => (r.meta.id === runId ? { ...r, meta: { ...r.meta, status: paused ? "paused" : "running" } } : r)));
+    });
 
-  const stopRun = async (runId: number) => {
-    try {
-      if (runId > 0) await api.stopIntruderRun(runId);
-      else await api.stopIntruder();
+  const stopRun = (runId: number) =>
+    setRunErr(async () => {
+      await (runId > 0 ? api.stopIntruderRun(runId) : api.stopIntruder());
       setRuns((prev) => prev.map((r) => (r.meta.id === runId ? { ...r, meta: { ...r.meta, status: "stopped" } } : r)));
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
-    }
-  };
+    });
 
   const closeRun = async (runId: number) => {
     const target = runs.find((r) => r.meta.id === runId);
@@ -944,41 +1011,32 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     e.target.value = "";
   };
 
-  const handlePasteClipboard = async () => {
-    try {
+  const handlePasteClipboard = () =>
+    void runToast(async () => {
       const text = await navigator.clipboard.readText();
       if (text) {
-        const cur = activeSet.list ? activeSet.list + "\n" + text : text;
-        patchSet(activeSetIndex, { list: cur });
+        patchSet(activeSetIndex, { list: activeSet.list ? activeSet.list + "\n" + text : text });
         notify("Pasted payloads from clipboard", "ok");
       }
-    } catch (e: any) {
-      notify("Clipboard read failed: " + String(e?.message ?? e), "error");
-    }
-  };
+    });
 
-  const handlePresetSelect = async (presetKey: string) => {
-    if (!presetKey) return;
-    try {
-      const list = await api.getIntruderPayloadList(presetKey);
-      if (list && list.length) {
-        const meta = presetCatalog.find((c) => c.id === presetKey);
-        patchSet(activeSetIndex, { list: list.join("\n"), flags: meta?.flags ?? 0 });
-        notify(`Loaded ${list.length} ${presetKey.replace(/_/g, " ")} payloads`, "ok");
-      } else {
-        notify(`Preset ${presetKey} has no payloads`, "error");
-      }
-    } catch (e: any) {
-      notify("Failed to load preset: " + String(e?.message ?? e), "error");
-    }
-  };
+  const handlePresetSelect = (presetKey: string) =>
+    !presetKey
+      ? Promise.resolve()
+      : runToast(async () => {
+          const list = await api.getIntruderPayloadList(presetKey);
+          if (!list?.length) throw new Error(`Preset ${presetKey} has no payloads`);
+          const meta = presetCatalog.find((c) => c.id === presetKey);
+          patchSet(activeSetIndex, { list: list.join("\n"), flags: meta?.flags ?? 0 });
+          notify(`Loaded ${list.length} ${presetKey.replace(/_/g, " ")} payloads`, "ok");
+        });
 
   const createCustomResourcePool = async () => {
     const name = await promptDialog("Resource Pool Name:", `Pool ${pools.length + 1}`, {
       title: "New Resource Pool",
       confirmLabel: "Create Pool",
     });
-    if (!name || !name.trim()) return;
+    if (!name?.trim()) return;
     const nextPool: ResourcePoolSpec = {
       id: `pool-${Date.now()}`,
       name: name.trim(),
@@ -986,26 +1044,19 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       requestsPerSec: 0,
     };
     const nextList = [...pools, nextPool];
-    try {
+    await runToast(async () => {
       await api.setResourcePools(nextList);
       setPools(nextList);
       patchActive({ resourceMode: "pool", poolId: nextPool.id });
-      notify(`Created resource pool "${nextPool.name}".`, "ok");
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    }
+    }, `Created resource pool "${nextPool.name}".`);
   };
 
-  const updateSelectedPool = async (patch: Partial<ResourcePoolSpec>) => {
+  const updateSelectedPool = (patch: Partial<ResourcePoolSpec>) => {
     const curPool = pools.find((p) => p.id === activeSession.poolId);
     if (!curPool) return;
     const nextList = pools.map((p) => (p.id === curPool.id ? { ...p, ...patch } : p));
     setPools(nextList);
-    try {
-      await api.setResourcePools(nextList);
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    }
+    return runToast(() => api.setResourcePools(nextList));
   };
 
   const tabItems: WorkspaceTabItem[] = sessions.map((s) => {
@@ -1083,6 +1134,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
         payloadMarkers={{ text: activeMarker, paired: !legacy }}
         onChange={(v) => patchActive({ template: v })}
         extraContextItems={buildIntruderContextItems}
+        hideSendToIntruder
         editorAttributes={{ "aria-describedby": requestTarget.error ? "intruder-request-error" : undefined }}
         toolbarPrefix={
           <div className="row workbench-bar">
@@ -1097,6 +1149,15 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               disabled={!activeSession.marker}
             >
               Add §
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={autoMarkParameters}
+              title="Automatically wrap query, form, and JSON parameter values in payload markers"
+              disabled={!activeSession.marker}
+            >
+              Auto §
             </button>
             <button
               type="button"
@@ -1119,20 +1180,6 @@ export default function IntruderView({ seed, clearSeed }: Props) {
       />
     </section>
   );
-
-  const samplePayloads = useMemo(() => {
-    if (activeSet.mode !== "list" || !activeSet.list) return [];
-    const samples: string[] = [];
-    let start = 0;
-    const text = activeSet.list;
-    while (samples.length < 5 && start < text.length) {
-      const nl = text.indexOf("\n", start);
-      const end = nl === -1 ? text.length : nl;
-      if (end > start) samples.push(text.slice(start, end));
-      start = end + 1;
-    }
-    return samples;
-  }, [activeSet.mode, activeSet.list]);
 
   const estimatedPayloads = useMemo(() => estimatePayloadCount(activeSet), [activeSet]);
 
@@ -1262,10 +1309,11 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               </button>
               <SelectMenu
                 ariaLabel="Sort payload lines"
-                value=""
+                value={preSortSnapshot?.setIndex === activeSetIndex ? preSortSnapshot.mode : ""}
                 placeholder="Sort…"
                 disabled={!activeSet.list}
                 options={[
+                  ...(preSortSnapshot?.setIndex === activeSetIndex ? [{ value: "undo", label: "Undo Sort (Original)" }] : []),
                   { value: "az", label: "Sort A → Z" },
                   { value: "za", label: "Sort Z → A" },
                   { value: "len_asc", label: "Length ↑ (Shortest)" },
@@ -1274,6 +1322,11 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 ]}
                 onChange={sortActiveList}
               />
+              {preSortSnapshot?.setIndex === activeSetIndex && (
+                <button type="button" onClick={() => sortActiveList("undo")} title="Restore original payload order">
+                  Undo Sort
+                </button>
+              )}
               <span className="grow" />
               <button
                 type="button"
@@ -1304,17 +1357,8 @@ export default function IntruderView({ seed, clearSeed }: Props) {
               spellCheck={false}
               placeholder="One payload per line, or load a SecLists pack / preset / file above"
               value={activeSet.list}
-              onChange={(e) => patchSet(activeSetIndex, { list: e.target.value })}
+              onChange={(e) => { setPreSortSnapshot(null); patchSet(activeSetIndex, { list: e.target.value }); }}
             />
-
-            {samplePayloads.length > 0 && (
-              <div className="row wrap dim g6 fs11">
-                <span>Preview:</span>
-                {samplePayloads.map((val, i) => (
-                  <span key={i} className="pill mono trunc" style={{ maxWidth: 180 }}>{val}</span>
-                ))}
-              </div>
-            )}
           </div>
         ) : activeSet.mode === "numbers" ? (
           <div className="row wrap g10">
@@ -1726,7 +1770,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
 
   return (
     <div className="split-v intruder-workspace" data-layout={sideBySide ? "columns" : "rows"}>
-      <div className="toolbar workbench-bar" style={{ gap: 8 }}>
+      <div className="rep-tabs bb row workbench-bar" style={{ gap: 8 }}>
         <WorkspaceTabStrip
           tabs={tabItems}
           activeId={activeSession.id}

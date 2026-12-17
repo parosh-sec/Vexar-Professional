@@ -1,13 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import Icon, { type IconName } from "./Icon";
 
-export interface FloatingWindowRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+import { clampRect, getDefaultFloatingRect, MIN_H, MIN_W, type FloatingWindowRect } from "../lib/windowGeometry";
+export { getDefaultFloatingRect, type FloatingWindowRect };
 
 interface Props {
   title: string;
@@ -28,30 +24,6 @@ interface Props {
 }
 
 type ResizeEdge = "e" | "w" | "s" | "n" | "se" | "sw" | "ne" | "nw";
-
-const MIN_W = 540;
-const MIN_H = 340;
-
-export function getDefaultFloatingRect(index = 0): FloatingWindowRect {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const w = Math.max(MIN_W, Math.min(1040, vw - 110));
-  const h = Math.max(MIN_H, Math.min(680, vh - 110));
-  const step = (index % 5) * 28;
-  const x = Math.max(20, Math.min(vw - w - 20, Math.round((vw - w) / 2) + step));
-  const y = Math.max(48, Math.min(vh - h - 20, Math.round((vh - h) / 2) + step));
-  return { x, y, w, h };
-}
-
-function clampRect(r: FloatingWindowRect): FloatingWindowRect {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const w = Math.max(MIN_W, Math.min(vw - 16, r.w));
-  const h = Math.max(MIN_H, Math.min(vh - 48, r.h));
-  const x = Math.max(8, Math.min(vw - Math.min(w, 260), r.x));
-  const y = Math.max(38, Math.min(vh - 90, r.y));
-  return { x, y, w, h };
-}
 
 /**
  * Shared movable, edge/corner-resizable floating tool window used consistently
@@ -79,7 +51,7 @@ export default function FloatingToolWindow({
   );
   const [innerMaximized, setInnerMaximized] = useState(false);
 
-  const rect = controlledRect ?? innerRect;
+  const rect = clampRect(controlledRect ?? innerRect);
   const maximized = controlledMaximized ?? innerMaximized;
 
   const updateRect = (next: FloatingWindowRect) => {
@@ -101,6 +73,23 @@ export default function FloatingToolWindow({
     return () => window.removeEventListener("resize", handleViewportResize);
   }, [rect.x, rect.y, rect.w, rect.h]);
 
+  const stopTracking = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopTracking.current?.(), []);
+
+  const trackMouse = (onMove: (event: MouseEvent) => void) => {
+    stopTracking.current?.();
+    const stop = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("blur", stop);
+      stopTracking.current = null;
+    };
+    stopTracking.current = stop;
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", stop);
+    window.addEventListener("blur", stop);
+  };
+
   const startDrag = (e: ReactMouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button, input, select, a")) return;
     onFocus?.();
@@ -116,12 +105,7 @@ export default function FloatingToolWindow({
         y: base.y + (me.clientY - startY),
       });
     };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    trackMouse(onMove);
   };
 
   const startResize = (edge: ResizeEdge, e: ReactMouseEvent<HTMLDivElement>) => {
@@ -138,10 +122,10 @@ export default function FloatingToolWindow({
       const dy = me.clientY - startY;
       let { x, y, w, h } = base;
 
-      if (edge.includes("e")) w = Math.max(MIN_W, base.w + dx);
-      if (edge.includes("s")) h = Math.max(MIN_H, base.h + dy);
+      if (edge.includes("e")) w = Math.min(window.innerWidth - base.x - 8, Math.max(MIN_W, base.w + dx));
+      if (edge.includes("s")) h = Math.min(window.innerHeight - base.y - 8, Math.max(MIN_H, base.h + dy));
       if (edge.includes("w")) {
-        const nextW = Math.max(MIN_W, base.w - dx);
+        const nextW = Math.min(base.x + base.w - 8, Math.max(MIN_W, base.w - dx));
         x = base.x + (base.w - nextW);
         w = nextW;
       }
@@ -152,12 +136,7 @@ export default function FloatingToolWindow({
       }
       updateRect({ x, y, w, h });
     };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    trackMouse(onMove);
   };
 
   return (

@@ -232,3 +232,19 @@ func TestSaveReplacesAtomicallyAndLeavesNoTempFiles(t *testing.T) {
 		t.Fatalf("last save did not win: %+v", loaded.Flows)
 	}
 }
+
+func TestSaveCompressedLimitPreservesOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.vexar.gz")
+	original := File{Flows: []FlowDTO{{ID: 1}, {ID: 2}}}
+	if err := Save(path, original); err != nil {
+		t.Fatal(err)
+	}
+	large := File{Flows: []FlowDTO{{ReqRaw: make([]byte, 16384)}}}
+	if err := saveTo(path, large, 4096); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("size check: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil || len(got.Flows) != 2 || got.Flows[1].ID != 2 {
+		t.Fatalf("lost existing archive: %v", err)
+	}
+}

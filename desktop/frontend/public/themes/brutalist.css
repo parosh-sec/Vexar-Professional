@@ -101,8 +101,16 @@
 
 [data-appearance="brutalist"] .hist-table tr.sel,
 [data-appearance="brutalist"] :is(.results-table tr.sel, .race-table tr.selected,
-  .intruder-results-table tr.sel) td {
+  .intruder-results-table tr.sel, .tbl tr.sel) td {
   background: var(--selection);
+}
+[data-appearance="brutalist"] :is(.tbl th, .results-table th, .intruder-results-table th) {
+  border-bottom: 1px solid var(--border-strong);
+  font-weight: 800;
+  letter-spacing: 0.5px;
+}
+[data-appearance="brutalist"] :is(.sc-task, .discovery-card, .bdr) {
+  border-color: var(--border);
 }
 [data-appearance="brutalist"] .http-badge {
   box-shadow: inset 0 0 0 1px currentColor;

@@ -31,6 +31,7 @@ import Icon from "./Icon";
 import LazyCodeEditor from "./LazyCodeEditor";
 import ResizableSplit from "./ResizableSplit";
 import SelectMenu from "./SelectMenu";
+import { useWorkbenchActions } from "../lib/workbenchActions";
 
 interface Step {
   id: string;
@@ -39,12 +40,110 @@ interface Step {
   output: string;
 }
 
+type OpEntry = readonly [value: string, label: string, name: string, fn: (s: string) => Promise<string> | string];
+
+const B32_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const base32Encode = (s: string) => {
+  const bytes = new TextEncoder().encode(s);
+  let bits = 0, val = 0, out = "";
+  for (const b of bytes) {
+    val = (val << 8) | b;
+    bits += 8;
+    while (bits >= 5) { out += B32_ALPHA[(val >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += B32_ALPHA[(val << (5 - bits)) & 31];
+  while (out.length % 8) out += "=";
+  return out;
+};
+const base32Decode = (s: string) => {
+  const clean = s.trim().replace(/=+$/, "").toUpperCase();
+  let bits = 0, val = 0;
+  const out: number[] = [];
+  for (const c of clean) {
+    const idx = B32_ALPHA.indexOf(c);
+    if (idx < 0) throw new Error("Invalid Base32 character");
+    val = (val << 5) | idx;
+    bits += 5;
+    if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return new TextDecoder().decode(new Uint8Array(out));
+};
+const urlEncodeAllBytes = (s: string) => [...new TextEncoder().encode(s)].map((b) => "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
+const htmlDecEncode = (s: string) => [...s].map((c) => `&#${c.codePointAt(0)};`).join("");
+const htmlHexEncode = (s: string) => [...s].map((c) => `&#x${c.codePointAt(0)!.toString(16)};`).join("");
+const pctUEncode = (s: string) => [...s].map((c) => `%u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`).join("");
+const pctUDecode = (s: string) => s.replace(/%u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+const hexEscapeEncode = (s: string) => [...new TextEncoder().encode(s)].map((b) => "\\x" + b.toString(16).padStart(2, "0")).join("");
+const hexEscapeDecode = (s: string) => s.replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+const octalEncode = (s: string) => [...new TextEncoder().encode(s)].map((b) => "\\" + b.toString(8).padStart(3, "0")).join("");
+const octalDecode = (s: string) => s.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+
+const ENCODE_OPS: OpEntry[] = [
+  ["url", "URL Encode", "URL Encode", urlEncode],
+  ["url_all", "URL Encode (All Bytes %XX)", "URL Encode All", urlEncodeAllBytes],
+  ["double_url", "Double URL Encode", "Double URL Encode", doubleUrlEncode],
+  ["base64", "Base64", "Base64 Encode", base64Encode],
+  ["base64url", "Base64URL", "Base64URL", b64UrlEncode],
+  ["base32", "Base32", "Base32 Encode", base32Encode],
+  ["hex", "Hex", "Hex Encode", hexEncode],
+  ["hex_esc", "Hex Escape (\\xXX)", "Hex Escape (\\xXX)", hexEscapeEncode],
+  ["octal", "Octal (\\OOO)", "Octal Encode", octalEncode],
+  ["html", "HTML Entities (Named)", "HTML Entities", encodeHtmlEntities],
+  ["html_dec", "HTML Entities (Decimal &#123;)", "HTML Decimal", htmlDecEncode],
+  ["html_hex", "HTML Entities (Hex &#x7b;)", "HTML Hex", htmlHexEncode],
+  ["unicode", "Unicode Escape (\\uXXXX)", "Unicode Escape", unicodeEscape],
+  ["pct_u", "IIS Unicode (%uXXXX)", "IIS %uXXXX", pctUEncode],
+  ["binary", "Binary", "Binary Encode", toBinary],
+  ["rot13", "ROT13", "ROT13", rot13],
+  ["gzip", "Gzip (Base64)", "Gzip (Base64)", gzipCompressB64],
+  ["json_stringify", "JSON Stringify", "JSON Stringify", (s) => JSON.stringify(s)],
+  ["sql_char", "SQL CHAR(...)", "SQL CHAR()", (s) => codecApply("sql-char", s)],
+  ["js_char", "JS String.fromCharCode(...)", "JS String.fromCharCode", (s) => codecApply("js-char", s)],
+];
+
+const DECODE_OPS: OpEntry[] = [
+  ["url", "URL Decode", "URL Decode", urlDecode],
+  ["double_url", "Double URL Decode", "Double URL Decode", doubleUrlDecode],
+  ["base64", "Base64 Decode", "Base64 Decode", base64Decode],
+  ["base64url", "Base64URL Decode", "Base64URL Decode", b64UrlDecode],
+  ["base32", "Base32 Decode", "Base32 Decode", base32Decode],
+  ["hex", "Hex Decode", "Hex Decode", hexDecode],
+  ["hex_esc", "Hex Escape Decode (\\xXX)", "Hex Unescape", hexEscapeDecode],
+  ["octal", "Octal Decode (\\OOO)", "Octal Decode", octalDecode],
+  ["html", "HTML Decode", "HTML Decode", decodeHtmlEntities],
+  ["unicode", "Unicode Unescape (\\uXXXX)", "Unicode Unescape", unicodeUnescape],
+  ["pct_u", "IIS Unicode Decode (%uXXXX)", "IIS %uXXXX Decode", pctUDecode],
+  ["binary", "Binary Decode", "Binary Decode", fromBinary],
+  ["rot13", "ROT13 Decode", "ROT13", rot13],
+  ["gzip", "Gunzip (Base64)", "Gunzip (Base64)", gzipDecompressB64],
+  ["jwt", "JWT (Header + Payload)", "JWT Decode", (s) => codecApply("jwt-decode", s)],
+  ["timestamp", "Timestamp (Unix / FILETIME / UUIDv1)", "Timestamp Decode", (s) => codecApply("timestamp-decode", s)],
+  ["sse", "SSE (Event Stream)", "Parse SSE Stream", (s) => codecApply("sse-parse", s)],
+  ["protobuf", "Protobuf / gRPC Wire", "Decode Protobuf / gRPC", (s) => codecApply("protobuf-decode", s)],
+];
+
+const HASH_OPS: OpEntry[] = [
+  ["md5", "MD5", "MD5 Hash", md5],
+  ["sha1", "SHA-1", "SHA-1 Hash", (s) => subtleHash("SHA-1", s)],
+  ["sha256", "SHA-256", "SHA-256 Hash", (s) => subtleHash("SHA-256", s)],
+  ["sha512", "SHA-512", "SHA-512 Hash", (s) => subtleHash("SHA-512", s)],
+  ["hexdump", "Hexdump View", "Hex Dump", (s) => toHexDump(s)],
+];
+
+const mkStep = (name: string, fn: (s: string) => Promise<string> | string, output: string): Step => ({
+  id: Math.random().toString(36).slice(2),
+  name,
+  fn,
+  output,
+});
+
 interface Props {
   seed?: { seq: number; text: string } | null;
   clearSeed?: () => void;
 }
 
 export default function DecoderView({ seed, clearSeed }: Props) {
+  const actions = useWorkbenchActions();
   const [input, setInput] = useState("");
   const [pipeline, setPipeline] = useState<Step[]>([]);
   const [activeStepIdx, setActiveStepIdx] = useState<number | null>(null);
@@ -91,13 +190,7 @@ export default function DecoderView({ seed, clearSeed }: Props) {
     }
     try {
       const res = await Promise.resolve(fn(base));
-      const step: Step = {
-        id: Math.random().toString(36).slice(2),
-        name,
-        fn,
-        output: res,
-      };
-      setPipeline((prev) => [...prev, step]);
+      setPipeline((prev) => [...prev, mkStep(name, fn, res)]);
       setActiveStepIdx(null);
       setLastOp(name);
       notify(`Applied ${name}`, "ok");
@@ -147,67 +240,35 @@ export default function DecoderView({ seed, clearSeed }: Props) {
     while (unwrapped && iterations < 8) {
       iterations++;
       unwrapped = false;
-
-      if (/%[0-9a-fA-F]{2}/.test(cur)) {
+      const tryStep = (cond: boolean, name: string, fn: (s: string) => string, asciiOnly = false) => {
+        if (!cond) return false;
         try {
-          const dec = urlDecode(cur);
-          if (dec && dec !== cur) {
+          const dec = fn(cur);
+          if (dec && dec !== cur && (!asciiOnly || /^[\x20-\x7E\r\n\t]+$/.test(dec))) {
             cur = dec;
-            steps.push({ id: Math.random().toString(36).slice(2), name: "URL Decode", fn: urlDecode, output: cur });
+            steps.push(mkStep(name, fn, cur));
             unwrapped = true;
-            continue;
+            return true;
           }
         } catch {}
-      }
-
+        return false;
+      };
+      if (tryStep(/%u[0-9a-fA-F]{4}/.test(cur), "IIS %uXXXX Decode", pctUDecode)) continue;
+      if (tryStep(/%[0-9a-fA-F]{2}/.test(cur), "URL Decode", urlDecode)) continue;
+      if (tryStep(/\\u[0-9a-fA-F]{4}/.test(cur), "Unicode Unescape", unicodeUnescape)) continue;
+      if (tryStep(/\\x[0-9a-fA-F]{2}/.test(cur), "Hex Unescape", hexEscapeDecode)) continue;
       if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(cur)) {
         try {
-          const jwtOut = await codecApply("jwt-decode", cur);
-          cur = jwtOut;
-          steps.push({
-            id: Math.random().toString(36).slice(2),
-            name: "JWT Decode",
-            fn: (s) => codecApply("jwt-decode", s),
-            output: cur,
-          });
+          cur = await codecApply("jwt-decode", cur);
+          steps.push(mkStep("JWT Decode", (s) => codecApply("jwt-decode", s), cur));
           unwrapped = true;
           break;
         } catch {}
       }
-
-      if (/^[A-Za-z0-9+/=]+$/.test(cur) && cur.length >= 4 && cur.length % 4 === 0) {
-        try {
-          const dec = base64Decode(cur);
-          if (dec && dec !== cur && /^[\x20-\x7E\r\n\t]+$/.test(dec)) {
-            cur = dec;
-            steps.push({ id: Math.random().toString(36).slice(2), name: "Base64 Decode", fn: base64Decode, output: cur });
-            unwrapped = true;
-            continue;
-          }
-        } catch {}
-      }
-
-      if (/^[0-9a-fA-F]+$/.test(cur) && cur.length >= 4 && cur.length % 2 === 0) {
-        try {
-          const dec = hexDecode(cur);
-          if (dec && /^[\x20-\x7E\r\n\t]+$/.test(dec)) {
-            cur = dec;
-            steps.push({ id: Math.random().toString(36).slice(2), name: "Hex Decode", fn: hexDecode, output: cur });
-            unwrapped = true;
-            continue;
-          }
-        } catch {}
-      }
-
-      if (/&[a-zA-Z0-9#]+;/.test(cur)) {
-        const dec = decodeHtmlEntities(cur);
-        if (dec !== cur) {
-          cur = dec;
-          steps.push({ id: Math.random().toString(36).slice(2), name: "HTML Decode", fn: decodeHtmlEntities, output: cur });
-          unwrapped = true;
-          continue;
-        }
-      }
+      if (tryStep(/^[A-Za-z0-9+/=]+$/.test(cur) && cur.length >= 4 && cur.length % 4 === 0, "Base64 Decode", base64Decode, true)) continue;
+      if (tryStep(/^[A-Za-z0-9_-]+$/.test(cur) && cur.length >= 8 && /[-_]/.test(cur), "Base64URL Decode", b64UrlDecode, true)) continue;
+      if (tryStep(/^[0-9a-fA-F]+$/.test(cur) && cur.length >= 4 && cur.length % 2 === 0, "Hex Decode", hexDecode, true)) continue;
+      if (tryStep(/&[a-zA-Z0-9#]+;/.test(cur), "HTML Decode", decodeHtmlEntities)) continue;
     }
 
     if (steps.length > 0) {
@@ -220,60 +281,9 @@ export default function DecoderView({ seed, clearSeed }: Props) {
     }
   };
 
-  const handleSelectEncode = (val: string) => {
-    if (!val) return;
-    const map: Record<string, [string, (s: string) => Promise<string> | string]> = {
-      url: ["URL Encode", urlEncode],
-      double_url: ["Double URL Encode", doubleUrlEncode],
-      base64: ["Base64 Encode", base64Encode],
-      base64url: ["Base64URL", b64UrlEncode],
-      hex: ["Hex Encode", hexEncode],
-      html: ["HTML Entities", encodeHtmlEntities],
-      unicode: ["Unicode Escape", unicodeEscape],
-      binary: ["Binary Encode", toBinary],
-      rot13: ["ROT13", rot13],
-      gzip: ["Gzip (Base64)", gzipCompressB64],
-      json_stringify: ["JSON Stringify", (s) => JSON.stringify(s)],
-      sql_char: ["SQL CHAR()", (s) => codecApply("sql-char", s)],
-      js_char: ["JS String.fromCharCode", (s) => codecApply("js-char", s)],
-    };
-    const item = map[val];
-    if (item) void applyStep(item[0], item[1]);
-  };
-
-  const handleSelectDecode = (val: string) => {
-    if (!val) return;
-    const map: Record<string, [string, (s: string) => Promise<string> | string]> = {
-      url: ["URL Decode", urlDecode],
-      double_url: ["Double URL Decode", doubleUrlDecode],
-      base64: ["Base64 Decode", base64Decode],
-      base64url: ["Base64URL Decode", b64UrlDecode],
-      hex: ["Hex Decode", hexDecode],
-      html: ["HTML Decode", decodeHtmlEntities],
-      unicode: ["Unicode Unescape", unicodeUnescape],
-      binary: ["Binary Decode", fromBinary],
-      rot13: ["ROT13", rot13],
-      gzip: ["Gunzip (Base64)", gzipDecompressB64],
-      jwt: ["JWT Decode", (s) => codecApply("jwt-decode", s)],
-      timestamp: ["Timestamp Decode", (s) => codecApply("timestamp-decode", s)],
-      sse: ["Parse SSE Stream", (s) => codecApply("sse-parse", s)],
-      protobuf: ["Decode Protobuf / gRPC", (s) => codecApply("protobuf-decode", s)],
-    };
-    const item = map[val];
-    if (item) void applyStep(item[0], item[1]);
-  };
-
-  const handleSelectHash = (val: string) => {
-    if (!val) return;
-    const map: Record<string, [string, (s: string) => Promise<string> | string]> = {
-      md5: ["MD5 Hash", md5],
-      sha1: ["SHA-1 Hash", (s) => subtleHash("SHA-1", s)],
-      sha256: ["SHA-256 Hash", (s) => subtleHash("SHA-256", s)],
-      sha512: ["SHA-512 Hash", (s) => subtleHash("SHA-512", s)],
-      hexdump: ["Hex Dump", (s) => toHexDump(s)],
-    };
-    const item = map[val];
-    if (item) void applyStep(item[0], item[1]);
+    const runOp = (ops: OpEntry[], val: string) => {
+    const item = ops.find(([v]) => v === val);
+    if (item) void applyStep(item[2], item[3]);
   };
 
   return (
@@ -302,6 +312,16 @@ export default function DecoderView({ seed, clearSeed }: Props) {
           <Icon name="repeat" size={13} />
           Feed to Input
         </button>
+        {actions.sendToComparer && (
+          <button
+            onClick={() => finalOutput && actions.sendToComparer?.(finalOutput, "a")}
+            disabled={!finalOutput}
+            title="Send decoded/encoded output to Comparer (Item A)"
+          >
+            <Icon name="compare" size={13} />
+            Comparer
+          </button>
+        )}
         <button
           onClick={() => {
             setInput("");
@@ -317,67 +337,21 @@ export default function DecoderView({ seed, clearSeed }: Props) {
       </div>
 
       <div className="decoder-controls-bar">
-        <SelectMenu
-          ariaLabel="Encode as"
-          title="Choose an encoding format"
-          value=""
-          placeholder="Encode as…"
-          options={[
-            { value: "url", label: "URL Encode" },
-            { value: "double_url", label: "Double URL Encode" },
-            { value: "base64", label: "Base64" },
-            { value: "base64url", label: "Base64URL" },
-            { value: "hex", label: "Hex" },
-            { value: "html", label: "HTML Entities" },
-            { value: "unicode", label: "Unicode Escape (\\uXXXX)" },
-            { value: "binary", label: "Binary" },
-            { value: "rot13", label: "ROT13" },
-            { value: "gzip", label: "Gzip (Base64)" },
-            { value: "json_stringify", label: "JSON Stringify" },
-            { value: "sql_char", label: "SQL CHAR(...)" },
-            { value: "js_char", label: "JS String.fromCharCode(...)" },
-          ]}
-          onChange={handleSelectEncode}
-        />
-
-        <SelectMenu
-          ariaLabel="Decode as"
-          title="Choose a decoding format"
-          value=""
-          placeholder="Decode as…"
-          options={[
-            { value: "url", label: "URL Decode" },
-            { value: "double_url", label: "Double URL Decode" },
-            { value: "base64", label: "Base64 Decode" },
-            { value: "base64url", label: "Base64URL Decode" },
-            { value: "hex", label: "Hex Decode" },
-            { value: "html", label: "HTML Decode" },
-            { value: "unicode", label: "Unicode Unescape" },
-            { value: "binary", label: "Binary Decode" },
-            { value: "rot13", label: "ROT13 Decode" },
-            { value: "gzip", label: "Gunzip (Base64)" },
-            { value: "jwt", label: "JWT (Header + Payload)" },
-            { value: "timestamp", label: "Timestamp (Unix / FILETIME / UUIDv1)" },
-            { value: "sse", label: "SSE (Event Stream)" },
-            { value: "protobuf", label: "Protobuf / gRPC Wire" },
-          ]}
-          onChange={handleSelectDecode}
-        />
-
-        <SelectMenu
-          ariaLabel="Hash or view as"
-          title="Calculate hash or inspect hex"
-          value=""
-          placeholder="Hash / View as…"
-          options={[
-            { value: "md5", label: "MD5" },
-            { value: "sha1", label: "SHA-1" },
-            { value: "sha256", label: "SHA-256" },
-            { value: "sha512", label: "SHA-512" },
-            { value: "hexdump", label: "Hexdump View" },
-          ]}
-          onChange={handleSelectHash}
-        />
+        {([
+          ["Encode as", "Choose an encoding format", "Encode as…", ENCODE_OPS],
+          ["Decode as", "Choose a decoding format", "Decode as…", DECODE_OPS],
+          ["Hash or view as", "Calculate hash or inspect hex", "Hash / View as…", HASH_OPS],
+        ] as const).map(([aria, title, placeholder, ops]) => (
+          <SelectMenu
+            key={aria}
+            ariaLabel={aria}
+            title={title}
+            value=""
+            placeholder={placeholder}
+            options={ops.map(([value, label]) => ({ value, label }))}
+            onChange={(v) => runOp(ops, v)}
+          />
+        ))}
 
         <span className="history-toolbar-divider" aria-hidden="true" />
         {([

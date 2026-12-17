@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VEXAR",
-  "version": "2.6.0",
+  "version": "2.6.2",
   "description": "Route your browser through the VEXAR intercepting proxy with one click, and install its CA certificate.",
   "minimum_chrome_version": "102",
   "icons": {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/rules"
+
 	"golang.org/x/net/http2"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -100,45 +101,86 @@ type SenderMiddleware struct {
 	OnResponseCtx     func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow, skipSession bool) *Flow
 }
 
-// WrapMiddlewareRules layers a per-attack rules.Set on top of an existing
-// SenderMiddleware (which may be nil) without mutating global rules.
-func WrapMiddlewareRules(base *SenderMiddleware, extra *rules.Set) *SenderMiddleware {
-	if extra == nil {
+// WrapMiddlewareRules layers a per-attack Match & Replace set on top of base
+// (which may be nil): base runs first (session handling, global rules,
+// tamper), then the attack-local rules rewrite the final request. Response
+// rules rewrite the raw response and re-parse it so status/headers/body stay
+// consistent. Returns base unchanged when set is nil or empty.
+func WrapMiddlewareRules(base *SenderMiddleware, set *rules.Set) *SenderMiddleware {
+	if set == nil {
 		return base
 	}
 	return &SenderMiddleware{
-		PrepareRequestCtx: func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error) {
+		PrepareRequest: func(tool, scheme, host string, raw []byte) ([]byte, bool, error) {
 			cur := raw
-			if base != nil {
+			if base != nil && base.PrepareRequest != nil {
 				var drop bool
 				var err error
-				switch {
-				case base.PrepareRequestCtx != nil:
-					cur, drop, err = base.PrepareRequestCtx(ctx, tool, scheme, host, cur, skipSession)
-				case base.PrepareRequest != nil:
-					cur, drop, err = base.PrepareRequest(tool, scheme, host, cur)
-				}
+				cur, drop, err = base.PrepareRequest(tool, scheme, host, cur)
 				if err != nil || drop {
 					return cur, drop, err
 				}
 			}
-			return extra.Apply(rules.PhaseRequest, host, cur), false, nil
+			return set.Apply(rules.PhaseRequest, host, cur), false, nil
 		},
-		OnResponseCtx: func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow, skipSession bool) *Flow {
+		PrepareRequestCtx: func(ctx context.Context, tool, scheme, host string, raw []byte, skipSession bool) ([]byte, bool, error) {
+			cur := raw
 			if base != nil {
-				switch {
-				case base.OnResponseCtx != nil:
-					f = base.OnResponseCtx(ctx, tool, scheme, host, reqRaw, f, retryFn, skipSession)
-				case base.OnResponse != nil:
-					f = base.OnResponse(tool, scheme, host, reqRaw, f, retryFn)
+				if base.PrepareRequestCtx != nil {
+					var drop bool
+					var err error
+					cur, drop, err = base.PrepareRequestCtx(ctx, tool, scheme, host, cur, skipSession)
+					if err != nil || drop {
+						return cur, drop, err
+					}
+				} else if base.PrepareRequest != nil {
+					var drop bool
+					var err error
+					cur, drop, err = base.PrepareRequest(tool, scheme, host, cur)
+					if err != nil || drop {
+						return cur, drop, err
+					}
 				}
 			}
-			if f != nil && len(f.Response.Raw) > 0 {
-				f.Response.Raw = extra.Apply(rules.PhaseResponse, host, f.Response.Raw)
+			return set.Apply(rules.PhaseRequest, host, cur), false, nil
+		},
+		OnResponse: func(tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow) *Flow {
+			res := f
+			if base != nil && base.OnResponse != nil {
+				res = base.OnResponse(tool, scheme, host, reqRaw, res, retryFn)
 			}
-			return f
+			return applyResponseRules(set, host, res)
+		},
+		OnResponseCtx: func(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *Flow, retryFn func([]byte) *Flow, skipSession bool) *Flow {
+			res := f
+			if base != nil {
+				if base.OnResponseCtx != nil {
+					res = base.OnResponseCtx(ctx, tool, scheme, host, reqRaw, res, retryFn, skipSession)
+				} else if base.OnResponse != nil {
+					res = base.OnResponse(tool, scheme, host, reqRaw, res, retryFn)
+				}
+			}
+			return applyResponseRules(set, host, res)
 		},
 	}
+}
+
+func applyResponseRules(set *rules.Set, host string, f *Flow) *Flow {
+	if f == nil || len(f.Response.Raw) == 0 || f.Response.Truncated {
+		return f
+	}
+	rewritten := set.Apply(rules.PhaseResponse, host, f.Response.Raw)
+	if len(rewritten) == 0 || bytes.Equal(rewritten, f.Response.Raw) {
+		return f
+	}
+	f.Response.Raw = rewritten
+	f.Edited = true
+	if statusCode, hdr, body, err := ParseHTTPResponse(rewritten); err == nil {
+		f.Response.Headers = hdr
+		f.Response.Body = body
+		f.StatusCode = statusCode
+	}
+	return f
 }
 
 // Sender issues one-off requests outside the intercepting listener, used by
@@ -151,6 +193,7 @@ type Sender struct {
 	certEnt []clientCertEntry
 	mwMu    sync.RWMutex
 	mw      *SenderMiddleware
+	tlsRec  *tlsRecorder
 }
 
 // SenderConfig tunes a Sender.
@@ -185,7 +228,7 @@ func normalizeSendProtocol(protocol string) string {
 	}
 }
 
-func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry) *http.Transport {
+func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry, rec *tlsRecorder) *http.Transport {
 	proto := normalizeSendProtocol(protocol)
 	var nextProtos []string
 	switch proto {
@@ -237,9 +280,9 @@ func buildTransport(cfg SenderConfig, protocol string, entries []clientCertEntry
 		_ = http2.ConfigureTransport(tr)
 	}
 	_ = configureUpstreamTransport(tr, cfg.UpstreamProxy, dialTimeout)
-	if len(entries) > 0 {
-		tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, entries, proto)
-	}
+	// Always dial TLS manually so handshake state can be recorded for
+	// passive certificate observations (previously only with mTLS entries).
+	tr.DialTLSContext = newMTLSDialFunc(cfg.UpstreamProxy, cfg.InsecureUpstream, entries, proto, rec)
 	return tr
 }
 
@@ -264,7 +307,8 @@ func NewSender(cfg SenderConfig) *Sender {
 		cfg.Timeout = 30 * time.Second
 	}
 	entries, _ := parseClientCertEntries(cfg.ClientCerts)
-	tr := buildTransport(cfg, "auto", entries)
+	rec := newTLSRecorder()
+	tr := buildTransport(cfg, "auto", entries, rec)
 	client := &http.Client{
 		Timeout:   cfg.Timeout,
 		Transport: tr,
@@ -278,6 +322,7 @@ func NewSender(cfg SenderConfig) *Sender {
 		trCache: map[string]http.RoundTripper{"auto": tr},
 		certEnt: entries,
 		mw:      cfg.Middleware,
+		tlsRec:  rec,
 	}
 }
 
@@ -332,7 +377,7 @@ func (s *Sender) clientForOptions(scheme string, opts SendOptions) (*http.Client
 		if useH2C {
 			rt = buildH2CTransport(s.cfg)
 		} else {
-			rt = buildTransport(s.cfg, proto, s.certEnt)
+			rt = buildTransport(s.cfg, proto, s.certEnt, s.tlsRec)
 		}
 		s.trCache[cacheKey] = rt
 	}
@@ -511,6 +556,11 @@ func (s *Sender) sendSingleHop(ctx context.Context, raw []byte, scheme, host str
 		Host:    host,
 		Started: start,
 	}
+	defer func() {
+		if s.tlsRec != nil && scheme == "https" {
+			f.TLS = s.tlsRec.snapshot(host)
+		}
+	}()
 
 	var mw *SenderMiddleware
 	if !opts.SkipMiddleware {

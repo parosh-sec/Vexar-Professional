@@ -4,6 +4,7 @@
 package project
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
@@ -44,13 +45,12 @@ var versionRe = regexp.MustCompile(`^(0|1|2)(\.[0-9]+)*$`)
 // File is the on-disk project structure. Byte fields (raw messages, bodies)
 // marshal as base64 strings via encoding/json, so the file is plain JSON.
 type File struct {
-	Version  string            `json:"version"`
-	SavedAt  time.Time         `json:"savedAt"`
-	Flows    []FlowDTO         `json:"flows"`
-	Rules    []rules.Rule      `json:"rules"`
-	Findings []scanner.Finding `json:"findings"`
-	Repeater []RepeaterDTO     `json:"repeater,omitempty"`
-	// ScanState is a compressed, versioned snapshot of desktop scan jobs and logs.
+	Version          string                 `json:"version"`
+	SavedAt          time.Time              `json:"savedAt"`
+	Flows            []FlowDTO              `json:"flows"`
+	Rules            []rules.Rule           `json:"rules"`
+	Findings         []scanner.Finding      `json:"findings"`
+	Repeater         []RepeaterDTO          `json:"repeater,omitempty"`
 	ScopeOn          bool                   `json:"scopeEnabled"`
 	ScopeAdvanced    bool                   `json:"scopeAdvanced,omitempty"`
 	ScopeHosts       []string               `json:"scopeHosts"`
@@ -239,7 +239,7 @@ func (f File) FlowList() []*proxy.Flow {
 	return out
 }
 
-// Save writes f to path as indented JSON. The file is capped at
+// Save writes f to path as JSON. The file is capped at
 // maxProjectBytes and replaced atomically, so a crash mid-write cannot leave
 // a half-written session behind.
 func Save(path string, f File) error {
@@ -254,30 +254,84 @@ func saveTo(path string, f File, limit int64) error {
 	if f.Version == "" {
 		f.Version = ProjectVersion
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return fmt.Errorf("project: marshal: %w", err)
-	}
-	if int64(len(data)) > limit {
-		return fmt.Errorf("project: session is %d bytes, exceeds %d; remove some flows and retry", len(data), limit)
-	}
-	if strings.HasSuffix(strings.ToLower(path), ".gz") || strings.HasSuffix(strings.ToLower(path), ".vexar") {
-		var gz bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&gz, gzip.BestSpeed)
-		if _, err := zw.Write(data); err != nil {
-			return fmt.Errorf("project: compress: %w", err)
+	return writeAtomic(path, func(out io.Writer) error {
+		var zw *gzip.Writer
+		if strings.HasSuffix(strings.ToLower(path), ".gz") || strings.HasSuffix(strings.ToLower(path), ".vexar") {
+			zw, _ = gzip.NewWriterLevel(out, gzip.BestSpeed)
+			out = zw
 		}
-		if err := zw.Close(); err != nil {
-			return fmt.Errorf("project: compress: %w", err)
+		buffer := bufio.NewWriter(out)
+		if err := encodeProject(&limitedOutput{out: buffer, limit: limit}, f); err != nil {
+			return err
 		}
-		return writeAtomic(path, gz.Bytes())
-	}
-	return writeAtomic(path, data)
+		if err := buffer.Flush(); err != nil {
+			return err
+		}
+		if zw != nil {
+			return zw.Close()
+		}
+		return nil
+	})
 }
 
-// writeAtomic writes data to a temp file beside path and renames it into
-// place, so readers never observe a partial file.
-func writeAtomic(path string, data []byte) error {
+// Limit the uncompressed document as it is encoded. Do not allocate a
+// second copy of every encoded message before discovering the size limit.
+type limitedOutput struct {
+	out          io.Writer
+	total, limit int64
+}
+
+func (w *limitedOutput) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.limit-w.total {
+		return 0, fmt.Errorf("project: session exceeds %d bytes. Save as SQLite or reduce history", w.limit)
+	}
+	n, err := w.out.Write(p)
+	w.total += int64(n)
+	return n, err
+}
+
+func encodeProject(w io.Writer, f File) error {
+	// Shadow the embedded flows field so metadata is encoded independently.
+	meta, err := json.MarshalIndent(struct {
+		*File
+		Flows []FlowDTO `json:"flows,omitempty"`
+	}{File: &f}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if _, err = w.Write(bytes.TrimSpace(meta[:len(meta)-1])); err != nil {
+		return err
+	}
+	if _, err = io.WriteString(w, ",\n  \"flows\": ["); err != nil {
+		return err
+	}
+	for i := range f.Flows {
+		separator := "\n    "
+		if i > 0 {
+			separator = "," + separator
+		}
+		if _, err = io.WriteString(w, separator); err != nil {
+			return err
+		}
+		row, err := json.MarshalIndent(&f.Flows[i], "    ", "  ")
+		if err != nil {
+			return err
+		}
+		if _, err = w.Write(row); err != nil {
+			return err
+		}
+	}
+	if len(f.Flows) != 0 {
+		if _, err = io.WriteString(w, "\n  "); err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(w, "]\n}")
+	return err
+}
+
+// writeAtomic writes beside the destination and replaces it only on success.
+func writeAtomic(path string, write func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".vexar-save-*.tmp")
 	if err != nil {
@@ -288,7 +342,7 @@ func writeAtomic(path string, data []byte) error {
 		_ = tmp.Close()
 		_ = os.Remove(name) // no-op after a successful rename
 	}()
-	if _, err := tmp.Write(data); err != nil {
+	if err := write(tmp); err != nil {
 		return fmt.Errorf("project: write %s: %w", path, err)
 	}
 	if err := tmp.Sync(); err != nil {
@@ -302,6 +356,25 @@ func writeAtomic(path string, data []byte) error {
 	}
 	if err := os.Rename(name, path); err != nil {
 		return fmt.Errorf("project: write %s: %w", path, err)
+	}
+	return nil
+}
+
+// Older files may have no version. A flows field distinguishes an empty
+// project from an unrelated JSON object. Save can encode a nil list as null.
+type projectFlows struct {
+	present bool
+	rows    []FlowDTO
+}
+
+func (v *projectFlows) UnmarshalJSON(data []byte) error {
+	v.present = true
+	return json.Unmarshal(data, &v.rows)
+}
+
+func (f File) ValidateVersion() error {
+	if f.Version != "" && !versionRe.MatchString(f.Version) {
+		return fmt.Errorf("project: unsupported version %q", f.Version)
 	}
 	return nil
 }
@@ -337,16 +410,25 @@ func Load(path string) (File, error) {
 		src = gz
 	}
 	counting := &countReader{r: io.LimitReader(src, maxProjectBytes+1)}
-	if err := json.NewDecoder(counting).Decode(&f); err != nil {
+	dec := json.NewDecoder(counting)
+	envelope := struct {
+		*File
+		Flows projectFlows `json:"flows"`
+	}{File: &f}
+	if err := dec.Decode(&envelope); err != nil {
 		return f, fmt.Errorf("project: parse %s: %w", path, err)
+	}
+	if !envelope.Flows.present || (envelope.Flows.rows == nil && f.SavedAt.IsZero() && f.Version == "") {
+		return File{}, fmt.Errorf("project: missing project history")
+	}
+	f.Flows = envelope.Flows.rows
+	if _, err := dec.Token(); err != io.EOF {
+		return File{}, fmt.Errorf("project: invalid trailing content or incomplete archive")
 	}
 	if counting.n > maxProjectBytes {
 		return f, fmt.Errorf("project: %s exceeds %d bytes", path, maxProjectBytes)
 	}
-	if f.Version != "" && !versionRe.MatchString(f.Version) {
-		return f, fmt.Errorf("project: unsupported version %q", f.Version)
-	}
-	return f, nil
+	return f, f.ValidateVersion()
 }
 
 // countReader counts the bytes read through it.

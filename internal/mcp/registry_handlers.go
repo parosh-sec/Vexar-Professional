@@ -201,6 +201,36 @@ var handlerTable = map[string]Handler{
 	"run_passive_audit": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.runPassiveAuditTool(args)
 	},
+	"list_active_scan_checks": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.listActiveScanChecksTool(args)
+	},
+	"start_active_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.startActiveScanTool(args)
+	},
+	"list_active_scans": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.listActiveScansTool(args)
+	},
+	"stop_active_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.stopActiveScanTool(args)
+	},
+	"set_live_scan_target": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.setLiveScanTargetTool(args)
+	},
+	"remove_live_scan_target": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.removeLiveScanTargetTool(args)
+	},
+	"list_live_scan_targets": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.listLiveScanTargetsTool(args)
+	},
+	"save_scan_config": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.saveScanConfigTool(args)
+	},
+	"list_scan_configs": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.listScanConfigsTool(args)
+	},
+	"delete_scan_config": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.deleteScanConfigTool(args)
+	},
 	"control_intruder_run": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.controlIntruderRunTool(args)
 	},

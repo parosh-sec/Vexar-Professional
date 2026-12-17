@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { api, on, OASTInteraction, OASTPayloadRecord, OASTStatusView, copyText } from "../lib/api";
 import { parseRawHttp } from "../lib/httpMessage";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import ResizableSplit from "./ResizableSplit";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import Icon from "./Icon";
@@ -75,44 +75,30 @@ export default function OASTView() {
 
   const handleGenerate = async () => {
     setGenerating(true);
-    try {
+    await runToast(async () => {
       const res = await api.oastGeneratePayload("manual");
       setCurrentPayload(res.domain);
       api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
-      const st = await api.oastGetStatus();
-      setStatus(st);
-      notify("Generated new OAST callback payload", "ok");
-    } catch (e: any) {
-      notify("Failed to generate payload: " + String(e?.message ?? e), "error");
-    } finally {
-      setGenerating(false);
-    }
+      setStatus(await api.oastGetStatus());
+    }, "Generated new OAST callback payload");
+    setGenerating(false);
   };
 
   const handlePollNow = async () => {
     setPolling(true);
-    try {
+    await runToast(async () => {
       const count = await api.oastPoll();
-      const list = await api.oastGetInteractions();
-      setInteractions(list || []);
+      setInteractions((await api.oastGetInteractions()) || []);
       api.oastGetPayloads().then(setPayloadHistory).catch(() => {});
-      const st = await api.oastGetStatus();
-      setStatus(st);
+      setStatus(await api.oastGetStatus());
       notify(`Poll complete: ${count} total interaction(s) recorded.`, "ok");
-    } catch (e: any) {
-      notify("Poll error: " + String(e?.message ?? e), "warn");
-    } finally {
-      setPolling(false);
-    }
+    });
+    setPolling(false);
   };
 
   const handleCopy = async (format: "raw" | "http" | "https") => {
     if (!currentPayload) return;
-    let textToCopy = currentPayload;
-    if (format === "http") textToCopy = `http://${currentPayload}`;
-    if (format === "https") textToCopy = `https://${currentPayload}`;
-
-    await copyText(textToCopy);
+    await copyText(format === "raw" ? currentPayload : `${format}://${currentPayload}`);
     setCopiedFormat(format);
     notify(`Copied ${format.toUpperCase()} payload to clipboard`, "ok");
     setTimeout(() => setCopiedFormat(null), 2000);
@@ -130,30 +116,19 @@ export default function OASTView() {
     notify("Cleared OAST interaction log", "info");
   };
 
-  const handleSaveConfig = async () => {
-    try {
+  const handleSaveConfig = () =>
+    runToast(async () => {
       await api.oastConfigure(serverUrlInput.trim(), tokenInput.trim(), autoPoll);
       setConfigOpen(false);
-      const st = await api.oastGetStatus();
-      setStatus(st);
-      notify(`OAST reconfigured: ${serverUrlInput}`, "ok");
-    } catch (e: any) {
-      notify("Configuration error: " + String(e?.message ?? e), "error");
-    }
-  };
+      setStatus(await api.oastGetStatus());
+    }, `OAST reconfigured: ${serverUrlInput}`);
 
-  const handleSendToRepeater = async (target: OASTInteraction | null = selected) => {
+  const handleSendToRepeater = (target: OASTInteraction | null = selected) => {
     if (!target) return;
     const proto = (target.protocol || "http").toLowerCase();
-    const scheme = proto.includes("https") ? "https" : "http";
     const host = target.remoteAddr || "oast.live";
     const raw = target.rawRequest || `GET / HTTP/1.1\r\nHost: ${currentPayload || host}\r\nUser-Agent: VEXAR/1.0\r\nAccept: */*\r\n\r\n`;
-    try {
-      await api.repeaterNewTab(scheme, host, raw);
-      notify("Sent interaction request to Repeater tab", "ok");
-    } catch (e: any) {
-      notify("Failed to send to Repeater: " + String(e?.message ?? e), "error");
-    }
+    return runToast(() => api.repeaterNewTab(proto.includes("https") ? "https" : "http", host, raw), "Sent interaction request to Repeater tab");
   };
 
   const counts = useMemo(() => {
@@ -322,34 +297,26 @@ export default function OASTView() {
               <button
                 type="button"
                 className="danger"
-                onClick={async () => {
-                  await api.stopOASTLocal();
-                  setLocalBound("");
-                  notify("Local OAST listener stopped.", "info");
-                }}
+                onClick={() => void runToast(async () => { await api.stopOASTLocal(); setLocalBound(""); }, "Local OAST listener stopped.")}
               >
                 Stop Local ({localBound})
               </button>
             ) : (
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    const st = await api.startOASTLocal({
-                      enabled: true,
-                      httpAddr: localAddr,
-                      dnsAddr: localDnsAddr,
-                      statusCode: localStatusCode,
-                      headers: { "Content-Type": "text/plain", "Access-Control-Allow-Origin": "*" },
-                      body: localBody,
-                    });
-                    setLocalBound(st.httpAddr);
-                    setCurrentPayload(st.httpAddr);
-                    notify(`Local OAST listener running on http://${st.httpAddr}/`, "ok");
-                  } catch (e: any) {
-                    notify(String(e?.message ?? e), "error");
-                  }
-                }}
+                onClick={() => void runToast(async () => {
+                  const st = await api.startOASTLocal({
+                    enabled: true,
+                    httpAddr: localAddr,
+                    dnsAddr: localDnsAddr,
+                    statusCode: localStatusCode,
+                    headers: { "Content-Type": "text/plain", "Access-Control-Allow-Origin": "*" },
+                    body: localBody,
+                  });
+                  setLocalBound(st.httpAddr);
+                  setCurrentPayload(st.httpAddr);
+                  notify(`Local OAST listener running on http://${st.httpAddr}/`, "ok");
+                })}
               >
                 Start Local Listener
               </button>

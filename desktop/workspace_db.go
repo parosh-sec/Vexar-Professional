@@ -14,7 +14,6 @@ import (
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
-	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/storage"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -162,22 +161,70 @@ func (a *App) saveSQLiteWorkspace(path string) error {
 	if err := db.Close(); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(path + suffix)
-	}
-	_ = os.Chmod(tmp, 0o600)
-	return os.Rename(tmp, path)
+	return storage.ReplaceSnapshot(tmp, path)
 }
 
 func (a *App) loadSQLiteWorkspace(path string) error {
-	if _, err := os.Stat(path); err != nil {
-		return err
+	return a.openSQLiteWorkspace(path, nil, false)
+}
+
+// RecoverWorkspace reads a copy of a manually selected session. Never
+// attach, modify or remove the original, which may belong to another instance.
+func (a *App) RecoverWorkspace() (bool, error) {
+	before, err := a.projectFingerprint()
+	if err != nil {
+		return false, err
 	}
-	source, err := storage.Open(path)
+	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
+		Title:            "Recover history from a previous session",
+		DefaultDirectory: filepath.Join(configDir(), "workspaces"),
+		Filters:          []wruntime.FileFilter{{DisplayName: "Session history", Pattern: "session.vexar.db"}},
+	})
+	if err != nil || path == "" {
+		return false, err
+	}
+	if err = a.openSQLiteWorkspace(path, &before, true); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) checkRecoveryPath(path string) error {
+	root, err := filepath.Abs(filepath.Join(configDir(), "workspaces"))
 	if err != nil {
 		return err
 	}
-	defer source.Close()
+	dir := filepath.Dir(path)
+	if filepath.Dir(dir) != root || !strings.HasPrefix(filepath.Base(dir), "working-") || filepath.Base(path) != "session.vexar.db" {
+		return fmt.Errorf("choose a session file from the workspaces folder")
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("invalid recovery directory")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("invalid recovery file")
+	}
+	if live := a.getWorkspaceDB(); live != nil {
+		current, err := os.Stat(live.Path())
+		if err != nil {
+			return err
+		}
+		if os.SameFile(current, info) {
+			return fmt.Errorf("choose a previous session instead of the current workspace")
+		}
+	}
+	return nil
+}
+
+func (a *App) openSQLiteWorkspace(path string, before *[32]byte, recovery bool) error {
+	a.workspaceFiles.Lock()
+	defer a.workspaceFiles.Unlock()
+	if recovery {
+		if err := a.checkRecoveryPath(path); err != nil {
+			return err
+		}
+	}
 	workingPath, err := newSessionDBPath()
 	if err != nil {
 		return err
@@ -188,7 +235,7 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 			_ = os.RemoveAll(filepath.Dir(workingPath))
 		}
 	}()
-	if err := source.ExportSnapshot(workingPath); err != nil {
+	if err := storage.CopyWorkspace(path, workingPath); err != nil {
 		return fmt.Errorf("copy project for editing: %w", err)
 	}
 	db, err := storage.Open(workingPath)
@@ -196,17 +243,20 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 		return err
 	}
 	var metaProj project.File
-	hasMeta, err := db.LoadWorkspaceJSON("project_meta", &metaProj)
-	if err != nil {
-		_ = db.Close()
-		return fmt.Errorf("load workspace metadata: %w", err)
-	}
-	if hasMeta {
-		validatedRules := rules.NewSet()
-		if err := validatedRules.Replace(metaProj.Rules); err != nil {
+	if !recovery {
+		hasMeta, err := db.LoadWorkspaceJSON("project_meta", &metaProj)
+		if err != nil {
 			_ = db.Close()
-			return fmt.Errorf("load project rules: %w", err)
+			return fmt.Errorf("load workspace metadata: %w", err)
 		}
+		if !hasMeta {
+			_ = db.Close()
+			return fmt.Errorf("workspace has no project metadata")
+		}
+	}
+	if err := validateProject(metaProj); err != nil {
+		_ = db.Close()
+		return err
 	}
 	flows, err := db.ListFlowSummaries(500)
 	if err != nil {
@@ -214,6 +264,24 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 		return fmt.Errorf("load workspace flows: %w", err)
 	}
 
+	if recovery && len(flows) == 0 {
+		_ = db.Close()
+		return fmt.Errorf("this session has no history to recover")
+	}
+	if err := a.checkTransition(before, len(flows)); err != nil {
+		_ = db.Close()
+		return err
+	}
+	for _, fl := range flows {
+		if fl.ID <= 0 || fl.ID > proxy.MaxSafeFlowID {
+			_ = db.Close()
+			return fmt.Errorf("unsupported history ID in project. No rows were loaded")
+		}
+	}
+	if err := a.applyProjectMetadata(metaProj); err != nil {
+		_ = db.Close()
+		return err
+	}
 	// Detach current DB before Clear() so the workspace's own flows are never deleted.
 	if a.store != nil {
 		a.store.AttachBackend(nil)
@@ -223,34 +291,22 @@ func (a *App) loadSQLiteWorkspace(path string) error {
 	if a.siteMap != nil {
 		a.siteMap.Clear()
 	}
-	a.scanner.Clear()
-	// IDs above the JS-safe range (legacy race-burst flows) cannot be selected
-	// in the Wails frontend, so they are left on disk but not loaded.
-	skippedUnsafe := 0
 	for _, fl := range flows {
-		if fl.ID <= 0 || fl.ID > proxy.MaxSafeFlowID {
-			skippedUnsafe++
-			continue
-		}
 		a.store.AddBacked(fl)
 		if a.siteMap != nil {
 			a.siteMap.Add(fl)
 		}
 	}
 	a.suppressEvents.Store(false)
-	if skippedUnsafe > 0 {
-		log.Printf("workspace: skipped %d flow(s) with IDs outside the JS-safe range", skippedUnsafe)
-	}
-
-	if hasMeta {
-		if err := a.applyProjectMetadata(metaProj); err != nil {
-			_ = db.Close()
-			return err
-		}
-	}
 	a.setWorkspaceDB(db)
 	attached = true
-	a.markProjectClean()
+	if recovery {
+		a.projectBaselineMu.Lock()
+		a.projectBaseline = [32]byte{}
+		a.projectBaselineMu.Unlock()
+	} else {
+		a.markProjectClean()
+	}
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(flows))
 	}

@@ -464,6 +464,34 @@ func applyOne(value string, p Processor) string {
 	case ProcSHA256:
 		sum := sha256.Sum256([]byte(value))
 		return hex.EncodeToString(sum[:])
+	case "double_url":
+		return url.QueryEscape(url.QueryEscape(value))
+	case "base64url":
+		return base64.RawURLEncoding.EncodeToString([]byte(value))
+	case "html_dec":
+		var b strings.Builder
+		for _, r := range value {
+			fmt.Fprintf(&b, "&#%d;", r)
+		}
+		return b.String()
+	case "html_hex":
+		var b strings.Builder
+		for _, r := range value {
+			fmt.Fprintf(&b, "&#x%x;", r)
+		}
+		return b.String()
+	case "unicode_u":
+		var b strings.Builder
+		for _, r := range value {
+			fmt.Fprintf(&b, "\\u%04x", r)
+		}
+		return b.String()
+	case "unicode_pct_u":
+		var b strings.Builder
+		for _, r := range value {
+			fmt.Fprintf(&b, "%%u%04x", r)
+		}
+		return b.String()
 	default:
 		return value
 	}

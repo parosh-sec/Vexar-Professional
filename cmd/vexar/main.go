@@ -188,6 +188,9 @@ func main() {
 		store.Add(f)
 		siteMap.Add(f)
 		printFlow(f)
+		if cliLiveHook != nil {
+			cliLiveHook(f)
+		}
 	})
 	p.OnWSOpen(ws.onOpen)
 	p.OnWSFrame(ws.onFrame)

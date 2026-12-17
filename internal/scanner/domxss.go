@@ -47,6 +47,44 @@ func domSinkLabel(match string) string {
 // it. Kept small so unrelated code elsewhere in a bundle doesn't pair up.
 const domWindow = 120
 
+var (
+	// document.domain relaxation assignment.
+	domDomainAssignRE = regexp.MustCompile(`document\s*\.\s*domain\s*=[^=]`)
+	// Anchor href assigned from a browser-controlled source (link manipulation).
+	domLinkManipRE = regexp.MustCompile(`(?i)\.href\s*=\s*[^;]{0,120}(location\s*\.\s*(search|hash)|document\s*\.\s*(URL|documentURI)|window\s*\.\s*name)`)
+	// postMessage listener registration.
+	domMessageListenerRE = regexp.MustCompile(`(?i)addEventListener\s*\(\s*['"]message['"]`)
+)
+
+// domPassiveExtras covers additional DOM passive classes that are
+// not sink/source XSS pairs: document.domain relaxation, link manipulation
+// via .href assignment from browser-controlled sources, and postMessage
+// listeners with no origin validation anywhere in the script.
+func domPassiveExtras(f *proxy.Flow) []candidate {
+	ct := strings.ToLower(f.Response.Headers.Get("Content-Type"))
+	if !strings.Contains(ct, "html") && !strings.Contains(ct, "javascript") && !strings.Contains(ct, "ecmascript") {
+		return nil
+	}
+	body := f.Response.DecodedBodyString()
+	if len(body) == 0 || len(body) > 4<<20 {
+		return nil
+	}
+	var out []candidate
+	if m := domDomainAssignRE.FindString(body); m != "" {
+		out = append(out, candidate{Medium, "Document domain manipulation (DOM-based)",
+			"Script assigns document.domain (" + strings.TrimSpace(m) + "...); relaxing the origin boundary can expose sibling subdomains to XSS."})
+	}
+	if m := domLinkManipRE.FindString(body); m != "" {
+		out = append(out, candidate{Info, "Link manipulation (DOM-based)",
+			"Script assigns a link href from browser-controlled data (" + strings.TrimSpace(m) + "...); verify the target is validated."})
+	}
+	if domMessageListenerRE.MatchString(body) && !strings.Contains(body, ".origin") {
+		out = append(out, candidate{Info, "HTML5 web message manipulation (DOM-based)",
+			"Script listens for window 'message' events without any origin validation (.origin check); any site may post messages to this handler."})
+	}
+	return out
+}
+
 // domXSS scans an HTML or JavaScript response for sink/source pairs. It reports
 // at most one finding per distinct sink so a big bundle can't flood the list.
 func domXSS(f *proxy.Flow) []candidate {

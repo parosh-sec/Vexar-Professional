@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { api, APISchemaSeed, copyText, DiscoveryItem } from "../../lib/api";
 import { buildHttpFlowMenu } from "../../lib/flowMenu";
-import { notify } from "../../lib/toast";
+import { notify, runToast } from "../../lib/toast";
 import { useWorkbenchActions } from "../../lib/workbenchActions";
 import ContextMenu from "../ContextMenu";
 import EmptyState from "../EmptyState";
@@ -33,30 +33,34 @@ export default function ApisAndSecretsPanel({
   const openApiFileRef = useRef<HTMLInputElement>(null);
   const gqlFileRef = useRef<HTMLInputElement>(null);
 
-  const inspectSchema = async (raw: string, isGraphQL: boolean, endpoint = "") => {
+  const runSchema = async (fn: () => Promise<void>) => {
     setSchemaBusy(true);
-    try {
+    await runToast(fn);
+    setSchemaBusy(false);
+  };
+
+  const inspectSchema = (raw: string, isGraphQL: boolean, endpoint = "") =>
+    runSchema(async () => {
       const seeds = await api.previewAPISchema(raw, isGraphQL, endpoint);
       setSchemaPreview({ seeds, isGraphQL, raw, endpoint });
       notify(`Discovered ${seeds.length} endpoint(s) from schema.`, "ok");
-    } catch (e: any) {
-      notify(`Schema parse failed: ${e?.message ?? e}`, "error");
-    } finally {
-      setSchemaBusy(false);
-    }
-  };
+    });
 
-  const seedSchema = async () => {
-    if (!schemaPreview) return;
-    setSchemaBusy(true);
-    try {
-      const count = await api.seedSiteMapFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint);
-      notify(`Added ${count} endpoint(s) to Site Map.`, "ok");
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    } finally {
-      setSchemaBusy(false);
-    }
+  const seedSchema = () =>
+    !schemaPreview
+      ? Promise.resolve()
+      : runSchema(async () => {
+          const count = await api.seedSiteMapFromSchema(schemaPreview.raw, schemaPreview.isGraphQL, schemaPreview.endpoint);
+          notify(`Added ${count} endpoint(s) to Site Map.`, "ok");
+        });
+
+  const readSpecFile = (e: React.ChangeEvent<HTMLInputElement>, set: (v: string) => void) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = (ev) => set(String(ev.target?.result || ""));
+    r.readAsText(f);
+    e.target.value = "";
   };
 
   const [artifactSearch, setArtifactSearch] = useState("");
@@ -115,14 +119,7 @@ export default function ApisAndSecretsPanel({
                 type="file"
                 accept=".json,.yaml,.yml"
                 hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  const r = new FileReader();
-                  r.onload = (ev) => setOpenApiText(String(ev.target?.result || ""));
-                  r.readAsText(f);
-                  e.target.value = "";
-                }}
+                onChange={(e) => readSpecFile(e, setOpenApiText)}
               />
               <button type="button" disabled={!openApiText.trim() || schemaBusy} onClick={() => void inspectSchema(openApiText, false)}>
                 Inspect Endpoints
@@ -130,15 +127,11 @@ export default function ApisAndSecretsPanel({
               <button
                 className="primary"
                 disabled={!openApiText.trim()}
-                onClick={async () => {
-                  try {
-                    const tabs = await api.importOpenAPIToRepeater(openApiText);
-                    if (tabs.length > 0) actions.openRepeaterTabs?.(tabs);
-                    notify(`Created ${tabs.length} Repeater tab(s) from OpenAPI spec.`, "ok");
-                  } catch (e: any) {
-                    notify(`OpenAPI import failed: ${e?.message ?? e}`, "error");
-                  }
-                }}
+                onClick={() => void runToast(async () => {
+                  const tabs = await api.importOpenAPIToRepeater(openApiText);
+                  if (tabs.length) actions.openRepeaterTabs?.(tabs);
+                  notify(`Created ${tabs.length} Repeater tab(s) from OpenAPI spec.`, "ok");
+                })}
               >
                 Import to Repeater
               </button>
@@ -175,14 +168,7 @@ export default function ApisAndSecretsPanel({
               type="file"
               accept=".json"
               hidden
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                const r = new FileReader();
-                r.onload = (ev) => setGqlText(String(ev.target?.result || ""));
-                r.readAsText(f);
-                e.target.value = "";
-              }}
+              onChange={(e) => readSpecFile(e, setGqlText)}
             />
             <button type="button" disabled={!gqlText.trim() || schemaBusy} onClick={() => void inspectSchema(gqlText, true, gqlEndpoint)}>
               Inspect Ops
@@ -190,15 +176,11 @@ export default function ApisAndSecretsPanel({
             <button
               className="primary"
               disabled={!gqlText.trim()}
-              onClick={async () => {
-                try {
-                  const tabs = await api.importGraphQLToRepeater(gqlText, gqlEndpoint);
-                  if (tabs.length > 0) actions.openRepeaterTabs?.(tabs);
-                  notify(`Imported ${tabs.length} GraphQL operation(s) into Repeater.`, "ok");
-                } catch (e: any) {
-                  notify(String(e?.message ?? e), "error");
-                }
-              }}
+              onClick={() => void runToast(async () => {
+                const tabs = await api.importGraphQLToRepeater(gqlText, gqlEndpoint);
+                if (tabs.length) actions.openRepeaterTabs?.(tabs);
+                notify(`Imported ${tabs.length} GraphQL operation(s) into Repeater.`, "ok");
+              })}
             >
               Import GraphQL
             </button>

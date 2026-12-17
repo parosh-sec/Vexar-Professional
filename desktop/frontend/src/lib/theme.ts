@@ -43,7 +43,9 @@ function normalizeCustomFontSize(value: number): number {
 
 export function getCustomFontSize(): number {
   try {
-    return normalizeCustomFontSize(Number(localStorage.getItem(CUSTOM_FONT_STORAGE_KEY) ?? 13));
+    const raw = localStorage.getItem(CUSTOM_FONT_STORAGE_KEY);
+    if (!raw || !raw.trim()) return 13;
+    return normalizeCustomFontSize(Number(raw));
   } catch {
     return 13;
   }
@@ -137,7 +139,7 @@ export const ACCENT_PRESETS: Record<
     label: "Ember Orange",
     swatch: "#e85d20",
     dark: ["#f4773d", "#f58856", "rgba(244, 119, 61, 0.15)", "#ff995f"],
-    light: ["#b74612", "#a43c0d", "rgba(232, 93, 32, 0.12)", "#ad4211"],
+    light: ["#a93c0b", "#a43c0d", "rgba(232, 93, 32, 0.12)", "#ad4211"],
   },
   blue: {
     label: "Cobalt Blue",
@@ -211,7 +213,7 @@ export const SURFACE_FINISHES: Record<SurfaceFinish, string> = {
 
 export const RADIUS_MODES: Record<RadiusKey, { label: string; sm: string; base: string; lg: string }> = {
   sharp: { label: "Sharp", sm: "0px", base: "0px", lg: "2px" },
-  balanced: { label: "Balanced", sm: "5px", base: "7px", lg: "10px" },
+  balanced: { label: "Balanced", sm: "4px", base: "6px", lg: "10px" },
   rounded: { label: "Rounded", sm: "9px", base: "12px", lg: "16px" },
 };
 
@@ -309,7 +311,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
 
     const d = DENSITY_MODES[settings.density] || DENSITY_MODES.standard;
     root.dataset.density = settings.density;
-    root.style.setProperty("--ui-control-h", d.controlH);
+    root.style.setProperty("--ui-density-h", d.controlH);
     root.style.setProperty("--ui-cell-y", d.cellY);
 
     const reduced = Boolean(settings.reducedEffects);

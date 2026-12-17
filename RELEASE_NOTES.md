@@ -1,15 +1,26 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.6.1**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.6.2**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
 
-## Unreleased
+## Version 2.6.2
 
-- Replaced the active Scanner workspace with passive Findings. Review captured exchanges, triage findings, and export a filtered CSV. Removed active scan commands and tool definitions from the desktop, CLI, and MCP surfaces.
-- History exports now use native save dialogs. Export checked rows, all matches, or the first N matches. CSV can include both messages, and HAR uses the shared encoder.
-- Added scrollable workspace tabs and a searchable Repeater picker with batch moves to groups.
-- Added a save prompt when closing a workspace with changes. Scope and rules are restored from saved projects. Opening a SQLite project uses a working copy.
-- Added a persistent custom interface font size. HTTP message editor sizing remains independent.
-- Updated the release smoke check, contributor guide, and generated MCP catalog.
+This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension).
+
+### Key Changes in `v2.6.2`
+- **Active Scanner Complete Reconstruction:** Added dedicated Scan Launcher (`1. Target`, `2. Config`, `3. Points`, `4. Pool & Start`), 6-tab Task Workspace (`Overview`, `Items`, `Logger`, `Findings`, `Events`, `Audit`), full SQLite scan persistence, accurate network/check/point counters, resource-pool concurrency & `429 Retry-After` backoff, scope enforcement, and unified `All Findings` inside Scanner.
+- **WebSockets & Filtering:** Fixed session table column responsiveness, added `SortableTh` sorting, `Time` column, custom upgrade headers & `Sec-WebSocket-Protocol` drawer, `In-Scope` / `Regex` / `Case` / `!Not` / `Annotation` filters, and frame right-click actions (Replay, Composer, Fuzz Template, Note, Highlight, Decoder, Comparer).
+- **Intruder, Repeater, Decoder & UI Consistency:** Added `Auto §`, `Undo Sort`, extended body/method conversions (`XML`, `GraphQL`, `Plain`, `PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`), expanded Decoder `Smart Decode` & codecs (`%XX`, HTML Dec/Hex, `%uXXXX`, `\xXX`, `Base32`, `Octal`), fixed custom font persistence, compacted Repeater/Intruder tab bars and context menus, and smoothed split-resizing.
+
+### Release Artifacts (`v2.6.2`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.6.2_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.6.2_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.6.2-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.6.2-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.6.2.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
 
 ## Version 2.6.1
 

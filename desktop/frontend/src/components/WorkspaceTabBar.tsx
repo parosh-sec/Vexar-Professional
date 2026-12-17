@@ -45,6 +45,7 @@ export default function WorkspaceTabBar({ label, activeId, options, onSelect, ac
       updateEdges();
     });
     observer.observe(strip);
+    for (const child of strip.children) observer.observe(child);
     return () => observer.disconnect();
   }, [activeId, options.length]);
 
@@ -55,10 +56,10 @@ export default function WorkspaceTabBar({ label, activeId, options, onSelect, ac
       </div>
       <div className="workspace-tab-actions">
         {options.length > 1 && <>
-          <div className="workspace-tab-arrows" role="group" aria-label="Scroll tabs">
+          {(edges.left || edges.right) && <div className="workspace-tab-arrows" role="group" aria-label="Scroll tabs">
             <button type="button" aria-label="Scroll tabs left" title="Scroll tabs left" disabled={!edges.left} onClick={() => scrollTabs(-1)}><Icon name="chevron-right" size={13} /></button>
             <button type="button" aria-label="Scroll tabs right" title="Scroll tabs right" disabled={!edges.right} onClick={() => scrollTabs(1)}><Icon name="chevron-right" size={13} /></button>
-          </div>
+          </div>}
           {!picker && <SelectMenu
             value={activeId}
             triggerLabel={`Tabs (${options.length})`}

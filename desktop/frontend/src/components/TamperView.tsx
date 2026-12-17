@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { api, on, TamperLogEntry, TamperScriptItem, TamperState, copyText } from "../lib/api";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import { promptDialog } from "../lib/dialogs";
 import ResizableSplit from "./ResizableSplit";
 import Icon from "./Icon";
@@ -260,39 +260,30 @@ export default function TamperView() {
     }
   };
 
-  const handleToggle = async () => {
-    const nextState = !enabled;
-    try {
-      if (nextState) {
-        await api.tamperSetScript(script);
+  const handleToggle = () => {
+    const next = !enabled;
+    return runToast(async () => {
+      try {
+        if (next) await api.tamperSetScript(script);
+        await api.tamperSetEnabled(next);
+        setEnabled(next);
+        setStatusMsg(next ? "Tamper engine active." : "Tamper engine paused.");
+        notify(next ? "Tamper engine enabled" : "Tamper engine disabled", next ? "info" : "ok");
+      } catch (err: any) {
+        setStatusMsg(`Error: ${err?.message || err}`);
+        throw err;
       }
-      await api.tamperSetEnabled(nextState);
-      setEnabled(nextState);
-      setStatusMsg(nextState ? "Tamper engine active." : "Tamper engine paused.");
-      notify(nextState ? "Tamper engine enabled" : "Tamper engine disabled", nextState ? "info" : "ok");
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      setStatusMsg(`Error: ${msg}`);
-      notify(`Error: ${msg}`, "error");
-    }
+    });
   };
 
   const handleTestRun = async () => {
     setTesting(true);
-    try {
-      // First save current script
+    await runToast(async () => {
       await api.tamperSetScript(script);
       const testLogs = await api.tamperTestRun();
-      if (testLogs && testLogs.length > 0) {
-        setLogs((prev) => [...testLogs.reverse(), ...prev.slice(0, 999)]);
-      }
-      notify("Dry run completed successfully. View execution console.", "ok");
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      notify(`Dry run failed: ${msg}`, "error");
-    } finally {
-      setTesting(false);
-    }
+      if (testLogs?.length) setLogs((prev) => [...testLogs.reverse(), ...prev.slice(0, 999)]);
+    }, "Dry run completed successfully. View execution console.");
+    setTesting(false);
   };
 
   const handleClearLogs = async () => {
@@ -359,7 +350,7 @@ export default function TamperView() {
 
   // Code editor subcomponent
   const renderEditor = () => (
-    <div className="split-v" style={{ minWidth: 0 }}>
+    <div className="split-v mw0">
       <div className="toolbar workbench-bar">
         <b>Script editor</b>
         <span className="dim mono">{scriptLines.length} lines, {script.length} bytes</span>
@@ -382,14 +373,11 @@ export default function TamperView() {
             const next = selectedLibId
               ? library.map((x) => (x.id === selectedLibId ? { ...x, name: item.name, code: script } : x))
               : [...library, item];
-            try {
+            await runToast(async () => {
               await api.tamperSetLibrary(next);
               setLibrary(next);
               setSelectedLibId(item.id);
-              notify("Saved script to multi-script library.", "ok");
-            } catch (err: any) {
-              notify(`Library error: ${err?.message ?? err}`, "error");
-            }
+            }, "Saved script to multi-script library.");
           }}
         >
           + Save to Library ({library.length})
@@ -423,7 +411,7 @@ export default function TamperView() {
         </button>
       </div>
 
-      <div className="f1 pr oh" style={{ display: "flex", background: "var(--bg)" }}>
+      <div className="f1 pr oh df" style={{ background: "var(--bg)" }}>
         <LazyCodeEditor
           ref={editorRef}
           value={script}

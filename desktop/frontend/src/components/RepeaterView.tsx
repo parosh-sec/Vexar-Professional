@@ -426,63 +426,42 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const [showDiff, setShowDiff] = useState(false);
   const [diff, setDiff] = useState<DiffResult | null>(null);
 
-  const send = async (t: LocalTab) => {
+  const syncHttpVersion = (id: number, scheme: string, host: string, raw: string, isBin: boolean, protoMode: string, respProto?: string) => {
+    if (isBin || protoMode === "raw" || !respProto) return raw;
+    const ver = protoMode === "http2" || (protoMode === "auto" && respProto.startsWith("HTTP/2")) ? "HTTP/2" : "HTTP/1.1";
+    const synced = setRequestHttpVersion(raw, ver);
+    if (synced !== raw) void api.repeaterUpdate(id, scheme, host, synced).catch(() => {});
+    return synced;
+  };
+
+  const runTabSend = async (t: LocalTab, errLabel: string, exec: (outgoing: string) => Promise<void>) => {
     setShowPreviousResponse(false);
     setSelectedHopIdx(null);
     if (active === t.id) { sendSelectionSeq.current++; setSelectedSendIndex(null); setSelectedSend(null); }
-    const outgoingRaw = t.preserveCL ? t.raw : applyAutoContentLength(t.raw);
-    if (outgoingRaw !== t.raw) patch(t.id, { raw: outgoingRaw });
+    const outgoing = t.preserveCL ? t.raw : applyAutoContentLength(t.raw);
+    if (outgoing !== t.raw) patch(t.id, { raw: outgoing });
     patch(t.id, { sending: true });
     try {
-      await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
+      await api.repeaterUpdate(t.id, t.scheme, t.host, outgoing);
       await saveTabConfig(t);
-      const resp = await api.repeaterSendConfigured(
-        t.id,
-        t.protocol || "auto",
-        t.redirectPolicy,
-        t.maxRedirects,
-        t.preserveCL
-      );
-      const protoMode = t.protocol || "auto";
-      let syncedRaw = outgoingRaw;
-      if (!t.isBinary && protoMode !== "raw" && resp.proto) {
-        const lineVer = protoMode === "http2" || (protoMode === "auto" && resp.proto.startsWith("HTTP/2"))
-          ? "HTTP/2"
-          : "HTTP/1.1";
-        syncedRaw = setRequestHttpVersion(outgoingRaw, lineVer);
-        if (syncedRaw !== outgoingRaw) {
-          void api.repeaterUpdate(t.id, t.scheme, t.host, syncedRaw).catch(() => {});
-        }
-      }
-      patch(t.id, { raw: syncedRaw, prevResponse: t.response, response: resp, sending: false });
+      await exec(outgoing);
     } catch (e: any) {
       patch(t.id, { sending: false });
-      notify(`Repeater send failed: ${e?.message ?? e}`, "error");
+      notify(`${errLabel}: ${e?.message ?? e}`, "error");
     }
   };
 
-  const followRedirect = async (t: LocalTab) => {
-    setShowPreviousResponse(false);
-    setSelectedHopIdx(null);
-    if (active === t.id) { sendSelectionSeq.current++; setSelectedSendIndex(null); setSelectedSend(null); }
-    const outgoingRaw = t.preserveCL ? t.raw : applyAutoContentLength(t.raw);
-    patch(t.id, { sending: true });
-    try {
-      await api.repeaterUpdate(t.id, t.scheme, t.host, outgoingRaw);
-      await saveTabConfig(t);
+  const send = (t: LocalTab) =>
+    runTabSend(t, "Repeater send failed", async (outgoingRaw) => {
+      const resp = await api.repeaterSendConfigured(t.id, t.protocol || "auto", t.redirectPolicy, t.maxRedirects, t.preserveCL);
+      const syncedRaw = syncHttpVersion(t.id, t.scheme, t.host, outgoingRaw, Boolean(t.isBinary), t.protocol || "auto", resp.proto);
+      patch(t.id, { raw: syncedRaw, prevResponse: t.response, response: resp, sending: false });
+    });
+
+  const followRedirect = (t: LocalTab) =>
+    runTabSend(t, "Follow redirect failed", async () => {
       const res = await api.repeaterFollowRedirect(t.id);
-      const protoMode = t.protocol || "auto";
-      let nextTabRaw = res.tab.raw;
-      if (!res.tab.isBinary && protoMode !== "raw") {
-        const lineVer =
-          protoMode === "http2" || (protoMode === "auto" && res.response?.proto?.startsWith("HTTP/2"))
-            ? "HTTP/2"
-            : "HTTP/1.1";
-        nextTabRaw = setRequestHttpVersion(nextTabRaw, lineVer);
-        if (nextTabRaw !== res.tab.raw) {
-          void api.repeaterUpdate(t.id, res.tab.scheme, res.tab.host, nextTabRaw).catch(() => {});
-        }
-      }
+      const nextTabRaw = syncHttpVersion(t.id, res.tab.scheme, res.tab.host, res.tab.raw, Boolean(res.tab.isBinary), t.protocol || "auto", res.response?.proto);
       patch(t.id, {
         scheme: res.tab.scheme,
         host: res.tab.host,
@@ -493,11 +472,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
         response: res.response,
         sending: false,
       });
-    } catch (e: any) {
-      patch(t.id, { sending: false });
-      notify(`Follow redirect failed: ${e?.message ?? e}`, "error");
-    }
-  };
+    });
 
   // Group execution: concurrent or sequential requests.
   const sendGroupMode = async (

@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, StoredCookie, TrustStatus } from "../lib/api";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import { confirmDialog } from "../lib/dialogs";
 import { ThemePicker } from "./ThemeToggle";
 import {
@@ -203,25 +203,30 @@ export default function SettingsView() {
     };
   }, []);
 
-  const changeTrust = async (install: boolean) => {
+  const runCaAction = async (fn: () => Promise<string | void>, busy = false, withToast = false) => {
     setCaMsg(null);
-    setTrustBusy(true);
+    if (busy) setTrustBusy(true);
     try {
-      setTrust(install ? await api.installCA() : await api.removeCA());
-      const text = install
-        ? `Installed and trusted on ${platform}.`
-        : `Removed from ${platform}.`;
-      setCaMsg({ ok: true, text });
-      notify(text, "ok");
+      const msg = await fn();
+      if (msg) {
+        setCaMsg({ ok: true, text: msg });
+        if (withToast) notify(msg, "ok");
+      }
     } catch (e: any) {
       const text = String(e?.message ?? e);
       setCaMsg({ ok: false, text });
-      notify(text, "error");
-      api.getTrustStatus().then(setTrust).catch(() => { });
+      if (withToast) notify(text, "error");
+      if (busy) api.getTrustStatus().then(setTrust).catch(() => {});
     } finally {
-      setTrustBusy(false);
+      if (busy) setTrustBusy(false);
     }
   };
+
+  const changeTrust = (install: boolean) =>
+    runCaAction(async () => {
+      setTrust(install ? await api.installCA() : await api.removeCA());
+      return install ? `Installed and trusted on ${platform}.` : `Removed from ${platform}.`;
+    }, true, true);
 
   const saveNetwork = async () => {
     setNetworkBusy(true);
@@ -236,19 +241,13 @@ export default function SettingsView() {
     }
   };
 
-
-  const exportCA = async () => {
-    setCaMsg(null);
-    try {
+  const exportCA = () =>
+    runCaAction(async () => {
       const path = await api.exportRootCA();
-      if (path) {
-        setCaMsg({ ok: true, text: `Saved to ${path}` });
-        notify("Root certificate exported.", "ok");
-      }
-    } catch (e: any) {
-      setCaMsg({ ok: false, text: String(e?.message ?? e) });
-    }
-  };
+      if (!path) return;
+      notify("Root certificate exported.", "ok");
+      return `Saved to ${path}`;
+    });
 
   const handleRegenerate = async () => {
     if (
@@ -256,25 +255,13 @@ export default function SettingsView() {
         "Regenerate the VEXAR Root certificate authority?\n\nWarning: This generates a new private key and root certificate. All previously signed certificates will become untrusted, and you will need to re-install/trust the new root CA in your browser and operating system.\n\nAre you sure you want to proceed?",
         { title: "Regenerate Root CA", confirmLabel: "Regenerate CA", danger: true }
       ))
-    ) {
-      return;
-    }
-    setCaMsg(null);
-    try {
-      const newInfo = await api.regenerateCA();
-      setInfo(newInfo);
-      const newPEM = await api.getRootCA();
-      setCa(newPEM);
+    ) return;
+    await runCaAction(async () => {
+      setInfo(await api.regenerateCA());
+      setCa(await api.getRootCA());
       notify("VEXAR Root CA regenerated successfully.", "ok");
-      setCaMsg({
-        ok: true,
-        text: "New CA generated. Re-install or trust it in your browsers to intercept HTTPS.",
-      });
-    } catch (e: any) {
-      const text = String(e?.message ?? e);
-      setCaMsg({ ok: false, text });
-      notify(text, "error");
-    }
+      return "New CA generated. Re-install or trust it in your browsers to intercept HTTPS.";
+    }, false, true);
   };
 
   const copy = async (text: string, label: string) => {
@@ -543,15 +530,10 @@ export default function SettingsView() {
                   <CheckPill label="Invisible" checked={extraInvisible} onChange={setExtraInvisible} />
                   <CheckPill label="HTTP/2" checked={extraH2} onChange={setExtraH2} />
                   <button
-                    onClick={async () => {
-                      try {
-                        await api.startExtraListener(extraAddr, extraInvisible, extraH2);
-                        setExtraListeners(await api.getExtraListeners());
-                        notify(`Listener started on ${extraAddr}`, "ok");
-                      } catch (e: any) {
-                        notify(String(e?.message ?? e), "error");
-                      }
-                    }}
+                    onClick={() => void runToast(async () => {
+                      await api.startExtraListener(extraAddr, extraInvisible, extraH2);
+                      setExtraListeners(await api.getExtraListeners());
+                    }, `Listener started on ${extraAddr}`)}
                   >
                     + Start Listener
                   </button>
@@ -591,9 +573,7 @@ export default function SettingsView() {
                       const patchCert = (patch: Partial<typeof cc>) =>
                         setNetwork((p) => ({ ...p, clientCerts: (p.clientCerts || []).map((x, i) => (i === idx ? { ...x, ...patch } : x)) }));
                       const loadPem = (field: "certPem" | "keyPem") => {
-                        const inp = document.createElement("input");
-                        inp.type = "file";
-                        inp.accept = ".pem,.crt,.cer,.key";
+                        const inp = Object.assign(document.createElement("input"), { type: "file", accept: ".pem,.crt,.cer,.key" });
                         inp.onchange = () => {
                           const f = inp.files?.[0];
                           if (!f) return;
@@ -614,8 +594,9 @@ export default function SettingsView() {
                             <button type="button" className="danger" onClick={() => setNetwork((p) => ({ ...p, clientCerts: (p.clientCerts || []).filter((_, i) => i !== idx) }))}>Remove</button>
                           </div>
                           <div className="intruder-form-grid">
-                            <textarea rows={3} className="mono fs11 p6" placeholder="-----BEGIN CERTIFICATE-----" value={cc.certPem} onChange={(e) => patchCert({ certPem: e.target.value })} />
-                            <textarea rows={3} className="mono fs11 p6" placeholder="-----BEGIN PRIVATE KEY-----" value={cc.keyPem} onChange={(e) => patchCert({ keyPem: e.target.value })} />
+                            {([["-----BEGIN CERTIFICATE-----", "certPem"], ["-----BEGIN PRIVATE KEY-----", "keyPem"]] as const).map(([ph, fld]) => (
+                              <textarea key={fld} rows={3} className="mono fs11 p6" placeholder={ph} value={cc[fld]} onChange={(e) => patchCert({ [fld]: e.target.value })} />
+                            ))}
                           </div>
                         </div>
                       );
@@ -705,14 +686,7 @@ export default function SettingsView() {
                     </button>
                     <button
                       className="primary"
-                      onClick={async () => {
-                        try {
-                          await api.setSessionRules(sessionRules);
-                          notify("Session rules saved with project.", "ok");
-                        } catch (e: any) {
-                          notify(String(e?.message ?? e), "error");
-                        }
-                      }}
+                      onClick={() => void runToast(() => api.setSessionRules(sessionRules), "Session rules saved with project.")}
                     >
                       Save Rules
                     </button>
@@ -732,14 +706,10 @@ export default function SettingsView() {
                         <SelectMenu ariaLabel="Session rule trigger" value={rule.trigger} options={TRIGGER_OPTIONS} onChange={(val) => patchRule({ trigger: val as "before_send" | "on_status" })} />
                         <input className="mono" style={{ width: 140 }} placeholder="Host scope (blank=all)" value={rule.scopeHost || ""} onChange={(e) => patchRule({ scopeHost: e.target.value })} />
                         <button
-                          onClick={async () => {
-                            try {
-                              const updated = await api.runSessionMacro(rule.macro, "GET / HTTP/1.1\r\nHost: " + (rule.macro.steps[0]?.host || "example.com") + "\r\n\r\n");
-                              setMacroTestOut(updated.updatedRaw || JSON.stringify(updated, null, 2));
-                            } catch (e: any) {
-                              notify(String(e?.message ?? e), "error");
-                            }
-                          }}
+                          onClick={() => void runToast(async () => {
+                            const updated = await api.runSessionMacro(rule.macro, "GET / HTTP/1.1\r\nHost: " + (rule.macro.steps[0]?.host || "example.com") + "\r\n\r\n");
+                            setMacroTestOut(updated.updatedRaw || JSON.stringify(updated, null, 2));
+                          })}
                         >
                           Test Macro
                         </button>
@@ -773,14 +743,7 @@ export default function SettingsView() {
                   <h3>Resource pools</h3>
                   <button
                     className="primary"
-                    onClick={async () => {
-                      try {
-                        await api.setResourcePools(pools);
-                        notify("Resource pools saved.", "ok");
-                      } catch (e: any) {
-                        notify(String(e?.message ?? e), "error");
-                      }
-                    }}
+                    onClick={() => void runToast(() => api.setResourcePools(pools), "Resource pools saved.")}
                   >
                     Save Pools
                   </button>
@@ -823,21 +786,14 @@ export default function SettingsView() {
                       key={p.id}
                       type="button"
                       className={perf?.preset === p.id ? "primary" : ""}
-                      onClick={async () => {
-                        try {
-                          const next = await api.applyPerformancePreset(p.id);
-                          setPerf(next);
-                          if (p.id === "low-end") {
-                            setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: true }));
-                          } else if (appearance.reducedEffects) {
-                            setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: false }));
-                          }
-                          api.getHistoryStats().then(setHistStats).catch(() => { });
-                          notify(`Applied ${p.label} profile.`, "ok");
-                        } catch (e: any) {
-                          notify(String(e?.message ?? e), "error");
+                      onClick={() => void runToast(async () => {
+                        const next = await api.applyPerformancePreset(p.id);
+                        setPerf(next);
+                        if (p.id === "low-end") {
+                          setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: true }));
                         }
-                      }}
+                        api.getHistoryStats().then(setHistStats).catch(() => {});
+                      }, `Applied ${p.label} profile.`)}
                     >
                       {p.label}
                     </button>
@@ -865,16 +821,11 @@ export default function SettingsView() {
                     <div className="row mt10">
                       <button
                         className="primary"
-                        onClick={async () => {
-                          try {
-                            const saved = await api.setPerformanceSettings(perf);
-                            setPerf(saved);
-                            api.getHistoryStats().then(setHistStats).catch(() => { });
-                            notify("Performance & retention settings saved.", "ok");
-                          } catch (e: any) {
-                            notify(String(e?.message ?? e), "error");
-                          }
-                        }}
+                        onClick={() => void runToast(async () => {
+                          const saved = await api.setPerformanceSettings(perf);
+                          setPerf(saved);
+                          api.getHistoryStats().then(setHistStats).catch(() => {});
+                        }, "Performance & retention settings saved.")}
                       >
                         Save limits
                       </button>
@@ -935,11 +886,22 @@ export default function SettingsView() {
                     <label htmlFor="custom-interface-font-size">Custom interface font size (px)</label>
                     <input id="custom-interface-font-size" type="number" min={MIN_UI_FONT_SIZE} max={MAX_UI_FONT_SIZE}
                       step={0.5} value={customFontDraft} style={{ width: "6rem" }}
-                      onChange={(event) => setCustomFontDraft(event.target.value)}
+                      onChange={(event) => {
+                        const v = event.target.value;
+                        setCustomFontDraft(v);
+                        const num = Number(v);
+                        if (v.trim() && Number.isFinite(num) && num >= MIN_UI_FONT_SIZE && num <= MAX_UI_FONT_SIZE) {
+                          applyFontSize("custom", num);
+                        }
+                      }}
                       onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
                       onBlur={() => {
-                        if (customFontDraft.trim()) applyFontSize("custom", Number(customFontDraft));
-                        else setCustomFontDraft(String(getCustomFontSize()));
+                        if (customFontDraft.trim()) {
+                          applyFontSize("custom", Number(customFontDraft));
+                          setCustomFontDraft(String(getCustomFontSize()));
+                        } else {
+                          setCustomFontDraft(String(getCustomFontSize()));
+                        }
                       }} />
                   </div>
                 )}

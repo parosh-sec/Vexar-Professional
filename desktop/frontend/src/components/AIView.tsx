@@ -85,43 +85,20 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const change = async (
-    enabled: boolean,
-    level: MCPLevel,
-    mask: boolean,
-    allowDelete: boolean
-  ) => {
+  const runMcp = async (fn: () => Promise<void>) => {
     setMsg(null);
     setBusy(true);
-    try {
-      const s = await api.setMCPSettings(enabled, level, mask, allowDelete);
-      apply(s);
-      if (enabled !== st?.enabled) setActivity([]);
-    } catch (e) {
-      setMsg({ ok: false, text: errText(e) });
-    } finally {
-      setBusy(false);
-    }
+    try { await fn(); } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(false); }
   };
 
-  const changeAutomation = async (
-    fullRaw: boolean,
-    budget: number,
-    unlimitedBudget: boolean,
-    maxBodyBytes: number,
-    allowAllScope: boolean
-  ) => {
-    setMsg(null);
-    setBusy(true);
-    try {
-      const s = await api.setMCPAutomationSettings(fullRaw, budget, unlimitedBudget, maxBodyBytes, allowAllScope);
-      apply(s);
-    } catch (e: any) {
-      setMsg({ ok: false, text: errText(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const change = (enabled: boolean, level: MCPLevel, mask: boolean, allowDelete: boolean) =>
+    runMcp(async () => {
+      apply(await api.setMCPSettings(enabled, level, mask, allowDelete));
+      if (enabled !== st?.enabled) setActivity([]);
+    });
+
+  const changeAutomation = (fullRaw: boolean, budget: number, unlimitedBudget: boolean, maxBodyBytes: number, allowAllScope: boolean) =>
+    runMcp(async () => { apply(await api.setMCPAutomationSettings(fullRaw, budget, unlimitedBudget, maxBodyBytes, allowAllScope)); });
 
   const newToken = async () => {
     if (
@@ -129,16 +106,12 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
         "Remote MCP clients will need the new token. Local stdio clients, including Codex, read it automatically through the VEXAR bridge.\n\nCreate a new token?",
         { title: "Regenerate MCP Token", confirmLabel: "Regenerate", danger: true }
       ))
-    )
-      return;
-    setMsg(null);
-    try {
+    ) return;
+    await runMcp(async () => {
       apply(await api.regenerateMCPToken());
       setActivity([]);
       setMsg({ ok: true, text: "Token changed. Reconfigure remote clients; local stdio clients will reconnect through the bridge." });
-    } catch (e) {
-      setMsg({ ok: false, text: errText(e) });
-    }
+    });
   };
 
   const addToDesktop = async () => {

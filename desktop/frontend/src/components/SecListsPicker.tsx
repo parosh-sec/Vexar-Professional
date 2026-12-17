@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, IntruderPayloadMeta, WordlistFileInfo } from "../lib/api";
-import { notify } from "../lib/toast";
+import { notify, runToast } from "../lib/toast";
 import Icon from "./Icon";
 import SelectMenu from "./SelectMenu";
 import Tooltip from "./Tooltip";
@@ -190,25 +190,21 @@ export default function SecListsPicker({
     [builtinEntries, selectedBuiltin]
   );
 
-  const browseFolder = async () => {
-    try {
+  const browseFolder = () =>
+    void runToast(async () => {
       const picked = await api.chooseWordlistsFolder();
       if (picked) {
         setRoot(picked);
         setSourceTab("local");
         setFolders((prev) => (prev.includes(picked) ? prev : [picked, ...prev]));
       }
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    }
-  };
+    });
 
   const previewLocalFile = async (item: WordlistFileInfo) => {
     setSelectedFile(item);
     setPreviewLoading(true);
     try {
-      const lines = await api.previewWordlistFile(item.path);
-      setFilePreview(lines);
+      setFilePreview(await api.previewWordlistFile(item.path));
     } catch {
       setFilePreview([]);
     } finally {
@@ -222,18 +218,15 @@ export default function SecListsPicker({
       return;
     }
     setBusyPath(item.path);
-    try {
+    await runToast(async () => {
       const lines = await api.loadWordlistFileLines(item.path, 50000);
-      if (lines.length === 0) {
+      if (!lines.length) {
         notify(`${item.name} is empty.`, "warn");
         return;
       }
       onLoadLines?.(lines, item.relPath);
-    } catch (e: any) {
-      notify(`Failed to read ${item.name}: ${e?.message ?? e}`, "error");
-    } finally {
-      setBusyPath("");
-    }
+    });
+    setBusyPath("");
   };
 
   const handleUseBuiltin = (entry: (typeof builtinEntries)[number]) => {

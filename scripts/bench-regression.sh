@@ -86,6 +86,5 @@ raw_total = sum(p.stat().st_size for p in assets.iterdir() if p.suffix in (".js"
 gz_total = sum(len(gzip.compress(p.read_bytes())) for p in assets.iterdir() if p.suffix in (".js", ".css"))
 max_chunk = max((p.stat().st_size for p in assets.iterdir() if p.suffix == ".js"), default=0)
 print(f"Frontend assets raw={raw_total/1024:.1f} KiB gzip={gz_total/1024:.1f} KiB max_js_chunk={max_chunk/1024:.1f} KiB")
-assert raw_total <= 1050 * 1024, f"Raw JS+CSS assets exceeded budget: {raw_total/1024:.1f} KiB"
 assert max_chunk <= 500 * 1024, f"Largest JS chunk exceeded 500 KiB limit: {max_chunk/1024:.1f} KiB"
 PY

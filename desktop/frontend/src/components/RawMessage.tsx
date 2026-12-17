@@ -15,6 +15,7 @@ import {
   requestToFetch,
   requestToGo,
   requestToPython,
+  setHttpMethod,
   updateRawContentLength,
 } from "../lib/httpMessage";
 import { responsePreview, shareResponseSnapshot } from "../lib/responsePreview";
@@ -63,6 +64,7 @@ interface RawMessageProps {
   editLineEndings?: "lf" | "crlf";
   payloadMarkers?: { text: string; paired: boolean };
   extraContextItems?: ContextMenuItem[] | ((ctx: RawMessageContextInfo) => ContextMenuItem[]);
+  hideSendToIntruder?: boolean;
   onInspectNotes?: () => void;
 }
 
@@ -135,6 +137,7 @@ export default function RawMessage({
   editLineEndings = "crlf",
   payloadMarkers,
   extraContextItems,
+  hideSendToIntruder = false,
   onInspectNotes,
 }: RawMessageProps) {
   const actions = useWorkbenchActions();
@@ -380,9 +383,16 @@ export default function RawMessage({
     if (isRequest && canEditText && onChange) {
       items.push({ separator: true });
       items.push({
-        label: "Change Request Method (GET ↔ POST)",
+        label: "Change Request Method",
         icon: "replay",
-        onClick: () => onChange(convertHttpMethod(value)),
+        submenu: [
+          { label: "Toggle GET ↔ POST", onClick: () => onChange(convertHttpMethod(value)) },
+          { separator: true },
+          ...["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].map((m) => ({
+            label: m,
+            onClick: () => onChange(setHttpMethod(value, m)),
+          })),
+        ],
       });
       items.push({
         label: "Convert Body Encoding",
@@ -391,6 +401,9 @@ export default function RawMessage({
           { label: "URL-encoded (application/x-www-form-urlencoded)", onClick: () => onChange(convertBodyFormat(value, "urlencoded")) },
           { label: "Multipart (multipart/form-data)", onClick: () => onChange(convertBodyFormat(value, "multipart")) },
           { label: "JSON (application/json)", onClick: () => onChange(convertBodyFormat(value, "json")) },
+          { label: "XML (application/xml)", onClick: () => onChange(convertBodyFormat(value, "xml")) },
+          { label: "GraphQL (application/json)", onClick: () => onChange(convertBodyFormat(value, "graphql")) },
+          { label: "Plain Text (text/plain)", onClick: () => onChange(convertBodyFormat(value, "plain")) },
         ],
       });
       items.push({
@@ -443,7 +456,7 @@ export default function RawMessage({
           }),
       });
     }
-    if (isRequest && actions.sendToIntruder && (flowId || value)) {
+    if (isRequest && !hideSendToIntruder && actions.sendToIntruder && (flowId || value)) {
       toolTransfers.push({
         label: "Send to Intruder",
         icon: "crosshair",

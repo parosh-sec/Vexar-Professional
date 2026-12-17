@@ -28,7 +28,7 @@ func TestClassifyErrorMessage(t *testing.T) {
 }
 
 func TestBuildTransportUsesPhaseTimeouts(t *testing.T) {
-	tr := buildTransport(SenderConfig{Timeout: 45 * time.Second, DialTimeout: 3 * time.Second, TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 20 * time.Second}, "http1", nil)
+	tr := buildTransport(SenderConfig{Timeout: 45 * time.Second, DialTimeout: 3 * time.Second, TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 20 * time.Second}, "http1", nil, nil)
 	if tr.TLSHandshakeTimeout != 4*time.Second || tr.ResponseHeaderTimeout != 20*time.Second {
 		t.Fatalf("phase timeouts not applied: tls=%s headers=%s", tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}

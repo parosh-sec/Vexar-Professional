@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 
-	"github.com/vexar/vexar/internal/history"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -14,13 +13,13 @@ func (a *App) projectFingerprint() ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	// Include history metadata without loading every captured body from disk.
+	// Metadata still needs a digest. History already records its mutations.
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	if err := enc.Encode(meta); err != nil {
 		return [32]byte{}, err
 	}
-	if err := enc.Encode(a.store.List(history.Filter{})); err != nil {
+	if err := enc.Encode(a.store.Revision()); err != nil {
 		return [32]byte{}, err
 	}
 	var fingerprint [32]byte

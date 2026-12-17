@@ -11,7 +11,6 @@ import (
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/repeater"
-	"github.com/vexar/vexar/internal/rules"
 	"github.com/vexar/vexar/internal/tamper"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -19,6 +18,7 @@ import (
 // ExportHAR prompts for a location and writes the captured history as a HAR
 // 1.2 archive. A cancelled dialog is a no-op.
 func (a *App) ExportHAR() error {
+	generation := a.workspaceGeneration.Load()
 	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
 		Title:           "Export HAR",
 		DefaultFilename: "vexar-export.har",
@@ -27,11 +27,7 @@ func (a *App) ExportHAR() error {
 	if err != nil || path == "" {
 		return err
 	}
-	data, err := har.Marshal(a.store.Snapshot(), appVersion)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
+	return a.exportHistoryAt(path, a.store.IDs(), generation)
 }
 
 // SaveFindingsCSV saves the filtered CSV prepared by the Findings view.
@@ -59,19 +55,32 @@ func (a *App) SaveHistoryExport(format, content string) (string, error) {
 
 // SaveHistoryHAR uses the same HAR encoder as workspace export.
 func (a *App) SaveHistoryHAR(ids []int64) (string, error) {
-	flows := make([]*proxy.Flow, 0, len(ids))
-	for _, id := range ids {
-		flow, ok := a.store.Get(id)
-		if !ok {
-			return "", fmt.Errorf("History exchange #%d is no longer available", id)
-		}
-		flows = append(flows, flow)
+	generation := a.workspaceGeneration.Load()
+	if a.ctx == nil {
+		return "", fmt.Errorf("desktop save dialog unavailable")
 	}
-	data, err := har.Marshal(flows, appVersion)
-	if err != nil {
+	path, err := wruntime.SaveFileDialog(a.ctx, wruntime.SaveDialogOptions{
+		Title: "Export history HAR", DefaultFilename: "vexar-history.har",
+		Filters: []wruntime.FileFilter{{DisplayName: "HAR archive (*.har)", Pattern: "*.har"}},
+	})
+	if err != nil || path == "" {
 		return "", err
 	}
-	return a.saveExport("Export History HAR", "vexar-history.har", "*.har", data)
+	if err := a.exportHistoryAt(path, ids, generation); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (a *App) exportHistoryAt(path string, ids []int64, generation uint64) error {
+	a.workspaceFiles.Lock()
+	defer a.workspaceFiles.Unlock()
+	if generation != a.workspaceGeneration.Load() {
+		return fmt.Errorf("workspace changed during export")
+	}
+	return writeExport(path, func(out *os.File) error {
+		return har.Write(out, appVersion, ids, a.store.Get)
+	})
 }
 
 func (a *App) saveCSV(csv, title, filename string) (string, error) {
@@ -90,7 +99,7 @@ func (a *App) saveExport(title, filename, pattern string, data []byte) (string, 
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeExport(path, func(f *os.File) error { _, err := f.Write(data); return err }); err != nil {
 		return "", fmt.Errorf("save export: %w", err)
 	}
 	return path, nil
@@ -149,6 +158,8 @@ func (a *App) syncRepeaterWorkspace(workspace []RepeaterTabView) {
 }
 
 func (a *App) saveProjectTo(path string) error {
+	a.workspaceFiles.Lock()
+	defer a.workspaceFiles.Unlock()
 	before, err := a.projectFingerprint()
 	if err != nil {
 		return err
@@ -264,6 +275,10 @@ func (a *App) buildProjectFile(includeFlows bool) (project.File, error) {
 // its contents, and tells the frontend to refresh. A cancelled dialog is a
 // no-op.
 func (a *App) LoadProject() (bool, error) {
+	before, err := a.projectFingerprint()
+	if err != nil {
+		return false, err
+	}
 	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
 		Title:   "Open VEXAR project",
 		Filters: []wruntime.FileFilter{{DisplayName: "VEXAR project (*.vexar.db, *.vexar.gz, *.json)", Pattern: "*.vexar.db;*.db;*.vexar.gz;*.vexar;*.json"}},
@@ -271,23 +286,32 @@ func (a *App) LoadProject() (bool, error) {
 	if err != nil || path == "" {
 		return false, err
 	}
-	if err := a.loadProjectFrom(path); err != nil {
+	if err := a.openProjectFrom(path, &before); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (a *App) loadProjectFrom(path string) error {
+func (a *App) loadProjectFrom(path string) error { return a.openProjectFrom(path, nil) }
+
+func (a *App) openProjectFrom(path string, before *[32]byte) error {
 	if isSQLiteProjectPath(path) {
-		return a.loadSQLiteWorkspace(path)
+		return a.openSQLiteWorkspace(path, before, false)
 	}
 	f, err := project.Load(path)
 	if err != nil {
 		return err
 	}
-	validatedRules := rules.NewSet()
-	if err := validatedRules.Replace(f.Rules); err != nil {
-		return fmt.Errorf("load project rules: %w", err)
+	if err := validateProject(f); err != nil {
+		return err
+	}
+	a.workspaceFiles.Lock()
+	defer a.workspaceFiles.Unlock()
+	if err := a.checkTransition(before, len(f.Flows)); err != nil {
+		return err
+	}
+	if err := a.applyProjectMetadata(f); err != nil {
+		return err
 	}
 	// Detach and close any active .vexar.db workspace before clearing store so
 	// loading a portable archive never deletes rows from an open database file on disk.
@@ -300,7 +324,6 @@ func (a *App) loadProjectFrom(path string) error {
 	if a.siteMap != nil {
 		a.siteMap.Clear()
 	}
-	a.scanner.Clear()
 	// Restore flows without triggering per-flow UI floods or redundant passive scans.
 	for _, fl := range f.FlowList() {
 		a.store.Add(fl)
@@ -309,9 +332,6 @@ func (a *App) loadProjectFrom(path string) error {
 		}
 	}
 	a.suppressEvents.Store(false)
-	if err := a.applyProjectMetadata(f); err != nil {
-		return err
-	}
 	a.markProjectClean()
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, "project:loaded", len(f.Flows))
@@ -320,6 +340,8 @@ func (a *App) loadProjectFrom(path string) error {
 }
 
 func (a *App) applyProjectMetadata(f project.File) error {
+	a.workspaceGeneration.Add(1)
+	a.historyExport.abort()
 	a.scanner.Restore(f.Findings)
 	a.ensureOrg().Restore(f.Organizer)
 	repTabs := make([]*repeater.Tab, 0, len(f.Repeater))
@@ -426,31 +448,45 @@ func (a *App) applyProjectMetadata(f project.File) error {
 
 // ImportHAR prompts for a HAR file and loads its entries into the history,
 // replacing the current capture (a HAR has no rules/scope of its own). The
-// scanner re-inspects imported flows. A cancelled dialog is a no-op.
+// import starts a fresh workspace. A cancelled dialog is a no-op.
 func (a *App) ImportHAR() error {
+	before, err := a.projectFingerprint()
+	if err != nil {
+		return err
+	}
 	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
-		Title:   "Import HAR",
+		Title:   "Replace workspace from HAR",
 		Filters: []wruntime.FileFilter{{DisplayName: "HAR archive (*.har, *.json)", Pattern: "*.har;*.json"}},
 	})
 	if err != nil || path == "" {
 		return err
 	}
-	return a.importHARFrom(path)
+	return a.readHAR(path, &before)
 }
 
-func (a *App) importHARFrom(path string) error {
+func (a *App) importHARFrom(path string) error { return a.readHAR(path, nil) }
+func (a *App) readHAR(path string, before *[32]byte) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	return a.importHARData(data)
+	return a.replaceWithHAR(data, before)
 }
 
-// importHARData merges HAR entries into the workspace. It backs both the file
+// importHARData replaces the workspace with a HAR. It backs both the file
 // dialog path and the MCP import tool.
-func (a *App) importHARData(data []byte) error {
+func (a *App) importHARData(data []byte) error { return a.replaceWithHAR(data, nil) }
+func (a *App) replaceWithHAR(data []byte, before *[32]byte) error {
 	flows, err := har.Unmarshal(data)
 	if err != nil {
+		return err
+	}
+	a.workspaceFiles.Lock()
+	defer a.workspaceFiles.Unlock()
+	if err := a.checkTransition(before, len(flows)); err != nil {
+		return err
+	}
+	if err := a.applyProjectMetadata(project.File{}); err != nil {
 		return err
 	}
 	// Detach and close any open .vexar.db before clearing captured flows.
@@ -463,8 +499,6 @@ func (a *App) importHARData(data []byte) error {
 	if a.siteMap != nil {
 		a.siteMap.Clear()
 	}
-	a.scanner.Clear()
-	a.rep.Restore(nil)
 	for _, fl := range flows {
 		a.store.Add(fl)
 		if a.siteMap != nil {

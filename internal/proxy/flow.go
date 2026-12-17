@@ -64,6 +64,8 @@ type Flow struct {
 	Edited        bool          `json:"edited,omitempty"`
 	IsStreaming   bool          `json:"isStreaming,omitempty"`
 	Proto         string        `json:"proto,omitempty"`
+	// TLS is the upstream peer certificate summary (HTTPS flows only).
+	TLS *TLSInfo `json:"tls,omitempty"`
 
 	Request  Message `json:"request"`
 	Response Message `json:"response"`
@@ -95,10 +97,11 @@ type Flow struct {
 // user can inspect the original 3xx status, Location, headers, and any block/loop
 // condition alongside the final response.
 type RedirectHop struct {
-	Hop           int         `json:"hop"`
-	Method        string      `json:"method"`
-	URL           string      `json:"url"`
-	Proto         string      `json:"proto,omitempty"`
+	Hop    int    `json:"hop"`
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	Proto  string `json:"proto,omitempty"`
+
 	StatusCode    int         `json:"statusCode"`
 	Location      string      `json:"location,omitempty"`
 	DurationMs    int64       `json:"durationMs"`

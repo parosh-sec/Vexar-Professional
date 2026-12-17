@@ -4,7 +4,9 @@ package pool
 
 import (
 	"context"
+	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,6 +16,9 @@ type Spec struct {
 	Name           string `json:"name"`
 	Concurrency    int    `json:"concurrency"`
 	RequestsPerSec int    `json:"requestsPerSec"` // 0 = unlimited RPS, concurrency-bound only
+	MinDelayMs     int    `json:"minDelayMs,omitempty"`
+	JitterMs       int    `json:"jitterMs,omitempty"`
+	PerHost        bool   `json:"perHost,omitempty"`
 }
 
 // DefaultSpecs returns standard presets matching common assessment tiers.
@@ -27,11 +32,16 @@ func DefaultSpecs() []Spec {
 
 // Limiter coordinates concurrency and optional requests-per-second pacing.
 type Limiter struct {
-	sem    chan struct{}
-	minGap time.Duration
+	spec     Spec
+	sem      chan struct{}
+	minGap   time.Duration
+	minDelay time.Duration
+	jitter   time.Duration
+	inFlight atomic.Int64
 
-	mu       sync.Mutex
-	nextSlot time.Time
+	mu           sync.Mutex
+	nextSlot     time.Time
+	backoffUntil time.Time
 }
 
 // NewLimiter constructs a concurrency + RPS limiter from Spec.
@@ -40,44 +50,126 @@ func NewLimiter(s Spec) *Limiter {
 	if conc <= 0 {
 		conc = 10
 	}
+	s.Concurrency = conc
 	var gap time.Duration
 	if s.RequestsPerSec > 0 {
 		gap = time.Second / time.Duration(s.RequestsPerSec)
 	}
-	return &Limiter{
-		sem:    make(chan struct{}, conc),
-		minGap: gap,
+	var minDelay, jitter time.Duration
+	if s.MinDelayMs > 0 {
+		minDelay = time.Duration(s.MinDelayMs) * time.Millisecond
 	}
+	if s.JitterMs > 0 {
+		jitter = time.Duration(s.JitterMs) * time.Millisecond
+	}
+	return &Limiter{
+		spec:     s,
+		sem:      make(chan struct{}, conc),
+		minGap:   gap,
+		minDelay: minDelay,
+		jitter:   jitter,
+	}
+}
+
+// Cap returns the configured maximum concurrency of this limiter.
+func (l *Limiter) Cap() int {
+	if l == nil {
+		return 10
+	}
+	return cap(l.sem)
+}
+
+// InFlight returns the current number of acquired concurrency slots.
+func (l *Limiter) InFlight() int {
+	if l == nil {
+		return 0
+	}
+	return int(l.inFlight.Load())
+}
+
+// Spec returns a copy of the Spec this limiter was constructed with.
+func (l *Limiter) Spec() Spec {
+	if l == nil {
+		return Spec{}
+	}
+	return l.spec
+}
+
+// NotifyRateLimited applies adaptive backoff to the shared pool when an
+// upstream responds with HTTP 429/503 or Retry-After.
+func (l *Limiter) NotifyRateLimited(retryAfter time.Duration) {
+	if l == nil {
+		return
+	}
+	if retryAfter <= 0 {
+		retryAfter = 1500 * time.Millisecond
+	}
+	if retryAfter > 30*time.Second {
+		retryAfter = 30 * time.Second
+	}
+	until := time.Now().Add(retryAfter)
+	l.mu.Lock()
+	if until.After(l.backoffUntil) {
+		l.backoffUntil = until
+	}
+	if until.After(l.nextSlot) {
+		l.nextSlot = until
+	}
+	l.mu.Unlock()
 }
 
 // Acquire reserves a concurrency slot and obeys any configured RPS spacing.
 // Call Release() when the request finishes.
 func (l *Limiter) Acquire(ctx context.Context) bool {
+	if l == nil {
+		return ctx.Err() == nil
+	}
 	select {
 	case <-ctx.Done():
 		return false
 	case l.sem <- struct{}{}:
 	}
+	l.inFlight.Add(1)
 	if !l.Pace(ctx) {
+		l.inFlight.Add(-1)
 		<-l.sem
 		return false
 	}
 	return true
 }
 
-// Pace enforces the configured RPS spacing for an already-held concurrency slot.
+// Pace enforces the configured RPS spacing, fixed delay, jitter, and backoff
+// for an already-held concurrency slot.
 func (l *Limiter) Pace(ctx context.Context) bool {
-	if l == nil || l.minGap <= 0 {
-		return true
+	if l == nil {
+		return ctx.Err() == nil
+	}
+	step := l.minGap
+	if l.minDelay > step {
+		step = l.minDelay
+	}
+	var extra time.Duration
+	if l.jitter > 0 {
+		extra = rand.N(l.jitter)
 	}
 	l.mu.Lock()
 	now := time.Now()
+	if step <= 0 && extra == 0 && !l.backoffUntil.After(now) {
+		l.mu.Unlock()
+		return ctx.Err() == nil
+	}
 	waitUntil := l.nextSlot
+	if l.backoffUntil.After(waitUntil) {
+		waitUntil = l.backoffUntil
+	}
 	if waitUntil.Before(now) {
 		waitUntil = now
 	}
-	l.nextSlot = waitUntil.Add(l.minGap)
+	l.nextSlot = waitUntil.Add(step + extra)
 	delay := time.Until(waitUntil)
+	if delay == 0 && extra > 0 && step == 0 {
+		delay = extra
+	}
 	l.mu.Unlock()
 	if delay > 0 {
 		timer := time.NewTimer(delay)
@@ -93,8 +185,12 @@ func (l *Limiter) Pace(ctx context.Context) bool {
 
 // Release frees one concurrency slot acquired by Acquire.
 func (l *Limiter) Release() {
+	if l == nil {
+		return
+	}
 	select {
 	case <-l.sem:
+		l.inFlight.Add(-1)
 	default:
 	}
 }
@@ -193,7 +289,8 @@ func (l *Limiter) matchesSpec(s Spec) bool {
 	if s.RequestsPerSec > 0 {
 		gap = time.Second / time.Duration(s.RequestsPerSec)
 	}
-	return cap(l.sem) == conc && l.minGap == gap
+	return cap(l.sem) == conc && l.minGap == gap &&
+		l.spec.MinDelayMs == s.MinDelayMs && l.spec.JitterMs == s.JitterMs && l.spec.PerHost == s.PerHost
 }
 
 // LimiterForKey returns a shared limiter for an arbitrary coordination key

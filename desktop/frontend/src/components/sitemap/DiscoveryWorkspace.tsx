@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, CrawlProgress, DiscoveryHit, DiscoveryProgress, on, TaskFlowSummary } from "../../lib/api";
 import { confirmDialog } from "../../lib/dialogs";
-import { notify } from "../../lib/toast";
+import { notify, runToast } from "../../lib/toast";
 import CheckPill from "../CheckPill";
 import EmptyState from "../EmptyState";
 import FloatingToolWindow from "../FloatingToolWindow";
@@ -183,8 +183,8 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
     };
   }, []);
 
-  const startCrawlRun = async (task: DiscoveryTaskSession) => {
-    try {
+  const startCrawlRun = (task: DiscoveryTaskSession) =>
+    void runToast(async () => {
       updateTask(task.id, (cur) => ({
         ...cur,
         entries: [],
@@ -213,21 +213,12 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
         useBrowser: task.crawlMode === "browser",
         excludePatterns,
       });
-      notify(
-        task.crawlMode === "passive" ? `Analyzing captured endpoints for ${task.name}…` : `${task.name} crawler started.`,
-        "ok"
-      );
-    } catch (e: any) {
-      notify(String(e?.message ?? e), "error");
-    }
-  };
+      notify(task.crawlMode === "passive" ? `Analyzing captured endpoints for ${task.name}…` : `${task.name} crawler started.`, "ok");
+    });
 
   const toggleCrawlPause = async (task: DiscoveryTaskSession) => {
-    const nextPaused = task.crawlProg?.status !== "paused";
-    const snap = await api.pauseCrawlTask(task.id, nextPaused).catch(() => null);
-    if (snap) {
-      updateTask(task.id, (cur) => ({ ...cur, crawlProg: snap }));
-    }
+    const snap = await api.pauseCrawlTask(task.id, task.crawlProg?.status !== "paused").catch(() => null);
+    if (snap) updateTask(task.id, (cur) => ({ ...cur, crawlProg: snap }));
   };
 
   const startDiscoveryRun = async (task: DiscoveryTaskSession) => {
@@ -240,46 +231,43 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
       discProg: { running: true, done: 0, total: 0, found: 0, rateLimited: 0, status: "running" },
       viewer: { ...cur.viewer, selectedId: null },
     }));
-    try {
-      const customPaths = task.discCustomPaths.split(/[\n,]+/).map((p) => p.trim()).filter(Boolean);
-      const extensions = task.discExtensions.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
-      const hideStatuses = task.discHideStatuses
-        .split(/[\s,]+/)
-        .map((n) => Number(n.trim()))
-        .filter((n) => Number.isFinite(n) && n > 0);
-      const hits = await api.runContentDiscoveryTask(task.id, {
-        baseUrl: task.discBaseUrl.trim(),
-        preset: task.discPreset,
-        wordlistPath: task.discWordlistPath || undefined,
-        customPaths: customPaths.length ? customPaths : undefined,
-        extensions: extensions.length ? extensions : undefined,
-        hideStatuses: hideStatuses.length ? hideStatuses : undefined,
-        followRedirects: task.discFollowRedirects,
-        concurrency: task.discConcurrency,
-        rateLimitMs: task.discRateLimitMs,
-        autoThrottle: task.discAutoThrottle,
-        maxRequests: task.discMaxRequests,
-      });
-      const entries = await api.getDiscoveryTaskEntries(task.id).catch(() => [] as TaskFlowSummary[]);
-      updateTask(task.id, (cur) => ({
-        ...cur,
-        discHits: hits,
-        entries: entries.length > cur.entries.length ? entries : cur.entries,
-        discBusy: false,
-      }));
-      notify(`${task.name} found ${hits.length} path(s).`, hits.length > 0 ? "ok" : "info");
-    } catch (e: any) {
-      updateTask(task.id, (cur) => ({ ...cur, discBusy: false }));
-      notify(String(e?.message ?? e), "error");
-    }
+    await runToast(async () => {
+      try {
+        const splitList = (raw: string) => raw.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+        const customPaths = task.discCustomPaths.split(/[\n,]+/).map((p) => p.trim()).filter(Boolean);
+        const extensions = splitList(task.discExtensions);
+        const hideStatuses = splitList(task.discHideStatuses).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+        const hits = await api.runContentDiscoveryTask(task.id, {
+          baseUrl: task.discBaseUrl.trim(),
+          preset: task.discPreset,
+          wordlistPath: task.discWordlistPath || undefined,
+          customPaths: customPaths.length ? customPaths : undefined,
+          extensions: extensions.length ? extensions : undefined,
+          hideStatuses: hideStatuses.length ? hideStatuses : undefined,
+          followRedirects: task.discFollowRedirects,
+          concurrency: task.discConcurrency,
+          rateLimitMs: task.discRateLimitMs,
+          autoThrottle: task.discAutoThrottle,
+          maxRequests: task.discMaxRequests,
+        });
+        const entries = await api.getDiscoveryTaskEntries(task.id).catch(() => [] as TaskFlowSummary[]);
+        updateTask(task.id, (cur) => ({
+          ...cur,
+          discHits: hits,
+          entries: entries.length > cur.entries.length ? entries : cur.entries,
+          discBusy: false,
+        }));
+        notify(`${task.name} found ${hits.length} path(s).`, hits.length > 0 ? "ok" : "info");
+      } catch (e) {
+        updateTask(task.id, (cur) => ({ ...cur, discBusy: false }));
+        throw e;
+      }
+    });
   };
 
   const toggleDiscoveryPause = async (task: DiscoveryTaskSession) => {
-    const nextPaused = task.discProg?.status !== "paused";
-    const snap = await api.pauseContentDiscoveryTask(task.id, nextPaused).catch(() => null);
-    if (snap) {
-      updateTask(task.id, (cur) => ({ ...cur, discProg: snap }));
-    }
+    const snap = await api.pauseContentDiscoveryTask(task.id, task.discProg?.status !== "paused").catch(() => null);
+    if (snap) updateTask(task.id, (cur) => ({ ...cur, discProg: snap }));
   };
 
   const isTaskActive = (t: DiscoveryTaskSession) =>
@@ -427,7 +415,34 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
         const isVisible = task.id === activeTask?.id;
         const active = isTaskActive(task);
         const paused = isTaskPaused(task);
-        return (
+                const statusPill = task.kind === "crawler"
+                  ? (task.crawlProg?.status && (
+                    <span className="pill">
+                      {task.crawlProg.status} · {task.crawlProg.visited} visited · {task.crawlProg.found} URLs · {task.crawlProg.mode}
+                      {task.crawlProg.rateLimited ? ` · ${task.crawlProg.rateLimited}× 429` : ""}
+                    </span>
+                  ))
+                  : (task.discProg && (active || task.discProg.total > 0) && (
+                    <span className="pill mono">
+                      {paused ? "paused · " : `${task.discProg.status} · `}
+                      {task.discProg.done}/{task.discProg.total} probed · {task.discProg.found} hits
+                      {task.discProg.rateLimited > 0 ? ` · ${task.discProg.rateLimited}× 429` : ""}
+                    </span>
+                  ));
+                const controls = (hideStart = false) => (
+                  <TaskControlBar
+                    active={active}
+                    paused={paused}
+                    hideStart={hideStart}
+                    startLabel={task.kind === "crawler" ? (task.crawlMode === "passive" ? "Analyze" : "Start Crawl") : "Run Discovery"}
+                    busyLabel={task.kind === "discovery" ? "Probing…" : undefined}
+                    disabledStart={task.kind === "crawler" ? !task.crawlSeedUrl.trim() : !task.discBaseUrl.trim()}
+                    onStart={() => void (task.kind === "crawler" ? startCrawlRun : startDiscoveryRun)(task)}
+                    onPauseToggle={() => void (task.kind === "crawler" ? toggleCrawlPause : toggleDiscoveryPause)(task)}
+                    onStop={() => void (task.kind === "crawler" ? api.stopCrawlTask : api.stopContentDiscoveryTask)(task.id)}
+                  />
+                );
+                return (
           <div key={task.id} className={isVisible ? "col-f1 oh" : "tab-panel"}>
             <div className={task.pane === "setup" ? "discovery-scroll-view" : "tab-panel"}>
               {task.kind === "crawler" ? (
@@ -435,12 +450,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                   <div className="row wrap">
                     <b>Target Spider &amp; Passive Route Extractor</b>
                     <span className="grow" />
-                    {task.crawlProg?.status && (
-                      <span className="pill">
-                        {task.crawlProg.status} · {task.crawlProg.visited} visited · {task.crawlProg.found} URLs · {task.crawlProg.mode}
-                        {task.crawlProg.rateLimited ? ` · ${task.crawlProg.rateLimited}× 429` : ""}
-                      </span>
-                    )}
+                    {statusPill}
                   </div>
 
                   <div className="row wrap">
@@ -474,77 +484,42 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                         </button>
                       ))}
                     </div>
-                    <TaskControlBar
-                      active={active}
-                      paused={paused}
-                      startLabel={task.crawlMode === "passive" ? "Analyze" : "Start Crawl"}
-                      disabledStart={!task.crawlSeedUrl.trim()}
-                      onStart={() => void startCrawlRun(task)}
-                      onPauseToggle={() => void toggleCrawlPause(task)}
-                      onStop={() => void api.stopCrawlTask(task.id)}
-                    />
+                    {controls()}
                   </div>
 
                   {task.crawlMode !== "passive" && (
                     <>
                       <div className="row wrap g10">
-                        <label className="field">
-                          Max Depth{" "}
-                          <NumberStepper
-                            ariaLabel="Max Depth"
-                            min={1}
-                            max={10}
-                            value={task.crawlDepth}
-                            onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlDepth: v }))}
+                        {([
+                          ["Max Depth", "crawlDepth", 1, 10, 1],
+                          ["Max Pages", "crawlMaxPages", 5, 1000, 25],
+                          ["Concurrency", "crawlConcurrency", 1, 10, 1],
+                          ["Delay (ms)", "crawlRateLimitMs", 0, 5000, 50],
+                        ] as const).map(([lbl, key, min, max, step]) => (
+                          <label key={key} className="field">
+                            {lbl}{" "}
+                            <NumberStepper
+                              ariaLabel={lbl}
+                              min={min}
+                              max={max}
+                              step={step}
+                              value={task[key]}
+                              onChange={(v) => updateTask(task.id, (c) => ({ ...c, [key]: v }))}
+                            />
+                          </label>
+                        ))}
+                        {([
+                          ["Auto-backoff on 429", "crawlAutoThrottle"],
+                          ["Skip media/fonts", "crawlSkipStatic"],
+                          ["Parse robots/sitemap", "crawlParseRobots"],
+                        ] as const).map(([lbl, key]) => (
+                          <CheckPill
+                            key={key}
+                            label={lbl}
+                            checked={task[key]}
+                            onChange={(v) => updateTask(task.id, (c) => ({ ...c, [key]: v }))}
                           />
-                        </label>
-                        <label className="field">
-                          Max Pages{" "}
-                          <NumberStepper
-                            ariaLabel="Max Pages"
-                            min={5}
-                            max={1000}
-                            step={25}
-                            value={task.crawlMaxPages}
-                            onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlMaxPages: v }))}
-                          />
-                        </label>
-                        <label className="field">
-                          Concurrency{" "}
-                          <NumberStepper
-                            ariaLabel="Concurrency"
-                            min={1}
-                            max={10}
-                            value={task.crawlConcurrency}
-                            onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlConcurrency: v }))}
-                          />
-                        </label>
-                        <label className="field">
-                          Delay (ms){" "}
-                          <NumberStepper
-                            ariaLabel="Crawl delay ms"
-                            min={0}
-                            max={5000}
-                            step={50}
-                            value={task.crawlRateLimitMs}
-                            onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlRateLimitMs: v }))}
-                          />
-                        </label>
-                        <CheckPill
-                          label="Auto-backoff on 429"
-                          checked={task.crawlAutoThrottle}
-                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlAutoThrottle: v }))}
-                        />
-                        <CheckPill
-                          label="Skip media/fonts"
-                          checked={task.crawlSkipStatic}
-                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlSkipStatic: v }))}
-                        />
-                        <CheckPill
-                          label="Parse robots/sitemap"
-                          checked={task.crawlParseRobots}
-                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, crawlParseRobots: v }))}
-                        />
+                        ))}
                       </div>
                       <label className="field w100">
                         <span>Exclude URL Substrings</span>
@@ -563,13 +538,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                   <div className="row wrap">
                     <b>Soft-404 Calibrated Content Discovery</b>
                     <span className="grow" />
-                    {task.discProg && (active || task.discProg.total > 0) && (
-                      <span className="pill mono">
-                        {paused ? "paused · " : ""}
-                        {task.discProg.done}/{task.discProg.total} probed · {task.discProg.found} hits
-                        {task.discProg.rateLimited > 0 ? ` · ${task.discProg.rateLimited}× 429` : ""}
-                      </span>
-                    )}
+                    {statusPill}
                   </div>
 
                   <div className="row wrap">
@@ -658,16 +627,7 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                     >
                       SecLists Library
                     </button>
-                    <TaskControlBar
-                      active={active}
-                      paused={paused}
-                      startLabel="Run Discovery"
-                      busyLabel="Probing…"
-                      disabledStart={!task.discBaseUrl.trim()}
-                      onStart={() => void startDiscoveryRun(task)}
-                      onPauseToggle={() => void toggleDiscoveryPause(task)}
-                      onStop={() => void api.stopContentDiscoveryTask(task.id)}
-                    />
+                    {controls()}
                   </div>
 
                   {(task.discWordlistPath || task.discLoadedFileName) && (
@@ -729,38 +689,23 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                   )}
 
                   <div className="row wrap g10">
-                    <label className="field">
-                      Concurrency{" "}
-                      <NumberStepper
-                        ariaLabel="Discovery concurrency"
-                        min={1}
-                        max={16}
-                        value={task.discConcurrency}
-                        onChange={(v) => updateTask(task.id, (c) => ({ ...c, discConcurrency: v }))}
-                      />
-                    </label>
-                    <label className="field">
-                      Delay (ms){" "}
-                      <NumberStepper
-                        ariaLabel="Discovery delay ms"
-                        min={0}
-                        max={5000}
-                        step={50}
-                        value={task.discRateLimitMs}
-                        onChange={(v) => updateTask(task.id, (c) => ({ ...c, discRateLimitMs: v }))}
-                      />
-                    </label>
-                    <label className="field">
-                      Max Requests{" "}
-                      <NumberStepper
-                        ariaLabel="Discovery max requests"
-                        min={10}
-                        max={20000}
-                        step={50}
-                        value={task.discMaxRequests}
-                        onChange={(v) => updateTask(task.id, (c) => ({ ...c, discMaxRequests: v }))}
-                      />
-                    </label>
+                    {([
+                      ["Concurrency", "discConcurrency", 1, 16, 1],
+                      ["Delay (ms)", "discRateLimitMs", 0, 5000, 50],
+                      ["Max Requests", "discMaxRequests", 10, 20000, 50],
+                    ] as const).map(([lbl, key, min, max, step]) => (
+                      <label key={key} className="field">
+                        {lbl}{" "}
+                        <NumberStepper
+                          ariaLabel={`Discovery ${lbl}`}
+                          min={min}
+                          max={max}
+                          step={step}
+                          value={task[key]}
+                          onChange={(v) => updateTask(task.id, (c) => ({ ...c, [key]: v }))}
+                        />
+                      </label>
+                    ))}
                     <CheckPill
                       label="Auto-backoff on 429"
                       checked={task.discAutoThrottle}
@@ -802,48 +747,10 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
 
             <div className={task.pane === "results" ? "col-f1 g8 oh p10" : "tab-panel"}>
               <div className="row wrap g8 sh0">
-                {task.kind === "crawler" ? (
-                  <>
-                    <span className="pill mono">{task.crawlSeedUrl}</span>
-                    {task.crawlProg?.status && (
-                      <span className="pill">
-                        {task.crawlProg.status} · {task.crawlProg.visited} visited · {task.crawlProg.found} URLs ·{" "}
-                        {task.crawlProg.mode}
-                      </span>
-                    )}
-                    <span className="grow" />
-                    <TaskControlBar
-                      active={active}
-                      paused={paused}
-                      startLabel={task.crawlMode === "passive" ? "Analyze" : "Start Crawl"}
-                      disabledStart={!task.crawlSeedUrl.trim()}
-                      onStart={() => void startCrawlRun(task)}
-                      onPauseToggle={() => void toggleCrawlPause(task)}
-                      onStop={() => void api.stopCrawlTask(task.id)}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <span className="pill mono">{task.discBaseUrl}</span>
-                    {task.discProg && (active || task.discProg.total > 0) && (
-                      <span className="pill mono">
-                        {paused ? "paused · " : `${task.discProg.status} · `}
-                        {task.discProg.done}/{task.discProg.total} probed · {task.discProg.found} hits
-                      </span>
-                    )}
-                    <span className="grow" />
-                    <TaskControlBar
-                      active={active}
-                      paused={paused}
-                      startLabel="Run Discovery"
-                      busyLabel="Probing…"
-                      disabledStart={!task.discBaseUrl.trim()}
-                      onStart={() => void startDiscoveryRun(task)}
-                      onPauseToggle={() => void toggleDiscoveryPause(task)}
-                      onStop={() => void api.stopContentDiscoveryTask(task.id)}
-                    />
-                  </>
-                )}
+                <span className="pill mono">{task.kind === "crawler" ? task.crawlSeedUrl : task.discBaseUrl}</span>
+                {statusPill}
+                <span className="grow" />
+                {controls()}
               </div>
 
               {(() => {
@@ -883,31 +790,12 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
                         maximized={task.maximized}
                         onMaximizedChange={(maximized) => updateTask(task.id, (c) => ({ ...c, maximized }))}
                         subtitle={
-                          task.kind === "crawler" ? (
-                            <>
-                              <span className="pill mono">{task.crawlSeedUrl}</span>
-                              {task.crawlProg?.status && <span className="pill">{task.crawlProg.status} · {task.crawlProg.visited} visited</span>}
-                            </>
-                          ) : (
-                            <>
-                              <span className="pill mono">{task.discBaseUrl}</span>
-                              {task.discProg && (active || task.discProg.total > 0) && (
-                                <span className="pill mono">
-                                  {paused ? "paused · " : ""}{task.discProg.done}/{task.discProg.total} probed · {task.discProg.found} hits
-                                </span>
-                              )}
-                            </>
-                          )
+                          <>
+                            <span className="pill mono">{task.kind === "crawler" ? task.crawlSeedUrl : task.discBaseUrl}</span>
+                            {statusPill}
+                          </>
                         }
-                        headerActions={
-                          <TaskControlBar
-                            active={active}
-                            paused={paused}
-                            hideStart
-                            onPauseToggle={() => void (task.kind === "crawler" ? toggleCrawlPause : toggleDiscoveryPause)(task)}
-                            onStop={() => void (task.kind === "crawler" ? api.stopCrawlTask : api.stopContentDiscoveryTask)(task.id)}
-                          />
-                        }
+                        headerActions={controls(true)}
                         onDock={() => updateTask(task.id, (c) => ({ ...c, popout: false, pane: "results" }))}
                         onClose={() => updateTask(task.id, (c) => ({ ...c, popout: false }))}
                       >
@@ -919,8 +807,8 @@ export default function DiscoveryWorkspace({ selectedOrigin }: Props) {
               })()}
             </div>
           </div>
-        );
-      })}
+                );
+              })}
     </div>
   );
 }

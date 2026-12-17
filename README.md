@@ -93,9 +93,17 @@ Configure client access and review permissions. **Live Calls** shows recorded cl
 
 ### 14. WebSocket
 
-Inspect captured sessions and their frames.
+Inspect captured sessions, replay or fuzz frames, and manage intercepted WebSocket messages.
 
 ![VEXAR WebSocket workspace](docs/screenshots/14-websocket.png)
+
+### 15. Active Scanner
+
+Launch task-isolated active audits, inspect per-request Logger traffic, review Audit Items & insertion points, and triage correlated findings.
+
+![VEXAR Active Scanner workspace](docs/screenshots/15-scanner.png)
+
+> Screenshots are captured in the **Light** (`Solid`) theme for visual consistency. Additional UI themes (**Solid Dark**, **Brutalist**, **Catppuccin Mocha**, and **Editorial Japandi**) are available under **Settings → Appearance**.
 
 </details>
 
@@ -193,8 +201,8 @@ Choose the file for your operating system and how you want to use VEXAR. Publish
 | I want to… | File | What to do |
 |---|---|---|
 | Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. Available where a release lists the EXE. See the source build instructions otherwise. |
-| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.6.1_amd64.deb` | Run `sudo apt install ./vexar_2.6.1_amd64.deb` in the download directory, then open VEXAR from the app menu. |
-| Run the desktop app on Linux x64 without a system package | `vexar-v2.6.1-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
+| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.6.2_amd64.deb` | Run `sudo apt install ./vexar_2.6.2_amd64.deb` in the download directory, then open VEXAR from the app menu. |
+| Run the desktop app on Linux x64 without a system package | `vexar-v2.6.2-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
 | Run VEXAR without a desktop window on Linux x64 | `vexar-cli-linux-amd64` | Run `chmod +x vexar-cli-linux-amd64`, then use `./vexar-cli-linux-amd64 -help`. |
 
 ### Windows first run
@@ -227,17 +235,17 @@ I don’t have a Mac handy. The first macOS smoke test is waiting for someone wi
 
 ### Building & Packaging
 ```bash
-# 1. Desktop GUI binary
+# 1. Desktop GUI binary (stripped)
 cd desktop
-wails build -tags webkit2_41 -clean
+wails build -s -tags webkit2_41 -clean
 ./build/bin/vexar
 
 # 2. Headless CLI binary
 cd ..
 go run ./cmd/vexar -help
 
-# 3. Package and verify v2.6.1 artifacts
-./scripts/package-release.sh v2.6.1
+# 3. Package and verify v2.6.2 artifacts
+./scripts/package-release.sh v2.6.2
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```
@@ -256,6 +264,8 @@ Set `VEXAR_DATA_DIR` to isolate configuration, certificates, and project data du
 | `desktop/frontend/src/` | React views, shared controls, styles, and the typed Wails bridge |
 | `extension/` | Chromium companion extension |
 | `scripts/` and `docs/` | Build, verification, and documentation tooling |
+
+**Workspace safety in the development version** · Opening another project or replacing a workspace from HAR prompts you to save unsaved work. After an unexpected shutdown, **Recover session history…** opens a copy of the history that reached disk. Use **Redacted CSV** for a numeric summary. Full projects and exports can contain private data. See the [project guide](docs/USER_GUIDE.md#12-projects-performance--exports) and [quality plan](docs/WORKSPACE_QUALITY.md).
 
 Scope, rules, and captured traffic belong to the workspace. Save a project to reopen that state later. Appearance, including custom interface font size, is stored separately. See the [contributor guide](docs/CONTRIBUTING.md) for module boundaries and verification commands.
 

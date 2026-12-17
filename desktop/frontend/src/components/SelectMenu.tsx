@@ -1,4 +1,4 @@
-import { CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CSSProperties, useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./Icon";
 
@@ -37,6 +37,7 @@ export default function SelectMenu({
   className = "",
   style,
 }: Props) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const [pos, setPos] = useState<{ top: number; left: number; minWidth: number; maxHeight: number }>({
@@ -115,7 +116,9 @@ export default function SelectMenu({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Tab") {
+        setOpen(false);
+      } else if (e.key === "Escape") {
         e.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
@@ -172,6 +175,15 @@ export default function SelectMenu({
         type="button"
         role="combobox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && options[activeIdx] ? listId + "-" + activeIdx : undefined}
+        onKeyDown={(event) => {
+          if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(true);
+          }
+        }}
         aria-haspopup="listbox"
         aria-label={ariaLabel}
         title={title}
@@ -188,6 +200,8 @@ export default function SelectMenu({
           <div
             ref={menuRef}
             role="listbox"
+            id={listId}
+            aria-label={ariaLabel}
             className="select-menu-popover glass-panel"
             style={{
               top: pos.top,
@@ -203,6 +217,9 @@ export default function SelectMenu({
                   key={`${opt.value}-${idx}`}
                   type="button"
                   role="option"
+                  tabIndex={-1}
+                  id={listId + "-" + idx}
+                  onMouseDown={(event) => event.preventDefault()}
                   aria-selected={isSelected}
                   disabled={opt.disabled}
                   className={`select-menu-option ${isSelected ? "selected" : ""} ${idx === activeIdx ? "active" : ""}`}
@@ -210,6 +227,7 @@ export default function SelectMenu({
                   onClick={() => {
                     if (opt.disabled) return;
                     onChange(opt.value);
+                    triggerRef.current?.focus();
                     setOpen(false);
                   }}
                 >
@@ -219,7 +237,7 @@ export default function SelectMenu({
               );
             })}
           </div>,
-          document.body
+          triggerRef.current?.closest("dialog[open]") ?? document.body
         )}
     </>
   );

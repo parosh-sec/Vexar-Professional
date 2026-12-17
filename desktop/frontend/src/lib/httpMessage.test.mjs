@@ -6,6 +6,7 @@ import {
   applyInspectorEdits,
   updateRawContentLength,
   convertHttpMethod,
+  setHttpMethod,
   convertBodyFormat,
   requestToCurl,
   requestToPython,
@@ -128,4 +129,23 @@ test("convertBodyFormat preserves whitespace/leading-zero strings rather than co
   assert.match(json, /"pin": "007"/);
   assert.match(json, /"blank": " "/);
   assert.match(json, /"num": 42/);
+});
+
+test("setHttpMethod and convertBodyFormat support XML, GraphQL, Plain, and arbitrary HTTP methods", () => {
+  const getReq = "GET /api/user?id=1 HTTP/1.1\r\nHost: ex.com\r\n\r\n";
+  const putReq = setHttpMethod(getReq, "PUT");
+  assert.match(putReq, /^PUT \/api\/user HTTP\/1\.1\r\n/);
+  assert.match(putReq, /\r\n\r\nid=1$/);
+
+  const xmlReq = convertBodyFormat(putReq, "xml");
+  assert.match(xmlReq, /Content-Type: application\/xml\r\n/);
+  assert.match(xmlReq, /<request>\n  <id>1<\/id>\n<\/request>/);
+
+  const gqlReq = convertBodyFormat(putReq, "graphql");
+  assert.match(gqlReq, /Content-Type: application\/json\r\n/);
+  assert.match(gqlReq, /"variables":/);
+
+  const plainReq = convertBodyFormat(putReq, "plain");
+  assert.match(plainReq, /Content-Type: text\/plain\r\n/);
+  assert.match(plainReq, /id=1$/);
 });
