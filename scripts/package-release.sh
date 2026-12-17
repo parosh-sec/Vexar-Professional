@@ -45,7 +45,7 @@ Description: Enterprise Web Application Security Testing Suite & Proxy
  VEXAR Professional is a high-performance HTTP/HTTPS intercepting proxy,
  repeater, intruder, passive findings, and cryptographic workbench
  designed for professional penetration testers and security researchers.
-Homepage: https://github.com/cypher-21/Vexar-Professional
+Homepage: https://github.com/parosh-sec/Vexar-Professional
 EOF
 
 cp "${ROOT_DIR}/desktop/build/bin/vexar" "${DEB_DIR}/usr/bin/vexar"

@@ -6,7 +6,7 @@
 
 VEXAR is an open-source desktop HTTP/HTTPS proxy and workbench for authorized web security testing. Capture traffic, find the exchange you need, inspect or replay it, and keep the evidence in a local project.
 
-[Downloads](https://github.com/cypher-21/Vexar-Professional/releases) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER_GUIDE.md) · [MCP setup](docs/MCP_INTEGRATION.md) · [Release notes](RELEASE_NOTES.md)
+[Downloads](https://github.com/parosh-sec/Vexar-Professional/releases) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER_GUIDE.md) · [MCP setup](docs/MCP_INTEGRATION.md) · [Release notes](RELEASE_NOTES.md)
 
 **Start here**
 
@@ -196,7 +196,7 @@ Press <kbd>?</kbd> anywhere to view the interactive shortcut reference:
 
 ## Installation & Downloads
 
-Choose the file for your operating system and how you want to use VEXAR. Published downloads are listed on [GitHub Releases](https://github.com/cypher-21/Vexar-Professional/releases).
+Choose the file for your operating system and how you want to use VEXAR. Published downloads are listed on [GitHub Releases](https://github.com/parosh-sec/Vexar-Professional/releases).
 
 | I want to… | File | What to do |
 |---|---|---|
@@ -287,4 +287,4 @@ Run the installed CLI with `vexar-cli -help`, or run `go run ./cmd/vexar -help` 
 
 ## License
 
-Copyright (c) 2026 cypher-21. Released under the [MIT License](LICENSE).
+Copyright (c) 2026 parosh-sec. Released under the [MIT License](LICENSE).

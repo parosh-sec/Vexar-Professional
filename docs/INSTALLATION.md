@@ -116,7 +116,7 @@ sudo dnf install -y \
 
 ### Step 1: Clone the Repository
 ```bash
-git clone https://github.com/cypher-21/Vexar-Professional.git
+git clone https://github.com/parosh-sec/Vexar-Professional.git
 cd Vexar-Professional
 ```
 
