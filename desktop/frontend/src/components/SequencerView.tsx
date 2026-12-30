@@ -56,7 +56,7 @@ export default function SequencerView() {
   return (
     <div className="split-pane p12 g12 h100" style={{ overflow: "auto" }}>
       <div className="panel col g8 p12" style={{ flex: "1 1 360px" }}>
-        <div className="row between">
+        <div className="row wrap between">
           <strong>Sequencer — Token Entropy</strong>
           <button className="btn xs" onClick={() => run(api.sequencerClear)}>Clear</button>
         </div>
@@ -95,12 +95,12 @@ export default function SequencerView() {
           )}
           <span className="dim fs11">{pct}%{status?.errors ? ` · ${status.errors} err` : ""}</span>
         </div>
-        <div className="row g6">
+        <div className="row wrap g6">
           <input className="f1" value={flowIDsText} onChange={(e) => setFlowIDsText(e.target.value)} placeholder="History flow IDs (e.g. 12,13,14)" />
           <button className="btn sm" onClick={extractFromHistory}>Extract History</button>
         </div>
         <textarea className="mono" rows={4} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder="Paste newline-delimited token samples..." />
-        <div className="row g6">
+        <div className="row wrap g6">
           <button className="btn sm" onClick={() => run(() => api.sequencerImportSamples(importText, false))}>Load Samples</button>
           <button className="btn sm" onClick={() => run(() => api.sequencerImportSamples(importText, true))}>Append</button>
         </div>
@@ -108,9 +108,9 @@ export default function SequencerView() {
       </div>
 
       <div className="panel col g8 p12" style={{ flex: "1.2 1 420px" }}>
-        <div className="row between">
+        <div className="row wrap between">
           <strong>Statistical Report</strong>
-          <div className="row g6">
+          <div className="row wrap g6">
             <span className={`badge ${rep?.confidence === "High" ? "ok" : rep?.confidence === "Insufficient" ? "warn" : ""}`}>
               Confidence: {rep?.confidence ?? "Insufficient"}
             </span>

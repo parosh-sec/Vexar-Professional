@@ -56,13 +56,97 @@ func init() {
 	buildRegistry()
 }
 
+// focusedPentestTools is the curated ~52-tool surface for AI pentesting when
+// ToolProfile == "focused", omitting stateless terminal utilities and UI chores.
+var focusedPentestTools = map[string]bool{
+	// Recon, Traffic & Attack Surface
+	"get_engagement_summary":   true,
+	"get_scope":                true,
+	"add_scope_rule":           true,
+	"list_flows":               true,
+	"search_history":           true,
+	"grep_flows":               true,
+	"get_flow":                 true,
+	"get_flow_bytes":           true,
+	"get_sitemap":              true,
+	"extract_attack_surface":   true,
+	"extract_target_discovery": true,
+	// Replay, Smuggling, Race & Diff
+	"send_request":         true,
+	"send_race_group":      true,
+	"confirm_differential": true,
+	"compare_flows":        true,
+	// AuthZ, IDOR & Sessions
+	"run_auth_compare":       true,
+	"replay_with_role":       true,
+	"run_idor_probe":         true,
+	"configure_auth_watch":   true,
+	"get_auth_watch_results": true,
+	"get_session_state":      true,
+	"set_cookie_jar":         true,
+	"record_login":           true,
+	"run_session_macro":      true,
+	"manage_session_rules":   true,
+	// OAST
+	"oast_generate_payload":   true,
+	"oast_get_interactions":   true,
+	"oast_poll":               true,
+	"oast_clear_interactions": true,
+	// Active/Passive Scanner, Crawler & Discovery
+	"run_passive_audit":       true,
+	"list_active_scan_checks": true,
+	"start_active_scan":       true,
+	"list_active_scans":       true,
+	"get_active_scan_detail":  true,
+	"stop_active_scan":        true,
+	"start_crawl_task":        true,
+	"control_crawl_task":      true,
+	"get_crawl_entries":       true,
+	"start_discovery_task":    true,
+	"control_discovery_task":  true,
+	"get_discovery_entries":   true,
+	// Intruder
+	"fuzz_parameter":          true,
+	"start_intruder_attack":   true,
+	"get_intruder_results":    true,
+	"filter_intruder_results": true,
+	"get_intruder_flow":       true,
+	"correlate_intruder_oast": true,
+	"verify_intruder_result":  true,
+	"control_intruder_run":    true,
+	// Browser, WebSockets & Tamper
+	"browser_verify":          true,
+	"list_websocket_sessions": true,
+	"get_websocket_frames":    true,
+	"connect_websocket":       true,
+	"send_websocket_frame":    true,
+	"send_ws_batch":           true,
+	"set_tamper_script":       true,
+	"set_tamper_enabled":      true,
+	// Findings
+	"list_findings":      true,
+	"add_finding":        true,
+	"set_finding_status": true,
+}
+
 // listTools returns the advertised schemas (sorted by name) from the registry.
 func listTools() []tool {
+	return listToolsForProfile("full")
+}
+
+// listToolsForProfile returns either all tools ("full") or the curated
+// focused pentest subset ("focused").
+func listToolsForProfile(profile string) []tool {
+	focused := profile == "focused"
 	out := make([]tool, 0, len(registry))
 	for _, e := range registry {
-		if e.Def.Name != "" {
-			out = append(out, e.Def)
+		if e.Def.Name == "" {
+			continue
 		}
+		if focused && !focusedPentestTools[e.Def.Name] {
+			continue
+		}
+		out = append(out, e.Def)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

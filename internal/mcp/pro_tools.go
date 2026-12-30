@@ -1747,3 +1747,125 @@ func (s *Server) jwtVerifyTool(args json.RawMessage) toolResult {
 		StructuredContent: map[string]any{"valid": ok},
 	}
 }
+
+func (s *Server) configureAuthWatchTool(args json.RawMessage) toolResult {
+	if !s.canEdit() {
+		return errorResult("configure_auth_watch requires read-and-test access in VEXAR's AI settings")
+	}
+	if s.deps.ConfigureAuthWatch == nil {
+		return errorResult("live AuthZ Watch is unavailable in this session")
+	}
+	var a struct {
+		Enabled     bool  `json:"enabled"`
+		InScopeOnly *bool `json:"in_scope_only"`
+		SkipStatic  *bool `json:"skip_static"`
+		Roles       []struct {
+			Name            string            `json:"name"`
+			SourceFlowID    int64             `json:"source_flow_id"`
+			Cookie          string            `json:"cookie"`
+			Authorization   string            `json:"authorization"`
+			Headers         map[string]string `json:"headers"`
+			StripHeaders    []string          `json:"strip_headers"`
+			Unauthenticated bool              `json:"unauthenticated"`
+		} `json:"roles"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errorResult("invalid arguments: %v", err)
+	}
+	inScopeOnly := true
+	if a.InScopeOnly != nil {
+		inScopeOnly = *a.InScopeOnly
+	}
+	skipStatic := true
+	if a.SkipStatic != nil {
+		skipStatic = *a.SkipStatic
+	}
+	roles := make([]authcompare.RoleSpec, len(a.Roles))
+	for i, r := range a.Roles {
+		if r.SourceFlowID > 0 {
+			if s.deps.Store == nil {
+				return errorResult("history store is unavailable")
+			}
+			srcFlow, ok := s.deps.Store.Get(r.SourceFlowID)
+			if !ok || srcFlow == nil {
+				return errorResult("source_flow_id #%d not found", r.SourceFlowID)
+			}
+			roles[i] = authcompare.ExtractRoleFromFlow(srcFlow, r.Name)
+			roles[i].StripHeaders = r.StripHeaders
+			roles[i].Unauthenticated = r.Unauthenticated
+			continue
+		}
+		hdrs := make(map[string]string, len(r.Headers))
+		for k, v := range r.Headers {
+			hdrs[k] = s.secrets.unmask(v)
+		}
+		roles[i] = authcompare.RoleSpec{
+			Name:            r.Name,
+			Cookie:          s.secrets.unmask(r.Cookie),
+			Authorization:   s.secrets.unmask(r.Authorization),
+			Headers:         hdrs,
+			StripHeaders:    r.StripHeaders,
+			Unauthenticated: r.Unauthenticated,
+		}
+	}
+	st, err := s.deps.ConfigureAuthWatch(authcompare.WatchConfig{
+		Enabled:     a.Enabled,
+		InScopeOnly: inScopeOnly,
+		SkipStatic:  skipStatic,
+		Roles:       roles,
+	})
+	if err != nil {
+		return errorResult("configure_auth_watch: %s", err.Error())
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("Live AuthZ Watch enabled=%v (roles=%d, in_scope_only=%v).", st.Enabled, st.RoleCount, st.InScopeOnly)}},
+		StructuredContent: map[string]any{"status": st},
+	}
+}
+
+func (s *Server) getAuthWatchResultsTool(args json.RawMessage) toolResult {
+	if s.deps.GetAuthWatchResults == nil {
+		return errorResult("live AuthZ Watch is unavailable in this session")
+	}
+	var a struct {
+		OnlyBypass bool `json:"only_bypass"`
+		Limit      int  `json:"limit"`
+	}
+	if len(args) > 0 {
+		_ = json.Unmarshal(args, &a)
+	}
+	if a.Limit <= 0 || a.Limit > 200 {
+		a.Limit = 50
+	}
+	st, rows := s.deps.GetAuthWatchResults()
+	filtered := make([]authcompare.Row, 0, len(rows))
+	for _, r := range rows {
+		if a.OnlyBypass {
+			hasBypass := false
+			for _, o := range r.Outcomes {
+				if o.Verdict == "SAME_ACCESS" {
+					hasBypass = true
+					break
+				}
+			}
+			if !hasBypass {
+				continue
+			}
+		}
+		r.URL = s.maskTarget(r.URL)
+		if s.maskingEnabled() {
+			r.BaselinePreview = s.secrets.maskPayload(r.BaselinePreview)
+			for i := range r.Outcomes {
+				r.Outcomes[i].ResponsePreview = s.secrets.maskPayload(r.Outcomes[i].ResponsePreview)
+			}
+		}
+		filtered = append(filtered, r)
+		if len(filtered) >= a.Limit {
+			break
+		}
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": fmt.Sprintf("Live AuthZ Watch: enabled=%v, total=%d, bypass_leads=%d (returning %d row(s)).", st.Enabled, st.TotalRows, st.SameAccess, len(filtered))}},
+		StructuredContent: map[string]any{"status": st, "rows": filtered},
+	}
+}

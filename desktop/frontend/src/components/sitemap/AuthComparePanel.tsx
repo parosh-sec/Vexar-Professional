@@ -26,12 +26,20 @@ function mapToHeadersText(headers?: Record<string, string>): string {
     .join("\n");
 }
 
+function countHeaderLines(text: string): number {
+  return (text || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.includes(":")).length;
+}
+
 export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props) {
   const [authRoles, setAuthRoles] = useState<AuthRoleSpec[]>([
     { name: "Unauthenticated", cookie: "", authorization: "", unauthenticated: true },
     { name: "Low-Privilege", cookie: "", authorization: "" },
   ]);
   const [authRoleHeadersText, setAuthRoleHeadersText] = useState<string[]>(["", ""]);
+  const [openHeadersIdx, setOpenHeadersIdx] = useState<Record<number, boolean>>({});
   const [savedRoles, setSavedRoles] = useState<SavedAuthRole[]>([]);
   const [importFlowId, setImportFlowId] = useState("");
   const [importRoleName, setImportRoleName] = useState("");
@@ -113,6 +121,12 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
     });
   };
 
+  const addRoleToMatrix = (role: AuthRoleSpec) => {
+    const hdrText = mapToHeadersText(role.headers);
+    setAuthRoles((prev) => [...prev, role]);
+    setAuthRoleHeadersText((prev) => [...prev, hdrText]);
+  };
+
   const visibleResults = onlyBypass
     ? authResults.filter((r) => r.outcomes.some((o) => o.verdict === "SAME_ACCESS"))
     : authResults;
@@ -153,7 +167,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
             {watchStatus.totalRows} tested · {watchStatus.sameAccess} bypass lead(s)
           </span>
         </div>
-        <div className="row wrap g6" style={{ alignItems: "center" }}>
+        <div className="row wrap g8" style={{ alignItems: "center" }}>
           <label className="row fs115 g5 cp">
             <input type="checkbox" checked={onlyBypass} onChange={(e) => setOnlyBypass(e.target.checked)} />
             SAME_ACCESS only
@@ -174,51 +188,52 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
       </div>
 
       {/* Saved Role Profiles + Import from Flow */}
-      <div className="rule-card col g8">
-        <div className="row wrap g8" style={{ alignItems: "center" }}>
-          <strong className="fs12">Saved Role Profiles</strong>
-          <input
-            className="mono"
-            style={{ width: 96 }}
-            placeholder="Flow #"
-            value={importFlowId}
-            onChange={(e) => setImportFlowId(e.target.value)}
-          />
-          <input
-            style={{ width: 150 }}
-            placeholder="Role name (e.g. User B)"
-            value={importRoleName}
-            onChange={(e) => setImportRoleName(e.target.value)}
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const fid = Number(importFlowId.trim());
-              if (!Number.isInteger(fid) || fid <= 0) {
-                notify("Enter a valid numeric Flow ID to extract credentials from.", "warn");
-                return;
-              }
-              void runToast(async () => {
-                const role = await api.extractAuthRoleFromFlow(fid, importRoleName.trim() || `Role #${fid}`);
-                setAuthRoles((prev) => [
-                  ...prev,
-                  {
+      <div className="rule-card col g8" style={{ alignItems: "stretch" }}>
+        <div className="row wrap g8" style={{ alignItems: "center", justifyContent: "space-between" }}>
+          <div className="row wrap g8" style={{ alignItems: "center" }}>
+            <strong className="fs12">Saved Role Profiles</strong>
+            <span className="dim fs115">Extract credentials from any captured History flow</span>
+          </div>
+          <div className="row wrap g6" style={{ alignItems: "center" }}>
+            <input
+              className="mono"
+              style={{ width: 88 }}
+              placeholder="Flow #"
+              value={importFlowId}
+              onChange={(e) => setImportFlowId(e.target.value)}
+            />
+            <input
+              style={{ width: 160 }}
+              placeholder="Role name (e.g. User B)"
+              value={importRoleName}
+              onChange={(e) => setImportRoleName(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const fid = Number(importFlowId.trim());
+                if (!Number.isInteger(fid) || fid <= 0) {
+                  notify("Enter a valid numeric Flow ID to extract credentials from.", "warn");
+                  return;
+                }
+                void runToast(async () => {
+                  const role = await api.extractAuthRoleFromFlow(fid, importRoleName.trim() || `Role #${fid}`);
+                  addRoleToMatrix({
                     name: role.name,
                     cookie: role.cookie || "",
                     authorization: role.authorization || "",
                     headers: role.headers,
                     unauthenticated: role.unauthenticated,
-                  },
-                ]);
-                setAuthRoleHeadersText((prev) => [...prev, mapToHeadersText(role.headers)]);
-                setImportFlowId("");
-                setImportRoleName("");
-                notify(`Extracted & saved role "${role.name}" from #${fid}.`, "ok");
-              });
-            }}
-          >
-            Import from Flow
-          </button>
+                  });
+                  setImportFlowId("");
+                  setImportRoleName("");
+                  notify(`Extracted & saved role "${role.name}" from #${fid}.`, "ok");
+                });
+              }}
+            >
+              Import from Flow
+            </button>
+          </div>
         </div>
         {savedRoles.length > 0 && (
           <div className="row wrap g6">
@@ -227,28 +242,24 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                 <button
                   type="button"
                   className="cp"
-                  style={{ border: "none", background: "transparent", padding: 0, color: "inherit" }}
+                  style={{ border: "none", background: "transparent", padding: 0, color: "inherit", height: "auto", minHeight: 0 }}
                   title={`Add "${sr.name}" (${sr.sourceHost || "saved"}) to active matrix`}
-                  onClick={() => {
-                    setAuthRoles((prev) => [
-                      ...prev,
-                      {
-                        name: sr.name,
-                        cookie: sr.cookie || "",
-                        authorization: sr.authorization || "",
-                        headers: sr.headers,
-                        unauthenticated: sr.unauthenticated,
-                      },
-                    ]);
-                    setAuthRoleHeadersText((prev) => [...prev, mapToHeadersText(sr.headers)]);
-                  }}
+                  onClick={() =>
+                    addRoleToMatrix({
+                      name: sr.name,
+                      cookie: sr.cookie || "",
+                      authorization: sr.authorization || "",
+                      headers: sr.headers,
+                      unauthenticated: sr.unauthenticated,
+                    })
+                  }
                 >
                   + {sr.name}{sr.sourceFlowId ? ` (#${sr.sourceFlowId})` : ""}
                 </button>
                 <button
                   type="button"
                   aria-label={`Delete saved role ${sr.name}`}
-                  style={{ border: "none", background: "transparent", padding: "0 2px", color: "var(--text-dim)", cursor: "pointer" }}
+                  style={{ border: "none", background: "transparent", padding: "0 2px", color: "var(--text-dim)", cursor: "pointer", height: "auto", minHeight: 0 }}
                   onClick={() => void api.deleteAuthRole(sr.id)}
                 >
                   ×
@@ -261,7 +272,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
 
       {/* Manual Matrix Controls */}
       <div className="row wrap g8 ae">
-        <label className="field grow">
+        <label className="field grow" style={{ minWidth: 220 }}>
           Flow IDs to Test (comma-separated)
           <input
             className="mono"
@@ -292,8 +303,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         </button>
         <button
           onClick={() => {
-            setAuthRoles((prev) => [...prev, { name: "Unauthenticated", cookie: "", authorization: "", unauthenticated: true }]);
-            setAuthRoleHeadersText((prev) => [...prev, ""]);
+            addRoleToMatrix({ name: "Unauthenticated", cookie: "", authorization: "", unauthenticated: true });
           }}
           title="Add role that strips all standard auth headers (Cookie, Authorization, X-API-Key, tokens)"
         >
@@ -301,8 +311,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         </button>
         <button
           onClick={() => {
-            setAuthRoles((prev) => [...prev, { name: `Role ${prev.length + 1}`, cookie: "", authorization: "" }]);
-            setAuthRoleHeadersText((prev) => [...prev, ""]);
+            addRoleToMatrix({ name: `Role ${authRoles.length + 1}`, cookie: "", authorization: "" });
           }}
         >
           + Add Role
@@ -353,28 +362,32 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
       </div>
       {idorMsg && <div className="dim fs115">{idorMsg}</div>}
 
+      {/* Role Cards */}
       <div className="rule-list">
-        {authRoles.map((role, idx) => (
-          <div key={idx} className="rule-card" style={{ alignItems: "flex-start" }}>
-            <div className="col g4" style={{ width: 160 }}>
-              <input
-                value={role.name}
-                placeholder="Role name"
-                onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
-              />
-              <label className="row fs115 g5">
+        {authRoles.map((role, idx) => {
+          const hdrText = authRoleHeadersText[idx] || "";
+          const hdrCount = countHeaderLines(hdrText);
+          const headersExpanded = Boolean(openHeadersIdx[idx]);
+          return (
+            <div key={idx} className="rule-card col g8" style={{ alignItems: "stretch" }}>
+              <div className="row wrap g8" style={{ alignItems: "center" }}>
                 <input
-                  type="checkbox"
-                  checked={Boolean(role.unauthenticated)}
-                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, unauthenticated: e.target.checked } : r)))}
+                  style={{ width: 150, minWidth: 120 }}
+                  value={role.name}
+                  placeholder="Role name"
+                  onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
                 />
-                Strip all auth
-              </label>
-            </div>
-            <div className="col grow g6">
-              <div className="row g6">
+                <label className="row fs115 g5 sh0 cp">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(role.unauthenticated)}
+                    onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, unauthenticated: e.target.checked } : r)))}
+                  />
+                  Strip all auth
+                </label>
                 <input
                   className="mono grow"
+                  style={{ minWidth: 180 }}
                   disabled={Boolean(role.unauthenticated)}
                   value={role.cookie || ""}
                   placeholder="Cookie override (blank = strip Cookie)"
@@ -382,54 +395,66 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                 />
                 <input
                   className="mono grow"
+                  style={{ minWidth: 180 }}
                   disabled={Boolean(role.unauthenticated)}
                   value={role.authorization || ""}
                   placeholder="Authorization override (blank = strip)"
                   onChange={(e) => setAuthRoles((prev) => prev.map((r, i) => (i === idx ? { ...r, authorization: e.target.value } : r)))}
                 />
+                {!role.unauthenticated && (
+                  <button
+                    type="button"
+                    className={headersExpanded ? "primary" : ""}
+                    onClick={() => setOpenHeadersIdx((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                    title="Edit optional custom auth/CSRF headers for this role"
+                  >
+                    {hdrCount > 0 ? `Headers (${hdrCount})` : "Headers"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runToast(async () => {
+                      await api.saveAuthRole({
+                        id: "",
+                        name: role.name || `Role ${idx + 1}`,
+                        cookie: role.cookie || "",
+                        authorization: role.authorization || "",
+                        headers: headersTextToMap(hdrText),
+                        unauthenticated: Boolean(role.unauthenticated),
+                      });
+                    }, `Saved role "${role.name || `Role ${idx + 1}`}".`)
+                  }
+                >
+                  Save
+                </button>
+                {authRoles.length > 1 && (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => {
+                      setAuthRoles((prev) => prev.filter((_, i) => i !== idx));
+                      setAuthRoleHeadersText((prev) => prev.filter((_, i) => i !== idx));
+                      setOpenHeadersIdx({});
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
               </div>
-              {!role.unauthenticated && (
+              {!role.unauthenticated && headersExpanded && (
                 <textarea
-                  className="mono fs115 p6"
-                  rows={2}
-                  value={authRoleHeadersText[idx] || ""}
+                  className="mono fs115 p8 w100"
+                  style={{ width: "100%", minHeight: 72 }}
+                  rows={3}
+                  value={hdrText}
                   placeholder="Optional custom headers (one per line, e.g. X-API-Key: user2-key)"
                   onChange={(e) => setAuthRoleHeadersText((prev) => prev.map((txt, i) => (i === idx ? e.target.value : txt)))}
                 />
               )}
             </div>
-            <div className="col g4">
-              <button
-                type="button"
-                onClick={() =>
-                  void runToast(async () => {
-                    await api.saveAuthRole({
-                      id: "",
-                      name: role.name || `Role ${idx + 1}`,
-                      cookie: role.cookie || "",
-                      authorization: role.authorization || "",
-                      headers: headersTextToMap(authRoleHeadersText[idx] || ""),
-                      unauthenticated: Boolean(role.unauthenticated),
-                    });
-                  }, `Saved role "${role.name || `Role ${idx + 1}`}".`)
-                }
-              >
-                Save
-              </button>
-              {authRoles.length > 1 && (
-                <button
-                  className="danger"
-                  onClick={() => {
-                    setAuthRoles((prev) => prev.filter((_, i) => i !== idx));
-                    setAuthRoleHeadersText((prev) => prev.filter((_, i) => i !== idx));
-                  }}
-                >
-                  Remove
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {visibleResults.length > 0 && (() => {
@@ -497,19 +522,19 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         const out = row.outcomes[authInspect.outIdx];
         return (
           <div className="callout col g8">
-            <div className="row row-bet">
+            <div className="row row-bet wrap g8">
               <strong>Inspecting Flow #{row.flowId} — Role: {out.roleName} ({out.verdict})</strong>
               <span className="dim fs12">{out.reason || out.error}</span>
               <button onClick={() => setAuthInspect(null)}>Close</button>
             </div>
-            <div className="row wrap">
-              <div className="col grow">
+            <div className="row wrap g8" style={{ alignItems: "stretch" }}>
+              <div className="col grow g4" style={{ minWidth: 260 }}>
                 <span className="dim fs11">Baseline ({row.baselineStatus}, {row.baselineLen} B)</span>
-                <textarea className="mono fs11" rows={6} readOnly value={row.baselinePreview || "(empty body)"} />
+                <pre className="mono fs11 p8 bdr br4 ova" style={{ margin: 0, maxHeight: 220, background: "var(--bg)" }}>{row.baselinePreview || "(empty body)"}</pre>
               </div>
-              <div className="col grow">
+              <div className="col grow g4" style={{ minWidth: 260 }}>
                 <span className="dim fs11">{out.roleName} ({out.statusCode}, {out.length} B)</span>
-                <textarea className="mono fs11" rows={6} readOnly value={out.responsePreview || out.error || "(empty body)"} />
+                <pre className="mono fs11 p8 bdr br4 ova" style={{ margin: 0, maxHeight: 220, background: "var(--bg)" }}>{out.responsePreview || out.error || "(empty body)"}</pre>
               </div>
             </div>
           </div>

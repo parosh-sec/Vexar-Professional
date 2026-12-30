@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
@@ -136,6 +137,11 @@ type Deps struct {
 	SaveScanConfig       func(name string, cfg activescan.Config) (activescan.SavedConfig, error)
 	ListScanConfigs      func() ([]activescan.SavedConfig, error)
 	DeleteScanConfig     func(name string) error
+	GetActiveScanDetail  func(runID string, txLimit int) (activescan.TaskSnapshot, []activescan.ScanTransaction, error)
+
+	// Live AuthZ Watch (multi-account background BOLA/BAC replay)
+	ConfigureAuthWatch  func(cfg authcompare.WatchConfig) (authcompare.WatchStatus, error)
+	GetAuthWatchResults func() (authcompare.WatchStatus, []authcompare.Row)
 
 	// Crawler & Content Discovery parity
 	StartCrawlTask    func(taskID string, cfg crawler.Config) error
@@ -574,6 +580,7 @@ type Options struct {
 	AllowDelete        bool
 	AllowAllScope      bool
 	AllowScopeMutation bool
+	ToolProfile        string
 }
 
 // Server handles MCP messages. Create it with NewServer.
@@ -743,7 +750,7 @@ func (s *Server) HandleMessageCtx(ctx context.Context, msg []byte) ([]byte, bool
 	case "ping":
 		resp.Result = struct{}{}
 	case "tools/list":
-		resp.Result = map[string]any{"tools": listTools()}
+		resp.Result = map[string]any{"tools": listToolsForProfile(s.opts().ToolProfile)}
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`

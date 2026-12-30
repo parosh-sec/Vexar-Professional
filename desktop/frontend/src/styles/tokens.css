@@ -928,6 +928,12 @@ select {
   height: var(--ui-control-h);
 }
 
+textarea {
+  resize: vertical;
+  overflow: auto;
+  box-sizing: border-box;
+}
+
 input:where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]))::placeholder,
 textarea::placeholder {
   color: var(--text-muted);

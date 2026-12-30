@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/history"
 	"github.com/vexar/vexar/internal/intruder"
@@ -293,6 +294,15 @@ func fullFakeDeps() Deps {
 		StartActiveScan: func(cfg activescan.Config) (string, error) { return "1", nil },
 		ListActiveScans: func() []activescan.Task {
 			return []activescan.Task{{ID: "1", Name: "scan", Status: "done", Findings: 1}}
+		},
+		GetActiveScanDetail: func(runID string, txLimit int) (activescan.TaskSnapshot, []activescan.ScanTransaction, error) {
+			return activescan.TaskSnapshot{Task: activescan.Task{ID: runID, Status: "completed"}}, []activescan.ScanTransaction{{TaskID: runID, Method: "GET", URL: "https://app.target.com/"}}, nil
+		},
+		ConfigureAuthWatch: func(cfg authcompare.WatchConfig) (authcompare.WatchStatus, error) {
+			return authcompare.WatchStatus{Enabled: cfg.Enabled, InScopeOnly: cfg.InScopeOnly, SkipStatic: cfg.SkipStatic, RoleCount: len(cfg.Roles)}, nil
+		},
+		GetAuthWatchResults: func() (authcompare.WatchStatus, []authcompare.Row) {
+			return authcompare.WatchStatus{Enabled: true, TotalRows: 1}, []authcompare.Row{{FlowID: 1, Method: "GET", URL: "https://app.target.com/api"}}
 		},
 		StopActiveScan:       func(runID string) error { return nil },
 		PauseActiveScan:      func(runID string, paused bool) error { return nil },

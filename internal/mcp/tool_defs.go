@@ -576,6 +576,32 @@ var toolDefs = []tool{
 		}, "flow_ids", "roles"), Annotations: prober,
 	},
 	{
+		Name: "configure_auth_watch", Title: "Configure live multi-account AuthZ Watch",
+		Description: "Enable or disable Live AuthZ Watch so every new unique 2xx proxy flow is automatically replayed with alternative roles (supports source_flow_id, cookie, authorization, headers, or unauthenticated).",
+		InputSchema: obj(map[string]any{
+			"enabled":       map[string]any{"type": "boolean"},
+			"in_scope_only": map[string]any{"type": "boolean"},
+			"skip_static":   map[string]any{"type": "boolean"},
+			"roles": map[string]any{"type": "array", "items": obj(map[string]any{
+				"name":            map[string]any{"type": "string"},
+				"source_flow_id":  map[string]any{"type": "integer"},
+				"cookie":          map[string]any{"type": "string"},
+				"authorization":   map[string]any{"type": "string"},
+				"headers":         map[string]any{"type": "object"},
+				"strip_headers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"unauthenticated": map[string]any{"type": "boolean"},
+			}, "name")},
+		}, "enabled"), Annotations: prober,
+	},
+	{
+		Name: "get_auth_watch_results", Title: "Read Live AuthZ Watch results",
+		Description: "Return Live AuthZ Watch status and recorded BOLA/BAC comparison rows (optionally filtered to SAME_ACCESS bypass leads only).",
+		InputSchema: obj(map[string]any{
+			"only_bypass": map[string]any{"type": "boolean"},
+			"limit":       map[string]any{"type": "integer"},
+		}), Annotations: readOnly,
+	},
+	{
 		Name: "jwt_attack_variants", Title: "Generate JWT attack variants",
 		Description: "Generate alg=none, empty-secret, kid traversal, and optional RS->HS key-confusion variants for a JSON Web Token.",
 		InputSchema: obj(map[string]any{
@@ -816,6 +842,14 @@ var toolDefs = []tool{
 		Name: "list_active_scans", Title: "List active scan tasks",
 		Description: "List recent active scan tasks with status, progress and finding counts.",
 		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "get_active_scan_detail", Title: "Inspect active scan detail and logger",
+		Description: "Inspect an active scan task's stage, counters, audit items, skipped check reasons, and recent scan logger transactions.",
+		InputSchema: obj(map[string]any{
+			"run_id":   map[string]any{"type": "string"},
+			"tx_limit": map[string]any{"type": "integer"},
+		}, "run_id"), Annotations: readOnly,
 	},
 	{
 		Name: "stop_active_scan", Title: "Control an active scan task (stop, pause, resume)",

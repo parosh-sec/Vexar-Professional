@@ -149,6 +149,12 @@ var handlerTable = map[string]Handler{
 		defer cancel()
 		return s.runAuthCompareTool(tctx, args)
 	},
+	"configure_auth_watch": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.configureAuthWatchTool(args)
+	},
+	"get_auth_watch_results": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.getAuthWatchResultsTool(args)
+	},
 	"jwt_attack_variants": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.jwtAttackVariantsTool(args)
 	},
@@ -209,6 +215,9 @@ var handlerTable = map[string]Handler{
 	},
 	"list_active_scans": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.listActiveScansTool(args)
+	},
+	"get_active_scan_detail": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.getActiveScanDetailTool(args)
 	},
 	"stop_active_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.stopActiveScanTool(args)

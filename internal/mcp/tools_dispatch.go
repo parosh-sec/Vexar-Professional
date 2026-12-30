@@ -383,6 +383,12 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Sent live WebSocket frame"
 	case "run_auth_compare":
 		return "Ran Auth Compare BOLA matrix"
+	case "configure_auth_watch":
+		return "Configured Live AuthZ Watch"
+	case "get_auth_watch_results":
+		return "Read Live AuthZ Watch results"
+	case "get_active_scan_detail":
+		return "Inspected active scan detail"
 	case "jwt_attack_variants":
 		return "Generated JWT attack variants"
 	case "import_openapi":

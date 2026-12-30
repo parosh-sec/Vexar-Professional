@@ -81,3 +81,23 @@ func TestEveryAdvertisedToolIsRoutable(t *testing.T) {
 		t.Fatal("unknown tool should not be routable")
 	}
 }
+
+func TestFocusedProfileIsValidSubset(t *testing.T) {
+	full := listToolsForProfile("full")
+	focused := listToolsForProfile("focused")
+	if len(focused) == 0 || len(focused) >= len(full) {
+		t.Fatalf("focused profile size %d must be a strict non-empty subset of full %d", len(focused), len(full))
+	}
+	seen := make(map[string]bool, len(focused))
+	for _, tl := range focused {
+		seen[tl.Name] = true
+		if _, ok := registry[tl.Name]; !ok {
+			t.Fatalf("focused tool %q missing from registry", tl.Name)
+		}
+	}
+	for _, required := range []string{"configure_auth_watch", "get_auth_watch_results", "get_active_scan_detail", "run_auth_compare", "send_request"} {
+		if !seen[required] {
+			t.Fatalf("focused profile missing required tool %q", required)
+		}
+	}
+}

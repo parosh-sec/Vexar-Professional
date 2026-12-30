@@ -107,6 +107,35 @@ func (s *Server) listActiveScansTool(args json.RawMessage) toolResult {
 	}
 }
 
+func (s *Server) getActiveScanDetailTool(args json.RawMessage) toolResult {
+	if s.deps.GetActiveScanDetail == nil {
+		return errorResult("active scan detail unavailable in this session")
+	}
+	var a struct {
+		RunID   string `json:"run_id"`
+		TxLimit int    `json:"tx_limit"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.RunID) == "" {
+		return errorResult("run_id is required")
+	}
+	if a.TxLimit <= 0 || a.TxLimit > 200 {
+		a.TxLimit = 50
+	}
+	snap, txs, err := s.deps.GetActiveScanDetail(strings.TrimSpace(a.RunID), a.TxLimit)
+	if err != nil {
+		return errorResult("get_active_scan_detail: %s", err.Error())
+	}
+	return toolResult{
+		Content: []map[string]string{{"type": "text", "text": fmt.Sprintf(
+			"Scan %s: stage=%s status=%s requests=%d/%d findings=%d transactions=%d",
+			snap.Task.ID, snap.Task.Stage, snap.Task.Status,
+			snap.Task.Counters.ResponsesReceived, snap.Task.Counters.RequestsDispatched,
+			snap.Task.Findings, len(txs),
+		)}},
+		StructuredContent: map[string]any{"snapshot": snap, "transactions": txs},
+	}
+}
+
 func (s *Server) setLiveScanTargetTool(args json.RawMessage) toolResult {
 	if !s.canEdit() {
 		return errorResult("set_live_scan_target requires read-and-test access")

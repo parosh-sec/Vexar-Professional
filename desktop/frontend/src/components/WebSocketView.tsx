@@ -459,7 +459,7 @@ export default function WebSocketView() {
                   onChange={setHeldDraft}
                 />
               </div>
-              <div className="row g6">
+              <div className="row wrap g6">
                 <button className="primary" onClick={forwardHeldWS}>Forward</button>
                 <button className="danger" onClick={dropHeldWS}>Drop</button>
               </div>

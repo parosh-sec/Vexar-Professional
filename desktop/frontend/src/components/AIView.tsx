@@ -364,6 +364,10 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               setBusy(true); setMsg(null);
               try { apply(await api.setMCPScopeMutation(v)); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
             }],
+            [st.toolProfile === "focused", `Focused Pentest MCP profile (${st.toolProfile === "focused" ? "60" : "113"} tools active)`, "Advertises only high-leverage pentest tools instead of all 113 tools to save AI context tokens. Reconnect your AI client after toggling to refresh tools/list.", async (v: boolean) => {
+              setBusy(true); setMsg(null);
+              try { apply(await api.setMCPToolProfile(v ? "focused" : "full")); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
+            }],
           ] as const).map(([checked, title, desc, onChg]) => (
             <label key={title} className="mcp-setting">
               <ToggleSwitch checked={checked} disabled={busy} onChange={(e) => onChg(e.target.checked)} />
@@ -385,7 +389,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               <b>Claude Code (CLI)</b>
               <p className="dim fs115">Run once in terminal:</p>
               <pre className="code-box">{hideToken(st.claudeCode)}</pre>
-              <div className="row">
+              <div className="row wrap g6">
                 <button className="primary" onClick={() => copy("code", st.claudeCode)}>
                   <Icon name="copy" size={13} />
                   {copied === "code" ? "Copied!" : "Copy command"}
@@ -399,7 +403,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               <p className="dim fs115">
                 Writes VEXAR configuration into Claude Desktop settings automatically:
               </p>
-              <div className="row">
+              <div className="row wrap g6">
                 <button
                   className="primary"
                   disabled={!st.claudeDesktopPath}
@@ -422,7 +426,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               <p className="dim fs115">
                 Add the local bridge to <span className="mono">opencode.json</span>. The remote option uses the MCP token.
               </p>
-              <div className="row g6">
+              <div className="row wrap g6">
                 <button className="primary" onClick={() => copy("op-local", st.opencodeLocal || "")} disabled={!st.opencodeLocal}>
                   <Icon name="copy" size={13} />
                   {copied === "op-local" ? "Copied!" : "Local config"}
@@ -476,7 +480,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                 ChatGPT cannot connect to this local address directly. In a supported workspace, configure a Secure MCP Tunnel with this local stdio command, then add the tunnel as a custom MCP server in ChatGPT.
               </p>
               <pre className="code-box">{st.stdioCommand || ""}</pre>
-              <div className="row">
+              <div className="row wrap g6">
                 <button onClick={() => copy("tunnel-stdio", st.stdioCommand || "")} disabled={!st.stdioCommand}>
                   <Icon name="copy" size={13} />{copied === "tunnel-stdio" ? "Copied!" : "Copy bridge command"}
                 </button>

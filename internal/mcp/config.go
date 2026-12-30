@@ -28,6 +28,7 @@ type Config struct {
 	MaxBodyBytes       int    `json:"maxBodyBytes,omitempty"`
 	AllowAllScope      bool   `json:"allowAllScope,omitempty"`
 	AllowScopeMutation bool   `json:"allowScopeMutation,omitempty"`
+	ToolProfile        string `json:"toolProfile,omitempty"` // "full" (default) or "focused"
 	Addr               string `json:"addr"`
 	Token              string `json:"token"`
 	// AllowDelete lets assistants send DELETE requests (and active-scan a
@@ -41,6 +42,9 @@ func configPath(dir string) string { return filepath.Join(dir, "mcp.json") }
 func ensureConfigDefaults(c *Config) error {
 	if c.Level != LevelRead && c.Level != LevelReadWrite {
 		c.Level = LevelRead
+	}
+	if c.ToolProfile != "focused" {
+		c.ToolProfile = "full"
 	}
 	if c.Addr == "" {
 		c.Addr = DefaultAddr

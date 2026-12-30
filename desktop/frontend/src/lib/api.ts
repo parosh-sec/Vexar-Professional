@@ -635,6 +635,7 @@ export interface MCPStatus {
   allowDelete: boolean;
   allowAllScope?: boolean;
   allowScopeMutation?: boolean;
+  toolProfile?: "full" | "focused";
   unlimitedBudget?: boolean;
   url: string;
   error?: string;
@@ -1222,6 +1223,7 @@ interface WailsBackend {
     allowAllScope: boolean
   ): Promise<MCPStatus>;
   SetMCPScopeMutation(allow: boolean): Promise<MCPStatus>;
+  SetMCPToolProfile(profile: "full" | "focused"): Promise<MCPStatus>;
   RegenerateMCPToken(): Promise<MCPStatus>;
   GetMCPActivity(): Promise<MCPActivity[]>;
   AddToClaudeDesktop(): Promise<string>;

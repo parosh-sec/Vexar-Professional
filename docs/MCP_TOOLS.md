@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**110 tools** — every one has a handler and is covered by the registry contract test.
+**113 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -14,6 +14,7 @@
 | `annotate_flow` | write | Set a comment and color on a captured request in Proxy History. Requires read-and-test access. |
 | `browser_verify` | write | Launch headless Chromium routed through VEXAR against an in-scope URL (GET or auto-submitted POST form_fields), capturing alert/confirm/prompt dialogs, CSP/console violations, runtime DOM-XSS source->sink flows, and DOM snippet. |
 | `compare_flows` | read | Compare the request or response bytes between flow_a and flow_b using line, word, or byte granularity. |
+| `configure_auth_watch` | write | Enable or disable Live AuthZ Watch so every new unique 2xx proxy flow is automatically replayed with alternative roles (supports source_flow_id, cookie, authorization, headers, or unauthenticated). |
 | `configure_proxy` | write | Read current listener, upstream proxy, and interception state, or set upstream_proxy (http/https/socks5 URL or '' to clear), insecure_upstream, intercept_requests, or intercept_responses. Mutations require read-and-test access and AllowScopeMutation (or AllowAllScope). |
 | `confirm_differential` | read | Compare a probe flow against its baseline and report whether a pattern appears only in the probe. This is the false-positive gate for stored/reflected markers (for example 'solved' inside 'is-notsolved') and for evidence quoted in findings. |
 | `connect_websocket` | write | Open a WebSocket connection initiated by VEXAR to any ws(s) or http(s) URL, with optional extra headers. The connection is captured as a session so frames can be inspected, replayed and fuzzed. |
@@ -31,6 +32,8 @@
 | `filter_intruder_results` | read | Search across all retained Intruder payloads, Request/Response raw bodies, extracted values, grep matches, and status expressions (e.g. '200, 3xx, !404'). |
 | `fuzz_parameter` | write | Locate param_name in location (query, form, json, header, cookie), mark §...§ automatically, pick matching catalog lists + context encoder, and start an Intruder attack. |
 | `generate_csrf_poc` | read | Build a self-contained HTML PoC that re-issues a captured request cross-site: a real form for GET/form/multipart requests, a fetch snippet for JSON bodies. Analysis only; it sends nothing. |
+| `get_active_scan_detail` | read | Inspect an active scan task's stage, counters, audit items, skipped check reasons, and recent scan logger transactions. |
+| `get_auth_watch_results` | read | Return Live AuthZ Watch status and recorded BOLA/BAC comparison rows (optionally filtered to SAME_ACCESS bypass leads only). |
 | `get_capabilities` | read | Return the running version, access level, live scope, session state, OAST status and the exact number of callable tools. Set include_tools=true to list every advertised tool with its access level and title. Use this first when you need to know what the server can do right now. |
 | `get_crawl_entries` | read | Page live crawl visits or pass entry_id to inspect full raw HTTP request and response. |
 | `get_discovery_entries` | read | List discovered hits or all probes, or pass entry_id to inspect raw HTTP request/response. |

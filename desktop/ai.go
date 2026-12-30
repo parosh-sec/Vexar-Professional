@@ -25,6 +25,7 @@ type MCPStatus struct {
 	AllowDelete        bool   `json:"allowDelete"`
 	AllowAllScope      bool   `json:"allowAllScope"`
 	AllowScopeMutation bool   `json:"allowScopeMutation"`
+	ToolProfile        string `json:"toolProfile"`
 	UnlimitedBudget    bool   `json:"unlimitedBudget"`
 	MaxBodyBytes       int    `json:"maxBodyBytes"`
 	URL                string `json:"url"`
@@ -156,7 +157,7 @@ func (a *App) GetMCPStatus() MCPStatus {
 		Enabled: cfg.Enabled, Level: cfg.Level, Mask: cfg.Mask,
 		FullRaw: cfg.FullRaw, UnlimitedBudget: cfg.UnlimitedBudget,
 		MaxBodyBytes: cfg.MaxBodyBytes, AllowDelete: cfg.AllowDelete,
-		AllowAllScope: cfg.AllowAllScope, AllowScopeMutation: cfg.AllowScopeMutation, URL: cfg.URL(),
+		AllowAllScope: cfg.AllowAllScope, AllowScopeMutation: cfg.AllowScopeMutation, ToolProfile: cfg.ToolProfile, URL: cfg.URL(),
 		Error: errText, Budget: budget,
 		ClaudeCode:        fmt.Sprintf(`claude mcp add --transport http vexar %s --header "Authorization: Bearer %s"`, cfg.URL(), cfg.Token),
 		CodexCLI:          codexCommand(),
@@ -304,6 +305,24 @@ func (a *App) SetMCPScopeMutation(allow bool) (MCPStatus, error) {
 	a.mcpMu.Lock()
 	cfg := a.mcpCfg
 	cfg.AllowScopeMutation = allow
+	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
+		a.mcpMu.Unlock()
+		return a.GetMCPStatus(), err
+	}
+	a.mcpCfg = cfg
+	a.mcpMu.Unlock()
+	a.emitMCPStatus()
+	return a.GetMCPStatus(), nil
+}
+
+// SetMCPToolProfile switches the advertised MCP tool surface between "full" and "focused".
+func (a *App) SetMCPToolProfile(profile string) (MCPStatus, error) {
+	if profile != "focused" && profile != "full" {
+		return a.GetMCPStatus(), fmt.Errorf("unknown tool profile %q", profile)
+	}
+	a.mcpMu.Lock()
+	cfg := a.mcpCfg
+	cfg.ToolProfile = profile
 	if err := mcp.SaveConfig(configDir(), cfg); err != nil {
 		a.mcpMu.Unlock()
 		return a.GetMCPStatus(), err

@@ -215,7 +215,7 @@ export default function ScannerView({ seedFlows = [], clearSeeds, focusFindingsT
                 return (
                   <div key={r.id} onClick={() => { setAid(r.id); setMode("workspace"); }} className={`col g6 bdr p8 sc-task ${r.id === aid && mode === "workspace" ? "bdr-acc" : ""}`} style={{ cursor: "pointer" }}>
                     <div className="row row-bet g6"><div className="row g6 mw0"><span className={`sc-dot sc-${r.status}`} /><strong className="trunc">{r.name}</strong></div><span className="pill">{r.stage || r.status}</span></div>
-                    <div className="row row-bet fs11 dim mono"><span>{c ? `${c.requestsDispatched} req · ${c.responsesReceived} ok` : `${r.done}/${r.total}`}</span><span>{r.findings} fnd</span></div>
+                    <div className="row wrap row-bet fs11 dim mono"><span>{c ? `${c.requestsDispatched} req · ${c.responsesReceived} ok` : `${r.done}/${r.total}`}</span><span>{r.findings} fnd</span></div>
                     {up && <div className="row g6" onClick={(e) => e.stopPropagation()}>{ctl(r, loadRuns)}</div>}
                   </div>
                 );
@@ -341,9 +341,9 @@ export default function ScannerView({ seedFlows = [], clearSeeds, focusFindingsT
               <ResizableSplit direction="vertical" initialSize={52} minSize={20} maxSize={80} storageKey="sc-log" className="f1"
                 first={<Tbl h={["#", "Time", "Method", "URL", "Status", "Dur", "Check", "Point", "State"]} r={txs.map((r) => ({ k: r.txId, s: tx?.txId === r.txId, c: () => void openTx(r), v: [r.txId, tm(r.timestamp), r.method, r.url, r.status || "—", ms(r.durationMs), r.checkTitle || r.phase, r.pointName ? `${r.pointType}:${r.pointName}` : "—", r.state] }))} />}
                 second={tx ? <div className="col h100 oh">
-                  <div className="row row-bet bb p6">
+                  <div className="row wrap row-bet bb p6 g6">
                     <Seg v={txTab} s={setTxTab} i={[["req", "Request"], ["resp", "Response"], ["diff", "Diff vs Base"], ["meta", "Metadata"], ["exec", "Execution"]]} />
-                    <div className="row g6">{tx.payload && <span className="pill mono">{tx.pointType}:{tx.pointName}={tx.payload.slice(0, 28)}</span>}{onSendTxToRepeater && <B onClick={() => onSendTxToRepeater(tx)}>Repeater</B>}<B onClick={() => { navigator.clipboard.writeText(txTab === "resp" ? (tx.rawResponse || "") : tx.rawRequest); notify("Copied.", "ok"); }}>Copy</B></div>
+                    <div className="row wrap g6">{tx.payload && <span className="pill mono">{tx.pointType}:{tx.pointName}={tx.payload.slice(0, 28)}</span>}{onSendTxToRepeater && <B onClick={() => onSendTxToRepeater(tx)}>Repeater</B>}<B onClick={() => { navigator.clipboard.writeText(txTab === "resp" ? (tx.rawResponse || "") : tx.rawRequest); notify("Copied.", "ok"); }}>Copy</B></div>
                   </div>
                   <div className="f1 oh">
                     {txTab === "req" && <RawMessage title={`Request #${tx.txId}`} value={tx.rawRequest} messageKind="request" />}
@@ -358,7 +358,7 @@ export default function ScannerView({ seedFlows = [], clearSeeds, focusFindingsT
             {wtab === "findings" && <ResizableSplit direction="vertical" initialSize={45} minSize={20} maxSize={80} storageKey="sc-fnd" className="f1"
               first={<Tbl h={["Severity", "Title", "Confidence", "URL", "Tx"]} r={taskFnds.map((fn) => ({ k: fn.id, s: fnd?.id === fn.id, c: () => setFnd(fn), v: [<span className={`pill sc-${tone(fn.severity)}`}>{fn.severity}</span>, fn.title, fn.confidence, fn.url, fn.scanTrafficId ? `#${fn.scanTrafficId}` : "—"] }))} />}
               second={fnd ? <div className="discovery-scroll-view p10 col g8">
-                <div className="row row-bet"><strong>{fnd.title} ({fnd.confidence})</strong><div className="row g6">{fndTx && onSendTxToRepeater && <B onClick={() => onSendTxToRepeater(fndTx)}>Repeater</B>}{fnd.flowId > 0 && onOpenFlow && <B onClick={() => onOpenFlow(fnd.flowId)}>History #{fnd.flowId}</B>}</div></div>
+                <div className="row wrap row-bet g6"><strong>{fnd.title} ({fnd.confidence})</strong><div className="row wrap g6">{fndTx && onSendTxToRepeater && <B onClick={() => onSendTxToRepeater(fndTx)}>Repeater</B>}{fnd.flowId > 0 && onOpenFlow && <B onClick={() => onOpenFlow(fnd.flowId)}>History #{fnd.flowId}</B>}</div></div>
                 <p className="fs115">{fnd.detail}</p>
                 {fnd.confidenceReason && <div className="bdr p8 fs115"><strong>Evidence / Reason: </strong>{fnd.confidenceReason}</div>}
                 {fndDiff && <div className="bdr" style={{ maxHeight: 220, overflow: "auto" }}><DiffLines diff={fndDiff} caption="Original Request vs Mutated Request" /></div>}

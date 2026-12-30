@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/mcp"
+	"golang.org/x/net/websocket"
 )
 
 // mcpToolResult is the JSON-RPC tools/call result shape.
@@ -160,6 +162,12 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/api/users"):
 			_, _ = fmt.Fprintf(w, `{"id":%q,"role":"user","echo":%q}`, r.URL.Query().Get("id"), r.URL.Query().Get("q"))
+		case r.URL.Path == "/login" && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<form method="POST" action="/login"><input name="username"/><input type="password" name="password"/></form>`))
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "e2e-session", Path: "/"})
+			_, _ = w.Write([]byte(`{"loggedIn":true}`))
 		case r.URL.Path == "/graphql":
 			_, _ = w.Write([]byte(`{"data":{"me":{"id":"1"}}}`))
 		default:
@@ -307,9 +315,131 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 	// OAST, WebSocket, Proxy Config
 	call("oast_generate_payload", `{}`)
 	call("oast_get_interactions", `{}`)
+	call("oast_poll", `{"action":"status"}`)
+	call("manage_oast_local", `{"action":"status"}`)
 	call("oast_clear_interactions", `{}`)
 	call("list_websocket_sessions", `{}`)
 	call("list_ws_intercept_queue", `{}`)
 	call("configure_proxy", `{"action":"status"}`)
 	call("intercept_control", `{"action":"status"}`)
+
+	// Focused Pentest MCP Profile toggle via live tools/list
+	listCount := func(profile string) int {
+		t.Helper()
+		if _, err := app.SetMCPToolProfile(profile); err != nil {
+			t.Fatalf("SetMCPToolProfile(%q): %v", profile, err)
+		}
+		rpcID++
+		msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/list","params":{}}`, rpcID)
+		out, ok := srv.HandleMessage([]byte(msg))
+		if !ok {
+			t.Fatal("tools/list returned ok=false")
+		}
+		var env struct {
+			Result struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(out, &env); err != nil {
+			t.Fatalf("decode tools/list: %v", err)
+		}
+		return len(env.Result.Tools)
+	}
+	fullCount := listCount("full")
+	focusedCount := listCount("focused")
+	if fullCount != 113 || focusedCount >= fullCount || focusedCount < 50 {
+		t.Fatalf("unexpected tool profile counts: full=%d focused=%d", fullCount, focusedCount)
+	}
+	_, _ = app.SetMCPToolProfile("full")
+
+	// Capabilities, Live AuthWatch, Differential, OAST correlation
+	call("get_capabilities", `{}`)
+	call("configure_auth_watch", fmt.Sprintf(`{"enabled":true,"in_scope_only":false,"roles":[{"name":"UserB","source_flow_id":%d},{"name":"Anon","unauthenticated":true}]}`, f1))
+	call("get_auth_watch_results", `{"only_bypass":false,"limit":10}`)
+	call("configure_auth_watch", `{"enabled":false,"roles":[]}`)
+	call("confirm_differential", fmt.Sprintf(`{"baseline_flow_id":%d,"probe_flow_id":%d,"pattern":"query"}`, f1, f2))
+	call("correlate_intruder_oast", `{}`)
+	call("control_intruder_run", `{"run_id":"1","action":"stop"}`)
+
+	// Active Scanner lifecycle + detail + saved configs + live targets
+	call("list_active_scan_checks", `{}`)
+	call("save_scan_config", `{"name":"e2e-cfg","config":{"preset":"lightweight","checks":["sqli_error"]}}`)
+	call("list_scan_configs", `{}`)
+	call("delete_scan_config", `{"name":"e2e-cfg"}`)
+	call("set_live_scan_target", fmt.Sprintf(`{"host":%q,"preset":"lightweight","checks":["sqli_error"]}`, targetHost))
+	call("list_live_scan_targets", `{}`)
+	call("remove_live_scan_target", fmt.Sprintf(`{"host":%q}`, targetHost))
+	scanRes := call("start_active_scan", fmt.Sprintf(`{"flow_ids":[%d],"preset":"lightweight","checks":["sqli_error"]}`, f1))
+	runID, _ := scanRes.StructuredContent["run_id"].(string)
+	call("list_active_scans", `{}`)
+	if runID != "" {
+		call("get_active_scan_detail", fmt.Sprintf(`{"run_id":%q,"tx_limit":10}`, runID))
+		call("stop_active_scan", fmt.Sprintf(`{"run_id":%q,"action":"stop"}`, runID))
+	}
+
+	// Crawler, Discovery & Browser Verify
+	call("start_crawl_task", fmt.Sprintf(`{"task_id":"e2e-crawl","seed_url":%q,"max_depth":1,"max_pages":3}`, target.URL+"/"))
+	call("control_crawl_task", `{"task_id":"e2e-crawl","action":"status"}`)
+	call("get_crawl_entries", `{"task_id":"e2e-crawl","limit":5}`)
+	call("control_crawl_task", `{"task_id":"e2e-crawl","action":"stop"}`)
+	call("start_discovery_task", fmt.Sprintf(`{"task_id":"e2e-disc","base_url":%q,"preset":"common","max_paths":3}`, target.URL+"/"))
+	call("control_discovery_task", `{"task_id":"e2e-disc","action":"status"}`)
+	call("get_discovery_entries", `{"task_id":"e2e-disc","limit":5}`)
+	call("control_discovery_task", `{"task_id":"e2e-disc","action":"stop"}`)
+	call("browser_verify", fmt.Sprintf(`{"url":%q}`, target.URL+"/search?q=vx"))
+
+	// WebSocket live echo server coverage (requires active proxy listener)
+	pLn, pErr := net.Listen("tcp", "127.0.0.1:0")
+	if pErr != nil {
+		t.Fatalf("listen free port: %v", pErr)
+	}
+	proxyAddr := pLn.Addr().String()
+	_ = pLn.Close()
+	if _, err := app.StartProxy(proxyAddr); err != nil {
+		t.Fatalf("StartProxy: %v", err)
+	}
+	defer func() { _ = app.StopProxy() }()
+	wsSrv := httptest.NewServer(websocket.Server{
+		Handler: func(conn *websocket.Conn) {
+			var msg string
+			for websocket.Message.Receive(conn, &msg) == nil {
+				_ = websocket.Message.Send(conn, "echo:"+msg)
+			}
+		},
+	})
+	defer wsSrv.Close()
+	wsURL := "ws://" + strings.TrimPrefix(wsSrv.URL, "http://") + "/"
+	wsConn := call("connect_websocket", fmt.Sprintf(`{"url":%q}`, wsURL))
+	if sid, ok := wsConn.StructuredContent["session_id"].(float64); ok && sid > 0 {
+		sidInt := int64(sid)
+		call("send_websocket_frame", fmt.Sprintf(`{"session_id":%d,"opcode":"text","data_base64":"aGVsbG8="}`, sidInt))
+		call("send_ws_batch", fmt.Sprintf(`{"session_id":%d,"template":"ping-{{PAYLOAD}}","payloads":["1","2"]}`, sidInt))
+		time.Sleep(100 * time.Millisecond)
+		call("get_websocket_handshake", fmt.Sprintf(`{"session_id":%d}`, sidInt))
+		call("get_websocket_frames", fmt.Sprintf(`{"session_id":%d,"limit":10}`, sidInt))
+		call("get_websocket_frame_bytes", fmt.Sprintf(`{"session_id":%d,"index":0}`, sidInt))
+		call("replay_websocket_frame", fmt.Sprintf(`{"session_id":%d,"index":0}`, sidInt))
+		call("disconnect_websocket", fmt.Sprintf(`{"session_id":%d}`, sidInt))
+	}
+	call("resolve_ws_intercept", `{"id":999999,"action":"drop"}`)
+
+	// Session, Macro, Organizer, Repeater, Scripts, Sequencer, Wordlists, Proxy, HAR, Project
+	call("record_login", fmt.Sprintf(`{"url":%q,"username":"alice","password":"secret"}`, target.URL+"/login"))
+	call("run_session_macro", fmt.Sprintf(`{"macro":{"steps":[{"method":"GET","scheme":"http","host":%q,"path":"/"}]},"target_raw":"GET / HTTP/1.1\r\nHost: x\r\n\r\n"}`, targetHost))
+	call("manage_organizer", `{"action":"list"}`)
+	call("manage_proxy", `{"action":"info"}`)
+	call("manage_repeater", `{"action":"list"}`)
+	call("manage_scripts", `{"action":"bambda_list"}`)
+	call("manage_sequencer", `{"action":"status"}`)
+	call("search_wordlists", `{"query":"xss"}`)
+	call("manage_wordlists", `{"action":"presets"}`)
+
+	harPath := filepath.Join(t.TempDir(), "e2e.har")
+	call("export_har", fmt.Sprintf(`{"path":%q}`, harPath))
+	call("import_har", fmt.Sprintf(`{"path":%q}`, harPath))
+	projPath := filepath.Join(t.TempDir(), "e2e.vexar")
+	call("save_project", fmt.Sprintf(`{"path":%q}`, projPath))
+	call("load_project", fmt.Sprintf(`{"path":%q,"confirm":true}`, projPath))
 }

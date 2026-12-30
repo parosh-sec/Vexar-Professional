@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/vexar/vexar/internal/activescan"
+	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/discovery"
 	"github.com/vexar/vexar/internal/har"
@@ -700,6 +701,17 @@ func (a *App) buildMCPDeps() mcp.Deps {
 		},
 		StartActiveScan: func(cfg activescan.Config) (string, error) { return a.StartActiveScan(cfg) },
 		ListActiveScans: func() []activescan.Task { return a.ListActiveScans() },
+		GetActiveScanDetail: func(runID string, txLimit int) (activescan.TaskSnapshot, []activescan.ScanTransaction, error) {
+			snap, err := a.GetActiveScanDetail(runID)
+			if err != nil {
+				return activescan.TaskSnapshot{}, nil, err
+			}
+			page, txErr := a.ListScanTransactions(runID, "", "", "", "", "", "", 0, txLimit, 0)
+			if txErr != nil {
+				return snap, nil, nil
+			}
+			return snap, page.Items, nil
+		},
 		PauseActiveScan: func(runID string, paused bool) error { return a.PauseActiveScan(runID, paused) },
 		StopActiveScan:  func(runID string) error { return a.StopActiveScan(runID) },
 		SetLiveScanTarget: func(t activescan.LiveScanTarget) error {
@@ -741,6 +753,7 @@ func (a *App) mcpOptionsFunc() func() mcp.Options {
 			AllowDelete:        a.mcpCfg.AllowDelete,
 			AllowAllScope:      a.mcpCfg.AllowAllScope,
 			AllowScopeMutation: a.mcpCfg.AllowScopeMutation,
+			ToolProfile:        a.mcpCfg.ToolProfile,
 		}
 	}
 }
@@ -749,6 +762,44 @@ func (a *App) mcpOptionsFunc() func() mcp.Options {
 // core dependency set. Keeping them in one place makes the capability map in
 // get_capabilities easy to verify.
 func (a *App) attachParityDeps(d *mcp.Deps) {
+	d.ConfigureAuthWatch = func(cfg authcompare.WatchConfig) (authcompare.WatchStatus, error) {
+		roles := make([]AuthRoleSpec, len(cfg.Roles))
+		for i, r := range cfg.Roles {
+			roles[i] = AuthRoleSpec{
+				Name:            r.Name,
+				Cookie:          r.Cookie,
+				Authorization:   r.Authorization,
+				Headers:         r.Headers,
+				StripHeaders:    r.StripHeaders,
+				Unauthenticated: r.Unauthenticated,
+			}
+		}
+		st, err := a.ConfigureAuthWatch(AuthWatchConfig{
+			Enabled:        cfg.Enabled,
+			InScopeOnly:    cfg.InScopeOnly,
+			SkipStatic:     cfg.SkipStatic,
+			Roles:          roles,
+			MaxConcurrency: cfg.MaxConcurrency,
+		})
+		if err != nil {
+			return authcompare.WatchStatus{}, err
+		}
+		return authcompare.WatchStatus{
+			Enabled:     st.Enabled,
+			InScopeOnly: st.InScopeOnly,
+			SkipStatic:  st.SkipStatic,
+			RoleCount:   st.RoleCount,
+			TotalRows:   st.TotalRows,
+			SameAccess:  st.SameAccess,
+			DiffCount:   st.DiffCount,
+			DeniedCount: st.DeniedCount,
+			ErrorCount:  st.ErrorCount,
+			QueueDepth:  st.QueueDepth,
+		}, nil
+	}
+	d.GetAuthWatchResults = func() (authcompare.WatchStatus, []authcompare.Row) {
+		return a.ensureAuthWatch().Status(), a.ensureAuthWatch().Results()
+	}
 	d.RunIDORProbe = a.RunIDORProbe
 	d.JWTCrackHMAC = func(token string, candidates []string) (mcp.JWTCrackResult, error) {
 		res, err := a.JWTCrackHMAC(token, candidates)

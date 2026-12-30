@@ -327,7 +327,7 @@ export default function OASTView() {
 
       {/* Callback Payload Bar */}
       <div className="oast-payload-bar col">
-        <div className="row oast-domain-row">
+        <div className="row wrap oast-domain-row">
           <span className="oast-section-label">Callback Domain</span>
           <input
             type="text"
