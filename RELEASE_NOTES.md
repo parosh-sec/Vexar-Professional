@@ -1,6 +1,26 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.6.2**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.6.3**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.6.3
+
+This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension).
+
+### Key Changes in `v2.6.3`
+- **Multi-Account Live AuthZ Watch & Role Profiles:** Added `ExtractRoleFromFlow` and live background `Watcher` (`authcompare`), persistent `SavedAuthRole` profiles (`auth_roles.json`), **Live Watch: ON/OFF** + `SAME_ACCESS only` filtering in **Target → Auth Compare**, **Save Auth as Role…** in the History context menu, `source_flow_id` support in `run_auth_compare` MCP, and automatic `authcompare.bola` Scanner findings.
+- **Modern SPA & Browser (CDP) Coverage:** Extended `cdp_session.go` to capture runtime `XHR`/`Fetch`/`EventSource` URLs, `Authorization` / API-key headers, and `localStorage`/`sessionStorage` auth tokens, increased CDP startup timeout to `15s` for reliable `-race` execution, and preserved static API prefixes from JS template literals (e.g. `` `/api/v1/orders/${id}` `` → `/api/v1/orders`).
+- **Appearance & Browser Extension Polish:** Replaced the custom interface font-size text field with a `0.5px`-step `NumberStepper` (`Settings → Appearance`), preserved `vexar.customFontSize` and `vexar.appearance` across crash recovery, updated the browser extension popup logo and SVG icons (`extension/popup.html`) to match the VEXAR V-mark, and refreshed README screenshots in a consistent Light theme.
+
+### Release Artifacts (`v2.6.3`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.6.3_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.6.3_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.6.3-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.6.3-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.6.3.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
 
 ## Version 2.6.2
 
