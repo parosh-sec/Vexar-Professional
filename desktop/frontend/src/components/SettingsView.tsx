@@ -126,11 +126,11 @@ export default function SettingsView() {
   const [extErr, setExtErr] = useState("");
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [currentFontSize, setCurrentFontSize] = useState<FontSize>(getFontSize());
-  const [customFontDraft, setCustomFontDraft] = useState(() => String(getCustomFontSize()));
+  const [customFontPx, setCustomFontPx] = useState<number>(() => getCustomFontSize());
   useEffect(() => {
     const sync = () => {
       setCurrentFontSize(getFontSize());
-      setCustomFontDraft(String(getCustomFontSize()));
+      setCustomFontPx(getCustomFontSize());
     };
     window.addEventListener(UI_FONT_SIZE_CHANGED, sync);
     return () => window.removeEventListener(UI_FONT_SIZE_CHANGED, sync);
@@ -882,27 +882,19 @@ export default function SettingsView() {
                   ))}
                 </div>
                 {currentFontSize === "custom" && (
-                  <div className="row wrap">
-                    <label htmlFor="custom-interface-font-size">Custom interface font size (px)</label>
-                    <input id="custom-interface-font-size" type="number" min={MIN_UI_FONT_SIZE} max={MAX_UI_FONT_SIZE}
-                      step={0.5} value={customFontDraft} style={{ width: "6rem" }}
-                      onChange={(event) => {
-                        const v = event.target.value;
-                        setCustomFontDraft(v);
-                        const num = Number(v);
-                        if (v.trim() && Number.isFinite(num) && num >= MIN_UI_FONT_SIZE && num <= MAX_UI_FONT_SIZE) {
-                          applyFontSize("custom", num);
-                        }
+                  <div className="row wrap g8" style={{ alignItems: "center" }}>
+                    <span className="dim fs12">Custom interface font size (px)</span>
+                    <NumberStepper
+                      ariaLabel="Custom interface font size"
+                      min={MIN_UI_FONT_SIZE}
+                      max={MAX_UI_FONT_SIZE}
+                      step={0.5}
+                      value={customFontPx}
+                      onChange={(n) => {
+                        applyFontSize("custom", n);
+                        setCustomFontPx(getCustomFontSize());
                       }}
-                      onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-                      onBlur={() => {
-                        if (customFontDraft.trim()) {
-                          applyFontSize("custom", Number(customFontDraft));
-                          setCustomFontDraft(String(getCustomFontSize()));
-                        } else {
-                          setCustomFontDraft(String(getCustomFontSize()));
-                        }
-                      }} />
+                    />
                   </div>
                 )}
                 <span className="dim fs12">

@@ -29,7 +29,7 @@ export default function NumberStepper({
   style,
 }: Props) {
   const safeVal = Number.isFinite(value) ? value : 0;
-  const clamp = (n: number) => Math.max(min, Math.min(max, n));
+  const clamp = (n: number) => Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
 
   return (
     <div className={`num-stepper ${className}`} title={title} style={style}>

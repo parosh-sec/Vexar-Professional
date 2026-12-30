@@ -31,7 +31,7 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   handleReset = () => {
     try {
-      const keepKeys = new Set(["vexar.theme", "vexar.fontSize", "vexar.editorSettings", "vexar_tamper_draft"]);
+      const keepKeys = new Set(["vexar.theme", "vexar.fontSize", "vexar.customFontSize", "vexar.appearance", "vexar.editorSettings", "vexar_tamper_draft"]);
       for (const k of Object.keys(localStorage)) {
         if (k.startsWith("vexar.") && !keepKeys.has(k)) {
           localStorage.removeItem(k);
