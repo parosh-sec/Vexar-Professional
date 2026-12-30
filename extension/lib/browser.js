@@ -27,7 +27,7 @@ export async function applySettings(s) {
 
 export async function syncAction(enabled) {
   await chrome.action.setIcon({ path: enabled ? ICONS.on : ICONS.off });
-  await chrome.action.setBadgeBackgroundColor({ color: "#e8792b" });
+  await chrome.action.setBadgeBackgroundColor({ color: "#f4773d" });
   await chrome.action.setBadgeText({ text: enabled ? "ON" : "" });
   await chrome.action.setTitle({
     title: enabled ? "VEXAR: this browser is routed through VEXAR" : "VEXAR: off",

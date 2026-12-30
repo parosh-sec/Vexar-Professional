@@ -12,6 +12,7 @@ import {
   probeHttps,
   probeStatus,
   saveSettings,
+  syncAction,
 } from "./lib/browser.js";
 
 const $ = (id) => document.getElementById(id);
@@ -48,26 +49,36 @@ function showError(msg) {
   if (msg) el.settings.open = true;
 }
 
+let refreshing = false;
 async function refreshStatus() {
-  let probe = await probeStatus(settings);
-  if (!probe && settings.enabled) {
-    // A just-applied proxy setting can take a moment to reach new requests.
-    await new Promise((r) => setTimeout(r, 500));
-    probe = await probeStatus(settings);
-  }
-  const { level, text } = describeStatus(settings, probe);
-  el.status.className = `status ${level}`;
-  el.statusText.textContent = text;
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    let probe = await probeStatus(settings);
+    if (!probe && settings.enabled) {
+      // A just-applied proxy setting can take a moment to reach new requests.
+      await new Promise((r) => setTimeout(r, 500));
+      probe = await probeStatus(settings);
+    }
+    const { level, text } = describeStatus(settings, probe);
+    el.status.className = `status ${level}`;
+    el.statusText.textContent = text;
 
-  const routed = settings.enabled && probe?.proxied;
-  const trust = describeTrust(settings, probe, routed && (await probeHttps()));
-  el.trust.hidden = !trust;
-  if (trust) {
-    el.trust.className = `status ${trust.level}`;
-    el.trustText.textContent = trust.text;
+    const routed = Boolean(settings.enabled && probe?.proxied);
+    if (routed) {
+      await syncAction(true);
+    }
+    const trust = describeTrust(settings, probe, routed && (await probeHttps()));
+    el.trust.hidden = !trust;
+    if (trust) {
+      el.trust.className = `status ${trust.level}`;
+      el.trustText.textContent = trust.text;
+    }
+    // Point at the fix while HTTPS isn't trusted.
+    el.openCert.classList.toggle("primary", trust?.level === "err");
+  } finally {
+    refreshing = false;
   }
-  // Point at the fix while HTTPS isn't trusted.
-  el.openCert.classList.toggle("primary", trust?.level === "err");
 }
 
 async function refreshConflict() {

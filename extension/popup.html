@@ -7,17 +7,14 @@
   </head>
   <body>
     <header>
-      <svg viewBox="0 0 256 256" width="26" height="26" aria-hidden="true">
-        <g fill="none" stroke="#e8792b" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="150" cy="58" r="18" />
-          <path d="M150 76 L150 150 C150 182 150 198 126 198 C100 198 86 178 86 154 C86 138 95 128 108 124" />
-          <path d="M108 124 L96 140" />
-        </g>
-        <rect x="120" y="150" width="22" height="22" rx="5" transform="rotate(45 131 161)" fill="#4a9eff" />
+      <svg class="brand-logo" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true">
+        <rect x="8" y="8" width="240" height="240" rx="46" fill="#171a20" />
+        <path fill="#f5f4f0" d="M48 67h38l42 92 42-92h38l-64 122h-32z" />
+        <path fill="#f4773d" d="M170 67h38l-21 40h-35z" />
       </svg>
       <div>
         <h1>VEXAR</h1>
-        <p class="sub">intercepting proxy</p>
+        <p class="sub">Intercepting Proxy</p>
       </div>
     </header>
 
@@ -31,10 +28,34 @@
     <p id="trust" class="status" hidden><span class="dot"></span><span id="trust-text"></span></p>
     <p id="conflict" class="warn" hidden></p>
 
-    <button id="open-cert" class="secondary" type="button">Install CA certificate…</button>
+    <button id="open-cert" class="secondary" type="button">
+      <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+        <path d="m9 12 2 2 4-4" />
+      </svg>
+      <span>Install CA certificate…</span>
+    </button>
 
     <details id="settings">
-      <summary>Proxy settings</summary>
+      <summary>
+        <span class="summary-title">
+          <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14" />
+            <line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" />
+            <line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="1" y1="14" x2="7" y2="14" />
+            <line x1="9" y1="8" x2="15" y2="8" />
+            <line x1="17" y1="16" x2="23" y2="16" />
+          </svg>
+          <span>Proxy settings</span>
+        </span>
+        <svg class="chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </summary>
       <div class="row">
         <label class="field grow">Host<input id="host" spellcheck="false" autocomplete="off" /></label>
         <label class="field port">Port<input id="port" type="number" min="1" max="65535" /></label>
