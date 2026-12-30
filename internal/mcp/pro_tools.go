@@ -1439,6 +1439,7 @@ func (s *Server) runAuthCompareTool(ctx context.Context, args json.RawMessage) t
 		FlowIDs []int64 `json:"flow_ids"`
 		Roles   []struct {
 			Name            string            `json:"name"`
+			SourceFlowID    int64             `json:"source_flow_id"`
 			Cookie          string            `json:"cookie"`
 			Authorization   string            `json:"authorization"`
 			Headers         map[string]string `json:"headers"`
@@ -1456,8 +1457,21 @@ func (s *Server) runAuthCompareTool(ctx context.Context, args json.RawMessage) t
 		return errorResult("%s", msg)
 	}
 
+	if s.deps.Store == nil {
+		return errorResult("history store is unavailable")
+	}
 	roles := make([]authcompare.RoleSpec, len(a.Roles))
 	for i, r := range a.Roles {
+		if r.SourceFlowID > 0 {
+			srcFlow, ok := s.deps.Store.Get(r.SourceFlowID)
+			if !ok || srcFlow == nil {
+				return errorResult("source_flow_id #%d not found", r.SourceFlowID)
+			}
+			roles[i] = authcompare.ExtractRoleFromFlow(srcFlow, r.Name)
+			roles[i].StripHeaders = r.StripHeaders
+			roles[i].Unauthenticated = r.Unauthenticated
+			continue
+		}
 		hdrs := make(map[string]string, len(r.Headers))
 		for k, v := range r.Headers {
 			hdrs[k] = s.secrets.unmask(v)
@@ -1477,10 +1491,6 @@ func (s *Server) runAuthCompareTool(ctx context.Context, args json.RawMessage) t
 		upstream = s.deps.UpstreamProxy()
 	}
 	sender := proxy.NewSender(proxy.SenderConfig{InsecureUpstream: insecure, UpstreamProxy: upstream})
-
-	if s.deps.Store == nil {
-		return errorResult("history store is unavailable")
-	}
 	o := s.opts()
 	if !o.AllowDelete {
 		for _, id := range a.FlowIDs {

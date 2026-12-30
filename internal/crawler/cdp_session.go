@@ -369,6 +369,8 @@ type cdpBrowser struct {
 	captureVerify      bool
 	autoDismissDialogs bool
 	inflight           map[string]bool
+	networkLinks       map[string]bool
+	authHeaders        map[string]string
 	lastActivity       time.Time
 	loadFired          bool
 	findings           []DOMFinding
@@ -420,7 +422,7 @@ func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*
 
 	var wsURL string
 	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
 		if err == nil {
@@ -464,6 +466,8 @@ func startHeadlessCDP(ca *cert.Authority, proxyAddr string, enableTaint bool) (*
 		ws:           ws,
 		enableTaint:  enableTaint,
 		inflight:     make(map[string]bool),
+		networkLinks: make(map[string]bool),
+		authHeaders:  make(map[string]string),
 		lastActivity: time.Now(),
 		msgCh:        make(chan cdpEnvelope, 128),
 		doneCh:       make(chan struct{}),
@@ -568,10 +572,36 @@ func (c *cdpBrowser) handleCDPEvent(method string, params json.RawMessage) {
 	case "Network.requestWillBeSent":
 		var p struct {
 			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
+			Request   struct {
+				URL     string            `json:"url"`
+				Headers map[string]string `json:"headers"`
+			} `json:"request"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.RequestID != "" {
 			c.inflight[p.RequestID] = true
 			c.lastActivity = time.Now()
+			if u := strings.TrimSpace(p.Request.URL); strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+				switch p.Type {
+				case "XHR", "Fetch", "EventSource", "Document":
+					if c.networkLinks == nil {
+						c.networkLinks = make(map[string]bool)
+					}
+					c.networkLinks[u] = true
+				}
+			}
+			for hk, hv := range p.Request.Headers {
+				low := strings.ToLower(strings.TrimSpace(hk))
+				if hv == "" {
+					continue
+				}
+				if low == "authorization" || low == "x-api-key" || low == "x-auth-token" || low == "x-access-token" {
+					if c.authHeaders == nil {
+						c.authHeaders = make(map[string]string)
+					}
+					c.authHeaders["header:"+hk] = hv
+				}
+			}
 		}
 	case "Network.loadingFinished", "Network.loadingFailed":
 		var p struct {
@@ -739,11 +769,12 @@ func (c *cdpBrowser) waitForNavigatedLoad(ctx context.Context, maxWait time.Dura
 }
 
 type cdpVisitResult struct {
-	FinalURL  string
-	HTML      string
-	Links     []string
-	Cookies   string
-	UserAgent string
+	FinalURL   string
+	HTML       string
+	Links      []string
+	Cookies    string
+	UserAgent  string
+	AuthTokens map[string]string
 }
 
 func isWAFChallengeHTML(body string) bool {
@@ -812,6 +843,8 @@ func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitRe
 
 	navigateOnce := func(injectTaint bool) cdpVisitResult {
 		clear(c.inflight)
+		clear(c.networkLinks)
+		clear(c.authHeaders)
 		c.loadFired = false
 		c.lastActivity = time.Now()
 
@@ -887,6 +920,21 @@ func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitRe
         if (v) found.add(v);
       });
       var outFindings = window.__vexarFindings || [];
+      var authTokens = {};
+      var collectStorage = function(prefix, store) {
+        try {
+          for (var sIdx = 0; sIdx < store.length; sIdx++) {
+            var sk = store.key(sIdx);
+            if (!sk || !/(token|jwt|auth|bearer|session|api_?key)/i.test(sk)) continue;
+            var sv = store.getItem(sk);
+            if (sv && (sv.indexOf("eyJ") === 0 || sv.length >= 16)) {
+              authTokens[prefix + sk] = sv.slice(0, 2048);
+            }
+          }
+        } catch(_) {}
+      };
+      collectStorage("localStorage:", window.localStorage);
+      collectStorage("sessionStorage:", window.sessionStorage);
       var rawHTML = "";
       try { rawHTML = document.documentElement ? document.documentElement.outerHTML : ""; } catch(_) {}
       return JSON.stringify({
@@ -894,7 +942,8 @@ func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitRe
         userAgent: navigator.userAgent || "",
         html: rawHTML.slice(0, 524288),
         links: Array.from(found),
-        findings: outFindings
+        findings: outFindings,
+        authTokens: authTokens
       });
     })()`
 		evalID, err := c.sendCommand("Runtime.evaluate", map[string]any{
@@ -917,11 +966,12 @@ func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitRe
 			return cdpVisitResult{}
 		}
 		var payload struct {
-			FinalURL  string       `json:"finalUrl"`
-			UserAgent string       `json:"userAgent"`
-			HTML      string       `json:"html"`
-			Links     []string     `json:"links"`
-			Findings  []DOMFinding `json:"findings"`
+			FinalURL   string            `json:"finalUrl"`
+			UserAgent  string            `json:"userAgent"`
+			HTML       string            `json:"html"`
+			Links      []string          `json:"links"`
+			Findings   []DOMFinding      `json:"findings"`
+			AuthTokens map[string]string `json:"authTokens"`
 		}
 		if json.Unmarshal([]byte(reply.Result.Value), &payload) != nil {
 			return cdpVisitResult{}
@@ -929,11 +979,33 @@ func (c *cdpBrowser) visitRich(ctx context.Context, targetURL string) cdpVisitRe
 		for _, df := range payload.Findings {
 			c.findings = append(c.findings, df)
 		}
+		seenLinks := make(map[string]bool, len(payload.Links)+len(c.networkLinks))
+		mergedLinks := make([]string, 0, len(payload.Links)+len(c.networkLinks))
+		for _, l := range payload.Links {
+			if l != "" && !seenLinks[l] {
+				seenLinks[l] = true
+				mergedLinks = append(mergedLinks, l)
+			}
+		}
+		for l := range c.networkLinks {
+			if l != "" && !seenLinks[l] {
+				seenLinks[l] = true
+				mergedLinks = append(mergedLinks, l)
+			}
+		}
+		mergedTokens := make(map[string]string, len(payload.AuthTokens)+len(c.authHeaders))
+		for k, v := range payload.AuthTokens {
+			mergedTokens[k] = v
+		}
+		for k, v := range c.authHeaders {
+			mergedTokens[k] = v
+		}
 		out := cdpVisitResult{
-			FinalURL:  payload.FinalURL,
-			HTML:      payload.HTML,
-			Links:     payload.Links,
-			UserAgent: payload.UserAgent,
+			FinalURL:   payload.FinalURL,
+			HTML:       payload.HTML,
+			Links:      mergedLinks,
+			UserAgent:  payload.UserAgent,
+			AuthTokens: mergedTokens,
 		}
 		cookieURL := targetURL
 		if payload.FinalURL != "" && strings.HasPrefix(payload.FinalURL, "http") {

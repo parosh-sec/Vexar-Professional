@@ -67,9 +67,14 @@ func extractJSLinks(body string) []string {
 		if raw == "" || seen[raw] || strings.HasPrefix(raw, "#") {
 			return
 		}
-		// Drop template expressions: they cannot be resolved statically.
-		if strings.Contains(raw, "${") {
-			return
+		// Preserve static API prefix from template literals like `/api/v1/orders/${id}`.
+		if idx := strings.Index(raw, "${"); idx >= 0 {
+			prefix := strings.TrimRight(raw[:idx], "/")
+			if prefix != "" && (strings.HasPrefix(prefix, "/") || strings.HasPrefix(prefix, "http://") || strings.HasPrefix(prefix, "https://")) {
+				raw = prefix
+			} else {
+				return
+			}
 		}
 		switch strings.ToLower(raw) {
 		case "http://", "https://", "/":

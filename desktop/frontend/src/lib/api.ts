@@ -1254,6 +1254,14 @@ interface WailsBackend {
   SequencerExport(format: "json" | "csv"): Promise<string>;
   RunAuthCompare(roles: AuthRoleSpec[], flowIDs: number[]): Promise<AuthCompareRow[]>;
   RunIDORProbe(flowIDs: number[]): Promise<number>;
+  ListAuthRoles(): Promise<SavedAuthRole[]>;
+  SaveAuthRole(role: SavedAuthRole): Promise<SavedAuthRole[]>;
+  DeleteAuthRole(id: string): Promise<SavedAuthRole[]>;
+  ExtractAuthRoleFromFlow(flowID: number, name: string): Promise<SavedAuthRole>;
+  GetAuthWatchStatus(): Promise<AuthWatchStatus>;
+  ConfigureAuthWatch(cfg: AuthWatchConfig): Promise<AuthWatchStatus>;
+  ListAuthWatchResults(): Promise<AuthCompareRow[]>;
+  ClearAuthWatchResults(): Promise<void>;
   GetSessionRules(): Promise<SessionRule[]>;
   SetSessionRules(rules: SessionRule[]): Promise<void>;
   RunSessionMacro(macro: { steps: MacroStep[] }, targetRaw: string): Promise<{ variables: Record<string, string>; updatedRaw: string }>;
@@ -1403,6 +1411,10 @@ const LIST_METHODS = new Set([
   "importOpenAPIToRepeater",
   "previewAPISchema",
   "runAuthCompare",
+  "listAuthRoles",
+  "saveAuthRole",
+  "deleteAuthRole",
+  "listAuthWatchResults",
   "getSessionRules",
   "getCookieJar",
   "getCrawlEntries",
@@ -1682,6 +1694,34 @@ export interface AuthRoleSpec {
   headers?: Record<string, string>;
   stripHeaders?: string[];
   unauthenticated?: boolean;
+}
+
+export interface SavedAuthRole extends AuthRoleSpec {
+  id: string;
+  sourceFlowId?: number;
+  sourceHost?: string;
+  updatedAt?: number;
+}
+
+export interface AuthWatchConfig {
+  enabled: boolean;
+  inScopeOnly: boolean;
+  skipStatic: boolean;
+  roles: AuthRoleSpec[];
+  maxConcurrency?: number;
+}
+
+export interface AuthWatchStatus {
+  enabled: boolean;
+  inScopeOnly: boolean;
+  skipStatic: boolean;
+  roleCount: number;
+  totalRows: number;
+  sameAccess: number;
+  diffCount: number;
+  deniedCount: number;
+  errorCount: number;
+  queueDepth: number;
 }
 
 export interface RoleOutcome {

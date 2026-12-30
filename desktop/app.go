@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/vexar/vexar/internal/authcompare"
 	"github.com/vexar/vexar/internal/cert"
 	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/diff"
@@ -77,6 +78,10 @@ type App struct {
 	clientCerts      []proxy.ClientCertConfig
 	extraListeners   map[string]*proxy.Proxy
 	poolMgr          *pool.Manager
+
+	authRolesMu sync.RWMutex
+	authRoles   []SavedAuthRole
+	authWatch   *authcompare.Watcher
 
 	attackMu     sync.Mutex
 	attackCancel context.CancelFunc
@@ -220,6 +225,7 @@ func NewApp() (*App, error) {
 		app.tamperEngine.SetScopeCheck(app.inScopeRedirectCheck())
 	}
 	app.loadMCPConfig()
+	app.loadAuthRoles()
 	return app, nil
 }
 
@@ -366,12 +372,7 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	if err != nil {
 		return ProxyStatus{}, err
 	}
-	p.OnFlow(func(f *proxy.Flow) {
-		if a.sessionEngine != nil && len(f.Response.Headers) > 0 {
-			a.sessionEngine.Jar().CaptureFromResponse(f.Scheme, f.Host, f.Response.Headers)
-		}
-		a.store.Add(f)
-	})
+	p.OnFlow(a.onCapturedFlow)
 	p.OnHold(func(h *proxy.Held) {
 		if a.ctx != nil {
 			wruntime.EventsEmit(a.ctx, "intercept:hold", toHeldView(h))

@@ -566,6 +566,7 @@ var toolDefs = []tool{
 			"flow_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
 			"roles": map[string]any{"type": "array", "items": obj(map[string]any{
 				"name":            map[string]any{"type": "string"},
+				"source_flow_id":  map[string]any{"type": "integer"},
 				"cookie":          map[string]any{"type": "string"},
 				"authorization":   map[string]any{"type": "string"},
 				"headers":         map[string]any{"type": "object"},

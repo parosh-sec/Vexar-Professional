@@ -1,10 +1,29 @@
-import { useState } from "react";
-import { api, AuthCompareRow, AuthRoleSpec } from "../../lib/api";
+import { useEffect, useState } from "react";
+import { api, AuthCompareRow, AuthRoleSpec, AuthWatchStatus, SavedAuthRole } from "../../lib/api";
 import { notify, runToast } from "../../lib/toast";
 
 interface Props {
   scopeHosts: string[];
   onSendToRepeater: (flowId: number) => void;
+}
+
+function headersTextToMap(text: string): Record<string, string> | undefined {
+  const hdrMap: Record<string, string> = {};
+  for (const line of (text || "").split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon > 0) {
+      const k = line.slice(0, colon).trim();
+      if (k) hdrMap[k] = line.slice(colon + 1).trim();
+    }
+  }
+  return Object.keys(hdrMap).length > 0 ? hdrMap : undefined;
+}
+
+function mapToHeadersText(headers?: Record<string, string>): string {
+  if (!headers) return "";
+  return Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
 }
 
 export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props) {
@@ -13,20 +32,234 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
     { name: "Low-Privilege", cookie: "", authorization: "" },
   ]);
   const [authRoleHeadersText, setAuthRoleHeadersText] = useState<string[]>(["", ""]);
+  const [savedRoles, setSavedRoles] = useState<SavedAuthRole[]>([]);
+  const [importFlowId, setImportFlowId] = useState("");
+  const [importRoleName, setImportRoleName] = useState("");
   const [authFlowIds, setAuthFlowIds] = useState("");
   const [authResults, setAuthResults] = useState<AuthCompareRow[]>([]);
+  const [watchStatus, setWatchStatus] = useState<AuthWatchStatus>({
+    enabled: false,
+    inScopeOnly: true,
+    skipStatic: true,
+    roleCount: 0,
+    totalRows: 0,
+    sameAccess: 0,
+    diffCount: 0,
+    deniedCount: 0,
+    errorCount: 0,
+    queueDepth: 0,
+  });
+  const [onlyBypass, setOnlyBypass] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [idorBusy, setIdorBusy] = useState(false);
   const [idorMsg, setIdorMsg] = useState("");
   const [authInspect, setAuthInspect] = useState<{ rowIdx: number; outIdx: number } | null>(null);
+
+  const prepareRoles = (): AuthRoleSpec[] =>
+    authRoles.map((r, i) => ({
+      ...r,
+      headers: headersTextToMap(authRoleHeadersText[i] || ""),
+    }));
+
+  useEffect(() => {
+    api.listAuthRoles().then(setSavedRoles).catch(() => {});
+    api.getAuthWatchStatus().then(setWatchStatus).catch(() => {});
+    api.listAuthWatchResults().then((rows) => {
+      if (rows.length > 0) setAuthResults(rows);
+    }).catch(() => {});
+
+    const rt = window.runtime;
+    if (!rt?.EventsOn) return;
+    const offRoles = rt.EventsOn("authroles:changed", (next: SavedAuthRole[]) => {
+      if (Array.isArray(next)) setSavedRoles(next);
+    });
+    const offStatus = rt.EventsOn("authwatch:status", (st: AuthWatchStatus) => {
+      if (st) setWatchStatus(st);
+    });
+    const offResult = rt.EventsOn("authwatch:result", (row: AuthCompareRow) => {
+      if (!row) return;
+      setAuthResults((prev) => [row, ...prev.filter((r) => r.flowId !== row.flowId)].slice(0, 500));
+      api.getAuthWatchStatus().then(setWatchStatus).catch(() => {});
+    });
+    return () => {
+      offRoles?.();
+      offStatus?.();
+      offResult?.();
+    };
+  }, []);
+
   const getIds = () => {
     const ids = authFlowIds.split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0);
     if (!ids.length) notify("Enter valid numeric Flow IDs.", "warn");
     return ids;
   };
 
+  const toggleLiveWatch = async () => {
+    const nextEnabled = !watchStatus.enabled;
+    const roles = prepareRoles();
+    if (nextEnabled && roles.length === 0) {
+      notify("Add at least one role before enabling Live AuthZ Watch.", "warn");
+      return;
+    }
+    await runToast(async () => {
+      const st = await api.configureAuthWatch({
+        enabled: nextEnabled,
+        inScopeOnly: watchStatus.inScopeOnly,
+        skipStatic: watchStatus.skipStatic,
+        roles,
+      });
+      setWatchStatus(st);
+      notify(nextEnabled ? "Live AuthZ Watch enabled on incoming proxy traffic." : "Live AuthZ Watch paused.", "ok");
+    });
+  };
+
+  const visibleResults = onlyBypass
+    ? authResults.filter((r) => r.outcomes.some((o) => o.verdict === "SAME_ACCESS"))
+    : authResults;
+
   return (
     <div className="discovery-scroll-view">
+      {/* Live AuthZ Watch bar */}
+      <div className="rule-card row wrap g8" style={{ alignItems: "center", justifyContent: "space-between" }}>
+        <div className="row wrap g8" style={{ alignItems: "center" }}>
+          <button
+            type="button"
+            className={watchStatus.enabled ? "primary" : ""}
+            onClick={() => void toggleLiveWatch()}
+            title="Automatically replay every new unique in-scope 2xx proxy flow against the roles below"
+          >
+            {watchStatus.enabled ? "Live Watch: ON" : "Live Watch: OFF"}
+          </button>
+          <label className="row fs115 g5 cp">
+            <input
+              type="checkbox"
+              checked={watchStatus.inScopeOnly}
+              onChange={(e) => {
+                const inScopeOnly = e.target.checked;
+                setWatchStatus((s) => ({ ...s, inScopeOnly }));
+                if (watchStatus.enabled) {
+                  void api.configureAuthWatch({
+                    enabled: true,
+                    inScopeOnly,
+                    skipStatic: watchStatus.skipStatic,
+                    roles: prepareRoles(),
+                  }).then(setWatchStatus);
+                }
+              }}
+            />
+            In-scope only
+          </label>
+          <span className="dim fs115">
+            {watchStatus.totalRows} tested · {watchStatus.sameAccess} bypass lead(s)
+          </span>
+        </div>
+        <div className="row wrap g6" style={{ alignItems: "center" }}>
+          <label className="row fs115 g5 cp">
+            <input type="checkbox" checked={onlyBypass} onChange={(e) => setOnlyBypass(e.target.checked)} />
+            SAME_ACCESS only
+          </label>
+          <button
+            type="button"
+            onClick={() =>
+              void runToast(async () => {
+                await api.clearAuthWatchResults();
+                setAuthResults([]);
+                setAuthInspect(null);
+              }, "Cleared AuthZ results.")
+            }
+          >
+            Clear Results
+          </button>
+        </div>
+      </div>
+
+      {/* Saved Role Profiles + Import from Flow */}
+      <div className="rule-card col g8">
+        <div className="row wrap g8" style={{ alignItems: "center" }}>
+          <strong className="fs12">Saved Role Profiles</strong>
+          <input
+            className="mono"
+            style={{ width: 96 }}
+            placeholder="Flow #"
+            value={importFlowId}
+            onChange={(e) => setImportFlowId(e.target.value)}
+          />
+          <input
+            style={{ width: 150 }}
+            placeholder="Role name (e.g. User B)"
+            value={importRoleName}
+            onChange={(e) => setImportRoleName(e.target.value)}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const fid = Number(importFlowId.trim());
+              if (!Number.isInteger(fid) || fid <= 0) {
+                notify("Enter a valid numeric Flow ID to extract credentials from.", "warn");
+                return;
+              }
+              void runToast(async () => {
+                const role = await api.extractAuthRoleFromFlow(fid, importRoleName.trim() || `Role #${fid}`);
+                setAuthRoles((prev) => [
+                  ...prev,
+                  {
+                    name: role.name,
+                    cookie: role.cookie || "",
+                    authorization: role.authorization || "",
+                    headers: role.headers,
+                    unauthenticated: role.unauthenticated,
+                  },
+                ]);
+                setAuthRoleHeadersText((prev) => [...prev, mapToHeadersText(role.headers)]);
+                setImportFlowId("");
+                setImportRoleName("");
+                notify(`Extracted & saved role "${role.name}" from #${fid}.`, "ok");
+              });
+            }}
+          >
+            Import from Flow
+          </button>
+        </div>
+        {savedRoles.length > 0 && (
+          <div className="row wrap g6">
+            {savedRoles.map((sr) => (
+              <div key={sr.id} className="pill row g6" style={{ alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="cp"
+                  style={{ border: "none", background: "transparent", padding: 0, color: "inherit" }}
+                  title={`Add "${sr.name}" (${sr.sourceHost || "saved"}) to active matrix`}
+                  onClick={() => {
+                    setAuthRoles((prev) => [
+                      ...prev,
+                      {
+                        name: sr.name,
+                        cookie: sr.cookie || "",
+                        authorization: sr.authorization || "",
+                        headers: sr.headers,
+                        unauthenticated: sr.unauthenticated,
+                      },
+                    ]);
+                    setAuthRoleHeadersText((prev) => [...prev, mapToHeadersText(sr.headers)]);
+                  }}
+                >
+                  + {sr.name}{sr.sourceFlowId ? ` (#${sr.sourceFlowId})` : ""}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete saved role ${sr.name}`}
+                  style={{ border: "none", background: "transparent", padding: "0 2px", color: "var(--text-dim)", cursor: "pointer" }}
+                  onClick={() => void api.deleteAuthRole(sr.id)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Manual Matrix Controls */}
       <div className="row wrap g8 ae">
         <label className="field grow">
           Flow IDs to Test (comma-separated)
@@ -80,17 +313,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
           onClick={async () => {
             const ids = getIds();
             if (!ids.length) return;
-            const preparedRoles: AuthRoleSpec[] = authRoles.map((r, i) => {
-              const hdrMap: Record<string, string> = {};
-              for (const line of (authRoleHeadersText[i] || "").split(/\r?\n/)) {
-                const colon = line.indexOf(":");
-                if (colon > 0) {
-                  const k = line.slice(0, colon).trim();
-                  if (k) hdrMap[k] = line.slice(colon + 1).trim();
-                }
-              }
-              return { ...r, headers: Object.keys(hdrMap).length > 0 ? hdrMap : undefined };
-            });
+            const preparedRoles = prepareRoles();
             setAuthBusy(true);
             setAuthInspect(null);
             await runToast(async () => {
@@ -129,6 +352,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
         </button>
       </div>
       {idorMsg && <div className="dim fs115">{idorMsg}</div>}
+
       <div className="rule-list">
         {authRoles.map((role, idx) => (
           <div key={idx} className="rule-card" style={{ alignItems: "flex-start" }}>
@@ -174,22 +398,42 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                 />
               )}
             </div>
-            {authRoles.length > 1 && (
+            <div className="col g4">
               <button
-                className="danger"
-                onClick={() => {
-                  setAuthRoles((prev) => prev.filter((_, i) => i !== idx));
-                  setAuthRoleHeadersText((prev) => prev.filter((_, i) => i !== idx));
-                }}
+                type="button"
+                onClick={() =>
+                  void runToast(async () => {
+                    await api.saveAuthRole({
+                      id: "",
+                      name: role.name || `Role ${idx + 1}`,
+                      cookie: role.cookie || "",
+                      authorization: role.authorization || "",
+                      headers: headersTextToMap(authRoleHeadersText[idx] || ""),
+                      unauthenticated: Boolean(role.unauthenticated),
+                    });
+                  }, `Saved role "${role.name || `Role ${idx + 1}`}".`)
+                }
               >
-                Remove
+                Save
               </button>
-            )}
+              {authRoles.length > 1 && (
+                <button
+                  className="danger"
+                  onClick={() => {
+                    setAuthRoles((prev) => prev.filter((_, i) => i !== idx));
+                    setAuthRoleHeadersText((prev) => prev.filter((_, i) => i !== idx));
+                  }}
+                >
+                  Remove
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </div>
-      {authResults.length > 0 && (() => {
-        const allOutcomes = authResults.flatMap((r) => r.outcomes);
+
+      {visibleResults.length > 0 && (() => {
+        const allOutcomes = visibleResults.flatMap((r) => r.outcomes);
         const bypassCount = allOutcomes.filter((o) => o.verdict === "SAME_ACCESS").length;
         const diffCount = allOutcomes.filter((o) => o.verdict === "DIFF").length;
         const deniedCount = allOutcomes.filter((o) => o.verdict === "DENIED").length;
@@ -201,7 +445,8 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
           </div>
         );
       })()}
-      {authResults.length > 0 && (
+
+      {visibleResults.length > 0 && (
         <table className="race-table">
           <thead>
             <tr>
@@ -212,7 +457,7 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
             </tr>
           </thead>
           <tbody>
-            {authResults.map((row, rIdx) => (
+            {visibleResults.map((row, rIdx) => (
               <tr key={row.flowId}>
                 <td className="mono">
                   <div>#{row.flowId} {row.method}</div>
@@ -246,8 +491,9 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
           </tbody>
         </table>
       )}
-      {authInspect && authResults[authInspect.rowIdx]?.outcomes[authInspect.outIdx] && (() => {
-        const row = authResults[authInspect.rowIdx];
+
+      {authInspect && visibleResults[authInspect.rowIdx]?.outcomes[authInspect.outIdx] && (() => {
+        const row = visibleResults[authInspect.rowIdx];
         const out = row.outcomes[authInspect.outIdx];
         return (
           <div className="callout col g8">

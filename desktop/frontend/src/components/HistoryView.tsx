@@ -882,6 +882,18 @@ export default function HistoryView({
             ],
           },
           { label: "Add / Edit Comment…", icon: "code", onClick: () => void promptComment(ctx.id) },
+          {
+            label: "Save Auth as Role…",
+            icon: "shield",
+            onClick: () => {
+              const name = window.prompt("Role name for extracted credentials (e.g. User B, Admin):", `Role #${ctx.id}`);
+              if (!name?.trim()) return;
+              void runToast(async () => {
+                const saved = await api.extractAuthRoleFromFlow(ctx.id, name.trim());
+                notify(`Saved auth role "${saved.name}" from #${ctx.id}`, "ok");
+              });
+            },
+          },
         ],
         filterScopeItems: ctxBare
           ? [
