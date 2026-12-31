@@ -115,8 +115,11 @@ const CATEGORIES: CategoryDef[] = [
   { key: "browser", label: "Browser", icon: "globe" },
 ];
 
-export default function SettingsView() {
-  const [category, setCategory] = useState<SettingsCategory>("cert");
+export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: number }) {
+  const [category, setCategory] = useState<SettingsCategory>(focusProxyTick > 0 ? "proxy" : "cert");
+  useEffect(() => {
+    if (focusProxyTick > 0) setCategory("proxy");
+  }, [focusProxyTick]);
   const [ca, setCa] = useState("");
   const [info, setInfo] = useState<CAInfo | null>(null);
   const [copiedKey, setCopiedKey] = useState("");
@@ -471,6 +474,21 @@ export default function SettingsView() {
           )}
 
           {category === "proxy" && (
+            <div className="split-v g12">
+              <div className="row row-bet wrap g10 settings-section" style={{ padding: "10px 14px" }}>
+                <div className="row wrap g10">
+                  <button className="primary" onClick={saveNetwork} disabled={proxyRunning || networkBusy}>
+                    {networkBusy ? "Saving…" : "Apply Network Settings"}
+                  </button>
+                  {proxyRunning ? (
+                    <span className="dim fs12">Stop the proxy before applying listener, routing, or mTLS changes.</span>
+                  ) : (
+                    <span className="dim fs12">Applies to Listener, Upstream Rules, Hostname Overrides, Pass-Through, and mTLS.</span>
+                  )}
+                </div>
+                {networkError && <span className="err-text fs12">{networkError}</span>}
+              </div>
+
             <div className="settings-grid-two">
               <section className="settings-section">
                 <h3>Proxy listener and upstream TLS</h3>
@@ -488,7 +506,7 @@ export default function SettingsView() {
                 </label>
 
                 <label className="field">
-                  Upstream Proxy (Optional)
+                  Default Upstream Proxy (Optional)
                   <input
                     value={network.upstreamProxy || ""}
                     placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:1080"
@@ -521,14 +539,6 @@ export default function SettingsView() {
                 <p className="dim fs12">
                   Applies across Proxy, Repeater, and Intruder. Keep insecure TLS disabled unless testing self-signed targets.
                 </p>
-
-                <div className="row g10">
-                  <button className="primary" onClick={saveNetwork} disabled={proxyRunning || networkBusy}>
-                    {networkBusy ? "Saving…" : "Apply Network Settings"}
-                  </button>
-                  {proxyRunning && <span className="dim">Stop the proxy before changing listener settings.</span>}
-                </div>
-                {networkError && <p className="err-text">{networkError}</p>}
               </section>
 
               <section className="settings-section">
@@ -595,6 +605,98 @@ export default function SettingsView() {
                 )}
               </section>
 
+              <section className="settings-section">
+                <div className="row row-bet">
+                  <h3 className="m0">Per-host upstream proxy rules</h3>
+                  <button
+                    type="button"
+                    className="row g4"
+                    onClick={() =>
+                      setNetwork((p) => ({
+                        ...p,
+                        upstreamRules: [
+                          ...(p.upstreamRules || []),
+                          { id: `up-${Date.now()}`, enabled: true, hostPattern: "*.internal", upstreamUrl: "" },
+                        ],
+                      }))
+                    }
+                  >
+                    <Icon name="plus" size={12} />
+                    <span>Add Rule</span>
+                  </button>
+                </div>
+                <p className="dim fs12">
+                  First enabled match wins. Leave upstream URL empty to bypass the default upstream proxy (direct connection).
+                </p>
+                {(network.upstreamRules || []).length === 0 ? (
+                  <p className="dim fs12 m0">No per-host upstream rules configured.</p>
+                ) : (
+                  <div className="rule-list">
+                    {(network.upstreamRules || []).map((r, idx) => {
+                      const patchRule = (patch: Partial<typeof r>) =>
+                        setNetwork((p) => ({
+                          ...p,
+                          upstreamRules: (p.upstreamRules || []).map((x, i) => (i === idx ? { ...x, ...patch } : x)),
+                        }));
+                      return (
+                        <div key={r.id || idx} className="row wrap g6 bg-e2 p6 br4">
+                          <input type="checkbox" checked={r.enabled} aria-label="Enable upstream rule" onChange={(e) => patchRule({ enabled: e.target.checked })} />
+                          <input className="mono grow" style={{ minWidth: 120 }} placeholder="*.internal or api.test:8443" value={r.hostPattern} onChange={(e) => patchRule({ hostPattern: e.target.value })} />
+                          <input className="mono grow" style={{ minWidth: 160 }} placeholder="(direct) or socks5://127.0.0.1:9050" value={r.upstreamUrl} onChange={(e) => patchRule({ upstreamUrl: e.target.value })} />
+                          <button type="button" className="danger" onClick={() => setNetwork((p) => ({ ...p, upstreamRules: (p.upstreamRules || []).filter((_, i) => i !== idx) }))}>Remove</button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className="settings-section">
+                <div className="row row-bet">
+                  <h3 className="m0">Hostname resolution overrides</h3>
+                  <button
+                    type="button"
+                    className="row g4"
+                    onClick={() =>
+                      setNetwork((p) => ({
+                        ...p,
+                        hostOverrides: [
+                          ...(p.hostOverrides || []),
+                          { id: `ho-${Date.now()}`, enabled: true, hostPattern: "api.target.test", resolveTo: "127.0.0.1" },
+                        ],
+                      }))
+                    }
+                  >
+                    <Icon name="plus" size={12} />
+                    <span>Add Override</span>
+                  </button>
+                </div>
+                <p className="dim fs12">
+                  Redirects direct TCP dials to an IP or hostname while preserving HTTP <span className="mono">Host</span> and TLS SNI.
+                </p>
+                {(network.hostOverrides || []).length === 0 ? (
+                  <p className="dim fs12 m0">No hostname overrides configured.</p>
+                ) : (
+                  <div className="rule-list">
+                    {(network.hostOverrides || []).map((o, idx) => {
+                      const patchOverride = (patch: Partial<typeof o>) =>
+                        setNetwork((p) => ({
+                          ...p,
+                          hostOverrides: (p.hostOverrides || []).map((x, i) => (i === idx ? { ...x, ...patch } : x)),
+                        }));
+                      return (
+                        <div key={o.id || idx} className="row wrap g6 bg-e2 p6 br4">
+                          <input type="checkbox" checked={o.enabled} aria-label="Enable host override" onChange={(e) => patchOverride({ enabled: e.target.checked })} />
+                          <input className="mono grow" style={{ minWidth: 120 }} placeholder="*.target.test" value={o.hostPattern} onChange={(e) => patchOverride({ hostPattern: e.target.value })} />
+                          <input className="mono grow" style={{ minWidth: 120 }} placeholder="127.0.0.1 or ::1" value={o.resolveTo} onChange={(e) => patchOverride({ resolveTo: e.target.value })} />
+                          <button type="button" className="danger" onClick={() => setNetwork((p) => ({ ...p, hostOverrides: (p.hostOverrides || []).filter((_, i) => i !== idx) }))}>Remove</button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
               <section className="settings-section settings-span-full">
                 <div className="row row-bet">
                   <h3 className="m0">Client certificates (mTLS)</h3>
@@ -650,6 +752,7 @@ export default function SettingsView() {
                   </div>
                 )}
               </section>
+            </div>
             </div>
           )}
 

@@ -217,20 +217,18 @@ func (j *Jar) InjectIntoRaw(scheme, host, reqPath string, raw []byte) []byte {
 	pairs := make(map[string]string)
 	var order []string
 	// Preserve existing Cookie header values while letting jar values refresh matching keys.
-	sep := []byte("\r\n\r\n")
-	idx := bytes.Index(raw, sep)
-	if idx < 0 {
+	lines, sep, body, ok := splitRawHeadBody(raw)
+	if !ok {
 		return raw
 	}
-	lines := strings.Split(string(raw[:idx]), "\r\n")
+	var nextLines []string
 	cookieLineIdx := -1
-	for i := 1; i < len(lines); i++ {
-		if strings.HasPrefix(strings.ToLower(lines[i]), "cookie:") {
-			cookieLineIdx = i
-			val := strings.TrimSpace(lines[i][len("cookie:"):])
+	for i, ln := range lines {
+		if i > 0 && strings.HasPrefix(strings.ToLower(ln), "cookie:") {
+			val := strings.TrimSpace(ln[len("cookie:"):])
 			for part := range strings.SplitSeq(val, ";") {
 				part = strings.TrimSpace(part)
-				if k, v, ok := strings.Cut(part, "="); ok {
+				if k, v, hasEq := strings.Cut(part, "="); hasEq {
 					k = strings.TrimSpace(k)
 					if _, exists := pairs[k]; !exists {
 						order = append(order, k)
@@ -238,8 +236,13 @@ func (j *Jar) InjectIntoRaw(scheme, host, reqPath string, raw []byte) []byte {
 					pairs[k] = strings.TrimSpace(v)
 				}
 			}
-			break
+			if cookieLineIdx < 0 {
+				cookieLineIdx = len(nextLines)
+				nextLines = append(nextLines, ln)
+			}
+			continue
 		}
+		nextLines = append(nextLines, ln)
 	}
 	jarApplied := make(map[string]bool, len(matched))
 	for _, c := range matched {
@@ -260,15 +263,21 @@ func (j *Jar) InjectIntoRaw(scheme, host, reqPath string, raw []byte) []byte {
 	}
 	cookieHeader := "Cookie: " + strings.Join(assembled, "; ")
 	if cookieLineIdx >= 0 {
-		lines[cookieLineIdx] = cookieHeader
+		nextLines[cookieLineIdx] = cookieHeader
 	} else {
-		lines = append(lines, cookieHeader)
+		nextLines = append(nextLines, cookieHeader)
 	}
-	return append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), raw[idx+4:]...)
+	return joinRawHeadBody(nextLines, sep, body)
 }
 
 func hostWithoutPort(host string) string {
 	host = strings.TrimSpace(strings.ToLower(host))
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return strings.Trim(h, "[]")
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
+	}
 	if h, p, ok := strings.Cut(host, ":"); ok && !strings.Contains(p, ":") {
 		return h
 	}
@@ -332,18 +341,33 @@ type Rule struct {
 	re            *regexp.Regexp
 }
 
+type appliedTarget struct {
+	targetType string
+	targetKey  string
+	val        string
+}
+
+type ruleRefreshState struct {
+	mu          sync.Mutex
+	lastTargets []appliedTarget
+	refreshedAt time.Time
+}
+
 // Engine coordinates Cookie Jar storage and Session Handling Macros across tools.
 type Engine struct {
-	mu     sync.RWMutex
-	jar    *Jar
-	rules  []Rule
-	sender *proxy.Sender // standalone sender without middleware to avoid recursion
+	mu        sync.RWMutex
+	jar       *Jar
+	rules     []Rule
+	sender    *proxy.Sender // standalone sender without middleware to avoid recursion
+	refreshMu sync.Mutex
+	refreshSt map[string]*ruleRefreshState
 }
 
 // NewEngine creates a session engine with a non-recursive macro sender.
 func NewEngine(insecure bool, upstream string) *Engine {
 	return &Engine{
-		jar: NewJar(),
+		jar:       NewJar(),
+		refreshSt: make(map[string]*ruleRefreshState),
 		sender: proxy.NewSender(proxy.SenderConfig{
 			InsecureUpstream: insecure,
 			UpstreamProxy:    upstream,
@@ -415,6 +439,9 @@ func (e *Engine) SetRules(in []Rule) error {
 	e.mu.Lock()
 	e.rules = next
 	e.mu.Unlock()
+	e.refreshMu.Lock()
+	e.refreshSt = make(map[string]*ruleRefreshState)
+	e.refreshMu.Unlock()
 	return nil
 }
 
@@ -448,6 +475,38 @@ func (e *Engine) ProcessResponse(tool, scheme, host string, reqRaw []byte, f *pr
 	return e.ProcessResponseCtx(context.Background(), tool, scheme, host, reqRaw, f, retryFn)
 }
 
+func (e *Engine) getRefreshState(ruleID string) *ruleRefreshState {
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	if e.refreshSt == nil {
+		e.refreshSt = make(map[string]*ruleRefreshState)
+	}
+	st, ok := e.refreshSt[ruleID]
+	if !ok {
+		st = &ruleRefreshState{}
+		e.refreshSt[ruleID] = st
+	}
+	return st
+}
+
+// canReuseTargets returns true when a concurrent request failed using stale credentials
+// and can apply the already-refreshed target values without triggering a second refresh.
+func canReuseTargets(reqRaw []byte, st *ruleRefreshState) bool {
+	if st.refreshedAt.IsZero() {
+		return false
+	}
+	if len(st.lastTargets) == 0 {
+		// Cookie-only macro: coalesce rapid bursts within 1s.
+		return time.Since(st.refreshedAt) < time.Second
+	}
+	for _, t := range st.lastTargets {
+		if t.val != "" && !bytes.Contains(reqRaw, []byte(t.val)) {
+			return true
+		}
+	}
+	return false
+}
+
 // ProcessResponseCtx captures Set-Cookie headers and runs on_status recovery macros using ctx.
 func (e *Engine) ProcessResponseCtx(ctx context.Context, tool, scheme, host string, reqRaw []byte, f *proxy.Flow, retryFn func([]byte) *proxy.Flow) *proxy.Flow {
 	if f == nil {
@@ -470,9 +529,25 @@ func (e *Engine) ProcessResponseCtx(ctx context.Context, tool, scheme, host stri
 		if !ruleMatchesResponse(r, f) {
 			continue
 		}
-		updated, err := e.executeMacro(ctx, r.Macro, reqRaw)
-		if err != nil || len(updated) == 0 {
-			continue
+		st := e.getRefreshState(r.ID)
+		st.mu.Lock()
+		var updated []byte
+		if canReuseTargets(reqRaw, st) {
+			updated = append([]byte(nil), reqRaw...)
+			for _, t := range st.lastTargets {
+				updated = applyExtractedTarget(updated, t.targetType, t.targetKey, t.val)
+			}
+			st.mu.Unlock()
+		} else {
+			u, _, targets, err := e.runMacroWithTargets(ctx, r.Macro, reqRaw)
+			if err != nil || len(u) == 0 {
+				st.mu.Unlock()
+				continue
+			}
+			st.lastTargets = targets
+			st.refreshedAt = time.Now()
+			st.mu.Unlock()
+			updated = u
 		}
 		reqPath := extractPath(updated)
 		updated = e.jar.InjectIntoRaw(scheme, host, reqPath, updated)
@@ -487,7 +562,13 @@ func (e *Engine) ProcessResponseCtx(ctx context.Context, tool, scheme, host stri
 
 // RunMacro executes a Macro manually and returns extracted variables + step logs.
 func (e *Engine) RunMacro(ctx context.Context, m Macro, targetRaw []byte) ([]byte, map[string]string, error) {
+	updated, vars, _, err := e.runMacroWithTargets(ctx, m, targetRaw)
+	return updated, vars, err
+}
+
+func (e *Engine) runMacroWithTargets(ctx context.Context, m Macro, targetRaw []byte) ([]byte, map[string]string, []appliedTarget, error) {
 	vars := make(map[string]string)
+	var targets []appliedTarget
 	cur := append([]byte(nil), targetRaw...)
 	for i, step := range m.Steps {
 		if strings.TrimSpace(step.Host) == "" || strings.TrimSpace(step.Raw) == "" {
@@ -505,7 +586,7 @@ func (e *Engine) RunMacro(ctx context.Context, m Macro, targetRaw []byte) ([]byt
 		stepRaw := e.jar.InjectIntoRaw(scheme, renderedHost, extractPath(renderedRaw), renderedRaw)
 		flow := sender.SendWithOptions(ctx, stepRaw, scheme, renderedHost, proxy.SendOptions{SkipMiddleware: true})
 		if flow.Error != "" {
-			return cur, vars, fmt.Errorf("macro step %d (%s): %s", i+1, step.Name, flow.Error)
+			return cur, vars, targets, fmt.Errorf("macro step %d (%s): %s", i+1, step.Name, flow.Error)
 		}
 		e.jar.CaptureFromResponse(scheme, renderedHost, flow.Response.Headers)
 		val := extractValueFromFlow(step, flow)
@@ -516,9 +597,12 @@ func (e *Engine) RunMacro(ctx context.Context, m Macro, targetRaw []byte) ([]byt
 			}
 			vars[key] = val
 			cur = applyExtractedTarget(cur, step.TargetType, step.TargetKey, val)
+			if step.TargetType != "" && step.TargetKey != "" {
+				targets = append(targets, appliedTarget{targetType: step.TargetType, targetKey: step.TargetKey, val: val})
+			}
 		}
 	}
-	return cur, vars, nil
+	return cur, vars, targets, nil
 }
 
 func substituteMacroVars(src string, vars map[string]string) string {
@@ -590,6 +674,11 @@ func extractValueFromFlow(step MacroStep, f *proxy.Flow) string {
 			return ""
 		}
 		m := re.FindSubmatch(f.Response.Raw)
+		if len(m) == 0 {
+			if decoded := f.Response.DecodedBody(); len(decoded) > 0 {
+				m = re.FindSubmatch(decoded)
+			}
+		}
 		if len(m) >= 2 {
 			return string(m[1])
 		}
@@ -640,15 +729,8 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 	if targetKey == "" || val == "" {
 		return raw
 	}
-	sep := []byte("\r\n\r\n")
-	idx := bytes.Index(raw, sep)
-	if idx < 0 {
-		return raw
-	}
-	head := string(raw[:idx])
-	body := raw[idx+4:]
-	lines := strings.Split(head, "\r\n")
-	if len(lines) == 0 {
+	lines, sep, body, ok := splitRawHeadBody(raw)
+	if !ok || len(lines) == 0 {
 		return raw
 	}
 	switch strings.ToLower(strings.TrimSpace(targetType)) {
@@ -669,29 +751,47 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 	case "cookie":
 		safeKey := stripCRLF(targetKey)
 		safeVal := stripCRLF(val)
-		replaced := false
-		for i := 1; i < len(lines); i++ {
-			if k, v, ok := strings.Cut(lines[i], ":"); ok && strings.EqualFold(strings.TrimSpace(k), "cookie") {
-				parts := strings.Split(strings.TrimSpace(v), ";")
-				found := false
-				for p := range parts {
-					ck, _, hasEq := strings.Cut(strings.TrimSpace(parts[p]), "=")
-					if hasEq && strings.TrimSpace(ck) == safeKey {
-						parts[p] = safeKey + "=" + safeVal
-						found = true
+		var nextLines []string
+		cookieLineIdx := -1
+		var order []string
+		pairs := make(map[string]string)
+		for i, ln := range lines {
+			if i > 0 {
+				if k, v, ok := strings.Cut(ln, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "cookie") {
+					for part := range strings.SplitSeq(strings.TrimSpace(v), ";") {
+						part = strings.TrimSpace(part)
+						if ck, cv, hasEq := strings.Cut(part, "="); hasEq {
+							ck = strings.TrimSpace(ck)
+							if _, exists := pairs[ck]; !exists {
+								order = append(order, ck)
+							}
+							pairs[ck] = strings.TrimSpace(cv)
+						}
 					}
+					if cookieLineIdx < 0 {
+						cookieLineIdx = len(nextLines)
+						nextLines = append(nextLines, ln)
+					}
+					continue
 				}
-				if !found {
-					parts = append(parts, safeKey+"="+safeVal)
-				}
-				lines[i] = "Cookie: " + strings.Join(parts, "; ")
-				replaced = true
-				break
 			}
+			nextLines = append(nextLines, ln)
 		}
-		if !replaced {
-			lines = append(lines, "Cookie: "+safeKey+"="+safeVal)
+		if _, exists := pairs[safeKey]; !exists {
+			order = append(order, safeKey)
 		}
+		pairs[safeKey] = safeVal
+		parts := make([]string, 0, len(order))
+		for _, ck := range order {
+			parts = append(parts, ck+"="+pairs[ck])
+		}
+		merged := "Cookie: " + strings.Join(parts, "; ")
+		if cookieLineIdx >= 0 {
+			nextLines[cookieLineIdx] = merged
+		} else {
+			nextLines = append(nextLines, merged)
+		}
+		lines = nextLines
 	case "query":
 		reqParts := strings.SplitN(lines[0], " ", 3)
 		if len(reqParts) >= 2 {
@@ -712,7 +812,7 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 				setNestedJSONKey(doc, targetKey, val)
 				if nextJSON, merr := json.Marshal(doc); merr == nil {
 					body = nextJSON
-					return proxy.SyncRawContentLength(append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), body...))
+					return proxy.SyncRawContentLength(joinRawHeadBody(lines, sep, body))
 				}
 			}
 		}
@@ -722,7 +822,7 @@ func applyExtractedTarget(raw []byte, targetType, targetKey, val string) []byte 
 			body = []byte(form.Encode())
 		}
 	}
-	return proxy.SyncRawContentLength(append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), body...))
+	return proxy.SyncRawContentLength(joinRawHeadBody(lines, sep, body))
 }
 
 func stripCRLF(s string) string {
@@ -749,8 +849,22 @@ func setNestedJSONKey(doc map[string]any, dottedKey, val string) {
 	}
 }
 
+func splitRawHeadBody(raw []byte) (lines []string, sep string, body []byte, ok bool) {
+	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+		return strings.Split(string(raw[:idx]), "\r\n"), "\r\n", raw[idx+4:], true
+	}
+	if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		return strings.Split(string(raw[:idx]), "\n"), "\n", raw[idx+2:], true
+	}
+	return nil, "", nil, false
+}
+
+func joinRawHeadBody(lines []string, sep string, body []byte) []byte {
+	return append([]byte(strings.Join(lines, sep)+sep+sep), body...)
+}
+
 func extractPath(raw []byte) string {
-	lineEnd := bytes.Index(raw, []byte("\r\n"))
+	lineEnd := bytes.IndexAny(raw, "\r\n")
 	if lineEnd <= 0 {
 		return "/"
 	}

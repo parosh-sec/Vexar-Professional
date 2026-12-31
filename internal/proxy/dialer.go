@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
@@ -34,17 +35,160 @@ func ensureHostPort(host, scheme string) string {
 	return net.JoinHostPort(stripped, defaultPort)
 }
 
-// DialUpstreamContext connects to addr directly or through an HTTP/HTTPS/SOCKS5 upstream proxy.
+// UpstreamRule routes matching target hosts through a specific upstream proxy URL
+// (or directly when UpstreamURL is empty).
+type UpstreamRule struct {
+	ID          string `json:"id"`
+	Enabled     bool   `json:"enabled"`
+	HostPattern string `json:"hostPattern"`
+	UpstreamURL string `json:"upstreamUrl"`
+}
+
+// HostOverride maps matching target hostnames to a target IP or hostname at dial time
+// while preserving the HTTP Host header and TLS SNI server name.
+type HostOverride struct {
+	ID          string `json:"id"`
+	Enabled     bool   `json:"enabled"`
+	HostPattern string `json:"hostPattern"`
+	ResolveTo   string `json:"resolveTo"`
+}
+
+var (
+	globalRoutingMu     sync.RWMutex
+	globalUpstreamRules []UpstreamRule
+	globalHostOverrides []HostOverride
+)
+
+// SetGlobalRouting updates process-wide upstream routing and hostname override tables
+// applied by DialUpstreamContext and newMTLSDialFunc.
+func SetGlobalRouting(upstreamRules []UpstreamRule, hostOverrides []HostOverride) {
+	globalRoutingMu.Lock()
+	globalUpstreamRules = append([]UpstreamRule(nil), upstreamRules...)
+	globalHostOverrides = append([]HostOverride(nil), hostOverrides...)
+	globalRoutingMu.Unlock()
+}
+
+func snapshotGlobalRouting() ([]UpstreamRule, []HostOverride) {
+	globalRoutingMu.RLock()
+	ur := append([]UpstreamRule(nil), globalUpstreamRules...)
+	ho := append([]HostOverride(nil), globalHostOverrides...)
+	globalRoutingMu.RUnlock()
+	return ur, ho
+}
+
+// ValidateUpstreamURL validates an upstream proxy URL (empty string is valid and means direct).
+func ValidateUpstreamURL(raw string) error {
+	up := strings.TrimSpace(raw)
+	if up == "" {
+		return nil
+	}
+	u, err := url.Parse(up)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid upstream proxy URL %q (expected http://host:port or socks5://host:port)", up)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return nil
+	default:
+		return fmt.Errorf("unsupported upstream proxy scheme %q", u.Scheme)
+	}
+}
+
+// ValidateHostOverride validates a hostname resolution override entry.
+func ValidateHostOverride(o HostOverride) error {
+	if strings.TrimSpace(o.HostPattern) == "" {
+		return fmt.Errorf("hostname override pattern is required")
+	}
+	target := strings.TrimSpace(o.ResolveTo)
+	if target == "" {
+		return fmt.Errorf("hostname override target for %q is required", o.HostPattern)
+	}
+	if strings.ContainsAny(target, " \t\r\n/\\") {
+		return fmt.Errorf("invalid hostname override target %q for %q", target, o.HostPattern)
+	}
+	return nil
+}
+
+func matchRoutingHost(pattern, addr string) bool {
+	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	if pattern == "" {
+		return false
+	}
+	if pattern == "*" {
+		return true
+	}
+	addrLower := strings.ToLower(strings.TrimSpace(addr))
+	host := strings.ToLower(hostOnly(addrLower))
+	// Exact host:port pattern support.
+	if _, _, err := net.SplitHostPort(pattern); err == nil {
+		return addrLower == pattern
+	}
+	if strings.HasPrefix(pattern, "*.") {
+		return host == pattern[2:] || strings.HasSuffix(host, pattern[1:])
+	}
+	return host == pattern
+}
+
+// ResolveUpstream returns the effective upstream proxy URL for addr using rules
+// (first enabled match wins). An empty UpstreamURL on a matching rule bypasses
+// the global upstream and forces a direct connection.
+func ResolveUpstream(addr, globalUpstream string, rules []UpstreamRule) string {
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		if matchRoutingHost(r.HostPattern, addr) {
+			return strings.TrimSpace(r.UpstreamURL)
+		}
+	}
+	return strings.TrimSpace(globalUpstream)
+}
+
+// ResolveHostOverride returns addr with its host replaced by the first matching
+// enabled HostOverride target, preserving the original port and bracketing IPv6.
+func ResolveHostOverride(addr string, overrides []HostOverride) string {
+	if len(overrides) == 0 {
+		return addr
+	}
+	for _, o := range overrides {
+		if !o.Enabled {
+			continue
+		}
+		if !matchRoutingHost(o.HostPattern, addr) {
+			continue
+		}
+		target := strings.Trim(strings.TrimSpace(o.ResolveTo), "[]")
+		if target == "" {
+			continue
+		}
+		if _, port, err := net.SplitHostPort(addr); err == nil && port != "" {
+			return net.JoinHostPort(target, port)
+		}
+		return target
+	}
+	return addr
+}
+
+// DialUpstreamContext connects to addr directly or through an HTTP/HTTPS/SOCKS5 upstream proxy,
+// honoring any process-wide upstream rules and hostname overrides set via SetGlobalRouting.
 func DialUpstreamContext(ctx context.Context, addr, upstream string, timeout time.Duration) (net.Conn, error) {
+	ur, ho := snapshotGlobalRouting()
+	return DialUpstreamContextWithRules(ctx, addr, upstream, timeout, ur, ho)
+}
+
+// DialUpstreamContextWithRules connects to addr directly or through an upstream proxy using
+// explicit per-host upstream routing rules and hostname resolution overrides.
+func DialUpstreamContextWithRules(ctx context.Context, addr, upstream string, timeout time.Duration, upstreamRules []UpstreamRule, hostOverrides []HostOverride) (net.Conn, error) {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	upstream = strings.TrimSpace(upstream)
+	resolvedUpstream := ResolveUpstream(addr, upstream, upstreamRules)
 	dialer := &net.Dialer{Timeout: timeout}
-	if upstream == "" {
-		return dialer.DialContext(ctx, "tcp", addr)
+	if resolvedUpstream == "" {
+		dialAddr := ResolveHostOverride(addr, hostOverrides)
+		return dialer.DialContext(ctx, "tcp", dialAddr)
 	}
-	u, err := url.Parse(upstream)
+	u, err := url.Parse(resolvedUpstream)
 	if err != nil {
 		return nil, fmt.Errorf("proxy: invalid upstream proxy URL: %w", err)
 	}

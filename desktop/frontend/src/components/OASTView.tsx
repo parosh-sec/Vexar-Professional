@@ -66,7 +66,9 @@ export default function OASTView() {
   const [protoFilter, setProtoFilter] = useState<"all" | "http" | "dns" | "smtp">("all");
   const [ctx, setCtx] = useState<{ x: number; y: number; item: OASTInteraction } | null>(null);
   const [localAddr, setLocalAddr] = useState("127.0.0.1:0");
+  const [localHttpsAddr, setLocalHttpsAddr] = useState("");
   const [localDnsAddr, setLocalDnsAddr] = useState("");
+  const [localSmtpAddr, setLocalSmtpAddr] = useState("");
   const [localStatusCode, setLocalStatusCode] = useState(200);
   const [localBody, setLocalBody] = useState("OK (VEXAR Local OAST)");
   const copyTimerRef = useRef<number | null>(null);
@@ -538,6 +540,16 @@ export default function OASTView() {
               />
             </label>
             <label className="field">
+              <span>Local HTTPS TLS (Optional)</span>
+              <input
+                type="text"
+                className="mono"
+                value={localHttpsAddr}
+                onChange={(e) => setLocalHttpsAddr(e.target.value)}
+                placeholder="127.0.0.1:8443"
+              />
+            </label>
+            <label className="field">
               <span>Local DNS UDP (Optional)</span>
               <input
                 type="text"
@@ -545,6 +557,16 @@ export default function OASTView() {
                 value={localDnsAddr}
                 onChange={(e) => setLocalDnsAddr(e.target.value)}
                 placeholder="127.0.0.1:5353"
+              />
+            </label>
+            <label className="field">
+              <span>Local SMTP TCP (Optional)</span>
+              <input
+                type="text"
+                className="mono"
+                value={localSmtpAddr}
+                onChange={(e) => setLocalSmtpAddr(e.target.value)}
+                placeholder="127.0.0.1:2525"
               />
             </label>
             <label className="field">
@@ -578,7 +600,9 @@ export default function OASTView() {
                 }
               >
                 Stop Local ({localStatus?.httpAddr}
-                {localStatus?.dnsAddr ? ` / ${localStatus.dnsAddr}` : ""})
+                {localStatus?.httpsAddr ? ` / TLS ${localStatus.httpsAddr}` : ""}
+                {localStatus?.dnsAddr ? ` / DNS ${localStatus.dnsAddr}` : ""}
+                {localStatus?.smtpAddr ? ` / SMTP ${localStatus.smtpAddr}` : ""})
               </button>
             ) : (
               <button
@@ -588,7 +612,9 @@ export default function OASTView() {
                     const st = await api.startOASTLocal({
                       enabled: true,
                       httpAddr: localAddr,
+                      httpsAddr: localHttpsAddr,
                       dnsAddr: localDnsAddr,
+                      smtpAddr: localSmtpAddr,
                       statusCode: localStatusCode,
                       headers: {
                         "Content-Type": "text/plain",
@@ -599,7 +625,7 @@ export default function OASTView() {
                     setLocalStatus(st);
                     if (st.httpAddr) setCurrentPayload(st.httpAddr);
                     notify(
-                      `Local OAST running on http://${st.httpAddr}/${st.dnsAddr ? ` (DNS ${st.dnsAddr})` : ""}`,
+                      `Local OAST running on http://${st.httpAddr}/${st.httpsAddr ? ` (HTTPS ${st.httpsAddr})` : ""}${st.dnsAddr ? ` (DNS ${st.dnsAddr})` : ""}${st.smtpAddr ? ` (SMTP ${st.smtpAddr})` : ""}`,
                       "ok"
                     );
                   })

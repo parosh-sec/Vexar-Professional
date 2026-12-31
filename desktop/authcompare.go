@@ -54,7 +54,8 @@ func (a *App) RunAuthCompare(roles []AuthRoleSpec, flowIDs []int64) ([]AuthCompa
 		Tool:             "authcompare",
 		InsecureUpstream: net.InsecureUpstream,
 		UpstreamProxy:    net.UpstreamProxy,
-		Middleware:       a.outboundMiddleware(),
+		// Do not attach outboundMiddleware(): shared cookie jar / session macros
+		// would contaminate Unauthenticated and Low-Priv role replays.
 	})
 	ctx := a.ctx
 	if ctx == nil {
@@ -300,7 +301,8 @@ func (a *App) ensureAuthWatch() *authcompare.Watcher {
 		Tool:             "authcompare",
 		InsecureUpstream: net.InsecureUpstream,
 		UpstreamProxy:    net.UpstreamProxy,
-		Middleware:       a.outboundMiddleware(),
+		// Do not attach outboundMiddleware(): shared cookie jar / session macros
+		// would contaminate Unauthenticated and Low-Priv role replays.
 	})
 	a.authWatch = authcompare.NewWatcher(authcompare.WatchOptions{
 		Sender: sender,

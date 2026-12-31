@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +19,8 @@ type NetworkSettings struct {
 	ListenerAddr     string                   `json:"listenerAddr"`
 	InsecureUpstream bool                     `json:"insecureUpstream"`
 	UpstreamProxy    string                   `json:"upstreamProxy,omitempty"`
+	UpstreamRules    []proxy.UpstreamRule     `json:"upstreamRules,omitempty"`
+	HostOverrides    []proxy.HostOverride     `json:"hostOverrides,omitempty"`
 	EnableHTTP2      bool                     `json:"enableHttp2,omitempty"`
 	InvisibleProxy   bool                     `json:"invisibleProxy,omitempty"`
 	SSLPassThrough   []string                 `json:"sslPassThrough,omitempty"`
@@ -42,15 +43,20 @@ func validateNetworkSettings(s NetworkSettings) error {
 	if err != nil || n < 1 || n > 65535 {
 		return fmt.Errorf("listener port must be between 1 and 65535")
 	}
-	if up := strings.TrimSpace(s.UpstreamProxy); up != "" {
-		u, err := url.Parse(up)
-		if err != nil || u.Host == "" {
-			return fmt.Errorf("invalid upstream proxy URL (expected http://host:port or socks5://host:port)")
+	if err := proxy.ValidateUpstreamURL(s.UpstreamProxy); err != nil {
+		return err
+	}
+	for _, r := range s.UpstreamRules {
+		if strings.TrimSpace(r.HostPattern) == "" {
+			return fmt.Errorf("upstream rule host pattern is required")
 		}
-		switch strings.ToLower(u.Scheme) {
-		case "http", "https", "socks5", "socks5h":
-		default:
-			return fmt.Errorf("unsupported upstream proxy scheme %q", u.Scheme)
+		if err := proxy.ValidateUpstreamURL(r.UpstreamURL); err != nil {
+			return err
+		}
+	}
+	for _, o := range s.HostOverrides {
+		if err := proxy.ValidateHostOverride(o); err != nil {
+			return err
 		}
 	}
 	for _, cc := range s.ClientCerts {
@@ -117,6 +123,8 @@ func (a *App) networkSettingsLocked() NetworkSettings {
 		ListenerAddr:     a.addr,
 		InsecureUpstream: a.insecureUpstream,
 		UpstreamProxy:    a.upstreamProxy,
+		UpstreamRules:    append([]proxy.UpstreamRule(nil), a.upstreamRules...),
+		HostOverrides:    append([]proxy.HostOverride(nil), a.hostOverrides...),
 		EnableHTTP2:      a.enableHTTP2,
 		InvisibleProxy:   a.invisibleProxy,
 		SSLPassThrough:   append([]string(nil), a.sslPassThrough...),
@@ -152,6 +160,9 @@ func (a *App) SetNetworkSettings(s NetworkSettings) (NetworkSettings, error) {
 	a.addr = s.ListenerAddr
 	a.insecureUpstream = s.InsecureUpstream
 	a.upstreamProxy = s.UpstreamProxy
+	a.upstreamRules = append([]proxy.UpstreamRule(nil), s.UpstreamRules...)
+	a.hostOverrides = append([]proxy.HostOverride(nil), s.HostOverrides...)
+	proxy.SetGlobalRouting(a.upstreamRules, a.hostOverrides)
 	a.enableHTTP2 = s.EnableHTTP2
 	a.invisibleProxy = s.InvisibleProxy
 	a.sslPassThrough = append([]string(nil), s.SSLPassThrough...)

@@ -1295,6 +1295,25 @@ export default function HistoryView({
             >
               <Icon name="trash" size={16} />
             </button>
+            <button
+              type="button"
+              className="history-action"
+              title="Import HAR or Burp Suite XML into History (appends without clearing)"
+              onClick={async () => {
+                try {
+                  const count = await api.importCaptureFile();
+                  if (count > 0) {
+                    notify(`Imported ${count} ${count === 1 ? "exchange" : "exchanges"} into History.`, "ok");
+                    refresh();
+                  }
+                } catch (err: any) {
+                  notify(`Import failed: ${String(err?.message ?? err)}`, "error");
+                }
+              }}
+            >
+              <Icon name="upload" size={13} />
+              <span>Import</span>
+            </button>
             <div className="export-dropdown">
               <button
                 ref={exportBtnRef}

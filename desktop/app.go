@@ -72,6 +72,8 @@ type App struct {
 	addr             string
 	insecureUpstream bool
 	upstreamProxy    string
+	upstreamRules    []proxy.UpstreamRule
+	hostOverrides    []proxy.HostOverride
 	enableHTTP2      bool
 	invisibleProxy   bool
 	sslPassThrough   []string
@@ -130,6 +132,7 @@ type App struct {
 
 	interceptRulesMu sync.RWMutex
 	interceptRules   []proxy.InterceptRule
+	respHoldPolicy   proxy.ResponseHoldPolicy
 
 	// Repeater in-flight cancellation
 	repCancels  map[int64]context.CancelFunc
@@ -183,6 +186,7 @@ func NewApp() (*App, error) {
 	if network.UpstreamProxy != "" {
 		rep.SetUpstreamProxy(network.UpstreamProxy)
 	}
+	proxy.SetGlobalRouting(network.UpstreamRules, network.HostOverrides)
 	perf := loadPerformanceSettings(performanceSettingsPath())
 	app := &App{
 		ca:                ca,
@@ -194,6 +198,8 @@ func NewApp() (*App, error) {
 		addr:              network.ListenerAddr,
 		insecureUpstream:  network.InsecureUpstream,
 		upstreamProxy:     network.UpstreamProxy,
+		upstreamRules:     network.UpstreamRules,
+		hostOverrides:     network.HostOverrides,
 		enableHTTP2:       network.EnableHTTP2,
 		invisibleProxy:    network.InvisibleProxy,
 		sslPassThrough:    network.SSLPassThrough,
@@ -205,6 +211,7 @@ func NewApp() (*App, error) {
 		ws:                newWSStore(),
 		org:               organizer.New(),
 		interceptRules:    proxy.DefaultInterceptRules(),
+		respHoldPolicy:    proxy.DefaultResponseHoldPolicy(),
 		scopeHosts:        []string{},
 		repCancels:        map[int64]context.CancelFunc{},
 		oastClient:        oastClient,
@@ -392,8 +399,10 @@ func (a *App) StartProxy(addr string) (ProxyStatus, error) {
 	}
 	a.interceptRulesMu.RLock()
 	rulesSnapshot := append([]proxy.InterceptRule(nil), a.interceptRules...)
+	policySnapshot := a.respHoldPolicy
 	a.interceptRulesMu.RUnlock()
 	_ = p.Interceptor().SetRules(rulesSnapshot)
+	p.Interceptor().SetResponseHoldPolicy(policySnapshot)
 	p.OnWSOpen(a.ws.onOpen)
 	p.OnWSHandshake(a.ws.onHandshake)
 	p.OnWSFrame(a.ws.onFrame)
@@ -1339,6 +1348,27 @@ func (a *App) SetInterceptRules(rules []proxy.InterceptRule) error {
 	}
 	a.interceptRules = append([]proxy.InterceptRule(nil), rules...)
 	return nil
+}
+
+// GetResponseHoldPolicy returns the auto-skip guard applied to held responses.
+func (a *App) GetResponseHoldPolicy() proxy.ResponseHoldPolicy {
+	a.interceptRulesMu.RLock()
+	defer a.interceptRulesMu.RUnlock()
+	return proxy.ResponseHoldPolicy{
+		MaxBytes:         a.respHoldPolicy.MaxBytes,
+		SkipMIMEPrefixes: append([]string(nil), a.respHoldPolicy.SkipMIMEPrefixes...),
+	}
+}
+
+// SetResponseHoldPolicy updates the auto-skip guard applied to held responses.
+func (a *App) SetResponseHoldPolicy(p proxy.ResponseHoldPolicy) proxy.ResponseHoldPolicy {
+	a.interceptRulesMu.Lock()
+	a.respHoldPolicy = p
+	a.interceptRulesMu.Unlock()
+	a.withProxy(func(px *proxy.Proxy) {
+		px.Interceptor().SetResponseHoldPolicy(p)
+	})
+	return a.GetResponseHoldPolicy()
 }
 
 // ---- Organizer -------------------------------------------------------------

@@ -87,6 +87,27 @@ func DefaultInterceptRules() []InterceptRule {
 	}
 }
 
+// ResponseHoldPolicy guards the response intercept queue from stalling on oversized
+// or binary media downloads. MaxBytes == 0 disables the size cap.
+type ResponseHoldPolicy struct {
+	MaxBytes         int      `json:"maxBytes"`
+	SkipMIMEPrefixes []string `json:"skipMimePrefixes"`
+}
+
+// DefaultResponseHoldPolicy skips responses larger than 2 MiB and common binary media types.
+func DefaultResponseHoldPolicy() ResponseHoldPolicy {
+	return ResponseHoldPolicy{
+		MaxBytes: 2 * 1024 * 1024,
+		SkipMIMEPrefixes: []string{
+			"image/",
+			"video/",
+			"audio/",
+			"font/",
+			"application/octet-stream",
+		},
+	}
+}
+
 // Interceptor holds transactions when enabled and releases them once a
 // Decision arrives. When disabled it passes everything through untouched.
 //
@@ -98,6 +119,7 @@ type Interceptor struct {
 	responseOnce       map[int64]bool
 	nextRequests       map[string]int
 	rules              []InterceptRule
+	respHoldPolicy     ResponseHoldPolicy
 
 	pending map[int64]*Held
 	// onHold is invoked (without locks held) whenever an item is queued, so
@@ -107,11 +129,70 @@ type Interceptor struct {
 
 func newInterceptor() *Interceptor {
 	return &Interceptor{
-		pending:      make(map[int64]*Held),
-		responseOnce: make(map[int64]bool),
-		nextRequests: make(map[string]int),
-		rules:        DefaultInterceptRules(),
+		pending:        make(map[int64]*Held),
+		responseOnce:   make(map[int64]bool),
+		nextRequests:   make(map[string]int),
+		rules:          DefaultInterceptRules(),
+		respHoldPolicy: DefaultResponseHoldPolicy(),
 	}
+}
+
+// SetResponseHoldPolicy updates automatic skip guards for held responses.
+func (ic *Interceptor) SetResponseHoldPolicy(p ResponseHoldPolicy) {
+	if p.MaxBytes < 0 {
+		p.MaxBytes = 0
+	}
+	clean := make([]string, 0, len(p.SkipMIMEPrefixes))
+	for _, pref := range p.SkipMIMEPrefixes {
+		if t := strings.ToLower(strings.TrimSpace(pref)); t != "" {
+			clean = append(clean, t)
+		}
+	}
+	ic.mu.Lock()
+	ic.respHoldPolicy = ResponseHoldPolicy{MaxBytes: p.MaxBytes, SkipMIMEPrefixes: clean}
+	ic.mu.Unlock()
+}
+
+// ResponseHoldPolicy returns a copy of the active response hold policy.
+func (ic *Interceptor) ResponseHoldPolicy() ResponseHoldPolicy {
+	ic.mu.RLock()
+	defer ic.mu.RUnlock()
+	return ResponseHoldPolicy{
+		MaxBytes:         ic.respHoldPolicy.MaxBytes,
+		SkipMIMEPrefixes: append([]string(nil), ic.respHoldPolicy.SkipMIMEPrefixes...),
+	}
+}
+
+func (ic *Interceptor) shouldSkipResponseHoldLocked(raw []byte) bool {
+	p := ic.respHoldPolicy
+	if p.MaxBytes > 0 && len(raw) > p.MaxBytes {
+		return true
+	}
+	if len(p.SkipMIMEPrefixes) == 0 {
+		return false
+	}
+	hdr := raw
+	if before, _, ok := bytes.Cut(raw, []byte("\r\n\r\n")); ok {
+		hdr = before
+	} else if before, _, ok := bytes.Cut(raw, []byte("\n\n")); ok {
+		hdr = before
+	}
+	for ln := range strings.SplitSeq(string(hdr), "\n") {
+		ln = strings.TrimRight(ln, "\r")
+		if strings.HasPrefix(strings.ToLower(ln), "content-type:") {
+			ct := strings.ToLower(strings.TrimSpace(ln[len("content-type:"):]))
+			if base, _, ok := strings.Cut(ct, ";"); ok {
+				ct = strings.TrimSpace(base)
+			}
+			for _, pref := range p.SkipMIMEPrefixes {
+				if strings.HasPrefix(ct, pref) {
+					return true
+				}
+			}
+			break
+		}
+	}
+	return false
 }
 
 // SetRules replaces conditional intercept rules, compiling any regex patterns.
@@ -387,6 +468,9 @@ func (ic *Interceptor) hold(id int64, dir Direction, host, method, url string, r
 		}
 		active = active || ic.interceptResponses
 		delete(ic.responseOnce, id)
+	}
+	if active && !oneShot && dir == DirectionResponse && ic.shouldSkipResponseHoldLocked(raw) {
+		active = false
 	}
 	if active && !oneShot && !ic.shouldHoldByRules(dir, host, method, url, raw) {
 		active = false

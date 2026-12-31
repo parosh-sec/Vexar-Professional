@@ -38,3 +38,40 @@ func TestInterceptorConditionalRules(t *testing.T) {
 		t.Fatalf("expected edited request bytes, got %q", got.EditedRaw)
 	}
 }
+
+func TestInterceptorResponseHoldPolicy(t *testing.T) {
+	ic := newInterceptor()
+	ic.SetInterceptResponses(true)
+	if err := ic.SetRules(nil); err != nil {
+		t.Fatalf("SetRules: %v", err)
+	}
+	ic.SetResponseHoldPolicy(ResponseHoldPolicy{
+		MaxBytes:         64,
+		SkipMIMEPrefixes: []string{"image/", "application/octet-stream"},
+	})
+
+	// Binary MIME bypasses hold immediately.
+	imgRaw := []byte("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\nPNG")
+	if res := ic.hold(10, DirectionResponse, "example.com", "GET", "https://example.com/a", imgRaw); res.Held || res.Decision != DecisionForward {
+		t.Fatalf("expected image response to auto-skip hold")
+	}
+
+	// Oversized response bypasses hold immediately.
+	bigRaw := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + string(make([]byte, 80)))
+	if res := ic.hold(11, DirectionResponse, "example.com", "GET", "https://example.com/big", bigRaw); res.Held || res.Decision != DecisionForward {
+		t.Fatalf("expected oversized response to auto-skip hold")
+	}
+
+	// Normal small JSON response is still held.
+	jsonRaw := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}")
+	done := make(chan Resolution, 1)
+	go func() {
+		done <- ic.hold(12, DirectionResponse, "example.com", "GET", "https://example.com/ok", jsonRaw)
+	}()
+	for len(ic.Pending()) != 1 {
+	}
+	ic.Resolve(12, DecisionForward, nil)
+	if res := <-done; !res.Held {
+		t.Fatalf("expected small JSON response to be held")
+	}
+}

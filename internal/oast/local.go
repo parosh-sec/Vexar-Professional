@@ -1,11 +1,19 @@
 package oast
 
 import (
+	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -14,11 +22,13 @@ import (
 	"time"
 )
 
-// ResponderConfig configures a self-hosted local OAST HTTP/DNS listener + custom HTTP response.
+// ResponderConfig configures a self-hosted local OAST HTTP/HTTPS/DNS/SMTP listener + custom HTTP response.
 type ResponderConfig struct {
 	Enabled    bool              `json:"enabled"`
 	HTTPAddr   string            `json:"httpAddr"`
+	HTTPSAddr  string            `json:"httpsAddr,omitempty"`
 	DNSAddr    string            `json:"dnsAddr,omitempty"`
+	SMTPAddr   string            `json:"smtpAddr,omitempty"`
 	StatusCode int               `json:"statusCode"`
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       string            `json:"body"`
@@ -26,12 +36,14 @@ type ResponderConfig struct {
 
 // LocalStatus reports the active local OAST listener state.
 type LocalStatus struct {
-	Running  bool   `json:"running"`
-	HTTPAddr string `json:"httpAddr"`
-	DNSAddr  string `json:"dnsAddr,omitempty"`
+	Running   bool   `json:"running"`
+	HTTPAddr  string `json:"httpAddr"`
+	HTTPSAddr string `json:"httpsAddr,omitempty"`
+	DNSAddr   string `json:"dnsAddr,omitempty"`
+	SMTPAddr  string `json:"smtpAddr,omitempty"`
 }
 
-// LocalListener runs an embedded air-gap HTTP + UDP DNS OAST callback server feeding Store.
+// LocalListener runs an embedded air-gap HTTP + optional HTTPS/UDP DNS/SMTP OAST callback server feeding Store.
 type LocalListener struct {
 	store *Store
 
@@ -41,7 +53,10 @@ type LocalListener struct {
 	correlate func(raw string) (flowID int64, ruleID string, ok bool)
 	httpLn    net.Listener
 	httpSrv   *http.Server
+	httpsLn   net.Listener
+	httpsSrv  *http.Server
 	dnsConn   net.PacketConn
+	smtpLn    net.Listener
 	seq       int64
 }
 
@@ -96,17 +111,23 @@ func (l *LocalListener) Config() ResponderConfig {
 func (l *LocalListener) Status() LocalStatus {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var hAddr, dAddr string
+	var hAddr, hsAddr, dAddr, sAddr string
 	if l.httpLn != nil {
 		hAddr = l.httpLn.Addr().String()
+	}
+	if l.httpsLn != nil {
+		hsAddr = l.httpsLn.Addr().String()
 	}
 	if l.dnsConn != nil {
 		dAddr = l.dnsConn.LocalAddr().String()
 	}
-	return LocalStatus{Running: l.running, HTTPAddr: hAddr, DNSAddr: dAddr}
+	if l.smtpLn != nil {
+		sAddr = l.smtpLn.Addr().String()
+	}
+	return LocalStatus{Running: l.running, HTTPAddr: hAddr, HTTPSAddr: hsAddr, DNSAddr: dAddr, SMTPAddr: sAddr}
 }
 
-// Start launches the local HTTP (and optional UDP DNS) OAST callback listeners.
+// Start launches the local HTTP (and optional HTTPS, UDP DNS, SMTP) OAST callback listeners.
 func (l *LocalListener) Start(cfg ResponderConfig) (LocalStatus, error) {
 	l.Stop()
 	l.SetConfig(cfg)
@@ -120,14 +141,50 @@ func (l *LocalListener) Start(cfg ResponderConfig) (LocalStatus, error) {
 		return LocalStatus{}, fmt.Errorf("oast local HTTP listen %s: %w", addr, err)
 	}
 
+	var httpsLn net.Listener
+	var httpsSrv *http.Server
+	if strings.TrimSpace(cfg.HTTPSAddr) != "" {
+		cert, cerr := generateEphemeralOASTCert()
+		if cerr != nil {
+			_ = ln.Close()
+			return LocalStatus{}, fmt.Errorf("oast local TLS cert: %w", cerr)
+		}
+		rawTLSLn, herr := net.Listen("tcp", cfg.HTTPSAddr)
+		if herr != nil {
+			_ = ln.Close()
+			return LocalStatus{}, fmt.Errorf("oast local HTTPS listen %s: %w", cfg.HTTPSAddr, herr)
+		}
+		httpsLn = tls.NewListener(rawTLSLn, &tls.Config{Certificates: []tls.Certificate{cert}})
+		httpsSrv = &http.Server{Handler: http.HandlerFunc(l.serveHTTPS)}
+	}
+
 	var dnsConn net.PacketConn
 	if strings.TrimSpace(cfg.DNSAddr) != "" {
 		dc, derr := net.ListenPacket("udp", cfg.DNSAddr)
 		if derr != nil {
 			_ = ln.Close()
+			if httpsLn != nil {
+				_ = httpsLn.Close()
+			}
 			return LocalStatus{}, fmt.Errorf("oast local DNS listen %s: %w", cfg.DNSAddr, derr)
 		}
 		dnsConn = dc
+	}
+
+	var smtpLn net.Listener
+	if strings.TrimSpace(cfg.SMTPAddr) != "" {
+		sl, serr := net.Listen("tcp", cfg.SMTPAddr)
+		if serr != nil {
+			_ = ln.Close()
+			if httpsLn != nil {
+				_ = httpsLn.Close()
+			}
+			if dnsConn != nil {
+				_ = dnsConn.Close()
+			}
+			return LocalStatus{}, fmt.Errorf("oast local SMTP listen %s: %w", cfg.SMTPAddr, serr)
+		}
+		smtpLn = sl
 	}
 
 	srv := &http.Server{Handler: http.HandlerFunc(l.serveHTTP)}
@@ -135,26 +192,41 @@ func (l *LocalListener) Start(cfg ResponderConfig) (LocalStatus, error) {
 	l.mu.Lock()
 	l.httpLn = ln
 	l.httpSrv = srv
+	l.httpsLn = httpsLn
+	l.httpsSrv = httpsSrv
 	l.dnsConn = dnsConn
+	l.smtpLn = smtpLn
 	l.running = true
 	l.mu.Unlock()
 
 	go func() { _ = srv.Serve(ln) }()
+	if httpsSrv != nil && httpsLn != nil {
+		go func() { _ = httpsSrv.Serve(httpsLn) }()
+	}
 	if dnsConn != nil {
 		go l.serveDNS(dnsConn)
+	}
+	if smtpLn != nil {
+		go l.serveSMTP(smtpLn)
 	}
 	return l.Status(), nil
 }
 
-// Stop shuts down local HTTP and DNS listeners gracefully.
+// Stop shuts down local HTTP, HTTPS, DNS, and SMTP listeners gracefully.
 func (l *LocalListener) Stop() {
 	l.mu.Lock()
 	srv := l.httpSrv
 	ln := l.httpLn
+	hsrv := l.httpsSrv
+	hln := l.httpsLn
 	dc := l.dnsConn
+	sln := l.smtpLn
 	l.httpSrv = nil
 	l.httpLn = nil
+	l.httpsSrv = nil
+	l.httpsLn = nil
 	l.dnsConn = nil
+	l.smtpLn = nil
 	l.running = false
 	l.mu.Unlock()
 
@@ -163,15 +235,34 @@ func (l *LocalListener) Stop() {
 		_ = srv.Shutdown(ctx)
 		cancel()
 	}
+	if hsrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = hsrv.Shutdown(ctx)
+		cancel()
+	}
 	if ln != nil {
 		_ = ln.Close()
+	}
+	if hln != nil {
+		_ = hln.Close()
 	}
 	if dc != nil {
 		_ = dc.Close()
 	}
+	if sln != nil {
+		_ = sln.Close()
+	}
 }
 
 func (l *LocalListener) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	l.handleWeb(w, r, ProtocolHTTP, "local-http")
+}
+
+func (l *LocalListener) serveHTTPS(w http.ResponseWriter, r *http.Request) {
+	l.handleWeb(w, r, ProtocolHTTPS, "local-https")
+}
+
+func (l *LocalListener) handleWeb(w http.ResponseWriter, r *http.Request, proto Protocol, defaultRule string) {
 	rawReq, _ := httputil.DumpRequest(r, true)
 	cfg := l.Config()
 	for k, v := range cfg.Headers {
@@ -186,12 +277,12 @@ func (l *LocalListener) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	l.mu.Lock()
 	l.seq++
-	id := fmt.Sprintf("local-http-%d", l.seq)
+	id := fmt.Sprintf("%s-%d", defaultRule, l.seq)
 	corrFn := l.correlate
 	l.mu.Unlock()
 
 	corr, _, _ := strings.Cut(r.Host, ".")
-	ruleID := "local-http"
+	ruleID := defaultRule
 	var flowID int64
 	if corrFn != nil {
 		if fid, rid, ok := corrFn(r.Host + " " + r.URL.RequestURI() + " " + string(rawReq)); ok {
@@ -208,7 +299,7 @@ func (l *LocalListener) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			CorrelationID: corr,
 			FlowID:        flowID,
 			RuleID:        ruleID,
-			Protocol:      ProtocolHTTP,
+			Protocol:      proto,
 			ClientIP:      r.RemoteAddr,
 			RemoteAddr:    r.RemoteAddr,
 			Timestamp:     time.Now().UTC(),
@@ -218,6 +309,128 @@ func (l *LocalListener) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			RawResponse:   rawResp,
 		})
 	}
+}
+
+func (l *LocalListener) serveSMTP(ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go l.handleSMTPConn(conn)
+	}
+}
+
+func (l *LocalListener) handleSMTPConn(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	_, _ = io.WriteString(conn, "220 vexar.local ESMTP ready\r\n")
+
+	br := bufio.NewReader(conn)
+	var transcript strings.Builder
+	var mailFrom, rcptTo string
+	inData := false
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			break
+		}
+		transcript.WriteString(line)
+		trim := strings.TrimRight(line, "\r\n")
+		if inData {
+			if trim == "." {
+				inData = false
+				_, _ = io.WriteString(conn, "250 2.0.0 OK queued\r\n")
+			}
+			continue
+		}
+		upper := strings.ToUpper(trim)
+		switch {
+		case strings.HasPrefix(upper, "EHLO ") || strings.HasPrefix(upper, "HELO "):
+			_, _ = io.WriteString(conn, "250-vexar.local\r\n250 OK\r\n")
+		case strings.HasPrefix(upper, "MAIL FROM:"):
+			mailFrom = strings.TrimSpace(trim[len("MAIL FROM:"):])
+			_, _ = io.WriteString(conn, "250 2.1.0 OK\r\n")
+		case strings.HasPrefix(upper, "RCPT TO:"):
+			rcptTo = strings.TrimSpace(trim[len("RCPT TO:"):])
+			_, _ = io.WriteString(conn, "250 2.1.5 OK\r\n")
+		case upper == "DATA":
+			inData = true
+			_, _ = io.WriteString(conn, "354 End data with <CR><LF>.<CR><LF>\r\n")
+		case upper == "RSET":
+			_, _ = io.WriteString(conn, "250 2.0.0 OK\r\n")
+		case upper == "NOOP":
+			_, _ = io.WriteString(conn, "250 2.0.0 OK\r\n")
+		case upper == "QUIT":
+			_, _ = io.WriteString(conn, "221 2.0.0 Bye\r\n")
+			goto record
+		default:
+			_, _ = io.WriteString(conn, "250 OK\r\n")
+		}
+	}
+record:
+	raw := transcript.String()
+	if raw == "" || l.store == nil {
+		return
+	}
+	l.mu.Lock()
+	l.seq++
+	id := fmt.Sprintf("local-smtp-%d", l.seq)
+	corrFn := l.correlate
+	l.mu.Unlock()
+
+	ruleID := "local-smtp"
+	var flowID int64
+	if corrFn != nil {
+		if fid, rid, ok := corrFn(raw); ok {
+			flowID = fid
+			if rid != "" {
+				ruleID = rid
+			}
+		}
+	}
+	qname := rcptTo
+	if qname == "" {
+		qname = mailFrom
+	}
+	l.store.Add(Interaction{
+		ID:          id,
+		FlowID:      flowID,
+		RuleID:      ruleID,
+		Protocol:    ProtocolSMTP,
+		ClientIP:    conn.RemoteAddr().String(),
+		RemoteAddr:  conn.RemoteAddr().String(),
+		Timestamp:   time.Now().UTC(),
+		QName:       qname,
+		RawRequest:  raw,
+		RawResponse: "250 2.0.0 OK queued",
+	})
+}
+
+func generateEphemeralOASTCert() (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "vexar-local-oast"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(30 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost", "*.local"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tpl, &tpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
 func (l *LocalListener) serveDNS(pc net.PacketConn) {

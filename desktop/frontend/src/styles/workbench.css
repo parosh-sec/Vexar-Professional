@@ -2485,7 +2485,7 @@ td.empty {
 
 .intercept-rule-row {
   display: grid;
-  grid-template-columns: auto auto auto minmax(110px, 150px) 124px 145px minmax(150px, 1fr) auto;
+  grid-template-columns: auto auto auto minmax(170px, 220px) 124px 145px minmax(150px, 1fr) auto;
   align-items: center;
   gap: 6px;
 }

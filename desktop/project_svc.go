@@ -605,3 +605,53 @@ func (a *App) replaceWithHAR(data []byte, before *[32]byte) error {
 	}
 	return nil
 }
+
+// ImportCaptureFile prompts for a HAR (.har/.json) or Burp Suite XML (.xml) export
+// and appends its HTTP exchanges into the current History and Site Map without
+// clearing existing traffic. Returns the number of imported exchanges.
+func (a *App) ImportCaptureFile() (int, error) {
+	path, err := wruntime.OpenFileDialog(a.ctx, wruntime.OpenDialogOptions{
+		Title:   "Import HAR or Burp XML into History",
+		Filters: []wruntime.FileFilter{{DisplayName: "Capture files (*.har, *.json, *.xml)", Pattern: "*.har;*.json;*.xml"}},
+	})
+	if err != nil || path == "" {
+		return 0, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return a.importCaptureData(data)
+}
+
+func (a *App) importCaptureData(data []byte) (int, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return 0, fmt.Errorf("capture file is empty")
+	}
+	var (
+		flows []*proxy.Flow
+		err   error
+	)
+	if strings.HasPrefix(trimmed, "<") {
+		flows, err = har.ParseBurpXML(data)
+	} else {
+		flows, err = har.Unmarshal(data)
+	}
+	if err != nil {
+		return 0, err
+	}
+	a.suppressEvents.Store(true)
+	for _, fl := range flows {
+		fl.ID = 0
+		a.store.Add(fl)
+		if a.siteMap != nil {
+			a.siteMap.Add(fl)
+		}
+	}
+	a.suppressEvents.Store(false)
+	if a.ctx != nil {
+		wruntime.EventsEmit(a.ctx, "history:changed", len(flows))
+	}
+	return len(flows), nil
+}

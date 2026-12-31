@@ -118,6 +118,7 @@ export default function App() {
     } catch {}
   }, []);
   const [targetScopeTrigger, setTargetScopeTrigger] = useState(0);
+  const [settingsProxyTick, setSettingsProxyTick] = useState(0);
   const [status, setStatus] = useState<ProxyStatus>({ running: false, addr: "127.0.0.1:8080" });
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
@@ -915,6 +916,18 @@ export default function App() {
                 <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
               </button>
               <button
+                type="button"
+                className="icon-btn"
+                title="Open Proxy Settings"
+                aria-label="Open Proxy Settings"
+                onClick={() => {
+                  setSettingsProxyTick((n) => n + 1);
+                  setTab("settings");
+                }}
+              >
+                <Icon name="settings" size={14} />
+              </button>
+              <button
                 className="workspace-browser-btn"
                 disabled={!!busy}
                 title="Open browser through VEXAR"
@@ -979,7 +992,7 @@ export default function App() {
                   ["sequencer", <SequencerView />],
                   ["rules", <RulesView />],
                   ["ai", <AIView onStatus={setAi} onOpenFlow={openFlow} onOpenTargets={() => { setTargetScopeTrigger((n) => n + 1); setTab("sitemap"); }} />],
-                  ["settings", <SettingsView />],
+                  ["settings", <SettingsView focusProxyTick={settingsProxyTick} />],
                 ] as const).map(([key, view]) =>
                   key === "history" || mountedTabs.has(key) ? (
                     <div key={key} className={`tab-panel${tab === key ? " active" : ""}`}>{view}</div>

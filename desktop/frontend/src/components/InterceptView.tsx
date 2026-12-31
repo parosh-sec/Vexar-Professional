@@ -196,6 +196,8 @@ export default function InterceptView({
   const [armed, setArmed] = useState<ArmedIntercept[]>([]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rules, setRules] = useState<InterceptRule[]>([]);
+  const [respMaxKB, setRespMaxKB] = useState(2048);
+  const [respSkipMimes, setRespSkipMimes] = useState("image/, video/, audio/, font/, application/octet-stream");
   const [testerOpen, setTesterOpen] = useState(false);
   const [testSample, setTestSample] = useState<RuleTestSample>(DEFAULT_RULE_TEST);
   const rulesDirtyRef = useRef(false);
@@ -226,6 +228,11 @@ export default function InterceptView({
       .catch(() => {});
     api.getInterceptResponses().then(setInterceptResponses).catch(() => {});
     api.getInterceptRules().then(setRules).catch(() => {});
+    api.getResponseHoldPolicy().then((p) => {
+      if (!p) return;
+      setRespMaxKB(Math.round((p.maxBytes || 0) / 1024));
+      setRespSkipMimes((p.skipMimePrefixes || []).join(", "));
+    }).catch(() => {});
     const offArmed = on("intercept:armed", refreshArmed);
     const offChanged = on("intercept:changed", () => {
       refreshArmed();
@@ -731,6 +738,42 @@ export default function InterceptView({
               </div>
             </div>
           )}
+
+          <div className="row wrap g8 intercept-rule-tester" style={{ alignItems: "center" }}>
+            <span className="fw6 fs115 nw">Response Auto-Skip</span>
+            <label className="row g4 fs115 dim">
+              <span>Max hold (KB, 0 = off)</span>
+              <input
+                type="number"
+                min={0}
+                className="mono"
+                style={{ width: 88 }}
+                value={respMaxKB}
+                onChange={(e) => setRespMaxKB(Math.max(0, Number(e.target.value) || 0))}
+                onBlur={() =>
+                  void api.setResponseHoldPolicy({
+                    maxBytes: respMaxKB * 1024,
+                    skipMimePrefixes: respSkipMimes.split(",").map((x) => x.trim()).filter(Boolean),
+                  }).catch(() => {})
+                }
+              />
+            </label>
+            <label className="row g4 fs115 dim grow" style={{ minWidth: 220 }}>
+              <span className="nw">Skip MIME prefixes</span>
+              <input
+                className="mono grow"
+                value={respSkipMimes}
+                placeholder="image/, video/, audio/, font/"
+                onChange={(e) => setRespSkipMimes(e.target.value)}
+                onBlur={() =>
+                  void api.setResponseHoldPolicy({
+                    maxBytes: respMaxKB * 1024,
+                    skipMimePrefixes: respSkipMimes.split(",").map((x) => x.trim()).filter(Boolean),
+                  }).catch(() => {})
+                }
+              />
+            </label>
+          </div>
 
           <div className="rule-list">
             {rules.map((r, idx) => (

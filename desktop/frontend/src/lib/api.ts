@@ -214,10 +214,31 @@ export interface ClientCertConfig {
   keyPem: string;
 }
 
+export interface UpstreamRule {
+  id: string;
+  enabled: boolean;
+  hostPattern: string;
+  upstreamUrl: string;
+}
+
+export interface HostOverride {
+  id: string;
+  enabled: boolean;
+  hostPattern: string;
+  resolveTo: string;
+}
+
+export interface ResponseHoldPolicy {
+  maxBytes: number;
+  skipMimePrefixes: string[];
+}
+
 export interface NetworkSettings {
   listenerAddr: string;
   insecureUpstream: boolean;
   upstreamProxy?: string;
+  upstreamRules?: UpstreamRule[];
+  hostOverrides?: HostOverride[];
   enableHttp2?: boolean;
   invisibleProxy?: boolean;
   sslPassThrough?: string[];
@@ -370,7 +391,9 @@ export interface DiscoveryHit {
 export interface OASTResponderConfig {
   enabled: boolean;
   httpAddr: string;
+  httpsAddr?: string;
   dnsAddr?: string;
+  smtpAddr?: string;
   statusCode: number;
   headers?: Record<string, string>;
   body: string;
@@ -379,7 +402,9 @@ export interface OASTResponderConfig {
 export interface OASTLocalStatus {
   running: boolean;
   httpAddr: string;
+  httpsAddr?: string;
   dnsAddr?: string;
+  smtpAddr?: string;
 }
 
 export type AttackType =
@@ -1118,6 +1143,7 @@ interface WailsBackend {
   DropHeldWSFrame(id: number): Promise<void>;
   ClearWSSessions(): Promise<void>;
   ImportHAR(): Promise<void>;
+  ImportCaptureFile(): Promise<number>;
   GetSiteMap(): Promise<SiteMapNode[]>;
   GetSiteMapEntries(scheme: string, host: string, path: string, descendants: boolean, offset: number, limit: number): Promise<HistoryPage>;
   DiffText(before: string, after: string): Promise<DiffResult>;
@@ -1135,6 +1161,8 @@ interface WailsBackend {
   ForwardAll(): Promise<void>;
   GetInterceptRules(): Promise<InterceptRule[]>;
   SetInterceptRules(rules: InterceptRule[]): Promise<void>;
+  GetResponseHoldPolicy(): Promise<ResponseHoldPolicy>;
+  SetResponseHoldPolicy(policy: ResponseHoldPolicy): Promise<ResponseHoldPolicy>;
   OrganizerList(): Promise<OrganizerItem[]>;
   OrganizerAdd(item: OrganizerItem): Promise<OrganizerItem>;
   OrganizerAddFlow(flowId: number, title: string, priority: string): Promise<OrganizerItem>;

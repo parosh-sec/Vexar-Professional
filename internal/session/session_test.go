@@ -1,12 +1,18 @@
 package session
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/vexar/vexar/internal/proxy"
 )
 
 func TestJarCaptureAndInject(t *testing.T) {
@@ -223,5 +229,119 @@ func TestRunMacroMultiStepVarChainingCRLFAndJSONBody(t *testing.T) {
 	safeOut := string(applyExtractedTarget([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), "header", "X-Test", "abc\r\nX-Evil: 1"))
 	if strings.Contains(safeOut, "\r\nX-Evil:") {
 		t.Fatalf("expected CRLF stripped from header injection, got:\n%s", safeOut)
+	}
+}
+
+func TestConcurrentOnStatusRefreshCoalesces(t *testing.T) {
+	var refreshes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := refreshes.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":"fresh-` + string(rune('0'+n)) + `"}`))
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	eng := NewEngine(true, "")
+	if err := eng.SetRules([]Rule{{
+		ID:            "refresh-401",
+		Name:          "Coalesce 401 refresh",
+		Enabled:       true,
+		Tools:         []string{"intruder"},
+		Trigger:       "on_status",
+		MatchStatuses: []int{401},
+		Macro: Macro{Steps: []MacroStep{{
+			Name:        "Refresh",
+			Scheme:      "http",
+			Host:        host,
+			Raw:         "GET /refresh HTTP/1.1\r\nHost: " + host + "\r\n\r\n",
+			ExtractType: "json",
+			ExtractExpr: "token",
+			TargetType:  "header",
+			TargetKey:   "X-Token",
+		}}},
+	}}); err != nil {
+		t.Fatalf("SetRules: %v", err)
+	}
+
+	const workers = 10
+	var wg sync.WaitGroup
+	var okRetries atomic.Int32
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reqRaw := []byte("GET /api HTTP/1.1\r\nHost: " + host + "\r\nX-Token: stale\r\n\r\n")
+			failFlow := &proxy.Flow{StatusCode: 401}
+			res := eng.ProcessResponseCtx(t.Context(), "intruder", "http", host, reqRaw, failFlow, func(retried []byte) *proxy.Flow {
+				if strings.Contains(string(retried), "X-Token: fresh-1") {
+					okRetries.Add(1)
+					return &proxy.Flow{StatusCode: 200}
+				}
+				return &proxy.Flow{StatusCode: 401}
+			})
+			if res.StatusCode != 200 {
+				t.Errorf("expected retry 200, got %d", res.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced refresh call, got %d", got)
+	}
+	if got := okRetries.Load(); got != workers {
+		t.Fatalf("expected %d retries with fresh-1, got %d", workers, got)
+	}
+}
+
+func TestRegexExtractionUsesDecodedGzipBody(t *testing.T) {
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	_, _ = gw.Write([]byte(`<input name="csrf" value="gz-secret-42">`))
+	_ = gw.Close()
+
+	hdr := http.Header{}
+	hdr.Set("Content-Encoding", "gzip")
+	f := &proxy.Flow{
+		Response: proxy.Message{
+			Headers: hdr,
+			Raw:     append([]byte("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n"), gz.Bytes()...),
+			Body:    gz.Bytes(),
+		},
+	}
+	val := extractValueFromFlow(MacroStep{
+		ExtractType: "regex",
+		ExtractExpr: `value="([^"]+)"`,
+	}, f)
+	if val != "gz-secret-42" {
+		t.Fatalf("expected gz-secret-42 from gzip response, got %q", val)
+	}
+}
+
+func TestLFRequestsMultipleCookiesAndIPv6(t *testing.T) {
+	jar := NewJar()
+	jar.SetEnabled(true)
+	hdr := http.Header{}
+	hdr.Add("Set-Cookie", "sid=new; Path=/api")
+	jar.CaptureFromResponse("http", "[::1]:8080", hdr)
+
+	if got := hostWithoutPort("[::1]:8080"); got != "::1" {
+		t.Fatalf("hostWithoutPort([::1]:8080) = %q, want ::1", got)
+	}
+	lfReq := []byte("GET /api/data HTTP/1.1\nHost: [::1]:8080\nCookie: sid=old\nCookie: theme=dark\n\n")
+	if got := extractPath(lfReq); got != "/api/data" {
+		t.Fatalf("extractPath(LF) = %q, want /api/data", got)
+	}
+	out := string(jar.InjectIntoRaw("http", "[::1]:8080", extractPath(lfReq), lfReq))
+	if !strings.Contains(out, "sid=new") || !strings.Contains(out, "theme=dark") || strings.Contains(out, "sid=old") {
+		t.Fatalf("expected merged Cookie header on LF IPv6 request, got:\n%s", out)
+	}
+	if got := strings.Count(strings.ToLower(out), "cookie:"); got != 1 {
+		t.Fatalf("expected single merged Cookie header, got %d:\n%s", got, out)
+	}
+	macroOut := string(applyExtractedTarget(lfReq, "cookie", "csrf", "tok1"))
+	if !strings.Contains(macroOut, "csrf=tok1") || !strings.Contains(macroOut, "theme=dark") || strings.Count(strings.ToLower(macroOut), "cookie:") != 1 {
+		t.Fatalf("expected applyExtractedTarget to merge multiple Cookie lines on LF request, got:\n%s", macroOut)
 	}
 }
