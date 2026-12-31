@@ -55,7 +55,14 @@ func (a *App) ConnectWebSocket(rawURL string, headers map[string]string) (int64,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return p.ConnectWebSocket(ctx, rawURL, h)
+	id, err := p.ConnectWebSocket(ctx, rawURL, h)
+	if err != nil {
+		return 0, err
+	}
+	if a.ws != nil {
+		a.ws.markSource(id, "direct")
+	}
+	return id, nil
 }
 
 // DisconnectWebSocket closes a connection opened with ConnectWebSocket.

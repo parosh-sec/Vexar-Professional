@@ -78,6 +78,25 @@ func (a *App) ExportFindingReportMarkdown(findingID int64) (string, error) {
 }
 
 func (a *App) findScanTxForFinding(f scanner.Finding) (rawReq, rawResp string, ok bool) {
+	if f.ScanTaskID != "" {
+		if run := a.getScanRun(f.ScanTaskID); run != nil {
+			run.mu.Lock()
+			for _, tx := range run.txs {
+				if tx.TxID == f.ScanTrafficID {
+					req, resp := tx.RawRequest, tx.RawResponse
+					run.mu.Unlock()
+					return req, resp, true
+				}
+			}
+			run.mu.Unlock()
+		}
+		if db := a.scanDB(); db != nil {
+			if tx, found, err := db.GetScanTransaction(f.ScanTaskID, f.ScanTrafficID); err == nil && found {
+				return tx.RawRequest, tx.RawResponse, true
+			}
+		}
+		return "", "", false
+	}
 	a.scanMu.Lock()
 	runs := make([]*scanRunState, 0, len(a.scanRuns))
 	for _, r := range a.scanRuns {

@@ -281,7 +281,7 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 	ptsInScope := 0
 	for si, seed := range seeds {
 		auditID := fmt.Sprintf("ai-%d", si+1)
-		pts := DiscoverPointsForConfig(seed.Raw, cfg)
+		pts := DiscoverPointsForSeed(seed.Raw, seed.FlowID, cfg)
 		ptsDiscovered += len(pts)
 		selectedPts := 0
 		var appChecks []string
@@ -1225,6 +1225,7 @@ func (r *Runner) emit(task *Task, mu *sync.Mutex, plan seedPlan, pt InsertionPoi
 		URL:              plan.seed.URL,
 		FlowID:           plan.seed.FlowID,
 		ScanTrafficID:    evidenceTxID,
+		ScanTaskID:       task.ID,
 		EvidenceIDs:      evIDs,
 		Confidence:       a.Confidence,
 		ConfidenceReason: a.Detail,
@@ -1559,6 +1560,7 @@ func (r *Runner) emitSeedFinding(task *Task, mu *sync.Mutex, plan seedPlan, chk 
 		URL:              plan.seed.URL,
 		FlowID:           plan.seed.FlowID,
 		ScanTrafficID:    evidenceTxID,
+		ScanTaskID:       task.ID,
 		EvidenceIDs:      evIDs,
 		Confidence:       confidence,
 		ConfidenceReason: detail,

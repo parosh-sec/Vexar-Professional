@@ -1055,8 +1055,10 @@ export default function IntruderView({ seed, clearSeed }: Props) {
     const curPool = pools.find((p) => p.id === activeSession.poolId);
     if (!curPool) return;
     const nextList = pools.map((p) => (p.id === curPool.id ? { ...p, ...patch } : p));
-    setPools(nextList);
-    return runToast(() => api.setResourcePools(nextList));
+    return runToast(async () => {
+      await api.setResourcePools(nextList);
+      setPools(nextList);
+    });
   };
 
   const tabItems: WorkspaceTabItem[] = sessions.map((s) => {
@@ -1209,7 +1211,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 });
               }}
             >
-              + Add Set
+              <Icon name="plus" size={12} /> Add Set
             </button>
           )}
           {multiSet && activeSession.payloadSets.length > 1 && (
@@ -1459,7 +1461,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 })
               }
             >
-              + Add Rule
+              <Icon name="plus" size={12} /> Add Rule
             </button>
           </div>
           {activeSet.processorSteps.map((st, sIdx) => {
@@ -1495,7 +1497,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 )}
                 <button type="button" disabled={sIdx === 0} onClick={() => moveStep(-1)}>↑</button>
                 <button type="button" disabled={sIdx === activeSet.processorSteps.length - 1} onClick={() => moveStep(1)}>↓</button>
-                <button type="button" className="danger" onClick={() => patchSet(activeSetIndex, { processorSteps: activeSet.processorSteps.filter((_, i) => i !== sIdx) })}>×</button>
+                <button type="button" className="danger icon-btn" aria-label="Remove rule" onClick={() => patchSet(activeSetIndex, { processorSteps: activeSet.processorSteps.filter((_, i) => i !== sIdx) })}>
+                  <Icon name="x" size={12} />
+                </button>
               </div>
             );
           })}
@@ -1590,7 +1594,9 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                 />
               </label>
               <div className="row ae">
-                <button type="button" onClick={() => void createCustomResourcePool()}>+ New Resource Pool</button>
+                <button type="button" onClick={() => void createCustomResourcePool()}>
+                  <Icon name="plus" size={12} /> New Resource Pool
+                </button>
               </div>
             </div>
             {activePool && (
@@ -1606,7 +1612,7 @@ export default function IntruderView({ seed, clearSeed }: Props) {
                   />
                 </label>
                 <label className="field" title="Maximum requests per second (0 = unlimited)">
-                  Max Requests / Sec
+                  Max Requests / Sec {activePool.requestsPerSec === 0 && <span className="dim fs11">(Unlimited)</span>}
                   <NumberStepper
                     ariaLabel="Pool RPS limit"
                     min={0}

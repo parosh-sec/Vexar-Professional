@@ -93,3 +93,46 @@ func TestWebSocketRules(t *testing.T) {
 		t.Fatalf("server ws rewrite failed: %q", got)
 	}
 }
+
+func TestLFSeparatorAndMultilineHeaderPresets(t *testing.T) {
+	s := NewSet()
+	if _, err := s.Add(Rule{
+		Name: "BodyRole", Enabled: true, Phase: PhaseRequest, Part: PartBody,
+		Match: `"role":"user"`, Replace: `"role":"administrator"`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Rule{
+		Name: "XFF", Enabled: true, Phase: PhaseRequest, Part: PartHeaders,
+		Match: `(?im)^User-Agent:[^\r\n]*`, Replace: "$0\r\nX-Forwarded-For: 127.0.0.1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Rule{
+		Name: "StripAE", Enabled: true, Phase: PhaseRequest, Part: PartHeaders,
+		Match: `(?im)^Accept-Encoding:[^\r\n]*(?:\r?\n)?`, Replace: "",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Browser textarea normalizes CRLF -> LF; PartBody must still split and update Content-Length.
+	lfReq := "POST /api HTTP/1.1\nHost: example.com\nContent-Length: 15\n\n{\"role\":\"user\"}"
+	gotLF := string(s.Apply(PhaseRequest, "example.com", []byte(lfReq)))
+	if !strings.Contains(gotLF, "Content-Length: 24\n") || !strings.Contains(gotLF, `"role":"administrator"`) {
+		t.Fatalf("LF body rewrite failed: %q", gotLF)
+	}
+	if strings.Contains(gotLF, "\r\n\r\n") {
+		t.Fatalf("LF separator was unexpectedly converted to CRLF: %q", gotLF)
+	}
+
+	// CRLF headers must not produce doubled \r\r\n.
+	crlfReq := "GET / HTTP/1.1\r\nHost: example.com\r\nAccept-Encoding: gzip\r\nUser-Agent: Mozilla/5.0\r\n\r\n"
+	gotCRLF := string(s.Apply(PhaseRequest, "example.com", []byte(crlfReq)))
+	wantCRLF := "GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n"
+	if gotCRLF != wantCRLF {
+		t.Fatalf("CRLF header presets got:\n%q\nwant:\n%q", gotCRLF, wantCRLF)
+	}
+	if !HostAllowed("sub.example.com:8443", "example.com") || HostAllowed("evil.com", "example.com") {
+		t.Fatal("HostAllowed mismatch")
+	}
+}

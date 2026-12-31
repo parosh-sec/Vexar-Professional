@@ -26,7 +26,7 @@ import {
   setRequestHttpVersion,
 } from "../lib/httpMessage";
 import { notify } from "../lib/toast";
-import { promptDialog } from "../lib/dialogs";
+import { confirmDialog, promptDialog } from "../lib/dialogs";
 import { isTypingTarget } from "../lib/shortcuts";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
@@ -87,6 +87,7 @@ interface Props {
   isVisible: boolean;
   onWorkspaceChange: (tabs: RepeaterTab[]) => void;
   onSendToIntruder?: (flow: FlowView) => void;
+  onSendToScanner?: (flows: FlowView | FlowView[]) => void;
 }
 
 const GROUP_COLORS: Record<string, string> = {
@@ -124,7 +125,7 @@ function syncRequestHostHeader(raw: string, oldTargetHost: string, nextTargetHos
   return raw.slice(0, firstBreak) + eol + `Host: ${cleaned}` + raw.slice(firstBreak);
 }
 
-export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange, onSendToIntruder }: Props) {
+export default function RepeaterView({ pending, clearPending, isVisible, onWorkspaceChange, onSendToIntruder, onSendToScanner }: Props) {
   const actions = useWorkbenchActions();
   const [tabs, setTabs] = useState<LocalTab[]>([]);
   const [active, setActive] = useState<number | null>(null);
@@ -257,14 +258,31 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const saveTabConfig = (t: LocalTab) =>
     api.repeaterUpdateConfig(t.id, t.name, t.group, t.notes, t.protocol || "auto", t.redirectPolicy, t.maxRedirects, t.preserveCL).catch(() => {});
 
+  const lastAutosavedRef = useRef<{ id: number; key: string } | null>(null);
+  const pendingTabRef = useRef<LocalTab | null>(null);
   useEffect(() => {
     const activeTab = tabs.find((t) => t.id === active);
+    const prev = pendingTabRef.current;
+    // Flush the previous tab's unsaved edits before switching away.
+    if (prev && prev.id !== active && !prev.sending) {
+      const prevKey = `${prev.scheme}|${prev.host}|${prev.raw}|${prev.name}|${prev.group}|${prev.notes}|${prev.protocol}|${prev.redirectPolicy}|${prev.maxRedirects}|${prev.preserveCL}`;
+      if (!lastAutosavedRef.current || lastAutosavedRef.current.id !== prev.id || lastAutosavedRef.current.key !== prevKey) {
+        if (!prev.isBinary) {
+          void api.repeaterUpdate(prev.id, prev.scheme, prev.host, prev.raw).catch(() => {});
+        }
+        void saveTabConfig(prev);
+        lastAutosavedRef.current = { id: prev.id, key: prevKey };
+      }
+    }
+    pendingTabRef.current = activeTab ?? null;
     if (!activeTab || activeTab.sending) return;
+    const key = `${activeTab.scheme}|${activeTab.host}|${activeTab.raw}|${activeTab.name}|${activeTab.group}|${activeTab.notes}|${activeTab.protocol}|${activeTab.redirectPolicy}|${activeTab.maxRedirects}|${activeTab.preserveCL}`;
     const timer = window.setTimeout(() => {
       if (!activeTab.isBinary) {
         void api.repeaterUpdate(activeTab.id, activeTab.scheme, activeTab.host, activeTab.raw).catch(() => {});
       }
       void saveTabConfig(activeTab);
+      lastAutosavedRef.current = { id: activeTab.id, key };
     }, 450);
     return () => window.clearTimeout(timer);
   }, [active, tabs]);
@@ -370,17 +388,21 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   }, [pending, clearPending, activeGroup]);
 
   const newTab = async (targetGroup?: string) => {
-    const t = await api.repeaterNewTab(
-      "https",
-      "example.com",
-      "GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nAccept: */*\r\n\r\n"
-    );
-    const grp = targetGroup || (activeGroup === "All" ? "Default" : activeGroup);
-    const lt = toLocalTab(t, grp);
-    lt.group = grp;
-    void api.repeaterUpdateConfig(lt.id, lt.name, lt.group, lt.notes, lt.protocol, lt.redirectPolicy, lt.maxRedirects, lt.preserveCL).catch(() => {});
-    setTabs((prev) => [...prev, lt]);
-    setActive(t.id);
+    try {
+      const t = await api.repeaterNewTab(
+        "https",
+        "example.com",
+        "GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nAccept: */*\r\n\r\n"
+      );
+      const grp = targetGroup || (activeGroup === "All" ? "Default" : activeGroup);
+      const lt = toLocalTab(t, grp);
+      lt.group = grp;
+      void api.repeaterUpdateConfig(lt.id, lt.name, lt.group, lt.notes, lt.protocol, lt.redirectPolicy, lt.maxRedirects, lt.preserveCL).catch(() => {});
+      setTabs((prev) => [...prev, lt]);
+      setActive(t.id);
+    } catch (e: any) {
+      notify(`Could not create tab: ${e?.message ?? e}`, "error");
+    }
   };
 
   const patch = (id: number, p: Partial<LocalTab>) =>
@@ -413,18 +435,23 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   const reopenClosedTab = async () => {
     const last = closedTabs[closedTabs.length - 1];
     if (!last) return;
-    setClosedTabs((prev) => prev.slice(0, -1));
-    const createdRaw = await api.repeaterNewTab(last.scheme, last.host, last.raw);
-    const { name, group, notes, protocol, followRedirects, redirectPolicy, maxRedirects, preserveCL, response, prevResponse } = last;
-    const restored: LocalTab = { ...toLocalTab(createdRaw, group), name, group, notes, protocol, followRedirects, redirectPolicy, maxRedirects, preserveCL, response, prevResponse };
-    await saveTabConfig(restored);
-    setTabs((prev) => [...prev, restored]);
-    setActive(restored.id);
-    notify(`Reopened tab "${restored.name}".`, "ok");
+    try {
+      const createdRaw = await api.repeaterNewTab(last.scheme, last.host, last.raw);
+      const { name, group, notes, protocol, followRedirects, redirectPolicy, maxRedirects, preserveCL, response, prevResponse } = last;
+      const restored: LocalTab = { ...toLocalTab(createdRaw, group), name, group, notes, protocol, followRedirects, redirectPolicy, maxRedirects, preserveCL, response, prevResponse };
+      await saveTabConfig(restored);
+      setClosedTabs((prev) => prev.slice(0, -1));
+      setTabs((prev) => [...prev, restored]);
+      setActive(restored.id);
+      notify(`Reopened tab "${restored.name}".`, "ok");
+    } catch (e: any) {
+      notify(`Could not reopen tab: ${e?.message ?? e}`, "error");
+    }
   };
 
   const [showDiff, setShowDiff] = useState(false);
   const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [diffCaption, setDiffCaption] = useState("previous vs latest response");
 
   const syncHttpVersion = (id: number, scheme: string, host: string, raw: string, isBin: boolean, protoMode: string, respProto?: string) => {
     if (isBin || protoMode === "raw" || !respProto) return raw;
@@ -513,7 +540,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
     try {
       for (const t of groupTabs) {
-        await api.repeaterUpdate(t.id, t.scheme, t.host, t.raw);
+        const outgoing = t.preserveCL ? t.raw : applyAutoContentLength(t.raw);
+        if (outgoing !== t.raw) patch(t.id, { raw: outgoing });
+        await api.repeaterUpdate(t.id, t.scheme, t.host, outgoing);
+        await saveTabConfig(t);
         patch(t.id, { sending: true });
       }
       const ids = groupTabs.map((t) => t.id);
@@ -561,13 +591,17 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
 
   const duplicateTab = async (t: LocalTab, targetGroup?: string, count = 1) => {
     const grp = targetGroup || t.group;
-    if (count <= 1) {
-      const created = await cloneTabConfig(t, grp, `${t.name} (copy)`, t.notes);
-      setTabs((prev) => [...prev, created]);
-      setActive(created.id);
-      notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
-    } else {
-      await batchDuplicateForRace(t, count);
+    try {
+      if (count <= 1) {
+        const created = await cloneTabConfig(t, grp, `${t.name} (copy)`, t.notes);
+        setTabs((prev) => [...prev, created]);
+        setActive(created.id);
+        notify(`Duplicated tab "${t.name}" into group "${grp}".`, "ok");
+      } else {
+        await batchDuplicateForRace(t, count);
+      }
+    } catch (e: any) {
+      notify(`Could not duplicate tab: ${e?.message ?? e}`, "error");
     }
   };
 
@@ -653,9 +687,12 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     notify(`Group "${trimmed}" ready.`, "ok");
   };
 
-  const closeGroupTabs = (groupName: string) => {
+  const closeGroupTabs = async (groupName: string) => {
     const toClose = tabs.filter((t) => t.group === groupName);
     if (toClose.length === 0) return;
+    if (!(await confirmDialog(`Close all ${toClose.length} tab(s) in group "${groupName}"?`, { title: "Close Group", confirmLabel: "Close Tabs", danger: true }))) {
+      return;
+    }
     toClose.forEach((t) => {
       api.repeaterAbort(t.id);
       api.repeaterClose(t.id);
@@ -669,14 +706,33 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     notify(`Closed ${toClose.length} tabs in group "${groupName}".`, "info");
   };
 
-  const deleteGroup = (groupName: string) => {
-    closeGroupTabs(groupName);
+  const deleteGroup = async (groupName: string) => {
+    const toClose = tabs.filter((t) => t.group === groupName);
+    if (!(await confirmDialog(`Delete group "${groupName}"${toClose.length > 0 ? ` and close its ${toClose.length} tab(s)` : ""}?`, { title: "Delete Group", confirmLabel: "Delete", danger: true }))) {
+      return;
+    }
+    toClose.forEach((t) => {
+      api.repeaterAbort(t.id);
+      api.repeaterClose(t.id);
+    });
+    recordClosedTabs(toClose);
+    const remaining = tabs.filter((t) => t.group !== groupName);
+    setTabs(remaining);
+    if (cur && cur.group === groupName) {
+      setActive(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+    }
     saveGroups(groups.filter((g) => g !== groupName));
     if (activeGroup === groupName) setActiveGroup("All");
     notify(`Group "${groupName}" removed.`, "info");
   };
 
   const abortSending = () => {
+    if (!raceBusy && cur?.sending) {
+      api.repeaterAbort(cur.id);
+      patch(cur.id, { sending: false });
+      notify(`Cancelled request in "${cur.name}".`, "warn");
+      return;
+    }
     setRaceBusy(false);
     api.repeaterAbortAll();
     tabs.forEach((t) => {
@@ -723,7 +779,10 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
       type="button"
       className="msg-btn"
       aria-pressed={showPreviousResponse}
-      onClick={() => setShowPreviousResponse((v) => !v)}
+      onClick={() => {
+        setSelectedHopIdx(null);
+        setShowPreviousResponse((v) => !v);
+      }}
       title="Switch between Latest and Previous response"
     >
       {showPreviousResponse ? "Previous" : "Latest"}
@@ -925,28 +984,31 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
     setSelectedHopIdx(null);
   }, [active]);
 
-  const sendCurrentToIntruder = () => {
-    if (!cur || !onSendToIntruder) return;
-    const lines = (cur.raw || "").split("\r\n");
+  const buildFlowFromTab = (t: LocalTab): FlowView => {
+    const lines = (t.raw || "").split(/\r?\n/);
     const firstLine = lines[0] || "";
-    const [method, path] = firstLine.split(" ");
-    const flow: FlowView = {
-      id: -Date.now(),
-      scheme: cur.scheme || "https",
+    const [method, path] = firstLine.split(/\s+/);
+    return {
+      id: t.response?.id && t.response.id > 0 ? t.response.id : -Date.now(),
+      scheme: t.scheme || "https",
       method: method || "GET",
-      host: cur.host || "",
+      host: t.host || "",
       path: path || "/",
-      url: `${cur.scheme || "https"}://${cur.host || ""}${path || "/"}`,
-      statusCode: cur.response?.statusCode || 0,
+      url: `${t.scheme || "https"}://${t.host || ""}${path || "/"}`,
+      statusCode: t.response?.statusCode || 0,
       durationMs: 0,
       reqHeaders: {},
       respHeaders: {},
-      requestRaw: cur.raw,
-      responseRaw: cur.response?.responseRaw || "",
-      respLength: cur.response?.respLength || 0,
-      mime: cur.response?.mime || "",
+      requestRaw: t.raw,
+      responseRaw: t.response?.responseRaw || "",
+      respLength: t.response?.respLength || 0,
+      mime: t.response?.mime || "",
     };
-    onSendToIntruder(flow);
+  };
+
+  const sendCurrentToIntruder = () => {
+    if (!cur || !onSendToIntruder) return;
+    onSendToIntruder({ ...buildFlowFromTab(cur), id: -Date.now() });
     notify(`Repeater tab "${cur.name}" sent to Intruder.`, "ok");
   };
 
@@ -1046,16 +1108,26 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
   };
 
   const runDiff = async (t: LocalTab) => {
-    let before = t.prevResponse?.responseRaw;
-    let after = t.response?.responseRaw;
-    if (viewingHistory && selectedSendIndex !== null && selectedSendIndex > 0 && selectedSend) {
-      before = (await api.getRepeaterSend(t.id, selectedSendIndex - 1)).responseRaw;
-      after = selectedSend.responseRaw;
+    try {
+      let before = t.prevResponse?.responseRaw;
+      let after = t.response?.responseRaw;
+      let caption = "previous vs latest response";
+      if (viewingHistory && selectedSendIndex !== null && selectedSendIndex > 0 && selectedSend) {
+        before = (await api.getRepeaterSend(t.id, selectedSendIndex - 1)).responseRaw;
+        after = selectedSend.responseRaw;
+        caption = `send #${selectedSendIndex} vs #${selectedSendIndex + 1}`;
+      }
+      if (!before || !after) {
+        notify("Need two non-empty responses to compare.", "warn");
+        return;
+      }
+      const d = await api.diffText(before, after);
+      setDiffCaption(caption);
+      setDiff(d);
+      setShowDiff(true);
+    } catch (e: any) {
+      notify(`Response diff failed: ${e?.message ?? e}`, "error");
     }
-    if (!before || !after) return;
-    const d = await api.diffText(before, after);
-    setDiff(d);
-    setShowDiff(true);
   };
 
   return (
@@ -1098,11 +1170,13 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             })}
           </div>
           <button
-            className="icon-btn rep-group-new"
+            type="button"
+            className="rep-group-new"
             title="Create new tab group"
             onClick={() => void createNewGroup()}
           >
-            + New Group
+            <Icon name="plus" size={12} />
+            New Group
           </button>
         </div>
 
@@ -1124,8 +1198,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             }}>Tabs ({visibleTabs.length}){selectedVisibleIds.length > 0 ? ` · ${selectedVisibleIds.length} selected` : ""}</button>}
             actions={
               <Tooltip content="Create a new blank Repeater tab">
-                <button type="button" className="rep-tab-new" aria-label="New Repeater tab" onClick={() => newTab()}>
-                  + Tab
+                <button type="button" className="rep-tab-new" aria-label="New Repeater tab" onClick={() => void newTab()}>
+                  <Icon name="plus" size={12} />
+                  Tab
                 </button>
               </Tooltip>
             }
@@ -1199,6 +1274,9 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           if (editingName.trim()) patch(t.id, { name: editingName.trim() });
+                          setEditingTabId(null);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
                           setEditingTabId(null);
                         }
                       }}
@@ -1291,11 +1369,17 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             </div>
             <footer className="repeater-tab-picker-footer">
               <label htmlFor="repeater-tab-destination">Move selected tabs to</label>
-              <select id="repeater-tab-destination" aria-label="Destination group" value={moveDestination} onChange={(event) => setMoveDestination(event.target.value)}>
-                <option value="">Choose group</option>
-                {groups.map((group) => <option key={group} value={`group:${group}`}>{group}</option>)}
-                <option value="new">New group…</option>
-              </select>
+              <SelectMenu
+                ariaLabel="Destination group"
+                value={moveDestination}
+                placeholder="Choose group"
+                onChange={setMoveDestination}
+                options={[
+                  { value: "", label: "Choose group" },
+                  ...groups.map((group) => ({ value: `group:${group}`, label: group })),
+                  { value: "new", label: "New group…" },
+                ]}
+              />
               <button type="button" className="primary" disabled={!selectedVisibleIds.length || !moveDestination} onClick={() => {
                 tabsPicker.current?.close();
                 if (moveDestination === "new") void createNewGroup(selectedVisibleIds);
@@ -1359,7 +1443,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                   onClick={abortSending}
                   title="Cancel in-flight request or race execution"
                 >
-                  ✕ Cancel
+                  <Icon name="x" size={12} /> Cancel
                 </button>
               )}
             </div>
@@ -1664,6 +1748,18 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                     hint: "Ctrl+I",
                     onClick: sendCurrentToIntruder,
                   },
+                  ...(onSendToScanner
+                    ? [
+                        {
+                          label: "Send to Active Scanner…",
+                          icon: "shield" as const,
+                          onClick: () => {
+                            onSendToScanner(buildFlowFromTab(cur));
+                            notify(`Repeater tab "${cur.name}" sent to Scanner.`, "ok");
+                          },
+                        },
+                      ]
+                    : []),
                   ...(actions.sendToComparer
                     ? [
                         {
@@ -1742,22 +1838,24 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 <div className="row" style={{ gap: 3 }}>
                   <button
                     type="button"
+                    className="icon-btn"
                     title="Earlier history page"
                     aria-label="Earlier sends"
                     disabled={sendShownOffset <= 0}
                     onClick={() => setSendPageOffset(Math.max(0, sendShownOffset - 50))}
                   >
-                    ‹
+                    <Icon name="chevron-left" size={13} />
                   </button>
                   <span className="dim mono fs11">{sendShownOffset + 1}–{Math.min(sendShownOffset + 50, sendTotal)} / {sendTotal}</span>
                   <button
                     type="button"
+                    className="icon-btn"
                     title="Later history page"
                     aria-label="Later sends"
                     disabled={sendShownOffset + 50 >= sendTotal}
                     onClick={() => setSendPageOffset(sendShownOffset + 50)}
                   >
-                    ›
+                    <Icon name="chevron-right" size={13} />
                   </button>
                 </div>
               )}
@@ -1792,7 +1890,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
           {/* Request and Response Editors */}
           {showDiff && diff ? (
             <div className="split-v">
-              <DiffLines diff={diff} caption="previous vs latest response" onClose={() => setShowDiff(false)} />
+              <DiffLines diff={diff} caption={diffCaption} onClose={() => setShowDiff(false)} />
             </div>
           ) : (() => {
             const activeReqRaw = viewingHistory && selectedSend ? selectedSend.requestRaw : cur.raw;
@@ -1932,13 +2030,15 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
                 icon: "folder-open",
                 submenu: [
                   ...groups.map((g) => ({
-                    label: g === tabCtx.tab.group ? `✓ ${g}` : g,
+                    label: g,
+                    checked: g === tabCtx.tab.group,
                     disabled: moveIds.every((id) => tabs.find((tab) => tab.id === id)?.group === g),
                     onClick: () => moveTabsToGroup(moveIds, g),
                   })),
                   { separator: true },
                   {
-                    label: "+ New Group…",
+                    label: "New Group…",
+                    icon: "plus" as const,
                     onClick: () => void createNewGroup(moveIds),
                   },
                 ],
@@ -1971,7 +2071,7 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
               {
                 label: `Close Group "${tabCtx.tab.group}" (${tabs.filter((t) => t.group === tabCtx.tab.group).length})`,
                 danger: true,
-                onClick: () => closeGroupTabs(tabCtx.tab.group),
+                onClick: () => void closeGroupTabs(tabCtx.tab.group),
               },
               ...(closedTabs.length > 0
                 ? [
@@ -2009,14 +2109,14 @@ export default function RepeaterView({ pending, clearPending, isVisible, onWorks
             {
               label: `Close Group "${groupCtx.group}" (${tabs.filter((t) => t.group === groupCtx.group).length} tabs)`,
               danger: true,
-              onClick: () => closeGroupTabs(groupCtx.group),
+              onClick: () => void closeGroupTabs(groupCtx.group),
             },
             ...(groupCtx.group !== "Default"
               ? [
                   {
                     label: `Delete Group "${groupCtx.group}"`,
                     danger: true,
-                    onClick: () => deleteGroup(groupCtx.group),
+                    onClick: () => void deleteGroup(groupCtx.group),
                   },
                 ]
               : []),

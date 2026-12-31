@@ -71,7 +71,7 @@ export function applyFontSize(size: FontSize, customSize = getCustomFontSize()):
     const custom = normalizeCustomFontSize(customSize);
     const px = size === "custom" ? `${custom}px` : FONT_SIZES[size].px;
     document.documentElement.style.fontSize = px;
-    document.documentElement.style.setProperty("--ui-font-scale", String(parseFloat(px) / 13));
+    document.documentElement.style.setProperty("--ui-font-scale", String(parseFloat(px) / 12.5));
     try {
       localStorage.setItem(FONT_STORAGE_KEY, size);
       if (size === "custom") localStorage.setItem(CUSTOM_FONT_STORAGE_KEY, String(custom));
@@ -287,7 +287,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
         root.style.setProperty("--ctp-selected-ink", `var(--ink-${name}, var(--ctp-${name}))`);
         root.style.setProperty("--accent-swatch", `var(--ctp-${name})`);
       }
-      for (const prop of ["accent", "accent-dim", "accent-subtle", "accent-2", "action-fill", "action-ink"]) {
+      for (const prop of ["accent", "accent-dim", "accent-subtle", "accent-2", "action-fill", "action-ink", "on-accent"]) {
         root.style.removeProperty(`--${prop}`);
       }
     } else {
@@ -296,9 +296,11 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
       const accent = brutalist ? settings.brutalistAccent : settings.accent;
       const acc = ACCENT_PRESETS[accent];
       const [aMain, aDim, aSub, a2] = isLight ? acc.light : acc.dark;
+      const actionInk = accent === "yellow" || !isLight ? "#111" : "#fff";
       root.style.setProperty("--accent-swatch", acc.swatch);
       root.style.setProperty("--action-fill", accent === "yellow" ? acc.swatch : aMain);
-      root.style.setProperty("--action-ink", accent === "yellow" || !isLight ? "#111" : "#fff");
+      root.style.setProperty("--action-ink", actionInk);
+      root.style.setProperty("--on-accent", actionInk);
       root.style.setProperty("--accent", aMain);
       root.style.setProperty("--accent-dim", aDim);
       root.style.setProperty("--accent-subtle", aSub);

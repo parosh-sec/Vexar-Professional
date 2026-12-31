@@ -4,10 +4,12 @@ import EmptyState from "./EmptyState";
 import HttpExchangeSplit from "./HttpExchangeSplit";
 import SortableTh from "./SortableTh";
 import SelectMenu from "./SelectMenu";
+import Icon from "./Icon";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
 import { api, downloadFile, FlowView, IntruderResult, IntruderRunMeta } from "../lib/api";
 import { buildHttpFlowMenu } from "../lib/flowMenu";
 import { toCsv } from "../lib/httpEditorUtils";
+import { notify } from "../lib/toast";
 import { useWorkbenchActions } from "../lib/workbenchActions";
 
 const RESULT_PAGE_SIZE = 200;
@@ -49,6 +51,7 @@ export default function IntruderResultsView({
   onRerun,
 }: Props) {
   const inspection = useRef(0);
+  const ctxSeq = useRef(0);
   const actions = useWorkbenchActions();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [resultFilter, setResultFilter] = useState<"all" | "matched" | "extracted" | "errors" | "changed" | "confirmed">("all");
@@ -167,6 +170,7 @@ export default function IntruderResultsView({
       (max === "" || !Number.isFinite(Number(max)) || value <= Number(max));
     const q = payloadQuery.trim().toLowerCase();
     const extQ = extractQuery.trim().toLowerCase();
+    const baselineRow = results.find((x) => x.isBaseline) ?? results[0];
     const filtered = results.filter((r) => {
       const extCombined = (r.extractedValues || []).filter(Boolean).join(" ") || r.extracted || "";
       if (resultFilter === "matched" && !r.matched) return false;
@@ -175,8 +179,9 @@ export default function IntruderResultsView({
       if (resultFilter === "errors" && !r.error && r.statusCode < 400) return false;
       if (
         resultFilter === "changed" &&
-        r.statusCode === results[0]?.statusCode &&
-        r.length === results[0]?.length
+        baselineRow &&
+        r.statusCode === baselineRow.statusCode &&
+        r.length === baselineRow.length
       )
         return false;
       const group = `${r.error ? "ERR" : r.statusCode}:${r.length}`;
@@ -361,10 +366,13 @@ export default function IntruderResultsView({
         )}
         {resultPageCount > 1 && (
           <div className="row g4">
-            {([["Previous result page", currentResultPage === 0, -1, "‹"], ["Next result page", currentResultPage >= resultPageCount - 1, 1, "›"]] as const).map(([aria, dis, d, lbl]) => (
-              <button key={lbl} aria-label={aria} disabled={dis} onClick={() => setResultPage(currentResultPage + d)}>{lbl}</button>
-            ))}
+            <button type="button" className="icon-btn" aria-label="Previous result page" disabled={currentResultPage === 0} onClick={() => setResultPage(currentResultPage - 1)}>
+              <Icon name="chevron-left" size={13} />
+            </button>
             <span className="dim mono">{currentResultPage + 1} / {resultPageCount}</span>
+            <button type="button" className="icon-btn" aria-label="Next result page" disabled={currentResultPage >= resultPageCount - 1} onClick={() => setResultPage(currentResultPage + 1)}>
+              <Icon name="chevron-right" size={13} />
+            </button>
           </div>
         )}
         <span className="grow" />
@@ -406,15 +414,20 @@ export default function IntruderResultsView({
           </button>
         </div>
         <button
+          type="button"
+          className={resultFiltersOpen ? "primary" : ""}
           aria-expanded={resultFiltersOpen}
           onClick={() => setResultFiltersOpen((open) => !open)}
         >
-          Filters {resultFiltersOpen ? "▴" : "▾"}
+          <Icon name="filter" size={13} />
+          Filters
+          <Icon name="chevron-down" size={12} />
         </button>
-        <button onClick={exportResults} disabled={shownResults.length === 0}>
+        <button type="button" onClick={exportResults} disabled={shownResults.length === 0}>
           Export CSV
         </button>
         <button
+          type="button"
           onClick={() => {
             onClearResults();
             closeInspection();
@@ -424,8 +437,9 @@ export default function IntruderResultsView({
           Clear
         </button>
         {!isPopout && onPopoutToggle && (
-          <button onClick={onPopoutToggle} title="Pop out into floating Attack window">
-            Pop out ↗
+          <button type="button" onClick={onPopoutToggle} title="Pop out into floating Attack window">
+            <Icon name="external-link" size={13} />
+            Pop out
           </button>
         )}
       </div>
@@ -546,18 +560,33 @@ export default function IntruderResultsView({
                   {pageResults.map((r) => (
                     <tr
                       key={r.index}
+                      tabIndex={0}
                       className={selectedIndex === r.index ? "sel" : ""}
                       onClick={() => void inspectResult(r.index)}
+                      onKeyDown={(e) => {
+                        const rowIdx = shownResults.findIndex((x) => x.index === r.index);
+                        if (e.key === "ArrowDown" && rowIdx >= 0 && rowIdx < shownResults.length - 1) {
+                          e.preventDefault();
+                          moveInspection(rowIdx + 1);
+                        } else if (e.key === "ArrowUp" && rowIdx > 0) {
+                          e.preventDefault();
+                          moveInspection(rowIdx - 1);
+                        } else if (e.key === "Enter") {
+                          void inspectResult(r.index);
+                        }
+                      }}
                       onContextMenu={async (e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         const x = e.clientX;
                         const y = e.clientY;
+                        const seq = ++ctxSeq.current;
                         void inspectResult(r.index);
                         try {
                           const flow = run.id > 0
                             ? await api.getIntruderRunFlow(run.id, r.index)
                             : await api.getIntruderFlow(r.index);
+                          if (seq !== ctxSeq.current) return;
                           setCtxMenu({
                             x,
                             y,
@@ -574,7 +603,11 @@ export default function IntruderResultsView({
                               actions,
                             }),
                           });
-                        } catch {}
+                        } catch (err: unknown) {
+                          if (seq === ctxSeq.current) {
+                            notify(`Could not load result #${r.index}: ${err instanceof Error ? err.message : String(err)}`, "error");
+                          }
+                        }
                       }}
                     >
                       <td className="dim">{r.index}</td>
@@ -594,8 +627,8 @@ export default function IntruderResultsView({
                       </td>
                       <td title={r.error || undefined}>
                         {r.error ? "Error" : r.statusCode || "—"}
-                        {r.isBaseline && <span className="pill ml4" style={{ fontSize: 9 }}>BASE</span>}
-                        {r.statusChanged && !r.isBaseline && <span className="pill ml4 c-acc" style={{ fontSize: 9 }}>DIFF</span>}
+                        {r.isBaseline && <span className="pill ml4 fs10">BASE</span>}
+                        {r.statusChanged && !r.isBaseline && <span className="pill ml4 c-acc fs10">DIFF</span>}
                       </td>
                       <td className="dim">{r.length.toLocaleString()}</td>
                       {includeBaseline && (
@@ -653,7 +686,7 @@ export default function IntruderResultsView({
                   ))}
                   {shownResults.length === 0 && (
                     <tr>
-                      <td colSpan={hasExtract ? 7 : 6} className="empty">
+                      <td colSpan={7 + (includeBaseline ? 1 : 0) + (hasExtract ? 1 : 0)} className="empty">
                         {results.length === 0
                           ? "Waiting for results…"
                           : "No results match the current filters."}
@@ -687,18 +720,22 @@ export default function IntruderResultsView({
                   </span>
                   <span className="grow" />
                   <button
+                    type="button"
+                    className="icon-btn"
                     aria-label="Previous exchange"
                     disabled={!previousResult}
                     onClick={() => moveInspection(selectedRow - 1)}
                   >
-                    ‹
+                    <Icon name="chevron-left" size={13} />
                   </button>
                   <button
+                    type="button"
+                    className="icon-btn"
                     aria-label="Next exchange"
                     disabled={!nextResult}
                     onClick={() => moveInspection(selectedRow + 1)}
                   >
-                    ›
+                    <Icon name="chevron-right" size={13} />
                   </button>
                   <button onClick={closeInspection}>Close</button>
                 </div>

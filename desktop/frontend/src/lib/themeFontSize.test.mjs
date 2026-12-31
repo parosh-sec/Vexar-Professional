@@ -33,6 +33,40 @@ test("custom interface size survives switching presets and restoring preferences
   assert.equal(getCustomFontSize(), 13);
 });
 
+test("ui font scale normalizes at 12.5px and switching to catppuccin clears inline on-accent", (t) => {
+  const storage = new Map();
+  const props = new Map();
+  const root = {
+    dataset: {},
+    style: { setProperty: (k, v) => props.set(k, v), removeProperty: (k) => props.delete(k) },
+    getAttribute: () => "dark",
+    removeAttribute() {},
+  };
+  globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+  globalThis.document = {
+    documentElement: root,
+    getElementById: () => null,
+    createElement: () => ({ id: "", rel: "", href: "", setAttribute() {} }),
+    head: { appendChild() {} },
+  };
+  globalThis.window = { dispatchEvent() {} };
+  t.after(() => {
+    delete globalThis.localStorage;
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  applyFontSize("medium");
+  assert.equal(props.get("--ui-font-scale"), "1");
+  applyFontSize("custom", 12.5);
+  assert.equal(props.get("--ui-font-scale"), "1");
+  applyAppearanceSettings({ ...DEFAULT_APPEARANCE, interfaceStyle: "solid", accent: "yellow" });
+  assert.equal(props.get("--on-accent"), "#111");
+  applyAppearanceSettings({ ...DEFAULT_APPEARANCE, interfaceStyle: "catppuccin" });
+  assert.equal(props.has("--on-accent"), false);
+  assert.equal(props.has("--action-fill"), false);
+  assert.equal(props.has("--action-ink"), false);
+});
+
 test("density changes leave the scalable control height to CSS", (t) => {
   const props = new Map();
   const root = {

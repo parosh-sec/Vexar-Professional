@@ -1,6 +1,27 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.6.3**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.7.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.7.0
+
+This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension).
+
+### Key Changes in `v2.7.0`
+- **Bug-Bounty Engine & Active Scanner Fixes:** Added per-probe OAST correlation, cross-role classification & IDOR harvesting in `authcompare`, false-positive reduction (`verify.go`, dual-baseline masking, repeatable timing verification, per-check WAF `403` circuit breaker), root-cause `;` → `%3B` encoding in `internal/intruder`, redacted Markdown report export (`export_finding_report`, **114** total / **61** focused MCP tools), and priority hotspot ranking. Fixed `"thorough"` preset alias resolution (`deep` / Level 3), added `ScanTaskID` to findings for cross-task isolation, and added flow-scoped manual insertion-point marking (`DiscoverPointsForSeed`).
+- **WebSocket Workspace Redesign:** Rebuilt WebSockets into four dedicated sub-tabs (`Live Traffic`, multi-tab `Composer`, `WS Fuzzer`, `Intercept`) with full right-click menus, editable Reconnect/Clone modal, pinned-session disconnect banner, Follow/Paused live feed, `"proxy"`/`"direct"` source metadata, and consistent toolbar control sizing.
+- **Rules & Tamper Backend Fixes:** Added LF/CRLF separator support and exported `HostAllowed` with explicit `SkippedReason` in `rules` / `PreviewRules`, fixed all four HTTP Match & Replace presets to use `(?im)^Header:[^\r\n]*`, and made `Replace` escape-safe (`\r`, `\n`, `\t`, `\\`). Added isolated sandboxed dry-runs (`TestRunCode` / `TamperTestRunCode`) and real configurable execution timeouts (`SetTimeoutMs`, `10..5000ms`) in `tamper`.
+- **Full 17-View UI Audit & Hardening:** Audited and fixed `History`, `Intercept`, `Target`, `Repeater`, `Intruder`, `Scanner`, `OAST`, `Tamper`, `Rules`, `Decoder`, `Comparer`, `Sequencer`, `Findings`, `JWT`, `Organizer`, `AI / MCP`, and `Settings` — including virtualized History context menus, exact Intercept queue removal, active-scan mutated probe evidence & **Repeater** send in `Findings`, empty-HMAC-secret handling & variant baseline preservation in `JWT`, UTF-8 multi-byte decoding & SHA-512 in `Decoder`, Request/Response loading in `Comparer`, real CSS classes & `lastError` in `Sequencer`, stable `Live Calls` keys in `AI / MCP`, and full multi-step macro & resource-pool editors in `Settings`.
+
+### Release Artifacts (`v2.7.0`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.7.0_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.7.0_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.7.0-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.7.0-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.7.0.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
 
 ## Version 2.6.3
 

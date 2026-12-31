@@ -82,6 +82,7 @@ type Config struct {
 
 // PointSelector identifies an exact user-selected insertion point span.
 type PointSelector struct {
+	FlowID   int64  `json:"flowId,omitempty"`
 	Name     string `json:"name"`
 	Location string `json:"location"`
 	Start    int    `json:"start"`
@@ -110,8 +111,12 @@ func Presets() []Preset {
 }
 
 func PresetByID(id string) Preset {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == "thorough" {
+		norm = "deep"
+	}
 	for _, p := range Presets() {
-		if p.ID == id {
+		if p.ID == norm {
 			return p
 		}
 	}

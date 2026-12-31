@@ -68,17 +68,11 @@
   border-radius: var(--radius);
 }
 
-[data-appearance="brutalist"] :is(button, .tab, summary) {
-  font-weight: 650;
-}
-[data-appearance="brutalist"] :is(.header-tab-pill, .sidebar-nav-item,
-  .settings-nav-btn, .msg-head-title, .settings-section h3, .workspace-brand) {
-  font-weight: 800;
-  text-transform: uppercase;
+[data-appearance="brutalist"] .header-scroll-btn {
+  box-shadow: none;
 }
 
-[data-appearance="brutalist"] :is(button.primary, .btn-primary, .header-tab-pill.active,
-  .sidebar-nav-item.active, .settings-nav-btn.active, .tab.active,
+[data-appearance="brutalist"] :is(button.primary, .btn-primary, .tab.active,
   .seg-control button.active:where(:not(.seg-ok, .seg-warn)), .msg-seg button[aria-pressed="true"],
   .repeater-scheme-switch button.active, input[type="checkbox"]:checked) {
   background: var(--action-fill);
@@ -106,8 +100,6 @@
 }
 [data-appearance="brutalist"] :is(.tbl th, .results-table th, .intruder-results-table th) {
   border-bottom: 1px solid var(--border-strong);
-  font-weight: 800;
-  letter-spacing: 0.5px;
 }
 [data-appearance="brutalist"] :is(.sc-task, .discovery-card, .bdr) {
   border-color: var(--border);
@@ -122,10 +114,7 @@
   background: var(--border);
 }
 
-[data-appearance="brutalist"] input.toggle-switch:checked { color: var(--action-ink); background: var(--action-fill); }
-[data-appearance="brutalist"] input[type="checkbox"]:checked::before {
-  border-color: var(--action-ink);
-}
+/* Checkbox and toggle colors follow shared --action-fill / --action-ink tokens. */
 
 /* Keep badge contrast independent of hover and selection behind the badge. */
 [data-appearance="brutalist"] .http-badge[data-method] {

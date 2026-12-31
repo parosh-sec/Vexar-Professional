@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyText, on, FlowView, MCPStatus, ProxyStatus, RepeaterTab, TrustStatus } from "./lib/api";
-import { applyFontSize, FontSize, getCustomFontSize, getFontSize } from "./lib/theme";
+import { applyFontSize, FontSize, getCustomFontSize, getFontSize, subscribeAppearance, UI_FONT_SIZE_CHANGED } from "./lib/theme";
 import { isTypingTarget, workspaceShortcut } from "./lib/shortcuts";
 import { notify } from "./lib/toast";
 import { parseRawHttp } from "./lib/httpMessage";
@@ -16,7 +16,6 @@ const IntruderView = lazy(() => import("./components/IntruderView"));
 const RulesView = lazy(() => import("./components/RulesView"));
 const TamperView = lazy(() => import("./components/TamperView"));
 const OASTView = lazy(() => import("./components/OASTView"));
-const FindingsView = lazy(() => import("./components/FindingsView"));
 const ScannerView = lazy(() => import("./components/ScannerView"));
 const WebSocketView = lazy(() => import("./components/WebSocketView"));
 const SiteMapView = lazy(() => import("./components/SiteMapView"));
@@ -42,7 +41,6 @@ type TabKey =
   | "repeater"
   | "intruder"
   | "scanner"
-  | "findings"
   | "decoder"
   | "jwt"
   | "comparer"
@@ -75,7 +73,6 @@ const TABS: NavItem<TabKey>[] = [
   { key: "repeater", label: "Repeater", icon: "replay", group: "attack", shortcut: "Ctrl+R" },
   { key: "intruder", label: "Intruder", icon: "crosshair", group: "attack", shortcut: "Ctrl+I" },
   { key: "scanner", label: "Active Scanner", icon: "shield", group: "attack" },
-  { key: "findings", label: "Findings", icon: "shield", group: "attack", shortcut: "Ctrl+7" },
   { key: "oast", label: "OAST Engine", icon: "radio", group: "attack", shortcut: "Ctrl+8" },
 
   { key: "tamper", label: "Tamper Script", icon: "code", group: "automation" },
@@ -95,8 +92,9 @@ const SECONDARY_TOOL_KEYS = new Set<TabKey>(["organizer", "tamper", "rules", "de
 export default function App() {
   const [tab, setTabState] = useState<TabKey>(() => {
     try {
-      const saved = localStorage.getItem("vexar.activeTab") as TabKey | null;
-      if (saved && TABS.some((t) => t.key === saved)) return saved;
+      const saved = localStorage.getItem("vexar.activeTab");
+      if (saved === "findings") return "scanner";
+      if (saved && TABS.some((t) => t.key === saved)) return saved as TabKey;
     } catch {}
     return "history";
   });
@@ -281,22 +279,44 @@ export default function App() {
   const updateTabOverflow = useCallback(() => {
     const el = quickTabsRef.current;
     if (!el) return;
+    if (el.scrollWidth <= el.clientWidth + 2 && el.scrollLeft !== 0) {
+      el.scrollLeft = 0;
+    }
+    const overflow = el.scrollWidth > el.clientWidth + 2;
     setTabOverflow({
-      left: el.scrollLeft > 4,
-      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      left: overflow && el.scrollLeft > 2,
+      right: overflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2,
     });
   }, []);
 
   useEffect(() => {
     const el = quickTabsRef.current;
     if (!el) return;
+    let raf = 0;
+    const schedule = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(updateTabOverflow);
+    };
+    const onThemeCssLoad = (e: Event) => {
+      if ((e.target as HTMLElement | null)?.id === "vexar-theme-css") schedule();
+    };
     updateTabOverflow();
-    const ro = new ResizeObserver(updateTabOverflow);
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
     el.addEventListener("scroll", updateTabOverflow, { passive: true });
+    window.addEventListener("resize", schedule);
+    window.addEventListener(UI_FONT_SIZE_CHANGED, schedule);
+    const offAppearance = subscribeAppearance(schedule);
+    document.addEventListener("load", onThemeCssLoad, true);
+    document.fonts?.ready?.then(schedule).catch(() => {});
     return () => {
+      cancelAnimationFrame(raf);
       ro.disconnect();
       el.removeEventListener("scroll", updateTabOverflow);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener(UI_FONT_SIZE_CHANGED, schedule);
+      offAppearance();
+      document.removeEventListener("load", onThemeCssLoad, true);
     };
   }, [tab, showStart, ai?.running, updateTabOverflow]);
 
@@ -381,7 +401,13 @@ export default function App() {
 
   const [intruderSeed, setIntruderSeed] = useState<FlowView | null>(null);
   const [scannerSeeds, setScannerSeeds] = useState<FlowView[]>([]);
-  const [scannerFindingsTick, setScannerFindingsTick] = useState(0);
+  const [scannerFindingsTick, setScannerFindingsTick] = useState(() => {
+    try {
+      return localStorage.getItem("vexar.activeTab") === "findings" ? 1 : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [focusFlow, setFocusFlow] = useState<number | null>(null);
   const [comparerSeed, setComparerSeed] = useState<{ seq: number; text: string; slot?: "a" | "b" } | null>(null);
   const [decoderSeed, setDecoderSeed] = useState<{ seq: number; text: string } | null>(null);
@@ -795,62 +821,64 @@ export default function App() {
                 <span className="app-header-brand-badge">PRO</span>
               </div>
               <div className="app-header-divider" />
-              {tabOverflow.left && (
-                <button
-                  type="button"
-                  className="header-scroll-btn"
-                  aria-label="Scroll navigation tabs left"
-                  title="Scroll tabs left"
-                  onClick={() => quickTabsRef.current?.scrollBy({ left: -180, behavior: "smooth" })}
+              <div className="app-header-tabs-wrap">
+                {tabOverflow.left && (
+                  <button
+                    type="button"
+                    className="header-scroll-btn left"
+                    aria-label="Scroll navigation tabs left"
+                    title="Scroll tabs left"
+                    onClick={() => quickTabsRef.current?.scrollBy({ left: -180, behavior: "smooth" })}
+                  >
+                    <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
+                      <Icon name="chevron-right" size={13} />
+                    </span>
+                  </button>
+                )}
+                <div
+                  className="app-header-quick-tabs"
+                  ref={quickTabsRef}
+                  onWheel={(e) => {
+                    const el = quickTabsRef.current;
+                    if (!el || el.scrollWidth <= el.clientWidth) return;
+                    const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+                    if (delta !== 0) {
+                      el.scrollLeft += delta;
+                      e.preventDefault();
+                    }
+                  }}
                 >
-                  <span style={{ display: "inline-flex", transform: "rotate(180deg)" }}>
+                  {PRIMARY_NAV.map((p) => {
+                    const isAct = tab === p.key;
+                    return (
+                      <button
+                        key={p.key}
+                        type="button"
+                        className={`header-tab-pill${isAct ? " active" : ""}`}
+                        onClick={() => setTab(p.key)}
+                        title={p.shortcut ? `${p.label} (${p.shortcut})` : p.label}
+                      >
+                        <Icon name={p.icon} size={14} />
+                        <span>{p.label}</span>
+                        {p.key === "intercept" && queueCount > 0 ? (
+                          <span className="badge">{queueCount}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+                {tabOverflow.right && (
+                  <button
+                    type="button"
+                    className="header-scroll-btn right"
+                    aria-label="Scroll navigation tabs right"
+                    title="Scroll tabs right"
+                    onClick={() => quickTabsRef.current?.scrollBy({ left: 180, behavior: "smooth" })}
+                  >
                     <Icon name="chevron-right" size={13} />
-                  </span>
-                </button>
-              )}
-              <div
-                className="app-header-quick-tabs"
-                ref={quickTabsRef}
-                onWheel={(e) => {
-                  const el = quickTabsRef.current;
-                  if (!el || el.scrollWidth <= el.clientWidth) return;
-                  const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
-                  if (delta !== 0) {
-                    el.scrollLeft += delta;
-                    e.preventDefault();
-                  }
-                }}
-              >
-                {PRIMARY_NAV.map((p) => {
-                  const isAct = tab === p.key;
-                  return (
-                    <button
-                      key={p.key}
-                      type="button"
-                      className={`header-tab-pill${isAct ? " active" : ""}`}
-                      onClick={() => setTab(p.key)}
-                      title={p.shortcut ? `${p.label} (${p.shortcut})` : p.label}
-                    >
-                      <Icon name={p.icon} size={14} />
-                      <span>{p.label}</span>
-                      {p.key === "intercept" && queueCount > 0 ? (
-                        <span className="badge">{queueCount}</span>
-                      ) : null}
-                    </button>
-                  );
-                })}
+                  </button>
+                )}
               </div>
-              {tabOverflow.right && (
-                <button
-                  type="button"
-                  className="header-scroll-btn"
-                  aria-label="Scroll navigation tabs right"
-                  title="Scroll tabs right"
-                  onClick={() => quickTabsRef.current?.scrollBy({ left: 180, behavior: "smooth" })}
-                >
-                  <Icon name="chevron-right" size={13} />
-                </button>
-              )}
             </div>
 
             <div className="app-header-actions">
@@ -937,14 +965,13 @@ export default function App() {
                 {([
                   ["history", <HistoryView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onSendToScanner={sendToScanner} onOpenFindings={() => { setScannerFindingsTick((c) => c + 1); setTab("scanner"); }} focusFlow={focusFlow} clearFocus={() => setFocusFlow(null)} isVisible={tab === "history"} />],
                   ["intercept", <InterceptView intercepting={intercepting} setIntercepting={setIntercepting} onQueueChange={setQueueCount} onSendToRepeater={sendToRepeater} onOpenRepeaterTab={openRepeaterTab} onSendToIntruder={sendToIntruder} isVisible={tab === "intercept"} />],
-                  ["repeater", <RepeaterView pending={repeaterQueue} clearPending={() => setRepeaterQueue([])} isVisible={tab === "repeater"} onWorkspaceChange={setRepeaterWorkspace} onSendToIntruder={sendToIntruder} />],
+                  ["repeater", <RepeaterView pending={repeaterQueue} clearPending={() => setRepeaterQueue([])} isVisible={tab === "repeater"} onWorkspaceChange={setRepeaterWorkspace} onSendToIntruder={sendToIntruder} onSendToScanner={sendToScanner} />],
                   ["intruder", <IntruderView seed={intruderSeed} clearSeed={() => setIntruderSeed(null)} />],
                   ["scanner", <ScannerView seedFlows={scannerSeeds} clearSeeds={() => setScannerSeeds([])} focusFindingsTick={scannerFindingsTick} onSendTxToRepeater={(tx) => openRepeaterTab({ id: tx.txId, name: `Scan #${tx.txId}`, scheme: tx.url.startsWith("http://") ? "http" : "https", host: tx.host, raw: tx.rawRequest, group: "Scanner" })} onOpenFlow={(fid) => { setFocusFlow(fid); setTab("history"); }} />],
-                  ["findings", <FindingsView onOpenFlow={openFlow} />],
                   ["oast", <OASTView />],
                   ["tamper", <TamperView />],
                   ["websocket", <WebSocketView />],
-                  ["sitemap", <SiteMapView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />],
+                  ["sitemap", <SiteMapView onSendToRepeater={sendToRepeater} onSendToIntruder={sendToIntruder} onSendToScanner={sendToScanner} onOpenIntercept={() => setTab("intercept")} isVisible={tab === "sitemap"} focusScopeTrigger={targetScopeTrigger} />],
                   ["organizer", <OrganizerView onSendToRepeater={sendToRepeater} onOpenFlow={openFlow} />],
                   ["comparer", <ComparerView seed={comparerSeed} clearSeed={() => setComparerSeed(null)} />],
                   ["jwt", <JwtView seed={jwtSeed} clearSeed={() => setJwtSeed(null)} />],

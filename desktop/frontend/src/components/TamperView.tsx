@@ -1,11 +1,15 @@
-import { useState, useEffect, useMemo, useRef } from "react";
-import { api, on, TamperLogEntry, TamperScriptItem, TamperState, copyText } from "../lib/api";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { api, copyText, on, TamperLogEntry, TamperScriptItem, TamperState } from "../lib/api";
+import { confirmDialog, promptDialog } from "../lib/dialogs";
 import { notify, runToast } from "../lib/toast";
-import { promptDialog } from "../lib/dialogs";
-import ResizableSplit from "./ResizableSplit";
+import CheckPill from "./CheckPill";
+import ContextMenu, { ContextMenuItem } from "./ContextMenu";
+import EmptyState from "./EmptyState";
 import Icon from "./Icon";
-import SelectMenu from "./SelectMenu";
 import LazyCodeEditor, { CodeEditorHandle } from "./LazyCodeEditor";
+import NumberStepper from "./NumberStepper";
+import ResizableSplit from "./ResizableSplit";
+import SelectMenu from "./SelectMenu";
 
 const DEFAULT_SCRIPT = `function onRequest(req) {
   // req: method, url, path, host, getHeader/setHeader/removeHeader, getBody/setBody, drop
@@ -18,6 +22,8 @@ function onResponse(res) {
   if (res.statusCode >= 400) console.warn("Status:", res.statusCode);
 }
 `;
+
+const LIBRARY_TOOLS = ["proxy", "repeater", "intruder"] as const;
 
 const TEMPLATES = [
   {
@@ -132,10 +138,21 @@ function onResponse(res) {}`,
 type LayoutMode = "split" | "fullscreen" | "stacked";
 type LogLevelFilter = "ALL" | "INFO" | "WARN" | "ERROR";
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err || "Unknown error");
+}
+
+function formatLogLine(l: TamperLogEntry): string {
+  return `[${l.timestamp ? new Date(l.timestamp).toLocaleTimeString() : ""}] [${(l.level || "INFO").toUpperCase()}] ${l.message}`;
+}
+
 export default function TamperView() {
   const [script, setScript] = useState("");
+  const [savedCode, setSavedCode] = useState("");
+  const [activeDraftCode, setActiveDraftCode] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [logs, setLogs] = useState<TamperLogEntry[]>([]);
+  const [loadError, setLoadError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -143,18 +160,58 @@ export default function TamperView() {
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("ALL");
   const [autoScroll, setAutoScroll] = useState(true);
   const [configOpen, setConfigOpen] = useState(false);
-  const [timeoutMs, setTimeoutMs] = useState(100);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [timeoutMs, setTimeoutMs] = useState(50);
+  const [savedTimeoutMs, setSavedTimeoutMs] = useState(50);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("split");
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
   const [templatesMenuOpen, setTemplatesMenuOpen] = useState(false);
   const [library, setLibrary] = useState<TamperScriptItem[]>([]);
   const [selectedLibId, setSelectedLibId] = useState<string>("");
+  const [logCtx, setLogCtx] = useState<{ x: number; y: number; entry: TamperLogEntry } | null>(null);
 
   const editorRef = useRef<CodeEditorHandle | null>(null);
-  const consoleBottomRef = useRef<HTMLDivElement | null>(null);
+  const consoleTopRef = useRef<HTMLDivElement | null>(null);
   const templatesMenuRef = useRef<HTMLDivElement | null>(null);
+  const cursorRafRef = useRef<number | null>(null);
+  const isDirty = script !== savedCode;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
 
-  // Close templates popover on click outside or Escape
+  useEffect(() => {
+    return () => {
+      if (cursorRafRef.current !== null) cancelAnimationFrame(cursorRafRef.current);
+    };
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    const draft = localStorage.getItem("vexar_tamper_draft") || "";
+    try {
+      const [stateRes, logsRes, libRes, timeoutRes] = await Promise.all([
+        api.tamperGetScript(),
+        api.tamperGetLogs(),
+        api.tamperGetLibrary(),
+        api.tamperGetTimeoutMs(),
+      ]);
+      const st = stateRes as TamperState;
+      const code = st?.script || "";
+      setActiveDraftCode(code);
+      const initial = code || draft || DEFAULT_SCRIPT;
+      setScript(initial);
+      setSavedCode(code || initial);
+      setEnabled(Boolean(st?.enabled));
+      setLogs(logsRes || []);
+      setLibrary(libRes || []);
+      const ms = Number.isFinite(timeoutRes) && timeoutRes >= 10 ? timeoutRes : 50;
+      setTimeoutMs(ms);
+      setSavedTimeoutMs(ms);
+      setLoadError("");
+    } catch (err) {
+      setLoadError(errorMessage(err));
+      setScript((cur) => cur || draft || DEFAULT_SCRIPT);
+    }
+  }, []);
+
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (templatesMenuRef.current && !templatesMenuRef.current.contains(e.target as Node)) {
@@ -172,87 +229,92 @@ export default function TamperView() {
     };
   }, []);
 
-  // Load initial script and state
   useEffect(() => {
-    const draft = localStorage.getItem("vexar_tamper_draft");
-    api.tamperGetScript()
-      .then((res: TamperState) => {
-        const code = res?.script ?? "";
-        const isEnabled = Boolean(res?.enabled);
-        if (code) {
-          setScript(code);
-        } else if (draft) {
-          setScript(draft);
-        } else {
-          setScript(DEFAULT_SCRIPT);
-        }
-        setEnabled(isEnabled);
-      })
-      .catch(() => {
-        setScript(draft || DEFAULT_SCRIPT);
-      });
-
-    api.tamperGetLogs()
-      .then((l: TamperLogEntry[]) => setLogs(l || []))
-      .catch(() => {});
-    api.tamperGetLibrary()
-      .then((items) => setLibrary(items || []))
-      .catch(() => {});
+    void loadAll();
 
     const unsub = on("tamper:log", (entry: TamperLogEntry) => {
       setLogs((prev) => [entry, ...prev.slice(0, 999)]);
     });
     const unsubChanged = on("tamper:changed", () => {
-      api.tamperGetScript()
+      api
+        .tamperGetScript()
         .then((res: TamperState) => {
           const code = res?.script ?? "";
-          if (code) setScript(code);
+          setActiveDraftCode(code);
           setEnabled(Boolean(res?.enabled));
+          if (!isDirtyRef.current && code) {
+            setScript(code);
+            setSavedCode(code);
+          }
         })
         .catch(() => {});
-      api.tamperGetLibrary().then((items) => setLibrary(items || [])).catch(() => {});
+      api
+        .tamperGetLibrary()
+        .then((items) => setLibrary(items || []))
+        .catch(() => {});
     });
 
     return () => {
       unsub();
       unsubChanged();
     };
-  }, []);
+  }, [loadAll]);
 
-  // Auto-scroll console if enabled
+  // Newest logs are prepended at top, so auto-scroll keeps the top in view.
   useEffect(() => {
-    if (autoScroll && consoleBottomRef.current) {
-      consoleBottomRef.current.scrollIntoView({ behavior: "smooth" });
+    if (autoScroll && consoleTopRef.current) {
+      consoleTopRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [logs, autoScroll]);
 
-  const updateCursorFromEditor = () => {
+  const updateCursorFromEditor = (sourceText = script) => {
     const pos = editorRef.current?.selectionStart ?? 0;
-    const before = script.slice(0, pos);
+    const before = sourceText.slice(0, pos);
     const lines = before.split("\n");
     setCursorPos({ line: lines.length, col: lines[lines.length - 1].length + 1 });
   };
 
   const handleScriptChange = (val: string) => {
     setScript(val);
+    setStatusMsg("");
     localStorage.setItem("vexar_tamper_draft", val);
-    const pos = editorRef.current?.selectionStart ?? val.length;
-    const before = val.slice(0, pos);
-    const lines = before.split("\n");
-    setCursorPos({ line: lines.length, col: lines[lines.length - 1].length + 1 });
+    updateCursorFromEditor(val);
+  };
+
+  const confirmDiscardIfDirty = async (actionLabel: string): Promise<boolean> => {
+    if (!isDirty) return true;
+    return confirmDialog(`You have unsaved script changes. Discard them and ${actionLabel}?`, {
+      confirmLabel: "Discard",
+      danger: true,
+    });
   };
 
   const handleSave = async (enableNow = enabled) => {
     setSaving(true);
     setStatusMsg("");
     try {
-      await api.tamperSetScript(script);
-      await api.tamperSetEnabled(enableNow);
-      setEnabled(enableNow);
-      setStatusMsg("Script compiled and active.");
-      notify("Tamper script saved successfully", "ok");
-    } catch (err: any) {
-      const msg = err?.message || String(err);
+      if (selectedLibId) {
+        const next = library.map((x) =>
+          x.id === selectedLibId ? { ...x, code: script } : x
+        );
+        await api.tamperSetLibrary(next);
+        setLibrary(next);
+        await api.tamperSetEnabled(enableNow);
+        setEnabled(enableNow);
+        setSavedCode(script);
+        setStatusMsg("Library script compiled and saved.");
+        notify("Tamper library script saved", "ok");
+      } else {
+        await api.tamperSetScript(script);
+        await api.tamperSetEnabled(enableNow);
+        setEnabled(enableNow);
+        setActiveDraftCode(script);
+        setSavedCode(script);
+        setStatusMsg("Script compiled and active.");
+        notify("Tamper script saved successfully", "ok");
+      }
+    } catch (err: unknown) {
+      const msg = errorMessage(err);
       setStatusMsg(`Compilation error: ${msg}`);
       notify(`Tamper compile error: ${msg}`, "error");
     } finally {
@@ -263,47 +325,161 @@ export default function TamperView() {
   const handleToggle = () => {
     const next = !enabled;
     return runToast(async () => {
-      try {
-        if (next) await api.tamperSetScript(script);
-        await api.tamperSetEnabled(next);
-        setEnabled(next);
-        setStatusMsg(next ? "Tamper engine active." : "Tamper engine paused.");
-        notify(next ? "Tamper engine enabled" : "Tamper engine disabled", next ? "info" : "ok");
-      } catch (err: any) {
-        setStatusMsg(`Error: ${err?.message || err}`);
-        throw err;
+      if (next && !selectedLibId) {
+        await api.tamperSetScript(script);
+        setActiveDraftCode(script);
+        setSavedCode(script);
       }
+      await api.tamperSetEnabled(next);
+      setEnabled(next);
+      setStatusMsg(next ? "Tamper engine active." : "Tamper engine paused.");
+      notify(next ? "Tamper engine enabled" : "Tamper engine disabled", next ? "info" : "ok");
     });
   };
 
+  // Runs inside an isolated sandbox without modifying the live proxy script.
   const handleTestRun = async () => {
     setTesting(true);
     await runToast(async () => {
-      await api.tamperSetScript(script);
-      const testLogs = await api.tamperTestRun();
-      if (testLogs?.length) setLogs((prev) => [...testLogs.reverse(), ...prev.slice(0, 999)]);
-    }, "Dry run completed successfully. View execution console.");
+      const testLogs = await api.tamperTestRunCode(script);
+      if (testLogs?.length) {
+        const ordered = [...testLogs].reverse();
+        setLogs((prev) => [...ordered, ...prev.slice(0, Math.max(0, 1000 - ordered.length))]);
+      }
+    }, "Dry run completed in sandbox. View console.");
     setTesting(false);
   };
 
   const handleClearLogs = async () => {
-    await api.tamperClearLogs();
-    setLogs([]);
-    notify("Cleared tamper execution logs", "info");
+    const ok = await confirmDialog("Clear all tamper execution logs?", {
+      confirmLabel: "Clear Logs",
+      danger: true,
+    });
+    if (!ok) return;
+    await runToast(async () => {
+      await api.tamperClearLogs();
+      setLogs([]);
+    }, "Cleared tamper execution logs");
   };
 
   const handleCopyLogs = async () => {
     if (logs.length === 0) return;
-    const txt = logs.map((l) => `[${l.timestamp ? new Date(l.timestamp).toLocaleTimeString() : ""}] [${l.level || "INFO"}] ${l.message}`).join("\n");
-    await copyText(txt);
-    notify("Copied all logs to clipboard", "ok");
+    const txt = logs.map(formatLogLine).join("\n");
+    const ok = await copyText(txt);
+    notify(ok ? "Copied all logs to clipboard" : "Clipboard unavailable.", ok ? "ok" : "error");
   };
 
-  const loadTemplate = (id: string) => {
+  const applyLibraryUpdate = async (next: TamperScriptItem[], okMsg: string) => {
+    await runToast(async () => {
+      await api.tamperSetLibrary(next);
+      setLibrary(next);
+    }, okMsg);
+  };
+
+  const handleSaveToLibrary = async () => {
+    const existing = library.find((x) => x.id === selectedLibId);
+    const name = await promptDialog(
+      "Name this script in Tamper Library:",
+      existing?.name || "Custom Script",
+      { title: existing ? "Update Tamper Script" : "Save Tamper Script" }
+    );
+    if (!name?.trim()) return;
+    const item: TamperScriptItem = existing
+      ? { ...existing, name: name.trim(), code: script }
+      : {
+          id: `tamper-${Date.now()}`,
+          name: name.trim(),
+          enabled: true,
+          code: script,
+          tools: ["proxy", "repeater"],
+        };
+    const next = existing
+      ? library.map((x) => (x.id === existing.id ? item : x))
+      : [...library, item];
+    await runToast(async () => {
+      await api.tamperSetLibrary(next);
+      setLibrary(next);
+      setSelectedLibId(item.id);
+      setSavedCode(script);
+    }, existing ? "Updated library script." : "Saved script to multi-script library.");
+  };
+
+  const handleSelectLibraryId = async (val: string) => {
+    if (val === selectedLibId) return;
+    const ok = await confirmDiscardIfDirty("switch script");
+    if (!ok) return;
+    setSelectedLibId(val);
+    setStatusMsg("");
+    if (!val) {
+      const nextCode = activeDraftCode || DEFAULT_SCRIPT;
+      setScript(nextCode);
+      setSavedCode(nextCode);
+      return;
+    }
+    const found = library.find((x) => x.id === val);
+    if (found) {
+      setScript(found.code);
+      setSavedCode(found.code);
+    }
+  };
+
+  const handleToggleLibEnabled = (id: string, nextEnabled: boolean) =>
+    void applyLibraryUpdate(
+      library.map((x) => (x.id === id ? { ...x, enabled: nextEnabled } : x)),
+      nextEnabled ? "Library script enabled." : "Library script disabled."
+    );
+
+  const handleToggleLibTool = (id: string, tool: string) => {
+    const target = library.find((x) => x.id === id);
+    if (!target) return;
+    const curTools = target.tools?.length ? target.tools : ["proxy", "repeater"];
+    const nextTools = curTools.includes(tool)
+      ? curTools.filter((t) => t !== tool)
+      : [...curTools, tool];
+    void applyLibraryUpdate(
+      library.map((x) => (x.id === id ? { ...x, tools: nextTools } : x)),
+      "Updated script tool scope."
+    );
+  };
+
+  const handleDeleteLibItem = async (item: TamperScriptItem) => {
+    const ok = await confirmDialog(`Delete library script "${item.name}"?`, {
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    const next = library.filter((x) => x.id !== item.id);
+    await runToast(async () => {
+      await api.tamperSetLibrary(next);
+      setLibrary(next);
+      if (selectedLibId === item.id) {
+        setSelectedLibId("");
+        const fallback = activeDraftCode || DEFAULT_SCRIPT;
+        setScript(fallback);
+        setSavedCode(fallback);
+      }
+    }, "Deleted library script.");
+  };
+
+  const handleRenameLibItem = async (item: TamperScriptItem) => {
+    const name = await promptDialog("Rename library script:", item.name, {
+      title: "Rename Script",
+    });
+    if (!name?.trim()) return;
+    await applyLibraryUpdate(
+      library.map((x) => (x.id === item.id ? { ...x, name: name.trim() } : x)),
+      "Renamed library script."
+    );
+  };
+
+  const loadTemplate = async (id: string) => {
     for (const cat of TEMPLATES) {
       const found = cat.items.find((x) => x.id === id);
       if (found) {
+        const ok = await confirmDiscardIfDirty(`load template "${found.name}"`);
+        if (!ok) return;
         setScript(found.code);
+        setStatusMsg("");
         localStorage.setItem("vexar_tamper_draft", found.code);
         notify(`Loaded template: ${found.name}`, "ok");
         return;
@@ -311,13 +487,25 @@ export default function TamperView() {
     }
   };
 
+  const handleSaveTimeout = () =>
+    void runToast(async () => {
+      await api.tamperSetTimeoutMs(timeoutMs);
+      const actual = await api.tamperGetTimeoutMs();
+      setTimeoutMs(actual);
+      setSavedTimeoutMs(actual);
+    }, `Execution timeout updated to ${timeoutMs}ms.`);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "s") {
       e.preventDefault();
       void handleSave(enabled);
       return;
     }
-    setTimeout(updateCursorFromEditor, 0);
+    if (cursorRafRef.current !== null) cancelAnimationFrame(cursorRafRef.current);
+    cursorRafRef.current = requestAnimationFrame(() => {
+      cursorRafRef.current = null;
+      updateCursorFromEditor();
+    });
   };
 
   const scriptLines = useMemo(() => script.split("\n"), [script]);
@@ -341,46 +529,81 @@ export default function TamperView() {
       if (levelFilter === "INFO" && lvl !== "INFO") return false;
       if (levelFilter === "WARN" && lvl !== "WARN") return false;
       if (levelFilter === "ERROR" && lvl !== "ERROR") return false;
-
       if (!logFilter) return true;
       const q = logFilter.toLowerCase();
       return (l.message || "").toLowerCase().includes(q) || lvl.includes(q);
     });
   }, [logs, levelFilter, logFilter]);
 
-  // Code editor subcomponent
+  const selectedLibItem = library.find((x) => x.id === selectedLibId) ?? null;
+
+  const logCtxItems: ContextMenuItem[] = useMemo(() => {
+    if (!logCtx) return [];
+    const lvl = (logCtx.entry.level || "INFO").toUpperCase() as LogLevelFilter;
+    return [
+      {
+        label: "Copy Entry",
+        icon: "copy",
+        onClick: async () => {
+          const ok = await copyText(formatLogLine(logCtx.entry));
+          notify(ok ? "Copied log entry." : "Clipboard unavailable.", ok ? "ok" : "error");
+        },
+      },
+      {
+        label: "Copy Message Only",
+        icon: "copy",
+        onClick: async () => {
+          const ok = await copyText(logCtx.entry.message || "");
+          notify(ok ? "Copied message." : "Clipboard unavailable.", ok ? "ok" : "error");
+        },
+      },
+      { separator: true },
+      {
+        label: `Filter by ${lvl}`,
+        icon: "filter",
+        onClick: () => setLevelFilter(lvl),
+      },
+      ...(levelFilter !== "ALL" || logFilter
+        ? [
+            {
+              label: "Reset Console Filters",
+              onClick: () => {
+                setLevelFilter("ALL");
+                setLogFilter("");
+              },
+            },
+          ]
+        : []),
+    ];
+  }, [logCtx, levelFilter, logFilter]);
+
   const renderEditor = () => (
     <div className="split-v mw0">
       <div className="toolbar workbench-bar">
-        <b>Script editor</b>
-        <span className="dim mono">{scriptLines.length} lines, {script.length} bytes</span>
-        <span className="mono dim">Ln {cursorPos.line}, Col {cursorPos.col}</span>
+        <b>{selectedLibItem ? selectedLibItem.name : "Script editor"}</b>
+        <span className="dim mono">
+          {scriptLines.length} lines, {script.length} bytes
+        </span>
+        <span className="mono dim">
+          Ln {cursorPos.line}, Col {cursorPos.col}
+        </span>
+        {isDirty && <span className="pill sc-warn">Unsaved</span>}
         <span className="grow" />
-        <span className="dim">Ctrl+S save, Tab indent</span>
+        <button
+          type="button"
+          className="btn-subtle row g4"
+          onClick={() => void handleSaveToLibrary()}
+        >
+          <Icon name="plus" size={12} />
+          <span>{selectedLibItem ? "Update Library" : "Save to Library"}</span>
+        </button>
         <button
           type="button"
           className="btn-subtle"
-          onClick={async () => {
-            const name = await promptDialog("Name this script in Tamper Library:", "Custom Script", { title: "Save Tamper Script" });
-            if (!name?.trim()) return;
-            const item: TamperScriptItem = {
-              id: selectedLibId || `tamper-${Date.now()}`,
-              name: name.trim(),
-              enabled: true,
-              code: script,
-              tools: ["proxy", "repeater"],
-            };
-            const next = selectedLibId
-              ? library.map((x) => (x.id === selectedLibId ? { ...x, name: item.name, code: script } : x))
-              : [...library, item];
-            await runToast(async () => {
-              await api.tamperSetLibrary(next);
-              setLibrary(next);
-              setSelectedLibId(item.id);
-            }, "Saved script to multi-script library.");
-          }}
+          aria-pressed={libraryOpen}
+          onClick={() => setLibraryOpen((o) => !o)}
         >
-          + Save to Library ({library.length})
+          Library ({library.length})
         </button>
         {library.length > 0 && (
           <SelectMenu
@@ -393,11 +616,7 @@ export default function TamperView() {
                 label: `${it.enabled ? "[ON] " : "[OFF] "}${it.name}`,
               })),
             ]}
-            onChange={(val) => {
-              const found = library.find((x) => x.id === val);
-              setSelectedLibId(val);
-              if (found) setScript(found.code);
-            }}
+            onChange={(val) => void handleSelectLibraryId(val)}
           />
         )}
         <button
@@ -411,6 +630,63 @@ export default function TamperView() {
         </button>
       </div>
 
+      {libraryOpen && (
+        <div className="workbench-feedback col g6 bb">
+          <div className="row row-bet">
+            <b>Multi-Script Library ({library.length})</b>
+            <button type="button" className="btn-subtle" onClick={() => setLibraryOpen(false)}>
+              Close
+            </button>
+          </div>
+          {library.length === 0 ? (
+            <span className="dim fs115">
+              No saved library scripts yet. Click Save to Library to manage multiple tool-scoped scripts.
+            </span>
+          ) : (
+            <div className="col g4" style={{ maxHeight: 180, overflowY: "auto" }}>
+              {library.map((it) => {
+                const curTools = it.tools?.length ? it.tools : ["proxy", "repeater"];
+                return (
+                  <div key={it.id} className="sc-row row wrap g8">
+                    <CheckPill
+                      checked={it.enabled}
+                      onChange={(next) => handleToggleLibEnabled(it.id, next)}
+                      label={<strong className={selectedLibId === it.id ? "c-acc" : ""}>{it.name}</strong>}
+                    />
+                    <div className="row g4">
+                      {LIBRARY_TOOLS.map((tool) => (
+                        <CheckPill
+                          key={tool}
+                          checked={curTools.includes(tool)}
+                          onChange={() => handleToggleLibTool(it.id, tool)}
+                          label={tool}
+                        />
+                      ))}
+                    </div>
+                    <div className="grow" />
+                    <div className="row g4">
+                      <button type="button" onClick={() => void handleSelectLibraryId(it.id)}>
+                        Load
+                      </button>
+                      <button type="button" onClick={() => void handleRenameLibItem(it)}>
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => void handleDeleteLibItem(it)}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="f1 pr oh df" style={{ background: "var(--bg)" }}>
         <LazyCodeEditor
           ref={editorRef}
@@ -422,7 +698,9 @@ export default function TamperView() {
           onChange={handleScriptChange}
           ariaLabel="JavaScript Tamper script editor"
           placeholder="Enter JavaScript"
-          editorAttributes={{ onKeyDown: handleKeyDown }}
+          editorAttributes={{
+            onKeyDown: handleKeyDown,
+          }}
         />
       </div>
 
@@ -430,14 +708,19 @@ export default function TamperView() {
       <div className="toolbar bt fs11 c-dim" style={{ borderBottom: 0 }}>
         <span>JavaScript (ES6+)</span>
         <span>UTF-8</span>
-        <span>Spaces: 2</span>
+        <span>Timeout: {savedTimeoutMs}ms</span>
         <span className="grow" />
-        <span>{enabled ? "Live on proxy traffic" : "Saved locally"}</span>
+        <span>
+          {isDirty
+            ? "Unsaved changes (Ctrl+S to save)"
+            : enabled
+              ? "Live on proxy traffic"
+              : "Saved (engine paused)"}
+        </span>
       </div>
     </div>
   );
 
-  // Execution console subcomponent
   const renderConsole = () => (
     <div className="split-v" style={{ minWidth: 0 }}>
       <div className="toolbar workbench-bar">
@@ -464,31 +747,56 @@ export default function TamperView() {
           onChange={(e) => setLogFilter(e.target.value)}
           style={{ width: 130 }}
         />
+        {(levelFilter !== "ALL" || logFilter) && (
+          <button
+            type="button"
+            className="btn-subtle"
+            onClick={() => {
+              setLevelFilter("ALL");
+              setLogFilter("");
+            }}
+          >
+            Reset
+          </button>
+        )}
         <button
           type="button"
           className="btn-subtle"
           aria-pressed={autoScroll}
           onClick={() => setAutoScroll(!autoScroll)}
-          title="Toggle automatic scroll on new logs"
+          title="Keep newest entries at top visible"
         >
           Auto-scroll
         </button>
-        <button type="button" className="btn-subtle" onClick={handleCopyLogs} disabled={logs.length === 0} title="Copy all logs">
+        <button
+          type="button"
+          className="btn-subtle"
+          onClick={() => void handleCopyLogs()}
+          disabled={logs.length === 0}
+          title="Copy all logs"
+        >
           <Icon name="copy" size={12} />
         </button>
-        <button type="button" className="btn-subtle" onClick={handleClearLogs} disabled={logs.length === 0} title="Clear console output">
+        <button
+          type="button"
+          className="btn-subtle"
+          onClick={() => void handleClearLogs()}
+          disabled={logs.length === 0}
+          title="Clear console output"
+        >
           <Icon name="trash" size={12} />
         </button>
       </div>
 
-      {/* Console Output Terminal */}
+      {/* Console Output Terminal (newest first) */}
       <div className="pane pad col" style={{ gap: 4, background: "var(--bg)" }}>
+        <div ref={consoleTopRef} />
         {filteredLogs.length === 0 ? (
-          <div className="dim" style={{ textAlign: "center", padding: 36 }}>
+          <EmptyState title={logs.length === 0 ? "No execution logs" : "No matching logs"}>
             {logs.length === 0
-              ? "No execution logs recorded yet. Output from console.log(), console.warn(), or console.error() appears here. Click 'Dry Run' above to test your script."
-              : "No logs matched the filter criteria."}
-          </div>
+              ? "Output from console.log(), console.warn(), or console.error() appears here. Click Dry Run to test in an isolated sandbox."
+              : "Adjust level or search filters."}
+          </EmptyState>
         ) : (
           filteredLogs.map((l, i) => {
             const lvl = (l.level || "INFO").toUpperCase();
@@ -496,10 +804,13 @@ export default function TamperView() {
             const isWarn = lvl === "WARN";
             return (
               <div
-                key={i}
-                className="mono row"
+                key={`${l.timestamp}-${i}`}
+                className="mono row fs115"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setLogCtx({ x: e.clientX, y: e.clientY, entry: l });
+                }}
                 style={{
-                  fontSize: 11.5,
                   lineHeight: "1.45",
                   alignItems: "flex-start",
                   gap: 8,
@@ -513,12 +824,13 @@ export default function TamperView() {
                 <span className={`${isErr ? "err-text" : "dim"} sh0 fw7`} style={{ minWidth: 46 }}>
                   [{lvl}]
                 </span>
-                <span className="f1 pre-wrap" style={{ wordBreak: "break-word" }}>{l.message}</span>
+                <span className="f1 pre-wrap" style={{ wordBreak: "break-word" }}>
+                  {l.message}
+                </span>
               </div>
             );
           })
         )}
-        <div ref={consoleBottomRef} />
       </div>
     </div>
   );
@@ -550,7 +862,9 @@ export default function TamperView() {
             <div className="col tamper-pop">
               {TEMPLATES.map((cat, ci) => (
                 <div key={ci} className="col" style={{ gap: 2 }}>
-                  <div className="fs11 fw6 c-dim" style={{ padding: "2px 8px" }}>{cat.category}</div>
+                  <div className="fs11 fw6 c-dim" style={{ padding: "2px 8px" }}>
+                    {cat.category}
+                  </div>
                   {cat.items.map((it) => (
                     <button
                       key={it.id}
@@ -558,12 +872,16 @@ export default function TamperView() {
                       className="btn-subtle col w100 as-fs"
                       style={{ textAlign: "left", padding: "6px 8px", gap: 2 }}
                       onClick={() => {
-                        loadTemplate(it.id);
                         setTemplatesMenuOpen(false);
+                        void loadTemplate(it.id);
                       }}
                     >
-                      <span className="fw6" style={{ color: "var(--text)" }}>{it.name}</span>
-                      <span className="dim fs11" style={{ lineHeight: "1.3" }}>{it.description}</span>
+                      <span className="fw6" style={{ color: "var(--text)" }}>
+                        {it.name}
+                      </span>
+                      <span className="dim fs11" style={{ lineHeight: "1.3" }}>
+                        {it.description}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -574,9 +892,9 @@ export default function TamperView() {
 
         <button
           type="button"
-          onClick={handleTestRun}
+          onClick={() => void handleTestRun()}
           disabled={testing}
-          title="Execute test run against mock HTTP request and response"
+          title="Execute isolated dry run against mock HTTP request and response without changing live script"
         >
           <Icon name="play" size={12} /> {testing ? "Testing..." : "Dry Run"}
         </button>
@@ -592,7 +910,7 @@ export default function TamperView() {
 
         <button
           type="button"
-          onClick={() => handleSave(enabled)}
+          onClick={() => void handleSave(enabled)}
           disabled={saving}
           title="Compile and save script (Ctrl+S)"
         >
@@ -609,38 +927,67 @@ export default function TamperView() {
         </button>
 
         <nav className="workbench-views" aria-label="Editor layout">
-          {([
-            ["split", "columns", "Split View (Editor on Left, Console on Right)"],
-            ["stacked", "layout", "Stacked View (Editor on Top, Console on Bottom)"],
-            ["fullscreen", "maximize", "Full screen Editor (Console Minimized)"],
-          ] as const).map(([m, icon, title]) => (
-            <button key={m} type="button" aria-pressed={layoutMode === m} onClick={() => setLayoutMode(m)} title={title}>
+          {(
+            [
+              ["split", "columns", "Split View (Editor on Left, Console on Right)"],
+              ["stacked", "layout", "Stacked View (Editor on Top, Console on Bottom)"],
+              ["fullscreen", "maximize", "Full screen Editor (Console Minimized)"],
+            ] as const
+          ).map(([m, icon, title]) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={layoutMode === m}
+              onClick={() => setLayoutMode(m)}
+              title={title}
+            >
               <Icon name={icon} size={13} />
             </button>
           ))}
         </nav>
       </div>
 
+      {loadError && (
+        <div className="sc-alert fs115" role="alert">
+          <Icon name="alert" size={13} />
+          <span>Failed to load Tamper state: {loadError}</span>
+          <button type="button" onClick={() => void loadAll()}>
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Configuration Strip */}
       {configOpen && (
         <div className="workbench-feedback col g8">
           <div className="row row-bet">
             <b>Tamper Engine Runtime Settings</b>
-            <button type="button" className="btn-subtle" onClick={() => setConfigOpen(false)}>Close</button>
+            <button type="button" className="btn-subtle" onClick={() => setConfigOpen(false)}>
+              Close
+            </button>
           </div>
           <div className="row wrap g12 ae">
-            <label className="field" style={{ minWidth: 200 }}>
+            <label className="field">
               <span>Execution Timeout (ms)</span>
-              <input
-                type="number"
+              <NumberStepper
+                ariaLabel="Execution timeout ms"
                 min={10}
                 max={5000}
+                step={10}
                 value={timeoutMs}
-                onChange={(e) => setTimeoutMs(Number(e.target.value))}
+                onChange={setTimeoutMs}
               />
             </label>
+            <button
+              type="button"
+              className="primary"
+              disabled={timeoutMs === savedTimeoutMs}
+              onClick={handleSaveTimeout}
+            >
+              Apply Timeout
+            </button>
             <span className="dim grow">
-              Scripts that exceed the execution timeout are halted to avoid blocking live proxy traffic.
+              Active backend limit: <b>{savedTimeoutMs}ms</b>. Scripts exceeding the timeout are halted to avoid blocking live proxy traffic.
             </span>
           </div>
         </div>
@@ -661,9 +1008,7 @@ export default function TamperView() {
               <b>Console</b>
               <span className="dim">{logs.length} entries</span>
               {logs.length > 0 && (
-                <span className="dim mono sitemap-truncate">
-                  {logs[0].message?.slice(0, 80)}
-                </span>
+                <span className="dim mono sitemap-truncate">{logs[0].message?.slice(0, 80)}</span>
               )}
               <span className="grow" />
               <span className="dim">Restore split view</span>
@@ -687,6 +1032,15 @@ export default function TamperView() {
           />
         )}
       </div>
+
+      {logCtx && (
+        <ContextMenu
+          x={logCtx.x}
+          y={logCtx.y}
+          items={logCtxItems}
+          onClose={() => setLogCtx(null)}
+        />
+      )}
     </div>
   );
 }

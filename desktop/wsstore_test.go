@@ -101,3 +101,24 @@ func TestWSStoreSessionCapAndCallbackSafety(t *testing.T) {
 		t.Fatalf("sessions = %d, want cap %d", len(list), maxWSSessions)
 	}
 }
+
+func TestWSStoreSourceTagging(t *testing.T) {
+	s := newWSStore()
+	var lastSource string
+	s.onEvent = func(kind string, sess *WSSession, _ *WSFrameView) {
+		if kind == "open" && sess != nil {
+			lastSource = sess.Source
+		}
+	}
+	s.onOpen(1, "example.com", "wss://example.com/chat")
+	if got := s.List()[0].Source; got != "proxy" {
+		t.Fatalf("expected default source 'proxy', got %q", got)
+	}
+	s.markSource(1, "direct")
+	if got := s.List()[0].Source; got != "direct" {
+		t.Fatalf("expected updated source 'direct', got %q", got)
+	}
+	if lastSource != "direct" {
+		t.Fatalf("expected open event to propagate source 'direct', got %q", lastSource)
+	}
+}

@@ -43,7 +43,7 @@ import (
 )
 
 // appVersion is stamped into exported HAR and project files.
-const appVersion = "2.6.3"
+const appVersion = "2.7.0"
 
 // App is the Wails-bound backend. Every exported method is callable from the
 // TypeScript frontend; live updates are pushed as Wails events.
@@ -1711,6 +1711,32 @@ func (a *App) TamperTestRun() ([]tamper.LogEntry, error) {
 		return nil, errors.New("tamper engine not initialized")
 	}
 	return a.tamperEngine.TestRun()
+}
+
+// TamperTestRunCode dry-runs unsaved editor code in an isolated sandbox without
+// mutating the active live proxy script or global execution logs.
+func (a *App) TamperTestRunCode(code string) ([]tamper.LogEntry, error) {
+	if a.tamperEngine == nil {
+		return nil, errors.New("tamper engine not initialized")
+	}
+	return a.tamperEngine.TestRunCode(code)
+}
+
+// TamperGetTimeoutMs returns the tamper script execution timeout in milliseconds.
+func (a *App) TamperGetTimeoutMs() int {
+	if a.tamperEngine == nil {
+		return 50
+	}
+	return a.tamperEngine.TimeoutMs()
+}
+
+// TamperSetTimeoutMs updates the tamper script execution timeout (clamped 10..5000 ms).
+func (a *App) TamperSetTimeoutMs(ms int) error {
+	if a.tamperEngine == nil {
+		return errors.New("tamper engine not initialized")
+	}
+	a.tamperEngine.SetTimeoutMs(ms)
+	return nil
 }
 
 // TamperGetLibrary returns the multi-script library.

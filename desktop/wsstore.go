@@ -60,6 +60,7 @@ type WSSession struct {
 	ID       int64         `json:"id"`
 	Host     string        `json:"host"`
 	URL      string        `json:"url"`
+	Source   string        `json:"source,omitempty"` // "proxy" (browser-initiated) or "direct" (VEXAR-initiated)
 	Open     bool          `json:"open"`
 	OpenedAt time.Time     `json:"openedAt"`
 	ClosedAt time.Time     `json:"closedAt,omitzero"`
@@ -173,10 +174,29 @@ func (s *wsStore) evictSessionsLocked() {
 
 func (s *wsStore) onOpen(id int64, host, url string) {
 	s.mu.Lock()
-	sess := &WSSession{ID: id, Host: host, URL: url, Open: true, OpenedAt: time.Now()}
+	sess := &WSSession{ID: id, Host: host, URL: url, Source: "proxy", Open: true, OpenedAt: time.Now()}
 	s.sessions[id] = sess
 	s.order = append(s.order, id)
 	s.evictSessionsLocked()
+	cb := s.onEvent
+	var snap *WSSession
+	if cb != nil {
+		snap = cloneWSSession(sess, true)
+	}
+	s.mu.Unlock()
+	if cb != nil {
+		cb("open", snap, nil)
+	}
+}
+
+func (s *wsStore) markSource(id int64, source string) {
+	s.mu.Lock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	sess.Source = source
 	cb := s.onEvent
 	var snap *WSSession
 	if cb != nil {

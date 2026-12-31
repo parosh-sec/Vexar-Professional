@@ -167,7 +167,7 @@ func (s *Set) Apply(phase Phase, host string, raw []byte) []byte {
 	s.mu.RLock()
 	active := make([]*Rule, 0, len(s.rules))
 	for _, r := range s.rules {
-		if r.Enabled && r.Phase == phase && r.re != nil && hostAllowed(host, r.Host) {
+		if r.Enabled && r.Phase == phase && r.re != nil && HostAllowed(host, r.Host) {
 			active = append(active, r)
 		}
 	}
@@ -200,10 +200,13 @@ func applyOne(r *Rule, raw []byte) []byte {
 		}
 		return next
 	}
-	head, body, ok := splitMessage(raw)
+	head, body, sep, eol, ok := splitMessage(raw)
 	if !ok {
 		// No header/body separator: treat the whole thing as head.
-		head, body = raw, nil
+		head, body, sep, eol = raw, nil, []byte("\r\n\r\n"), "\r\n"
+		if !bytes.Contains(raw, []byte("\r\n")) && bytes.Contains(raw, []byte("\n")) {
+			sep, eol = []byte("\n\n"), "\n"
+		}
 	}
 	switch r.Part {
 	case PartBody:
@@ -211,7 +214,7 @@ func applyOne(r *Rule, raw []byte) []byte {
 		if bytes.Equal(newBody, body) {
 			return raw
 		}
-		return assemble(setContentLength(head, len(newBody)), newBody)
+		return assemble(setContentLength(head, len(newBody), eol), newBody, sep)
 	case PartFirstLine:
 		nl := bytes.IndexByte(head, '\n')
 		if nl < 0 {
@@ -223,38 +226,42 @@ func applyOne(r *Rule, raw []byte) []byte {
 		if bytes.Equal(newLine, line) {
 			return raw
 		}
-		return assemble(append(append([]byte(nil), newLine...), rest...), body)
+		return assemble(append(append([]byte(nil), newLine...), rest...), body, sep)
 	default: // PartHeaders
 		newHead := r.re.ReplaceAll(head, []byte(r.Replace))
 		if bytes.Equal(newHead, head) {
 			return raw
 		}
-		return assemble(newHead, body)
+		return assemble(newHead, body, sep)
 	}
 }
 
-// splitMessage divides a raw message at the first CRLFCRLF.
-func splitMessage(raw []byte) (head, body []byte, ok bool) {
-	sep := []byte("\r\n\r\n")
-	before, after, ok := bytes.Cut(raw, sep)
-	if !ok {
-		return nil, nil, false
+// splitMessage divides a raw message at the first CRLFCRLF or LFLF separator.
+func splitMessage(raw []byte) (head, body, sep []byte, eol string, ok bool) {
+	if before, after, found := bytes.Cut(raw, []byte("\r\n\r\n")); found {
+		return before, after, []byte("\r\n\r\n"), "\r\n", true
 	}
-	return before, after, true
+	if before, after, found := bytes.Cut(raw, []byte("\n\n")); found {
+		return before, after, []byte("\n\n"), "\n", true
+	}
+	return nil, nil, nil, "\r\n", false
 }
 
-func assemble(head, body []byte) []byte {
-	out := make([]byte, 0, len(head)+4+len(body))
+func assemble(head, body, sep []byte) []byte {
+	out := make([]byte, 0, len(head)+len(sep)+len(body))
 	out = append(out, head...)
-	out = append(out, '\r', '\n', '\r', '\n')
+	out = append(out, sep...)
 	out = append(out, body...)
 	return out
 }
 
 // setContentLength rewrites (or appends) the Content-Length header in head to
-// match n. Header names are matched case-insensitively.
-func setContentLength(head []byte, n int) []byte {
-	lines := strings.Split(string(head), "\r\n")
+// match n. Header names are matched case-insensitively and original EOL is preserved.
+func setContentLength(head []byte, n int, eol string) []byte {
+	if eol == "" {
+		eol = "\r\n"
+	}
+	lines := strings.Split(string(head), eol)
 	found := false
 	for i, line := range lines {
 		if strings.HasPrefix(strings.ToLower(line), "content-length:") {
@@ -266,10 +273,12 @@ func setContentLength(head []byte, n int) []byte {
 	if !found {
 		lines = append(lines, "Content-Length: "+strconv.Itoa(n))
 	}
-	return []byte(strings.Join(lines, "\r\n"))
+	return []byte(strings.Join(lines, eol))
 }
 
-func hostAllowed(host, pat string) bool {
+// HostAllowed reports whether host matches the optional rule host pattern
+// (exact match or subdomain, ignoring any port suffix).
+func HostAllowed(host, pat string) bool {
 	if pat == "" {
 		return true
 	}

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, APISchemaSeed, copyText, DiscoveryItem } from "../../lib/api";
 import { buildHttpFlowMenu } from "../../lib/flowMenu";
 import { notify, runToast } from "../../lib/toast";
@@ -28,6 +28,12 @@ export default function ApisAndSecretsPanel({
   const [gqlEndpoint, setGqlEndpoint] = useState(() =>
     selectedOrigin ? `${selectedOrigin}/graphql` : "https://example.com/graphql"
   );
+  const gqlTouchedRef = useRef(false);
+  useEffect(() => {
+    if (selectedOrigin && !gqlTouchedRef.current) {
+      setGqlEndpoint(`${selectedOrigin}/graphql`);
+    }
+  }, [selectedOrigin]);
   const [schemaPreview, setSchemaPreview] = useState<{ seeds: APISchemaSeed[]; isGraphQL: boolean; raw: string; endpoint: string } | null>(null);
   const [schemaBusy, setSchemaBusy] = useState(false);
   const openApiFileRef = useRef<HTMLInputElement>(null);
@@ -59,6 +65,7 @@ export default function ApisAndSecretsPanel({
     if (!f) return;
     const r = new FileReader();
     r.onload = (ev) => set(String(ev.target?.result || ""));
+    r.onerror = () => notify(`Failed to read ${f.name}.`, "error");
     r.readAsText(f);
     e.target.value = "";
   };
@@ -152,7 +159,10 @@ export default function ApisAndSecretsPanel({
             <input
               className="mono grow"
               value={gqlEndpoint}
-              onChange={(e) => setGqlEndpoint(e.target.value)}
+              onChange={(e) => {
+                gqlTouchedRef.current = true;
+                setGqlEndpoint(e.target.value);
+              }}
               placeholder="https://example.com/graphql"
             />
             {selectedOrigin && `${selectedOrigin}/graphql` !== gqlEndpoint && (
@@ -241,6 +251,17 @@ export default function ApisAndSecretsPanel({
               ]}
               onChange={setArtifactKind}
             />
+            <button
+              type="button"
+              disabled={filteredArtifacts.length === 0}
+              onClick={() =>
+                void copyText(filteredArtifacts.map((it) => `${it.kind}\t${it.label}\t${it.host}\t${it.value}`).join("\n")).then(
+                  (ok) => notify(ok ? `Copied ${filteredArtifacts.length} artifact(s).` : "Copy failed.", ok ? "ok" : "error")
+                )
+              }
+            >
+              Copy Filtered
+            </button>
             <button type="button" onClick={onRefreshPassive}>
               Refresh Artifacts
             </button>
@@ -252,7 +273,7 @@ export default function ApisAndSecretsPanel({
             </EmptyState>
           ) : (
             <div className="discovery-table-wrap" style={{ maxHeight: 520 }}>
-              <table className="race-table">
+              <table className="hist-table mw0">
                 <thead>
                   <tr>
                     <th style={{ width: 90 }}>Kind</th>
@@ -276,9 +297,13 @@ export default function ApisAndSecretsPanel({
                       <td className="mono dim">{item.host}</td>
                       <td className="mono wb-all">{item.value}</td>
                       <td className="mono">
-                        <button type="button" onClick={() => onSendToRepeater(item.flowId)}>
-                          #{item.flowId}
-                        </button>
+                        {item.flowId > 0 ? (
+                          <button type="button" onClick={() => onSendToRepeater(item.flowId)}>
+                            #{item.flowId}
+                          </button>
+                        ) : (
+                          <span className="dim">—</span>
+                        )}
                       </td>
                     </tr>
                   ))}

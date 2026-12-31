@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import type { RefObject } from "react";
 import SelectMenu from "../SelectMenu";
+import Icon from "../Icon";
 import { BambdaRule } from "../../lib/api";
 
 export interface HistoryPresetItem {
@@ -104,13 +105,13 @@ export function HistoryFilterPopover(props: HistoryFilterBarProps) {
             <strong>Filter History</strong>
             <span>Results update as you change options.</span>
           </div>
-          <button type="button" aria-label="Close filters" onClick={() => props.setFiltersOpen(false)}>
-            ×
+          <button type="button" className="icon-btn" aria-label="Close filters" onClick={() => props.setFiltersOpen(false)}>
+            <Icon name="x" size={14} />
           </button>
         </div>
         <div className="history-filter-content">
-          <section className="history-filter-section">
-            <h4>Search</h4>
+          <section className="history-filter-section col g6">
+            <h4>Search &amp; Scope</h4>
             {textField("Host, Path, Method, or Body Text", props.filter, props.setFilter, "Enter a host, path, method, or text…")}
             <div className="history-filter-range">
               {textField("Host Filter", props.hostFilter, props.setHostFilter, "api.example.com", true)}
@@ -120,49 +121,6 @@ export function HistoryFilterPopover(props: HistoryFilterBarProps) {
               <input type="checkbox" checked={props.searchBodies} onChange={(e) => props.setSearchBodies(e.target.checked)} />
               Include Request and Response Bodies
             </label>
-          </section>
-          <section className="history-filter-section">
-            <h4>Request Method</h4>
-            <div className="history-method-options" role="group" aria-label="Request method">
-              {["", ...props.methods].map((m) => (
-                <button key={m || "all"} type="button" className={props.method === m ? "active" : ""} aria-pressed={props.method === m} onClick={() => props.setMethod(m)}>
-                  {m || "All Methods"}
-                </button>
-              ))}
-            </div>
-          </section>
-          <section className="history-filter-section">
-            <h4>Response Status</h4>
-            <div className="history-filter-range">
-              {numField("Minimum Status", props.statusMin, props.setStatusMin, "100", "599", "100")}
-              {numField("Maximum Status", props.statusMax, props.setStatusMax, "100", "599", "599")}
-            </div>
-            {textField("Hide Status Codes", props.hideStatus, props.setHideStatus, "Example: 304, 404")}
-            <span className="history-filter-hint">Separate codes with commas.</span>
-          </section>
-          <section className="history-filter-section">
-            <h4>Response Size and Time</h4>
-            <div className="history-filter-range">
-              {numField("Minimum Wire Body (bytes)", props.lengthMin, props.setLengthMin)}
-              {numField("Maximum Wire Body (bytes)", props.lengthMax, props.setLengthMax)}
-              {numField("Minimum Time (ms)", props.durationMin, props.setDurationMin)}
-              {numField("Maximum Time (ms)", props.durationMax, props.setDurationMax)}
-            </div>
-            {textField("MIME Type", props.mime, props.setMime, "Example: application/json")}
-            {textField("Path Extension", props.extension, props.setExtension, "Example: js or .json")}
-            {([
-              [props.hasParameters, props.setHasParameters, "Requests With Parameters"],
-              [props.annotated, props.setAnnotated, "Highlighted or Commented"],
-              [props.edited, props.setEdited, "Edited by Intercept or Match/Replace"],
-            ] as const).map(([checked, set, label]) => (
-              <label key={label} className="history-filter-option">
-                <input type="checkbox" checked={checked} onChange={(e) => set(e.target.checked)} /> {label}
-              </label>
-            ))}
-            {textField("Proxy Listener", props.listener, props.setListener, "Example: 127.0.0.1:8080")}
-          </section>
-          <section className="history-filter-section">
-            <h4>Scope</h4>
             <label className="history-filter-option">
               <input
                 type="checkbox"
@@ -180,8 +138,52 @@ export function HistoryFilterPopover(props: HistoryFilterBarProps) {
             {props.targetHosts.length === 0 && (
               <span className="history-filter-hint">Add hosts in Scope settings to enable this filter.</span>
             )}
+            {textField("Proxy Listener", props.listener, props.setListener, "Example: 127.0.0.1:8080")}
           </section>
-          <section className="history-filter-section">
+          <section className="history-filter-section col g8">
+            <div>
+              <h4>Request Method</h4>
+              <div className="history-method-options" role="group" aria-label="Request method">
+                {["", ...props.methods].map((m) => (
+                  <button key={m || "all"} type="button" className={props.method === m ? "active" : ""} aria-pressed={props.method === m} onClick={() => props.setMethod(m)}>
+                    {m || "All"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h4>Response Status</h4>
+              <div className="history-filter-range">
+                {numField("Min Status", props.statusMin, props.setStatusMin, "100", "599", "100")}
+                {numField("Max Status", props.statusMax, props.setStatusMax, "100", "599", "599")}
+              </div>
+              {textField("Hide Status Codes", props.hideStatus, props.setHideStatus, "Example: 304, 404")}
+              <span className="history-filter-hint">Separate codes with commas.</span>
+            </div>
+          </section>
+          <section className="history-filter-section col g6">
+            <h4>Response Size, Time &amp; Flags</h4>
+            <div className="history-filter-range">
+              {numField("Min Body (B)", props.lengthMin, props.setLengthMin)}
+              {numField("Max Body (B)", props.lengthMax, props.setLengthMax)}
+              {numField("Min Time (ms)", props.durationMin, props.setDurationMin)}
+              {numField("Max Time (ms)", props.durationMax, props.setDurationMax)}
+            </div>
+            <div className="history-filter-range">
+              {textField("MIME Type", props.mime, props.setMime, "application/json")}
+              {textField("Extension", props.extension, props.setExtension, "js or .json")}
+            </div>
+            {([
+              [props.hasParameters, props.setHasParameters, "Requests With Parameters"],
+              [props.annotated, props.setAnnotated, "Highlighted or Commented"],
+              [props.edited, props.setEdited, "Edited by Intercept or Match/Replace"],
+            ] as const).map(([checked, set, label]) => (
+              <label key={label} className="history-filter-option">
+                <input type="checkbox" checked={checked} onChange={(e) => set(e.target.checked)} /> {label}
+              </label>
+            ))}
+          </section>
+          <section className="history-filter-section history-filter-section-wide">
             <h4>Saved Filters</h4>
             <div className="history-filter-presets">
               <SelectMenu
@@ -209,7 +211,7 @@ export function HistoryFilterPopover(props: HistoryFilterBarProps) {
                       aria-label={`Delete ${p.name}`}
                       onClick={() => props.deletePreset(p.name)}
                     >
-                      ×
+                      <Icon name="x" size={11} />
                     </button>
                   </span>
                 ))}
@@ -258,7 +260,6 @@ export function HistoryQueryBars(props: HistoryFilterBarProps) {
             placeholder='HTTPQL query, e.g. req.method:POST AND resp.code>=400 AND -req.ext:.js'
             value={props.httpql}
             onChange={(e) => props.setHttpql(e.target.value)}
-            style={{ padding: "4px 8px" }}
           />
           {props.httpqlErr && <span className="err-text fs11">{props.httpqlErr}</span>}
           {([
@@ -267,9 +268,9 @@ export function HistoryQueryBars(props: HistoryFilterBarProps) {
             ["Errors", "resp.code>=400"],
             ["Mutating", "(req.method:POST OR req.method:PUT OR req.method:PATCH)"],
           ] as const).map(([label, q]) => (
-            <button key={label} className="fs11" onClick={() => props.setHttpql(q)}>{label}</button>
+            <button key={label} type="button" onClick={() => props.setHttpql(q)}>{label}</button>
           ))}
-          {props.httpql && <button className="fs11" onClick={() => props.setHttpql("")}>Clear</button>}
+          {props.httpql && <button type="button" onClick={() => props.setHttpql("")}>Clear</button>}
         </div>
       )}
       {props.bambdaOpen && (
@@ -314,6 +315,7 @@ export function HistoryQueryBars(props: HistoryFilterBarProps) {
                 <span className="dim fs115">Auto-highlight and tag new flows as they arrive.</span>
                 <span className="grow" />
                 <button
+                  type="button"
                   onClick={() =>
                     props.setBambdaRules((prev) => [
                       ...prev,
@@ -321,7 +323,7 @@ export function HistoryQueryBars(props: HistoryFilterBarProps) {
                     ])
                   }
                 >
-                  + Rule
+                  <Icon name="plus" size={12} /> Rule
                 </button>
                 <button className="primary" onClick={() => void props.onSaveBambdaRules()}>
                   Save Auto-Tags
@@ -367,8 +369,8 @@ export function HistoryQueryBars(props: HistoryFilterBarProps) {
                     style={{ width: 130 }}
                     onChange={(e) => props.setBambdaRules((prev) => prev.map((r, i) => (i === idx ? { ...r, comment: e.target.value } : r)))}
                   />
-                  <button className="danger" onClick={() => props.setBambdaRules((prev) => prev.filter((_, i) => i !== idx))}>
-                    ✕
+                  <button type="button" className="danger icon-btn" aria-label="Remove rule" onClick={() => props.setBambdaRules((prev) => prev.filter((_, i) => i !== idx))}>
+                    <Icon name="x" size={12} />
                   </button>
                 </div>
               ))}

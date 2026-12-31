@@ -646,7 +646,7 @@ func (a *App) PreviewScanPoints(rawRequest string, flowIDs []int64, cfg activesc
 	}
 	out := make([]activescan.AuditItem, 0, len(seeds))
 	for i, s := range seeds {
-		pts := activescan.DiscoverPointsForConfig(s.Raw, cfg)
+		pts := activescan.DiscoverPointsForSeed(s.Raw, s.FlowID, cfg)
 		out = append(out, activescan.AuditItem{
 			ID:         fmt.Sprintf("preview-%d", i+1),
 			FlowID:     s.FlowID,
@@ -853,6 +853,9 @@ func (a *App) SetLiveScanTarget(t LiveScanTarget) error {
 	defer a.liveMu.Unlock()
 	a.ensureLiveLoadedLocked()
 	t.Host = liveHostKey(t.Host)
+	if strings.TrimSpace(t.Preset) != "" {
+		t.Preset = activescan.PresetByID(t.Preset).ID
+	}
 	a.liveTargets[t.Host] = t
 	a.saveLiveTargetsLocked()
 	return nil

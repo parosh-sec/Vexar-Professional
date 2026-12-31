@@ -95,7 +95,18 @@ export default function WorkspaceTabStrip({
         options={tabs.map((tab) => ({ value: tab.id, label: tab.group ? `${tab.name} · ${tab.group}` : tab.name }))}
         onSelect={onSelect}
         actions={<>
-          {onAdd && <button type="button" onClick={onAdd} title={addTitle || addLabel}>{addLabel}</button>}
+          {onAdd && (
+            <button type="button" onClick={onAdd} title={addTitle || addLabel}>
+              {addLabel.startsWith("+ ") ? (
+                <>
+                  <Icon name="plus" size={12} />
+                  {addLabel.slice(2)}
+                </>
+              ) : (
+                addLabel
+              )}
+            </button>
+          )}
           {extraAddButtons?.map((btn, idx) => (
             <button key={idx} type="button" onClick={btn.onClick} title={btn.title || btn.label}>{btn.label}</button>
           ))}

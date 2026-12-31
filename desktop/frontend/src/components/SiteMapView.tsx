@@ -7,6 +7,7 @@ import { useCoalescedRefresh } from "../lib/coalesce";
 import ResizableSplit from "./ResizableSplit";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
+import CheckPill from "./CheckPill";
 import { notify, runToast } from "../lib/toast";
 import HttpExchangeSplit from "./HttpExchangeSplit";
 import SortableTh from "./SortableTh";
@@ -86,6 +87,7 @@ function TreeNode({ node, depth, selectedKey, onSelect, onContext }: TreeProps &
 interface Props {
   onSendToRepeater: (flowId: number) => void;
   onSendToIntruder?: (flow: FlowView) => void;
+  onSendToScanner?: (flows: FlowView | FlowView[]) => void;
   onOpenIntercept: () => void;
   isVisible?: boolean;
   focusScopeTrigger?: number;
@@ -107,7 +109,7 @@ interface SiteMapContext {
   statusCode?: number;
 }
 
-export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpenIntercept, isVisible = true, focusScopeTrigger }: Props) {
+export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onSendToScanner, onOpenIntercept, isVisible = true, focusScopeTrigger }: Props) {
   const actions = useWorkbenchActions();
   const dirtyRef = useRef(false);
   const visibleRef = useRef(isVisible);
@@ -316,16 +318,18 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
     notify(copied ? `${label} copied.` : "Copy failed.", copied ? "ok" : "error");
   };
 
-  const setHostScope = async (authority: string, add: boolean) => {
-    const host = hostOf(authority);
-    await (add ? api.addTarget(host) : api.removeTarget(host));
-    notify(`${add ? "Added" : "Removed"} ${host} ${add ? "to" : "from"} scope.`, "ok");
-  };
+  const setHostScope = (authority: string, add: boolean) =>
+    runToast(async () => {
+      const host = hostOf(authority);
+      await (add ? api.addTarget(host) : api.removeTarget(host));
+      notify(`${add ? "Added" : "Removed"} ${host} ${add ? "to" : "from"} scope.`, "ok");
+    });
 
-  const addRuleToScope = async (exclude: boolean, rawUrl: string, label: string) => {
-    await api.addScopeRule(exclude, rawUrl);
-    notify(exclude ? `Excluded ${label} from scope.` : `Added ${label} to scope.`, "ok");
-  };
+  const addRuleToScope = (exclude: boolean, rawUrl: string, label: string) =>
+    runToast(async () => {
+      await api.addScopeRule(exclude, rawUrl);
+      notify(exclude ? `Excluded ${label} from scope.` : `Added ${label} to scope.`, "ok");
+    });
 
   const changePage = (next: number) => {
     setPage(next);
@@ -343,6 +347,24 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
     const isRoot = context.path === "/" || !context.path;
     const extraSendItems: ContextMenuItem[] = [];
     if (context.flowId > 0) {
+      if (onSendToScanner) {
+        extraSendItems.push(
+          {
+            label: "Scan in Active Scanner…",
+            icon: "shield",
+            onClick: () => void runToast(() => api.getFlow(context.flowId).then(onSendToScanner)),
+          },
+          {
+            label: "Active Audit Now (Balanced)",
+            icon: "play",
+            onClick: () =>
+              void runToast(
+                () => api.startActiveScan({ flowIds: [context.flowId], scanType: "audit_messages", preset: "balanced", poolId: "standard" }),
+                `Started active audit for flow #${context.flowId}.`
+              ),
+          }
+        );
+      }
       extraSendItems.push({
         label: "Intercept Next Match",
         onClick: () => void armIntercept(context.flowId),
@@ -452,19 +474,16 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
                   <b>Sites</b>
                   <span className="dim" title={`${roots.length} total sites`}>{visibleRoots.length.toLocaleString()}</span>
                   <span className="grow" />
-                  <label className="row" style={{ fontSize: 11.5, gap: 5, cursor: "pointer" }} title="Filter Site Map to configured Scope rules">
-                    <input
-                      type="checkbox"
-                      className="hist-checkbox"
-                      checked={inScopeOnly}
-                      onChange={(e) => {
-                        setInScopeOnly(e.target.checked);
-                        try { localStorage.setItem("vexar.sitemap.inScope", e.target.checked ? "1" : "0"); } catch {}
-                      }}
-                    />
-                    <span>In scope</span>
-                  </label>
-                  <button aria-label="Refresh sites" title="Refresh sites" onClick={refresh}><Icon name="history" size={15} /></button>
+                  <CheckPill
+                    label="In scope"
+                    title="Filter Site Map to configured Scope rules"
+                    checked={inScopeOnly}
+                    onChange={(checked) => {
+                      setInScopeOnly(checked);
+                      try { localStorage.setItem("vexar.sitemap.inScope", checked ? "1" : "0"); } catch {}
+                    }}
+                  />
+                  <button type="button" className="icon-btn" aria-label="Refresh sites" title="Refresh sites" onClick={refresh}><Icon name="replay" size={14} /></button>
                 </div>
                 <div className="sitemap-site-search">
                   <input type="search" aria-label="Filter sites" placeholder="Filter by host or scheme…" value={siteFilter} onChange={(e) => {
@@ -541,8 +560,12 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
                         <span className="grow" />
                         {entries.total > PAGE_SIZE && <>
                           <span className="dim">{(page * PAGE_SIZE + 1).toLocaleString()}–{Math.min((page + 1) * PAGE_SIZE, entries.total).toLocaleString()}</span>
-                          <button aria-label="Previous page" disabled={page === 0} onClick={() => changePage(page - 1)}>‹</button>
-                          <button aria-label="Next page" disabled={(page + 1) * PAGE_SIZE >= entries.total} onClick={() => changePage(page + 1)}>›</button>
+                          <button type="button" className="icon-btn" aria-label="Previous page" disabled={page === 0} onClick={() => changePage(page - 1)}>
+                            <Icon name="chevron-left" size={13} />
+                          </button>
+                          <button type="button" className="icon-btn" aria-label="Next page" disabled={(page + 1) * PAGE_SIZE >= entries.total} onClick={() => changePage(page + 1)}>
+                            <Icon name="chevron-right" size={13} />
+                          </button>
                         </>}
                       </div>
                       {listError ? <p className="pad err-text" role="alert">{listError}</p> : (
@@ -557,11 +580,11 @@ export default function SiteMapView({ onSendToRepeater, onSendToIntruder, onOpen
                             </colgroup>
                             <thead>
                               <tr>
-                                <SortableTh label="Method" active={sortBy === "method"} sortDir={sortDir} onClick={() => handleSort("method")} />
-                                <SortableTh label="Path" active={sortBy === "path"} sortDir={sortDir} onClick={() => handleSort("path")} />
-                                <SortableTh label="Status" active={sortBy === "statusCode"} sortDir={sortDir} onClick={() => handleSort("statusCode")} />
-                                <SortableTh label="Bytes" active={sortBy === "length"} sortDir={sortDir} onClick={() => handleSort("length")} />
-                                <SortableTh label="Time" active={sortBy === "durationMs"} sortDir={sortDir} onClick={() => handleSort("durationMs")} />
+                                <SortableTh label="Method" active={sortBy === "method"} sortDir={sortDir} onClick={() => handleSort("method")} title={entries.total > PAGE_SIZE ? "Sort current page by Method" : "Sort by Method"} />
+                                <SortableTh label="Path" active={sortBy === "path"} sortDir={sortDir} onClick={() => handleSort("path")} title={entries.total > PAGE_SIZE ? "Sort current page by Path" : "Sort by Path"} />
+                                <SortableTh label="Status" active={sortBy === "statusCode"} sortDir={sortDir} onClick={() => handleSort("statusCode")} title={entries.total > PAGE_SIZE ? "Sort current page by Status" : "Sort by Status"} />
+                                <SortableTh label="Bytes" active={sortBy === "length"} sortDir={sortDir} onClick={() => handleSort("length")} title={entries.total > PAGE_SIZE ? "Sort current page by Bytes" : "Sort by Bytes"} />
+                                <SortableTh label="Time" active={sortBy === "durationMs"} sortDir={sortDir} onClick={() => handleSort("durationMs")} title={entries.total > PAGE_SIZE ? "Sort current page by Time" : "Sort by Time"} />
                               </tr>
                             </thead>
                             <tbody>

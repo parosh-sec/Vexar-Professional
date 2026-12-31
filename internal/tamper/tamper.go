@@ -149,6 +149,39 @@ func NewEngine() *Engine {
 	return e
 }
 
+// SetTimeoutMs sets the per-invocation JS execution timeout, clamped to [10, 5000] ms.
+func (e *Engine) SetTimeoutMs(ms int) {
+	if ms < 10 {
+		ms = 10
+	} else if ms > 5000 {
+		ms = 5000
+	}
+	e.mu.Lock()
+	e.timeout = time.Duration(ms) * time.Millisecond
+	e.mu.Unlock()
+}
+
+// TimeoutMs returns the configured per-invocation JS execution timeout in milliseconds.
+func (e *Engine) TimeoutMs() int {
+	e.mu.RLock()
+	d := e.timeout
+	e.mu.RUnlock()
+	if d <= 0 {
+		return 50
+	}
+	return int(d / time.Millisecond)
+}
+
+func (e *Engine) timeoutDuration() time.Duration {
+	e.mu.RLock()
+	d := e.timeout
+	e.mu.RUnlock()
+	if d <= 0 {
+		return 50 * time.Millisecond
+	}
+	return d
+}
+
 // SetScopeCheck sets an optional scope predicate allowing intentional in-scope local/private
 // lab endpoints in vexar.http while still keeping link-local cloud metadata blocked.
 func (e *Engine) SetScopeCheck(fn func(scheme, host, path string) bool) {
@@ -377,6 +410,33 @@ func (e *Engine) TestRun() ([]LogEntry, error) {
 	}
 
 	return snapLogs(), nil
+}
+
+// TestRunCode compiles and dry-runs code inside an isolated temporary engine
+// without modifying the live script, enabled state, or global proxy log buffer.
+func (e *Engine) TestRunCode(code string) ([]LogEntry, error) {
+	e.mu.RLock()
+	timeout := e.timeout
+	allowLocal := e.allowLocalHTTP
+	scopeCheck := e.scopeCheck
+	e.mu.RUnlock()
+
+	sandbox := &Engine{
+		maxLogs:        100,
+		logSubs:        make(map[int64]func(LogEntry)),
+		timeout:        timeout,
+		allowLocalHTTP: allowLocal,
+		scopeCheck:     scopeCheck,
+		enabled:        true,
+	}
+	if sandbox.timeout <= 0 {
+		sandbox.timeout = 50 * time.Millisecond
+	}
+	sandbox.httpClient = sandbox.newGuardedHTTPClient()
+	if err := sandbox.SetScript(code); err != nil {
+		return nil, err
+	}
+	return sandbox.TestRun()
 }
 
 func (e *Engine) addLog(level, msg string) {
@@ -878,18 +938,19 @@ func (e *Engine) newWatchedRuntime(rtCtx context.Context) (*goja.Runtime, func()
 	inNet := false
 	var vm *goja.Runtime
 	var timer *time.Timer
+	limit := e.timeoutDuration()
 	arm := func() {
 		if timer != nil {
 			timer.Stop()
 		}
-		timer = time.AfterFunc(e.timeout, func() {
+		timer = time.AfterFunc(limit, func() {
 			wdMu.Lock()
 			if stopped || inNet {
 				wdMu.Unlock()
 				return
 			}
 			wdMu.Unlock()
-			vm.Interrupt(errTimeout)
+			vm.Interrupt(fmt.Errorf("tamper script execution timed out (limit: %s)", limit))
 		})
 	}
 	onNetStart := func() {

@@ -44,6 +44,7 @@ type Finding struct {
 	URL              string   `json:"url"`
 	FlowID           int64    `json:"flowId"`
 	ScanTrafficID    int64    `json:"scanTrafficId,omitempty"`
+	ScanTaskID       string   `json:"scanTaskId,omitempty"`
 	EvidenceIDs      []int64  `json:"evidenceIds,omitempty"`
 	ConfidenceReason string   `json:"confidenceReason,omitempty"`
 	// Kind separates passive observations and unverified leads from tested issues.
@@ -240,7 +241,7 @@ func (s *Scanner) AddDetailed(f Finding) (stored Finding, inserted bool, promote
 		promoted = confidenceRank(f.Confidence) > confidenceRank(previous.Confidence)
 		if promoted {
 			previous.Confidence, previous.ConfidenceReason, previous.Kind = f.Confidence, f.ConfidenceReason, f.Kind
-			previous.Detail, previous.ScanTrafficID = f.Detail, f.ScanTrafficID
+			previous.Detail, previous.ScanTrafficID, previous.ScanTaskID = f.Detail, f.ScanTrafficID, f.ScanTaskID
 			previous.EvidenceIDs = append([]int64(nil), f.EvidenceIDs...)
 		}
 		updated, cb := *previous, s.onFind

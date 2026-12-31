@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, AuthCompareRow, AuthRoleSpec, AuthWatchStatus, SavedAuthRole } from "../../lib/api";
+import { api, AuthCompareRow, AuthRoleSpec, AuthWatchStatus, on, SavedAuthRole } from "../../lib/api";
 import { notify, runToast } from "../../lib/toast";
+import Icon from "../Icon";
 
 interface Props {
   scopeHosts: string[];
@@ -76,23 +77,21 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
       if (rows.length > 0) setAuthResults(rows);
     }).catch(() => {});
 
-    const rt = window.runtime;
-    if (!rt?.EventsOn) return;
-    const offRoles = rt.EventsOn("authroles:changed", (next: SavedAuthRole[]) => {
+    const offRoles = on("authroles:changed", (next: SavedAuthRole[]) => {
       if (Array.isArray(next)) setSavedRoles(next);
     });
-    const offStatus = rt.EventsOn("authwatch:status", (st: AuthWatchStatus) => {
+    const offStatus = on("authwatch:status", (st: AuthWatchStatus) => {
       if (st) setWatchStatus(st);
     });
-    const offResult = rt.EventsOn("authwatch:result", (row: AuthCompareRow) => {
+    const offResult = on("authwatch:result", (row: AuthCompareRow) => {
       if (!row) return;
       setAuthResults((prev) => [row, ...prev.filter((r) => r.flowId !== row.flowId)].slice(0, 500));
       api.getAuthWatchStatus().then(setWatchStatus).catch(() => {});
     });
     return () => {
-      offRoles?.();
-      offStatus?.();
-      offResult?.();
+      offRoles();
+      offStatus();
+      offResult();
     };
   }, []);
 
@@ -254,15 +253,15 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
                     })
                   }
                 >
-                  + {sr.name}{sr.sourceFlowId ? ` (#${sr.sourceFlowId})` : ""}
+                  <Icon name="plus" size={11} /> {sr.name}{sr.sourceFlowId ? ` (#${sr.sourceFlowId})` : ""}
                 </button>
                 <button
                   type="button"
                   aria-label={`Delete saved role ${sr.name}`}
                   style={{ border: "none", background: "transparent", padding: "0 2px", color: "var(--text-dim)", cursor: "pointer", height: "auto", minHeight: 0 }}
-                  onClick={() => void api.deleteAuthRole(sr.id)}
+                  onClick={() => void runToast(() => api.deleteAuthRole(sr.id), `Deleted role "${sr.name}".`)}
                 >
-                  ×
+                  <Icon name="x" size={11} />
                 </button>
               </div>
             ))}
@@ -307,14 +306,14 @@ export default function AuthComparePanel({ scopeHosts, onSendToRepeater }: Props
           }}
           title="Add role that strips all standard auth headers (Cookie, Authorization, X-API-Key, tokens)"
         >
-          + Unauthenticated
+          <Icon name="plus" size={12} /> Unauthenticated
         </button>
         <button
           onClick={() => {
             addRoleToMatrix({ name: `Role ${authRoles.length + 1}`, cookie: "", authorization: "" });
           }}
         >
-          + Add Role
+          <Icon name="plus" size={12} /> Add Role
         </button>
         <button
           className="primary"

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, CAInfo, copyText, ExtraListenerView, HistoryStats, NetworkSettings, on, PerformanceSettings, ResourcePoolSpec, SessionRule, StoredCookie, TrustStatus } from "../lib/api";
 import { notify, runToast } from "../lib/toast";
 import { confirmDialog } from "../lib/dialogs";
@@ -112,14 +112,21 @@ const CATEGORIES: CategoryDef[] = [
   { key: "performance", label: "Performance", icon: "zap" },
   { key: "appearance", label: "Appearance", icon: "sun" },
   { key: "shortcuts", label: "Shortcuts", icon: "terminal" },
-  { key: "browser", label: "Browser", icon: "terminal" },
+  { key: "browser", label: "Browser", icon: "globe" },
 ];
 
 export default function SettingsView() {
   const [category, setCategory] = useState<SettingsCategory>("cert");
   const [ca, setCa] = useState("");
   const [info, setInfo] = useState<CAInfo | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState("");
+  const copiedTimerRef = useRef<number | null>(null);
+  const [settingsErr, setSettingsErr] = useState("");
+  const [sessionDirty, setSessionDirty] = useState(false);
+  const sessionDirtyRef = useRef(false);
+  sessionDirtyRef.current = sessionDirty;
+  const [poolsDirty, setPoolsDirty] = useState(false);
+  const [expandedStepKey, setExpandedStepKey] = useState<string>("");
   const [browserBusy, setBrowserBusy] = useState(false);
   const [browserMsg, setBrowserMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [extDir, setExtDir] = useState("");
@@ -171,22 +178,28 @@ export default function SettingsView() {
 
   const platform = platformName(trust?.platform);
 
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
   const loadSessionAndNetworkExtras = () => {
-    api.getExtraListeners().then(setExtraListeners).catch(() => { });
-    api.getResourcePools().then(setPools).catch(() => { });
-    api.getCookieJarEnabled().then(setCookieJarEnabled).catch(() => { });
-    api.getCookieJar().then(setCookies).catch(() => { });
-    api.getSessionRules().then(setSessionRules).catch(() => { });
+    api.getExtraListeners().then(setExtraListeners).catch((e) => setSettingsErr(`Extra listeners: ${String(e?.message ?? e)}`));
+    api.getResourcePools().then((p) => { setPools(p || []); setPoolsDirty(false); }).catch((e) => setSettingsErr(`Resource pools: ${String(e?.message ?? e)}`));
+    api.getCookieJarEnabled().then(setCookieJarEnabled).catch((e) => setSettingsErr(`Cookie jar: ${String(e?.message ?? e)}`));
+    api.getCookieJar().then(setCookies).catch((e) => setSettingsErr(`Cookies: ${String(e?.message ?? e)}`));
+    api.getSessionRules().then((r) => { if (!sessionDirtyRef.current) setSessionRules(r || []); }).catch((e) => setSettingsErr(`Session rules: ${String(e?.message ?? e)}`));
   };
 
   useEffect(() => {
     api.getTrustStatus().then(setTrust).catch(() => setTrust(null));
     api.getRootCA().then(setCa).catch(() => setCa(""));
     api.getCAInfo().then(setInfo).catch(() => setInfo(null));
-    api.getNetworkSettings().then(setNetwork).catch(() => { });
-    api.getPerformanceSettings().then(setPerf).catch(() => { });
-    api.getHistoryStats().then(setHistStats).catch(() => { });
-    api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => { });
+    api.getNetworkSettings().then(setNetwork).catch((e) => setSettingsErr(`Network settings: ${String(e?.message ?? e)}`));
+    api.getPerformanceSettings().then(setPerf).catch((e) => setSettingsErr(`Performance settings: ${String(e?.message ?? e)}`));
+    api.getHistoryStats().then(setHistStats).catch((e) => setSettingsErr(`History stats: ${String(e?.message ?? e)}`));
+    api.getStatus().then((s) => setProxyRunning(s.running)).catch(() => {});
     loadSessionAndNetworkExtras();
 
     const offTrust = on("trust:status", (t: TrustStatus) => setTrust(t));
@@ -264,10 +277,14 @@ export default function SettingsView() {
     }, false, true);
   };
 
-  const copy = async (text: string, label: string) => {
+  const copy = async (key: string, text: string, label: string) => {
     if (await copyText(text)) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setCopiedKey(key);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedKey((k) => (k === key ? "" : k));
+        copiedTimerRef.current = null;
+      }, 1500);
       notify(`${label} copied.`, "ok");
     } else {
       notify("Copy failed — select the text manually.", "error");
@@ -336,6 +353,14 @@ export default function SettingsView() {
         </div>
       ) : (
         <main className="settings-content pane">
+          {settingsErr && (
+            <div className="sc-alert fs115" role="alert">
+              <Icon name="alert" size={13} />
+              <span>{settingsErr}</span>
+              <button type="button" onClick={() => { setSettingsErr(""); loadSessionAndNetworkExtras(); }}>Retry</button>
+              <button type="button" onClick={() => setSettingsErr("")}>Dismiss</button>
+            </div>
+          )}
           {category === "cert" && (
             <div className="settings-grid-two">
               <section className="settings-section">
@@ -384,9 +409,9 @@ export default function SettingsView() {
                           className="icon-btn"
                           title="Copy fingerprint"
                           disabled={!info.fingerprint}
-                          onClick={() => copy(info.fingerprint, "Fingerprint")}
+                          onClick={() => void copy("fingerprint", info.fingerprint, "Fingerprint")}
                         >
-                          <Icon name="copy" size={13} />
+                          <Icon name={copiedKey === "fingerprint" ? "check" : "copy"} size={13} />
                         </button>
                       </div>
                     </div>
@@ -409,9 +434,9 @@ export default function SettingsView() {
                     <Icon name="download" size={13} />
                     Export PEM
                   </button>
-                  <button onClick={() => copy(ca, "PEM certificate")} disabled={!ca}>
-                    <Icon name="copy" size={13} />
-                    {copied ? "Copied" : "Copy PEM"}
+                  <button onClick={() => void copy("pem", ca, "PEM certificate")} disabled={!ca}>
+                    <Icon name={copiedKey === "pem" ? "check" : "copy"} size={13} />
+                    {copiedKey === "pem" ? "Copied" : "Copy PEM"}
                   </button>
                   <button className="danger" onClick={handleRegenerate}>
                     <Icon name="replace" size={13} />
@@ -425,8 +450,8 @@ export default function SettingsView() {
               <section className="settings-section col">
                 <div className="row row-bet">
                   <h3 className="m0">Certificate PEM</h3>
-                  <button onClick={() => copy(ca, "PEM certificate")} disabled={!ca}>
-                    <Icon name="copy" size={13} /> Copy
+                  <button onClick={() => void copy("pem-side", ca, "PEM certificate")} disabled={!ca}>
+                    <Icon name={copiedKey === "pem-side" ? "check" : "copy"} size={13} /> {copiedKey === "pem-side" ? "Copied" : "Copy"}
                   </button>
                 </div>
                 <textarea className="payloads mono grow w100 p12" style={{ minHeight: 220, resize: "none", background: "var(--editor-bg)" }} readOnly value={ca} />
@@ -462,7 +487,7 @@ export default function SettingsView() {
                   />
                 </label>
 
-                <label className="field maw360">
+                <label className="field">
                   Upstream Proxy (Optional)
                   <input
                     value={network.upstreamProxy || ""}
@@ -521,21 +546,33 @@ export default function SettingsView() {
                     <span className="mono">{network.listenerAddr}</span>
                   </div>
                   <div className="ca-field ca-field-wide">
-                    <span className="dim">cURL Example</span>
-                    <span className="mono">curl -x http://{network.listenerAddr} https://example.com</span>
+                    <div className="row row-bet">
+                      <span className="dim">cURL Example</span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Copy cURL example"
+                        onClick={() => void copy("proxy-curl", `curl -x http://${network.listenerAddr} https://example.com`, "cURL example")}
+                      >
+                        <Icon name={copiedKey === "proxy-curl" ? "check" : "copy"} size={12} />
+                      </button>
+                    </div>
+                    <span className="mono settings-code-line">curl -x http://{network.listenerAddr} https://example.com</span>
                   </div>
                 </div>
-                <div className="row wrap g8 mt12">
-                  <input className="mono w170" placeholder="127.0.0.1:8081" value={extraAddr} onChange={(e) => setExtraAddr(e.target.value)} />
+                <div className="row wrap g8 mt4">
+                  <input className="mono grow" style={{ minWidth: 140 }} placeholder="127.0.0.1:8081" value={extraAddr} onChange={(e) => setExtraAddr(e.target.value)} />
                   <CheckPill label="Invisible" checked={extraInvisible} onChange={setExtraInvisible} />
                   <CheckPill label="HTTP/2" checked={extraH2} onChange={setExtraH2} />
                   <button
+                    className="row g4"
                     onClick={() => void runToast(async () => {
                       await api.startExtraListener(extraAddr, extraInvisible, extraH2);
                       setExtraListeners(await api.getExtraListeners());
                     }, `Listener started on ${extraAddr}`)}
                   >
-                    + Start Listener
+                    <Icon name="plus" size={12} />
+                    <span>Start Listener</span>
                   </button>
                 </div>
                 {extraListeners.length > 0 && (
@@ -543,7 +580,13 @@ export default function SettingsView() {
                     {extraListeners.map((l) => (
                       <div key={l.addr} className="row row-bet bg-e2 p6-10 br4">
                         <span className="mono">{l.addr} {l.invisibleProxy ? "[Invisible]" : ""} {l.enableHttp2 ? "[H2]" : ""}</span>
-                        <button className="danger" onClick={async () => { await api.stopExtraListener(l.addr); setExtraListeners(await api.getExtraListeners()); }}>
+                        <button
+                          className="danger"
+                          onClick={() => void runToast(async () => {
+                            await api.stopExtraListener(l.addr);
+                            setExtraListeners(await api.getExtraListeners());
+                          }, `Stopped listener ${l.addr}`)}
+                        >
                           Stop
                         </button>
                       </div>
@@ -552,14 +595,16 @@ export default function SettingsView() {
                 )}
               </section>
 
-              <section className="settings-section">
+              <section className="settings-section settings-span-full">
                 <div className="row row-bet">
                   <h3 className="m0">Client certificates (mTLS)</h3>
                   <button
                     type="button"
+                    className="row g4"
                     onClick={() => setNetwork((p) => ({ ...p, clientCerts: [...(p.clientCerts || []), { hostPattern: "*", certPem: "", keyPem: "" }] }))}
                   >
-                    + Add Client Cert
+                    <Icon name="plus" size={12} />
+                    <span>Add Client Cert</span>
                   </button>
                 </div>
                 <p className="dim">
@@ -579,6 +624,7 @@ export default function SettingsView() {
                           if (!f) return;
                           const r = new FileReader();
                           r.onload = (ev) => patchCert({ [field]: String(ev.target?.result || "") });
+                          r.onerror = () => notify(`Failed to read ${f.name}.`, "error");
                           r.readAsText(f);
                         };
                         inp.click();
@@ -615,20 +661,37 @@ export default function SettingsView() {
                   Captures Set-Cookie headers across Proxy, Repeater, and Intruder and injects matching cookies into outbound requests.
                 </p>
                 <div className="row wrap g10">
-                  <label className="row g8 cp">
-                    <input
-                      type="checkbox"
-                      checked={cookieJarEnabled}
-                      onChange={async (e) => {
-                        await api.setCookieJarEnabled(e.target.checked);
-                        setCookieJarEnabled(e.target.checked);
-                        notify(`Cookie Jar ${e.target.checked ? "enabled" : "disabled"}.`, "ok");
-                      }}
-                    />
-                    <span>Enable Shared cookie jar</span>
-                  </label>
-                  <button onClick={() => api.getCookieJar().then(setCookies).catch(() => { })}>Refresh</button>
-                  <button className="danger" disabled={cookies.length === 0} onClick={async () => { await api.clearCookieJar(); setCookies([]); }}>Clear All</button>
+                  <CheckPill
+                    label="Enable Shared cookie jar"
+                    checked={cookieJarEnabled}
+                    onChange={(enabled) =>
+                      void runToast(async () => {
+                        await api.setCookieJarEnabled(enabled);
+                        setCookieJarEnabled(enabled);
+                      }, `Cookie Jar ${enabled ? "enabled" : "disabled"}.`)
+                    }
+                  />
+                  <button onClick={() => void runToast(() => api.getCookieJar().then(setCookies))}>Refresh</button>
+                  <button
+                    className="danger"
+                    disabled={cookies.length === 0}
+                    onClick={async () => {
+                      if (
+                        await confirmDialog("Clear all cookies from the shared session jar?", {
+                          title: "Clear Cookie Jar",
+                          confirmLabel: "Clear All",
+                          danger: true,
+                        })
+                      ) {
+                        void runToast(async () => {
+                          await api.clearCookieJar();
+                          setCookies([]);
+                        }, "Cookie jar cleared.");
+                      }
+                    }}
+                  >
+                    Clear All
+                  </button>
                 </div>
                 <div className="ova mt8 bdr" style={{ maxHeight: 240, borderRadius: "var(--radius)" }}>
                   <table className="results-table">
@@ -650,10 +713,15 @@ export default function SettingsView() {
 
               <section className="settings-section">
                 <div className="row row-bet">
-                  <h3>Session rules and macros</h3>
+                  <div className="row g8">
+                    <h3>Session rules and macros</h3>
+                    {sessionDirty && <span className="pill sc-warn">Unsaved</span>}
+                  </div>
                   <div className="row g6">
                     <button
-                      onClick={() =>
+                      className="row g4"
+                      onClick={() => {
+                        setSessionDirty(true);
                         setSessionRules((prev) => [
                           ...prev,
                           {
@@ -679,14 +747,18 @@ export default function SettingsView() {
                               ],
                             },
                           },
-                        ])
-                      }
+                        ]);
+                      }}
                     >
-                      + Add Rule
+                      <Icon name="plus" size={12} />
+                      <span>Add Rule</span>
                     </button>
                     <button
                       className="primary"
-                      onClick={() => void runToast(() => api.setSessionRules(sessionRules), "Session rules saved with project.")}
+                      onClick={() => void runToast(async () => {
+                        await api.setSessionRules(sessionRules);
+                        setSessionDirty(false);
+                      }, "Session rules saved with project.")}
                     >
                       Save Rules
                     </button>
@@ -694,16 +766,35 @@ export default function SettingsView() {
                 </div>
                 <p className="dim">Automatically run multi-step macros before sending or upon HTTP 401/403 token expiration.</p>
                 {sessionRules.map((rule, idx) => {
-                  const patchRule = (patch: Partial<SessionRule>) =>
+                  const patchRule = (patch: Partial<SessionRule>) => {
+                    setSessionDirty(true);
                     setSessionRules((p) => p.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+                  };
                   const patchStep = (sIdx: number, patch: Partial<SessionRule["macro"]["steps"][number]>) =>
                     patchRule({ macro: { steps: rule.macro.steps.map((m, mi) => (mi === sIdx ? { ...m, ...patch } : m)) } });
+                  const ruleTools = rule.tools?.length ? rule.tools : ["repeater", "intruder"];
                   return (
                     <div key={rule.id} className={`rule-card col ${!rule.enabled ? "disabled-rule" : ""}`} style={{ alignItems: "stretch" }}>
-                      <div className="row wrap">
+                      <div className="row wrap g6">
                         <input type="checkbox" checked={rule.enabled} onChange={(e) => patchRule({ enabled: e.target.checked })} />
                         <input value={rule.name} placeholder="Rule name" onChange={(e) => patchRule({ name: e.target.value })} />
                         <SelectMenu ariaLabel="Session rule trigger" value={rule.trigger} options={TRIGGER_OPTIONS} onChange={(val) => patchRule({ trigger: val as "before_send" | "on_status" })} />
+                        {rule.trigger === "on_status" && (
+                          <input
+                            className="mono"
+                            style={{ width: 96 }}
+                            aria-label="Match HTTP statuses"
+                            placeholder="401,403"
+                            value={(rule.matchStatuses || []).join(",")}
+                            onChange={(e) => {
+                              const parsed = e.target.value
+                                .split(",")
+                                .map((s) => Number(s.trim()))
+                                .filter((n) => Number.isInteger(n) && n >= 100 && n <= 599);
+                              patchRule({ matchStatuses: parsed });
+                            }}
+                          />
+                        )}
                         <input className="mono" style={{ width: 140 }} placeholder="Host scope (blank=all)" value={rule.scopeHost || ""} onChange={(e) => patchRule({ scopeHost: e.target.value })} />
                         <button
                           onClick={() => void runToast(async () => {
@@ -713,18 +804,104 @@ export default function SettingsView() {
                         >
                           Test Macro
                         </button>
-                        <button className="danger" onClick={() => setSessionRules((p) => p.filter((_, i) => i !== idx))}>Remove</button>
+                        <button
+                          className="danger"
+                          onClick={async () => {
+                            if (
+                              await confirmDialog(`Remove session rule "${rule.name}"?`, {
+                                title: "Remove Session Rule",
+                                confirmLabel: "Remove",
+                                danger: true,
+                              })
+                            ) {
+                              setSessionDirty(true);
+                              setSessionRules((p) => p.filter((_, i) => i !== idx));
+                            }
+                          }}
+                        >
+                          Remove
+                        </button>
                       </div>
-                      {rule.macro.steps.map((st, sIdx) => (
-                        <div key={sIdx} className="row wrap g6">
-                          <SelectMenu ariaLabel="Macro step scheme" value={st.scheme} options={SCHEME_OPTIONS} onChange={(val) => patchStep(sIdx, { scheme: val })} />
-                          <input className="mono" style={{ width: 150 }} placeholder="Macro host" value={st.host} onChange={(e) => patchStep(sIdx, { host: e.target.value })} />
-                          <SelectMenu ariaLabel="Macro extract source" value={st.extractType || "json"} options={MACRO_EXTRACT_OPTIONS} onChange={(val) => patchStep(sIdx, { extractType: val as any })} />
-                          <input className="mono" style={{ width: 130 }} placeholder="Expr / key" value={st.extractExpr || ""} onChange={(e) => patchStep(sIdx, { extractExpr: e.target.value })} />
-                          <SelectMenu ariaLabel="Macro target injection" value={st.targetType || "header"} options={MACRO_TARGET_OPTIONS} onChange={(val) => patchStep(sIdx, { targetType: val as any })} />
-                          <input className="mono grow" placeholder="Target header/param" value={st.targetKey || ""} onChange={(e) => patchStep(sIdx, { targetKey: e.target.value })} />
-                        </div>
-                      ))}
+                      <div className="row wrap g6 fs115">
+                        <span className="dim">Tools:</span>
+                        {(["proxy", "repeater", "intruder"] as const).map((tool) => (
+                          <CheckPill
+                            key={tool}
+                            label={tool}
+                            checked={ruleTools.includes(tool)}
+                            onChange={(on) =>
+                              patchRule({
+                                tools: on ? [...new Set([...ruleTools, tool])] : ruleTools.filter((t) => t !== tool),
+                              })
+                            }
+                          />
+                        ))}
+                        <span className="grow" />
+                        <button
+                          type="button"
+                          className="btn-xs row g4"
+                          onClick={() =>
+                            patchRule({
+                              macro: {
+                                steps: [
+                                  ...rule.macro.steps,
+                                  {
+                                    name: `Step ${rule.macro.steps.length + 1}`,
+                                    scheme: rule.macro.steps[0]?.scheme || "https",
+                                    host: rule.macro.steps[0]?.host || "api.example.com",
+                                    raw: "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+                                    extractType: "json",
+                                    extractExpr: "",
+                                    targetType: "header",
+                                    targetKey: "Authorization",
+                                  },
+                                ],
+                              },
+                            })
+                          }
+                        >
+                          <Icon name="plus" size={11} />
+                          <span>Step</span>
+                        </button>
+                      </div>
+                      {rule.macro.steps.map((st, sIdx) => {
+                        const stepKey = `${rule.id}:${sIdx}`;
+                        const expanded = expandedStepKey === stepKey;
+                        return (
+                          <div key={sIdx} className="col g6">
+                            <div className="row wrap g6">
+                              <SelectMenu ariaLabel="Macro step scheme" value={st.scheme} options={SCHEME_OPTIONS} onChange={(val) => patchStep(sIdx, { scheme: val })} />
+                              <input className="mono" style={{ width: 150 }} placeholder="Macro host" value={st.host} onChange={(e) => patchStep(sIdx, { host: e.target.value })} />
+                              <SelectMenu ariaLabel="Macro extract source" value={st.extractType || "json"} options={MACRO_EXTRACT_OPTIONS} onChange={(val) => patchStep(sIdx, { extractType: val as any })} />
+                              <input className="mono" style={{ width: 130 }} placeholder="Expr / key" value={st.extractExpr || ""} onChange={(e) => patchStep(sIdx, { extractExpr: e.target.value })} />
+                              <SelectMenu ariaLabel="Macro target injection" value={st.targetType || "header"} options={MACRO_TARGET_OPTIONS} onChange={(val) => patchStep(sIdx, { targetType: val as any })} />
+                              <input className="mono grow" placeholder="Target header/param" value={st.targetKey || ""} onChange={(e) => patchStep(sIdx, { targetKey: e.target.value })} />
+                              <button type="button" className="btn-xs" onClick={() => setExpandedStepKey(expanded ? "" : stepKey)}>
+                                {expanded ? "Hide Raw" : "Edit Raw"}
+                              </button>
+                              {rule.macro.steps.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="btn-xs danger"
+                                  aria-label={`Remove step ${sIdx + 1}`}
+                                  onClick={() => patchRule({ macro: { steps: rule.macro.steps.filter((_, mi) => mi !== sIdx) } })}
+                                >
+                                  <Icon name="x" size={11} />
+                                </button>
+                              )}
+                            </div>
+                            {expanded && (
+                              <textarea
+                                className="sc-mono-box"
+                                rows={5}
+                                aria-label={`Macro step ${sIdx + 1} raw HTTP request`}
+                                value={st.raw}
+                                onChange={(e) => patchStep(sIdx, { raw: e.target.value })}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   );
                 })}
@@ -740,29 +917,94 @@ export default function SettingsView() {
             <div className="settings-grid-two">
               <section className="settings-section">
                 <div className="row row-bet">
-                  <h3>Resource pools</h3>
-                  <button
-                    className="primary"
-                    onClick={() => void runToast(() => api.setResourcePools(pools), "Resource pools saved.")}
-                  >
-                    Save Pools
-                  </button>
+                  <div className="row g8">
+                    <h3>Resource pools</h3>
+                    {poolsDirty && <span className="pill sc-warn">Unsaved</span>}
+                  </div>
+                  <div className="row g6">
+                    <button
+                      type="button"
+                      className="row g4"
+                      onClick={() => {
+                        setPoolsDirty(true);
+                        const id = `pool-${Date.now()}`;
+                        setPools((p) => [...p, { id, name: "Custom Pool", concurrency: 5, requestsPerSec: 10, minDelayMs: 0, jitterMs: 0, perHost: false }]);
+                      }}
+                    >
+                      <Icon name="plus" size={12} />
+                      <span>Add Pool</span>
+                    </button>
+                    <button
+                      className="primary"
+                      onClick={() => void runToast(async () => {
+                        await api.setResourcePools(pools);
+                        setPoolsDirty(false);
+                      }, "Resource pools saved.")}
+                    >
+                      Save Pools
+                    </button>
+                  </div>
                 </div>
-                <p className="dim">Configure reusable request concurrency and RPS rate limits for the Intruder.</p>
+                <p className="dim">Configure reusable request concurrency, RPS, and delay limits shared across Intruder and Active Scanner.</p>
                 <div className="split-v g8">
-                  {pools.map((pool, idx) => (
-                    <div key={pool.id} className="rule-card g12">
-                      <span className="mono fw6" style={{ width: 90 }}>{pool.name}</span>
-                      <label className="row g6 fs12">
-                        <span className="dim">Concurrency</span>
-                        <NumberStepper ariaLabel={`${pool.name} concurrency`} min={1} max={100} value={pool.concurrency} onChange={(v) => setPools((p) => p.map((x, i) => (i === idx ? { ...x, concurrency: v } : x)))} />
-                      </label>
-                      <label className="row" style={{ gap: 6, fontSize: 12 }}>
-                        <span className="dim">Max RPS (0=∞)</span>
-                        <NumberStepper ariaLabel={`${pool.name} RPS`} min={0} max={5000} step={5} value={pool.requestsPerSec} onChange={(v) => setPools((p) => p.map((x, i) => (i === idx ? { ...x, requestsPerSec: v } : x)))} />
-                      </label>
-                    </div>
-                  ))}
+                  {pools.map((pool, idx) => {
+                    const patchPool = (patch: Partial<ResourcePoolSpec>) => {
+                      setPoolsDirty(true);
+                      setPools((p) => p.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+                    };
+                    return (
+                      <div key={pool.id} className="rule-card col g6" style={{ alignItems: "stretch" }}>
+                        <div className="row wrap g10">
+                          <input
+                            className="mono fw6"
+                            style={{ minWidth: 160 }}
+                            aria-label="Pool name"
+                            value={pool.name}
+                            onChange={(e) => patchPool({ name: e.target.value })}
+                          />
+                          <label className="row g6 fs12">
+                            <span className="dim">Concurrency</span>
+                            <NumberStepper ariaLabel={`${pool.name} concurrency`} min={1} max={100} value={pool.concurrency} onChange={(v) => patchPool({ concurrency: v })} />
+                          </label>
+                          <label className="row g6 fs12">
+                            <span className="dim">Max RPS (0 = Unlimited)</span>
+                            <NumberStepper ariaLabel={`${pool.name} RPS`} min={0} max={5000} step={5} value={pool.requestsPerSec} onChange={(v) => patchPool({ requestsPerSec: v })} />
+                          </label>
+                          {pools.length > 1 && (
+                            <button
+                              type="button"
+                              className="danger btn-xs mla"
+                              onClick={async () => {
+                                if (
+                                  await confirmDialog(`Delete resource pool "${pool.name}"?`, {
+                                    title: "Delete Pool",
+                                    confirmLabel: "Delete",
+                                    danger: true,
+                                  })
+                                ) {
+                                  setPoolsDirty(true);
+                                  setPools((p) => p.filter((_, i) => i !== idx));
+                                }
+                              }}
+                            >
+                              <Icon name="trash" size={12} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="row wrap g10 fs12">
+                          <label className="row g6">
+                            <span className="dim">Min delay (ms)</span>
+                            <NumberStepper ariaLabel={`${pool.name} min delay`} min={0} max={60000} step={50} value={pool.minDelayMs ?? 0} onChange={(v) => patchPool({ minDelayMs: v })} />
+                          </label>
+                          <label className="row g6">
+                            <span className="dim">Jitter (ms)</span>
+                            <NumberStepper ariaLabel={`${pool.name} jitter`} min={0} max={60000} step={50} value={pool.jitterMs ?? 0} onChange={(v) => patchPool({ jitterMs: v })} />
+                          </label>
+                          <CheckPill label="Per-host quota" checked={Boolean(pool.perHost)} onChange={(v) => patchPool({ perHost: v })} />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
 
@@ -874,7 +1116,6 @@ export default function SettingsView() {
                       onClick={() => {
                         applyFontSize(sz);
                         setCurrentFontSize(sz);
-                        notify(`Font scale set to ${FONT_SIZES[sz].label}`, "ok");
                       }}
                     >
                       {FONT_SIZES[sz].label}
@@ -908,10 +1149,9 @@ export default function SettingsView() {
                         const next = applyAppearanceSettings(DEFAULT_APPEARANCE);
                         setAppearance(next);
                         applyFontSize("medium");
-                        notify("Reset interface customization to defaults.", "ok");
                       }}
                     >
-                      Reset Defaults
+                      Reset defaults
                     </button>
                   </div>
                   <div className="appearance-options-grid">
@@ -1076,35 +1316,62 @@ export default function SettingsView() {
           )}
 
           {category === "shortcuts" && (
-            <section className="settings-section">
-              <div className="row row-bet">
-                <h3 className="m0">Keyboard shortcuts</h3>
-                <input
-                  placeholder="Filter shortcuts…"
-                  value={shortcutFilter}
-                  onChange={(e) => setShortcutFilter(e.target.value)}
-                  className="w220"
-                />
+            <div className="col g16">
+              <div className="settings-section">
+                <div className="row row-bet wrap g8">
+                  <div>
+                    <h3 className="m0">Keyboard shortcuts</h3>
+                    <span className="dim fs12">{filteredShortcuts.length} shortcut{filteredShortcuts.length === 1 ? "" : "s"} available across VEXAR</span>
+                  </div>
+                  <div className="row g6">
+                    <input
+                      placeholder="Filter shortcuts…"
+                      value={shortcutFilter}
+                      onChange={(e) => setShortcutFilter(e.target.value)}
+                      className="w220"
+                    />
+                    {shortcutFilter && (
+                      <button type="button" onClick={() => setShortcutFilter("")}>
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              <div className="shortcuts-grid">
-                {filteredShortcuts.map((s) => (
-                  <div key={s.label} className="shortcut-row">
-                    <span>{s.label}</span>
-                    <span className="shortcut-keys">
-                      {s.keys.map((k) => (
-                        <kbd key={k}>{k}</kbd>
-                      ))}
-                    </span>
-                  </div>
-                ))}
-                {filteredShortcuts.length === 0 && (
-                  <div className="dim" style={{ padding: "16px 0" }}>
-                    No shortcuts matching "{shortcutFilter}".
-                  </div>
-                )}
-              </div>
-            </section>
+              {filteredShortcuts.length === 0 ? (
+                <section className="settings-section">
+                  <div className="dim">No shortcuts matching &ldquo;{shortcutFilter}&rdquo;.</div>
+                </section>
+              ) : (
+                <div className="settings-grid-two">
+                  {(["Proxy & Intercept", "Navigation", "Repeater", "View & General"] as const).map((group) => {
+                    const items = filteredShortcuts.filter((s) => (s.category || "View & General") === group);
+                    if (!items.length) return null;
+                    return (
+                      <section key={group} className="settings-section">
+                        <h4>{group}</h4>
+                        <div className="col g8">
+                          {items.map((s) => (
+                            <div key={s.label} className="shortcut-row">
+                              <div className="col mw0" style={{ gap: 2 }}>
+                                <span>{s.label}</span>
+                                {s.hint && <span className="dim fs11">{s.hint}</span>}
+                              </div>
+                              <span className="shortcut-keys">
+                                {s.keys.map((k) => (
+                                  <kbd key={k}>{k}</kbd>
+                                ))}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
 
           {category === "browser" && (

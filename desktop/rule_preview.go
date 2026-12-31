@@ -8,9 +8,10 @@ import (
 )
 
 type RulePreviewStep struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-	Changed bool   `json:"changed"`
+	Name          string `json:"name"`
+	Enabled       bool   `json:"enabled"`
+	Changed       bool   `json:"changed"`
+	SkippedReason string `json:"skippedReason,omitempty"`
 }
 
 type RulePreview struct {
@@ -31,8 +32,16 @@ func (a *App) PreviewRules(phase, host, raw string, proposed []rules.Rule) (Rule
 	out := []byte(raw)
 	preview := RulePreview{Steps: make([]RulePreviewStep, 0, len(proposed))}
 	for _, rule := range proposed {
-		step := RulePreviewStep{Name: rule.Name, Enabled: rule.Enabled && string(rule.Phase) == phase}
-		if step.Enabled {
+		step := RulePreviewStep{Name: rule.Name}
+		switch {
+		case !rule.Enabled:
+			step.SkippedReason = "disabled"
+		case string(rule.Phase) != phase:
+			step.SkippedReason = "phase"
+		case !rules.HostAllowed(host, rule.Host):
+			step.SkippedReason = "host"
+		default:
+			step.Enabled = true
 			set := rules.NewSet()
 			if err := set.Replace([]rules.Rule{rule}); err != nil {
 				return RulePreview{}, err

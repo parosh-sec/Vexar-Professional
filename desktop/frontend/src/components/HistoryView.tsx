@@ -22,7 +22,7 @@ import HttpExchangeSplit from "./HttpExchangeSplit";
 import LazyCodeEditor from "./LazyCodeEditor";
 import RequestInspector from "./RequestInspector";
 import ContextMenu, { ContextMenuItem } from "./ContextMenu";
-import HistoryTable from "./history/HistoryTable";
+import HistoryTable, { HistoryExtraCol } from "./history/HistoryTable";
 import { HistoryFilterPopover, HistoryQueryBars } from "./history/HistoryFilterBar";
 import EmptyState from "./EmptyState";
 import { notify, runToast } from "../lib/toast";
@@ -48,6 +48,25 @@ function loadPageSize(): number {
 }
 
 const HIGHLIGHTS = ["red", "orange", "yellow", "green", "blue", "purple"];
+const COLS_KEY = "vexar.history.extraCols";
+const EXTRA_COL_OPTIONS: [HistoryExtraCol, string][] = [
+  ["scheme", "Scheme"],
+  ["params", "Params"],
+  ["mime", "MIME"],
+  ["listener", "Listener"],
+  ["edited", "Edited"],
+];
+
+function loadExtraCols(): HistoryExtraCol[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLS_KEY) || "[]");
+    if (Array.isArray(raw)) {
+      const valid = new Set(EXTRA_COL_OPTIONS.map(([k]) => k));
+      return raw.filter((x): x is HistoryExtraCol => valid.has(x));
+    }
+  } catch {}
+  return [];
+}
 type ExportFormat = "summary" | "har" | "curl" | "csv" | "csv-full" | "raw" | "json";
 const EXPORT_FORMATS: [ExportFormat, string, string][] = [
   ["summary", "Redacted CSV · ID, status, bytes, duration only", ".csv"],
@@ -214,8 +233,12 @@ export default function HistoryView({
   // Export menus & busy state
   const [exportMenuPos, setExportMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [batchExportPos, setBatchExportPos] = useState<{ x: number; y: number } | null>(null);
+  const [colMenuPos, setColMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [extraCols, setExtraCols] = useState<HistoryExtraCol[]>(loadExtraCols);
+  const [findingCount, setFindingCount] = useState<number>(0);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
   const batchExportBtnRef = useRef<HTMLButtonElement>(null);
+  const colBtnRef = useRef<HTMLButtonElement>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const cancelExport = useRef(false);
   useEffect(() => () => { cancelExport.current = true; }, []);
@@ -289,7 +312,17 @@ export default function HistoryView({
 
   useEffect(() => {
     api.getScope().then(setScope).catch(() => { });
-    return on("scope:changed", (s: ScopeConfig) => setScope(s));
+    const refreshFindings = () => {
+      api.getFindings().then((fs) => setFindingCount(fs.length)).catch(() => {});
+    };
+    refreshFindings();
+    const offs = [
+      on("scope:changed", (s: ScopeConfig) => setScope(s)),
+      on("scanner:finding", refreshFindings),
+      on("scanner:changed", refreshFindings),
+      on("project:loaded", refreshFindings),
+    ];
+    return () => offs.forEach((off) => off());
   }, []);
 
   const targetHosts = useMemo(() => scope?.hosts || [], [scope]);
@@ -358,11 +391,66 @@ export default function HistoryView({
     });
   };
 
+  const findCachedEntry = (id: number): Entry | undefined => {
+    const direct = rows.find((r) => r.id === id);
+    if (direct) return direct;
+    for (const block of blockCache.values()) {
+      const hit = block.find((r) => r.id === id);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+
+  const resolveEntry = async (id: number): Promise<Entry | undefined> => {
+    const cached = findCachedEntry(id);
+    if (cached) return cached;
+    try {
+      const list = await api.historyEntriesByID([id]);
+      return list[0];
+    } catch {
+      return undefined;
+    }
+  };
+
   const batchSendToRepeater = () => {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
     ids.forEach((id) => onSendToRepeater(id));
     notify(`Queued ${ids.length} requests into Repeater.`, "ok");
+  };
+
+  const batchSendToIntruder = async () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    let sent = 0;
+    for (const id of ids) {
+      try {
+        const f = await api.getFlow(id);
+        onSendToIntruder(f);
+        sent++;
+      } catch {}
+    }
+    if (sent > 0) notify(`Sent ${sent} request(s) to Intruder.`, "ok");
+  };
+
+  const resetAllFilters = () => {
+    for (const fn of [
+      setFilter, setHostFilter, setPathFilter, setMethod, setHideStatus, setStatusMin,
+      setStatusMax, setLengthMin, setLengthMax, setDurationMin, setDurationMax, setMime,
+      setExtension, setListener, setHttpql, setBambda, setCustomColScript,
+    ]) fn("");
+    for (const fn of [
+      setSearchBodies, setInScopeOnly, setHasParameters, setAnnotated, setEdited, setDeduplicate,
+    ]) fn(false);
+    try { localStorage.setItem("vexar.history.inScope", "0"); } catch {}
+  };
+
+  const toggleExtraCol = (col: HistoryExtraCol) => {
+    setExtraCols((prev) => {
+      const next = prev.includes(col) ? prev.filter((c) => c !== col) : [...prev, col];
+      try { localStorage.setItem(COLS_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    });
   };
 
   const runExport = async (ids: number[] | null, format: ExportFormat, limit?: number) => {
@@ -502,10 +590,11 @@ export default function HistoryView({
     const place = () => {
       const rect = filterPopover.current?.getBoundingClientRect();
       if (!rect) return;
-      const panelW = Math.min(440, window.innerWidth - 24);
-      const left = Math.max(12, Math.min(rect.right - panelW, window.innerWidth - panelW - 12));
-      const top = Math.max(8, Math.min(rect.bottom + 7, window.innerHeight - 276));
-      const maxHeight = Math.max(0, Math.min(680, window.innerHeight - top - 8));
+      const panelW = Math.min(920, window.innerWidth - 32);
+      const centeredLeft = rect.left + rect.width / 2 - panelW / 2;
+      const left = Math.max(16, Math.min(centeredLeft, window.innerWidth - panelW - 16));
+      const top = Math.max(8, Math.min(rect.bottom + 7, window.innerHeight - 280));
+      const maxHeight = Math.max(240, Math.min(680, window.innerHeight - top - 12));
       setFilterPos({ top, left, maxHeight });
     };
     place();
@@ -562,7 +651,9 @@ export default function HistoryView({
 
     const handleCustomSendToIntruder = () => {
       if (!visibleRef.current) return;
-      if (view) {
+      if (selectedIds.size > 1) {
+        void batchSendToIntruder();
+      } else if (view) {
         onSendToIntruder(view);
         notify(`Flow #${view.id} sent to Intruder.`, "ok");
       } else {
@@ -607,7 +698,7 @@ export default function HistoryView({
     try {
       const f = await api.getFlow(id);
       setSelected(f);
-      const row = rows.find((r) => r.id === id) || (await api.historyEntriesByID([id]))[0];
+      const row = await resolveEntry(id);
       setComment(row?.comment ?? "");
       setHighlight(row?.highlight && row.highlight !== "ai" ? row.highlight : "");
     } catch {
@@ -695,23 +786,40 @@ export default function HistoryView({
         fields.push([k, v]);
       }
     };
-    const q = f.url.indexOf("?");
-    if (f.method.toUpperCase() === "GET" && q >= 0) {
-      pushPairs(f.url.slice(q + 1));
-    } else {
-      const sep = f.requestRaw.indexOf("\r\n\r\n");
-      const body = (sep >= 0 ? f.requestRaw.slice(sep + 4) : "").trim();
-      if (body) pushPairs(body);
+    const { headerLines, body: rawBody } = splitRawHeadersBody(f.requestRaw);
+    const body = rawBody.trim();
+    const ctLine = headerLines.find((ln) => /^content-type:/i.test(ln)) || "";
+    const ct = ctLine.slice(ctLine.indexOf(":") + 1).trim().toLowerCase();
+    const head = `<!-- CSRF PoC for ${esc(f.method)} ${esc(f.url)} — generated by VEXAR, authorised targets only -->`;
+
+    if (f.method.toUpperCase() === "GET") {
+      const q = f.url.indexOf("?");
+      if (q >= 0) pushPairs(f.url.slice(q + 1));
+    } else if (ct.includes("application/json") || (body.startsWith("{") && !ct.includes("x-www-form-urlencoded"))) {
+      return `${head}\n<!-- Note: JSON body uses text/plain enctype (only works if server accepts JSON without strict Content-Type checks or via CORS/fetch). -->\n<html>\n  <body>\n    <form action="${esc(f.url)}" method="POST" enctype="text/plain">\n      <input type="hidden" name="${esc(body.replace(/"/g, '\\"'))}" value="">\n      <input type="submit" value="Submit request">\n    </form>\n    <script>document.forms[0].submit();</script>\n  </body>\n</html>\n`;
+    } else if (ct.includes("multipart/form-data")) {
+      const bMatch = ct.match(/boundary=([^;\s"]+)/i);
+      if (bMatch) {
+        for (const part of body.split("--" + bMatch[1])) {
+          const nm = part.match(/Content-Disposition:[^\r\n]*;\s*name="([^"]+)"/i);
+          if (!nm) continue;
+          const val = part.split(/\r?\n\r?\n/).slice(1).join("\r\n\r\n").trim();
+          fields.push([nm[1], val]);
+        }
+      }
+      if (fields.length === 0) {
+        return `${head}\n<!-- Multipart body could not be converted automatically; inspect request body manually. -->\n`;
+      }
+    } else if (body) {
+      pushPairs(body);
     }
+
     const inputs = fields
       .map(([k, v]) => `      <input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
       .join("\n");
-    // The comment is escaped too: a URL containing "-->" must not break out.
-    const head = `<!-- CSRF PoC for ${esc(f.method)} ${esc(f.url)} — generated by VEXAR, authorised targets only -->`;
-    // GET submits its params both in action and as inputs; strip the query
-    // from action so each param goes exactly once.
     const action = f.method.toUpperCase() === "GET" ? f.url.split("?")[0] : f.url;
-    return `${head}\n<html>\n  <body>\n    <form action="${esc(action)}" method="${esc(f.method.toUpperCase())}">\n${inputs}\n      <input type="submit" value="Submit request">\n    </form>\n    <script>document.forms[0].submit();</script>\n  </body>\n</html>\n`;
+    const enctype = ct.includes("multipart/form-data") ? ' enctype="multipart/form-data"' : "";
+    return `${head}\n<html>\n  <body>\n    <form action="${esc(action)}" method="${esc(f.method.toUpperCase())}"${enctype}>\n${inputs}\n      <input type="submit" value="Submit request">\n    </form>\n    <script>document.forms[0].submit();</script>\n  </body>\n</html>\n`;
   };
 
   const shareFlow = (id: number, open: boolean) => shareResponseSnapshot(async () => {
@@ -749,28 +857,30 @@ export default function HistoryView({
   const setHighlightColor = async (id: number, color: string) => {
     const targetIds = selectedIds.has(id) ? Array.from(selectedIds) : [id];
     for (const tid of targetIds) {
-      const row = rows.find((r) => r.id === tid);
+      const row = await resolveEntry(tid);
       try {
         await api.annotateFlow(tid, row?.comment ?? "", color);
       } catch { }
     }
+    if (view && targetIds.includes(view.id)) setHighlight(color);
     refresh();
     notify(`Highlight updated for ${targetIds.length} ${targetIds.length === 1 ? "flow" : "flows"}.`, "ok");
   };
 
   const promptComment = async (id: number) => {
-    const row = rows.find((r) => r.id === id);
+    const row = await resolveEntry(id);
     const text = await promptDialog("Enter note/comment for flow #" + id + ":", row?.comment ?? "", { title: "Flow Note" });
     if (text === null) return;
     await runToast(async () => {
       await api.annotateFlow(id, text.trim(), row?.highlight ?? "");
+      if (view && view.id === id) setComment(text.trim());
       refresh();
     }, "Comment updated.");
   };
 
   const sendFlowToIntruder = (id: number) => runToast(() => api.getFlow(id).then(onSendToIntruder));
 
-  const ctxRow = ctx ? rows.find((r) => r.id === ctx.id) : undefined;
+  const ctxRow = ctx ? findCachedEntry(ctx.id) : undefined;
   const ctxHost = ctxRow?.host;
   const ctxBare = ctxHost ? hostOf(ctxHost) : "";
   const ctxInTarget = Boolean(ctxBare && matchesTarget(ctxBare, targetHosts));
@@ -795,7 +905,10 @@ export default function HistoryView({
           if (isMulti) batchSendToRepeater();
           else onSendToRepeater(ctx.id);
         },
-        onSendToIntruder: () => void sendFlowToIntruder(ctx.id),
+        onSendToIntruder: () => {
+          if (isMulti) void batchSendToIntruder();
+          else void sendFlowToIntruder(ctx.id);
+        },
         extraSendItems: [
           ...(onSendToScanner
             ? [
@@ -886,11 +999,12 @@ export default function HistoryView({
             label: "Save Auth as Role…",
             icon: "shield",
             onClick: () => {
-              const name = window.prompt("Role name for extracted credentials (e.g. User B, Admin):", `Role #${ctx.id}`);
-              if (!name?.trim()) return;
-              void runToast(async () => {
-                const saved = await api.extractAuthRoleFromFlow(ctx.id, name.trim());
-                notify(`Saved auth role "${saved.name}" from #${ctx.id}`, "ok");
+              void promptDialog("Role name for extracted credentials (e.g. User B, Admin):", `Role #${ctx.id}`, { title: "Save Auth Role" }).then((name) => {
+                if (!name?.trim()) return;
+                void runToast(async () => {
+                  const saved = await api.extractAuthRoleFromFlow(ctx.id, name.trim());
+                  notify(`Saved auth role "${saved.name}" from #${ctx.id}`, "ok");
+                });
               });
             },
           },
@@ -931,7 +1045,7 @@ export default function HistoryView({
       })
     : [];
 
-  const activeFilterCount = [filter, hostFilter, pathFilter, httpql, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
+  const activeFilterCount = [filter, hostFilter, pathFilter, httpql, bambda, customColScript, deduplicate, method, hideStatus, searchBodies, inScopeOnly, statusMin, statusMax, lengthMin, lengthMax, durationMin, durationMax, mime, extension, hasParameters, annotated, edited, listener].filter(Boolean).length;
 
   const sharedFilterProps = {
     filtersOpen,
@@ -1026,9 +1140,26 @@ export default function HistoryView({
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
-          {filter && <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setFilter("")}>×</button>}
+          {filter && (
+            <button type="button" className="icon-btn" aria-label="Clear search" title="Clear search" onClick={() => setFilter("")}>
+              <Icon name="x" size={12} />
+            </button>
+          )}
         </div>
         <div className="seg-control history-mode-group" role="group" aria-label="History query helpers">
+          <button
+            type="button"
+            className={inScopeOnly ? "active" : ""}
+            disabled={targetHosts.length === 0 && !inScopeOnly}
+            onClick={() => {
+              const next = !inScopeOnly;
+              setInScopeOnly(next);
+              try { localStorage.setItem("vexar.history.inScope", next ? "1" : "0"); } catch {}
+            }}
+            title={targetHosts.length === 0 ? "Add hosts in Target Scope to filter in-scope traffic" : "Toggle in-scope traffic only"}
+          >
+            In-Scope
+          </button>
           <button
             type="button"
             className={httpqlOpen || httpql ? "active" : ""}
@@ -1056,6 +1187,7 @@ export default function HistoryView({
         </div>
         <div className="history-filter-anchor" ref={filterPopover}>
           <button
+            type="button"
             className={`history-action ${filtersOpen || activeFilterCount > 0 ? "active" : ""}`}
             aria-expanded={filtersOpen}
             aria-controls="history-filters"
@@ -1064,10 +1196,15 @@ export default function HistoryView({
           >
             <Icon name="filter" size={14} />
             <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
-            <span>▾</span>
+            <Icon name="chevron-down" size={12} />
           </button>
           <HistoryFilterPopover {...sharedFilterProps} />
         </div>
+        {activeFilterCount > 0 && (
+          <button type="button" onClick={resetAllFilters} title="Clear all active History filters">
+            Reset
+          </button>
+        )}
         <span className="history-result-count">{total.toLocaleString()} Flows</span>
         <HistoryQueryBars {...sharedFilterProps} />
         <div className="row history-page-controls" style={{ gap: 6 }}>
@@ -1085,17 +1222,48 @@ export default function HistoryView({
           />
           {pageSize > 0 && total > pageSize && (
             <>
-              <button title="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>‹</button>
+              <button type="button" className="icon-btn" title="Previous history page" aria-label="Previous history page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
+                <Icon name="chevron-left" size={13} />
+              </button>
               <span className="dim mono nw">{currentPage + 1} / {pageCount}</span>
-              <button title="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>›</button>
+              <button type="button" className="icon-btn" title="Next history page" aria-label="Next history page" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>
+                <Icon name="chevron-right" size={13} />
+              </button>
             </>
           )}
         </div>
         <div id="history-secondary-actions" className="row wrap toolbar-secondary">
             <span className="history-toolbar-divider" aria-hidden="true" />
             <button type="button" className="history-action" onClick={onOpenFindings}>
-              <Icon name="shield" size={14} /> Findings
+              <Icon name="shield" size={14} /> Findings{findingCount > 0 ? ` (${findingCount})` : ""}
             </button>
+            <button
+              ref={colBtnRef}
+              type="button"
+              className={`history-action toolbar-icon${extraCols.length > 0 ? " active" : ""}`}
+              aria-label="Toggle optional columns"
+              title="Toggle optional columns (Scheme, Params, MIME, Listener, Edited)"
+              onClick={() => {
+                if (colMenuPos) { setColMenuPos(null); return; }
+                const rect = colBtnRef.current?.getBoundingClientRect();
+                if (rect) setColMenuPos({ x: rect.left, y: rect.bottom + 4 });
+              }}
+            >
+              <Icon name="columns" size={15} />
+            </button>
+            {colMenuPos && (
+              <ContextMenu
+                x={colMenuPos.x}
+                y={colMenuPos.y}
+                anchorRef={colBtnRef}
+                onClose={() => setColMenuPos(null)}
+                items={EXTRA_COL_OPTIONS.map(([key, label]) => ({
+                  label,
+                  checked: extraCols.includes(key),
+                  onClick: () => toggleExtraCol(key),
+                }))}
+              />
+            )}
             <button
               type="button"
               className="history-action toolbar-icon"
@@ -1107,7 +1275,7 @@ export default function HistoryView({
                 try { localStorage.setItem("vexar.history.layout", next); } catch {}
               }}
             >
-              <Icon name={layout === "vertical" ? "columns" : "layout"} size={16} />
+              <Icon name={layout === "vertical" ? "sidebar" : "layout"} size={15} />
             </button>
             <button
               type="button"
@@ -1213,6 +1381,10 @@ export default function HistoryView({
             <Icon name="repeat" size={12} />
             Send to Repeater ({selectedIds.size})
           </button>
+          <button onClick={() => void batchSendToIntruder()}>
+            <Icon name="crosshair" size={12} />
+            Send to Intruder ({selectedIds.size})
+          </button>
           {onSendToScanner && (
             <button onClick={() => void runToast(() => Promise.all(Array.from(selectedIds).map((id) => api.getFlow(id))).then(onSendToScanner))}>
               <Icon name="shield" size={12} />
@@ -1270,6 +1442,7 @@ export default function HistoryView({
             selectedIds={selectedIds}
             selId={selId}
             customColScript={customColScript}
+            extraCols={extraCols}
             inScopeOnly={inScopeOnly}
             onSelect={select}
             onContextMenu={setCtx}
@@ -1281,37 +1454,12 @@ export default function HistoryView({
           view ? (
             <div className="split-v h100">
               <div className="toolbar wrap g6">
-                <span className="mono grow trunc" title={view.url}>
+                <span className="mono grow trunc" title={view.url} style={{ minWidth: 160 }}>
                   <b style={{ marginRight: 6 }}>{view.method}</b> {view.url}
                 </span>
-                <button onClick={() => onSendToRepeater(view.id)} title="Send to Repeater (Ctrl+R)">
-                  <Icon name="repeat" size={13} />
-                  Repeater
-                </button>
-                <button onClick={() => onSendToIntruder(view)} title="Send to Intruder (Ctrl+I)">
-                  <Icon name="crosshair" size={13} />
-                  Intruder
-                </button>
-                {onSendToScanner && (
-                  <button onClick={() => onSendToScanner(view)} title="Send to active Scanner (audit this request)">
-                    <Icon name="shield" size={13} />
-                    Scanner
-                  </button>
-                )}
-                <button
-                  onClick={() => setPoc((p) => (p == null ? buildCSRFPoC(view) : null))}
-                  title="Generate an auto-submitting HTML form PoC for this request"
-                >
-                  <Icon name="code" size={13} />
-                  CSRF PoC
-                </button>
-
-              </div>
-
-              <div className="toolbar g8" style={{ paddingTop: 0 }}>
                 <input
-                  className="grow"
-                  placeholder="Add note or tag to this request…"
+                  style={{ width: 190, minWidth: 120 }}
+                  placeholder="Note / tag…"
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && saveAnnotation()}
@@ -1319,7 +1467,13 @@ export default function HistoryView({
                 <SelectMenu
                   ariaLabel="Highlight colour"
                   value={highlight}
-                  onChange={setHighlight}
+                  onChange={(next) => {
+                    setHighlight(next);
+                    void runToast(async () => {
+                      await api.annotateFlow(view.id, comment, next);
+                      refresh();
+                    });
+                  }}
                   options={[
                     { value: "", label: "No highlight" },
                     { value: "red", label: "Red" },
@@ -1330,8 +1484,30 @@ export default function HistoryView({
                     { value: "purple", label: "Purple" },
                   ]}
                 />
-                <button onClick={saveAnnotation} title="Save the note/highlight tag">
-                  Save Tag
+                <button type="button" onClick={saveAnnotation} title="Save note/tag">
+                  Save
+                </button>
+                <button type="button" onClick={() => onSendToRepeater(view.id)} title="Send to Repeater (Ctrl+R)">
+                  <Icon name="repeat" size={13} />
+                  Repeater
+                </button>
+                <button type="button" onClick={() => onSendToIntruder(view)} title="Send to Intruder (Ctrl+I)">
+                  <Icon name="crosshair" size={13} />
+                  Intruder
+                </button>
+                {onSendToScanner && (
+                  <button type="button" onClick={() => onSendToScanner(view)} title="Send to active Scanner (audit this request)">
+                    <Icon name="shield" size={13} />
+                    Scanner
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPoc((p) => (p == null ? buildCSRFPoC(view) : null))}
+                  title="Generate an auto-submitting HTML form PoC for this request"
+                >
+                  <Icon name="code" size={13} />
+                  CSRF PoC
                 </button>
                 <button
                   type="button"

@@ -21,6 +21,7 @@ interface Props {
 }
 
 type Msg = { ok: boolean; text: string } | null;
+type IndexedActivity = { seq: number; item: MCPActivity };
 
 // hideToken lives in lib/opencode.ts (unit-tested); re-exported here so
 // existing imports keep working.
@@ -36,41 +37,64 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [st, setSt] = useState<MCPStatus | null>(null);
   const [scope, setScope] = useState<ScopeConfig | null>(null);
+  const [scopeErr, setScopeErr] = useState("");
   const [newTarget, setNewTarget] = useState("");
-  const [pausedCalls, setPausedCalls] = useState<MCPActivity[] | null>(null);
+  const [pausedCalls, setPausedCalls] = useState<IndexedActivity[] | null>(null);
   const callList = useRef<HTMLDivElement>(null);
   const jumpAfterResume = useRef(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const seqRef = useRef(1);
+  const indexList = (list: MCPActivity[]): IndexedActivity[] =>
+    list.map((item) => ({ seq: seqRef.current++, item }));
   useLayoutEffect(() => {
     if (!pausedCalls && jumpAfterResume.current && callList.current) {
       callList.current.scrollTop = 0;
       jumpAfterResume.current = false;
     }
   }, [pausedCalls]);
-  const [activity, setActivity] = useState<MCPActivity[]>([]);
+  const [activity, setActivity] = useState<IndexedActivity[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
   const [desktopMsg, setDesktopMsg] = useState<Msg>(null);
   const [copied, setCopied] = useState("");
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   const apply = (s: MCPStatus) => {
     setSt(s);
     onStatus(s);
   };
 
+  const syncMCP = () => {
+    api.getMCPStatus().then(apply).catch((e) => setMsg({ ok: false, text: errText(e) }));
+    api
+      .getMCPActivity()
+      .then((a) => setActivity(indexList(a ?? [])))
+      .catch((e) => setMsg({ ok: false, text: `Failed to load MCP call log: ${errText(e)}` }));
+    api
+      .getScope()
+      .then((s) => {
+        setScope(s);
+        setScopeErr("");
+      })
+      .catch((e) => setScopeErr(errText(e)));
+  };
+
   useEffect(() => {
-    const syncMCP = () => {
-      api.getMCPStatus().then(apply).catch((e) => setMsg({ ok: false, text: errText(e) }));
-      api.getMCPActivity().then((a) => setActivity(a ?? [])).catch(() => {});
-      api.getScope().then(setScope).catch(() => {});
-    };
     syncMCP();
     const offActivity = on("mcp:activity", (a: MCPActivity) => {
-      setActivity((list) => [...list.slice(-199), a]);
-      // Keeps the request counter current.
+      setActivity((list) => [...list.slice(-199), { seq: seqRef.current++, item: a }]);
       api.getMCPStatus().then(apply).catch(() => {});
     });
     const offStatus = on("mcp:status", (s: MCPStatus) => apply(s));
-    const offScope = on("scope:changed", (s: ScopeConfig) => setScope(s));
+    const offScope = on("scope:changed", (s: ScopeConfig) => {
+      setScope(s);
+      setScopeErr("");
+    });
     const offLoaded = on("project:loaded", () => {
       setPausedCalls(null);
       setActivity([]);
@@ -134,7 +158,11 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
     }
     if (await copyText(text)) {
       setCopied(key);
-      setTimeout(() => setCopied((k) => (k === key ? "" : k)), 1500);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied((k) => (k === key ? "" : k));
+        copiedTimerRef.current = null;
+      }, 1500);
     } else {
       setMsg({ ok: false, text: "Copy failed in this browser — select the text manually." });
     }
@@ -142,14 +170,25 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
 
   if (!st) {
     return (
-      <div className="pane pad col">
-        {msg ? <p className="err-text">{msg.text}</p> : <p className="dim">Loading…</p>}
+      <div className="pane pad col g8">
+        {msg ? (
+          <div className="sc-alert fs115" role="alert">
+            <span>{msg.text}</span>
+            <button type="button" onClick={syncMCP}>Retry</button>
+          </div>
+        ) : (
+          <p className="dim">Loading…</p>
+        )}
       </div>
     );
   }
 
   const filter = query.trim().toLowerCase();
-  const visibleCalls = (pausedCalls ?? activity).filter(call => (!errorsOnly || call.error) && `${call.tool} ${call.action} ${call.result}`.toLowerCase().includes(filter));
+  const visibleCalls = (pausedCalls ?? activity).filter(
+    ({ item: call }) =>
+      (!errorsOnly || call.error) &&
+      `${call.tool} ${call.action} ${call.result}`.toLowerCase().includes(filter)
+  );
 
   const scopeHosts = scope?.hosts ?? [];
   const safeLevel: MCPLevel = st.level === "readwrite" ? "readwrite" : "read";
@@ -187,7 +226,12 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               {st.fullRaw ? " • Unmasked captures enabled" : ""}.
             </p>
           )}
-          {msg && <p className={msg.ok ? "ok-text" : "err-text"}>{msg.text}</p>}
+          {msg && (
+            <div className={msg.ok ? "ok-text row g8" : "err-text row g8"} role={msg.ok ? "status" : "alert"}>
+              <span>{msg.text}</span>
+              <button type="button" className="btn-xs" onClick={() => setMsg(null)}>Dismiss</button>
+            </div>
+          )}
 
           <fieldset className="mcp-permissions"><legend>Assistant permissions</legend>
             <div className="permission-options">
@@ -253,7 +297,11 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                 <div className="row wrap g6">
                   <b>Target scope</b>
                   {st.allowAllScope && <strong className="mcp-warning">Unrestricted scope</strong>}
-                  {!canSendToTargets ? (
+                  {scopeErr ? (
+                    <span className="err-text grow fs12" role="alert">
+                      Could not load target scope: {scopeErr}
+                    </span>
+                  ) : !canSendToTargets ? (
                     <span className="grow fs12">
                       No target scope defined. Add target hosts below or open Target &gt; Scope before testing.
                     </span>
@@ -264,9 +312,18 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                         <button
                           type="button"
                           title={`Remove ${h}`}
-                          onClick={() => void api.removeTarget(h).then(setScope)}
+                          aria-label={`Remove target ${h}`}
+                          onClick={() =>
+                            void api
+                              .removeTarget(h)
+                              .then((s) => {
+                                setScope(s);
+                                setScopeErr("");
+                              })
+                              .catch((err: unknown) => setMsg({ ok: false, text: errText(err) }))
+                          }
                         >
-                          ×
+                          <Icon name="x" size={11} />
                         </button>
                       </span>
                     ))
@@ -357,19 +414,19 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
           <section className="mcp-advanced">
             <h4><Icon name="alert" size={15} /> Advanced permissions</h4>
           {([
-            [st.allowDelete, "Allow HTTP DELETE requests", "Off by default to prevent unintentional remote resource destruction during automated testing.", (v: boolean) => change(st.enabled, safeLevel, st.mask, v)],
-            [Boolean(st.fullRaw), "Return full, unmasked captures", "Expose unmasked HTTP, OAST, and WebSocket data with higher body limits and without the 500-character preview limit.", (v: boolean) => void changeAutomation(v, st.budget || 500, Boolean(st.unlimitedBudget), v ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0), Boolean(st.allowAllScope))],
-            [Boolean(st.allowAllScope), "Allow testing outside target scope", "Removes the requirement for a host to match target scope before testing.", (v: boolean) => void changeAutomation(Boolean(st.fullRaw), st.budget || 500, Boolean(st.unlimitedBudget), st.maxBodyBytes || 0, v)],
-            [Boolean(st.allowScopeMutation), "Allow changes to scope and proxy settings", "Clients with Read and test access can edit scope rules and change proxy or interception settings.", async (v: boolean) => {
+            ["allowDelete", st.allowDelete, "Allow HTTP DELETE requests", "Off by default to prevent unintentional remote resource destruction during automated testing.", (v: boolean) => change(st.enabled, safeLevel, st.mask, v)],
+            ["fullRaw", Boolean(st.fullRaw), "Return full, unmasked captures", "Expose unmasked HTTP, OAST, and WebSocket data with higher body limits and without the 500-character preview limit.", (v: boolean) => void changeAutomation(v, st.budget || 500, Boolean(st.unlimitedBudget), v ? (st.maxBodyBytes || 524288) : (st.maxBodyBytes || 0), Boolean(st.allowAllScope))],
+            ["allowAllScope", Boolean(st.allowAllScope), "Allow testing outside target scope", "Removes the requirement for a host to match target scope before testing.", (v: boolean) => void changeAutomation(Boolean(st.fullRaw), st.budget || 500, Boolean(st.unlimitedBudget), st.maxBodyBytes || 0, v)],
+            ["allowScopeMutation", Boolean(st.allowScopeMutation), "Allow changes to scope and proxy settings", "Clients with Read and test access can edit scope rules and change proxy or interception settings.", async (v: boolean) => {
               setBusy(true); setMsg(null);
               try { apply(await api.setMCPScopeMutation(v)); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
             }],
-            [st.toolProfile === "focused", `Focused Pentest MCP profile (${st.toolProfile === "focused" ? "61" : "114"} tools active)`, "Advertises only high-leverage pentest tools instead of all 114 tools to save AI context tokens. Reconnect your AI client after toggling to refresh tools/list.", async (v: boolean) => {
+            ["toolProfile", st.toolProfile === "focused", `Focused Pentest MCP profile (${st.toolProfile === "focused" ? "61" : "114"} tools active)`, "Advertises only high-leverage pentest tools instead of all 114 tools to save AI context tokens. Reconnect your AI client after toggling to refresh tools/list.", async (v: boolean) => {
               setBusy(true); setMsg(null);
               try { apply(await api.setMCPToolProfile(v ? "focused" : "full")); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
             }],
-          ] as const).map(([checked, title, desc, onChg]) => (
-            <label key={title} className="mcp-setting">
+          ] as const).map(([key, checked, title, desc, onChg]) => (
+            <label key={key} className="mcp-setting">
               <ToggleSwitch checked={checked} disabled={busy} onChange={(e) => onChg(e.target.checked)} />
               <span><b>{title}</b><span className="dim"> {desc}</span></span>
             </label>
@@ -510,7 +567,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               <h4 className="m0">Recent calls</h4>
               <span className="pill">{visibleCalls.length} shown</span>
               <button type="button" aria-pressed={pausedCalls !== null} onClick={() => setPausedCalls(pausedCalls ? null : activity)}>
-                Pause live view
+                {pausedCalls ? "Resume live view" : "Pause live view"}
               </button>
               <button type="button" onClick={() => {
                 if (pausedCalls) {
@@ -523,6 +580,11 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               <input type="search" className="grow" aria-label="Filter MCP calls" placeholder="Filter by tool, action, or result"
                 value={query} onChange={event => setQuery(event.target.value)} />
               <CheckPill label="Errors only" checked={errorsOnly} onChange={setErrorsOnly} />
+              {(query || errorsOnly) && (
+                <button type="button" onClick={() => { setQuery(""); setErrorsOnly(false); }}>
+                  Reset
+                </button>
+              )}
             </div>
             <div className="mcp-stream-status dim" role="status">
               {pausedCalls ? "Paused · new calls continue arriving" : st.running ? "Live · listening for calls" : "Server offline"}
@@ -537,8 +599,8 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {[...visibleCalls].reverse().map((a, i) => (
-                    <tr key={visibleCalls.length - i}>
+                  {[...visibleCalls].reverse().map(({ seq, item: a }) => (
+                    <tr key={seq}>
                       <td className="dim mono">{new Date(a.at).toLocaleTimeString()}</td>
                       <td className="ai-cell fw6">{a.action}</td>
                       <td className="ai-cell">
@@ -546,7 +608,12 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
                           <summary className={a.error ? "err-text" : "dim"}>{a.error ? "Error" : "Details"}</summary>
                           <div><b>Tool</b> <span title={a.tool}>{a.tool ? a.tool.replace(/_/g, " ").replace(/^./, first => first.toUpperCase()) : "—"}</span> · <time dateTime={a.at}>{new Date(a.at).toLocaleString()}</time></div>
                           <pre>{a.result}</pre>
-                          {!!a.flowId && <button type="button" onClick={() => onOpenFlow(a.flowId!)}>Open in History</button>}
+                          <div className="row g6">
+                            <button type="button" onClick={() => void copy(`call-${seq}`, a.result || "")}>
+                              <Icon name="copy" size={12} /> {copied === `call-${seq}` ? "Copied" : "Copy result"}
+                            </button>
+                            {!!a.flowId && <button type="button" onClick={() => onOpenFlow(a.flowId!)}>Open in History</button>}
+                          </div>
                         </details>
                       </td>
                     </tr>

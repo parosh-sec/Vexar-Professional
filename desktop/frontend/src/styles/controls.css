@@ -26,9 +26,9 @@ input[type="checkbox"].toggle-switch::before {
 }
 input[type="checkbox"].toggle-switch:checked {
   justify-content: flex-end;
-  color: var(--on-accent);
-  background: var(--accent);
-  border-color: var(--accent);
+  color: var(--action-ink);
+  background: var(--action-fill);
+  border-color: var(--action-fill);
 }
 input[type="checkbox"]:indeterminate::before {
   width: 8px;
@@ -87,7 +87,7 @@ button.toolbar-icon {
   min-height: var(--ui-control-h);
   padding-inline: 0;
 }
-input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--on-accent); }
+input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(--action-ink); }
 .select-menu-trigger:disabled, .num-stepper input:disabled, select:disabled { color: var(--text-muted); }
 @media (forced-colors: active) {
   input[type="checkbox"].toggle-switch::before { background: ButtonText; }

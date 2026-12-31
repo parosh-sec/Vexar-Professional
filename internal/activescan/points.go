@@ -449,9 +449,23 @@ func DiscoverPointsWithForced(raw []byte, forced []string) []InsertionPoint {
 // DiscoverPointsForConfig resolves exact user-selected spans, forced substrings,
 // or filtered auto-discovered points for a scan configuration.
 func DiscoverPointsForConfig(raw []byte, cfg Config) []InsertionPoint {
+	return DiscoverPointsForSeed(raw, 0, cfg)
+}
+
+// DiscoverPointsForSeed behaves like DiscoverPointsForConfig, scoping any
+// SelectedPoints carrying a FlowID to that matching seed flow so manual byte
+// offsets from one message never corrupt or blank out other flows in a batch.
+func DiscoverPointsForSeed(raw []byte, flowID int64, cfg Config) []InsertionPoint {
 	if len(cfg.SelectedPoints) > 0 {
 		out := make([]InsertionPoint, 0, len(cfg.SelectedPoints))
+		hasFlowScoped := false
 		for i, sp := range cfg.SelectedPoints {
+			if sp.FlowID > 0 {
+				hasFlowScoped = true
+				if flowID <= 0 || sp.FlowID != flowID {
+					continue
+				}
+			}
 			if sp.Start < 0 || sp.End < sp.Start || sp.End > len(raw) {
 				continue
 			}
@@ -476,7 +490,9 @@ func DiscoverPointsForConfig(raw []byte, cfg Config) []InsertionPoint {
 				Encoding:  encodingForLocation(loc),
 			})
 		}
-		return out
+		if len(out) > 0 || !hasFlowScoped {
+			return out
+		}
 	}
 	pts := DiscoverPointsWithForced(raw, cfg.ForcedPoints)
 	if len(cfg.ForcedPoints) > 0 {

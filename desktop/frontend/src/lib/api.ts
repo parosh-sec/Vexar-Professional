@@ -235,6 +235,9 @@ export interface ResourcePoolSpec {
   name: string;
   concurrency: number;
   requestsPerSec: number;
+  minDelayMs?: number;
+  jitterMs?: number;
+  perHost?: boolean;
 }
 
 export interface StoredCookie {
@@ -588,7 +591,7 @@ export interface Rule {
   replace: string;
   host?: string;
 }
-export interface RulePreview { output: string; steps: { name: string; enabled: boolean; changed: boolean }[]; }
+export interface RulePreview { output: string; steps: { name: string; enabled: boolean; changed: boolean; skippedReason?: string }[]; }
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 
@@ -605,9 +608,10 @@ export interface Finding {
   url: string;
   flowId: number;
   scanTrafficId?: number;
+  scanTaskId?: string;
   evidenceIds?: number[];
   confidenceReason?: string;
-  kind?: "observation" | "lead" | "issue";
+  kind?: "observation" | "lead" | "issue" | "active";
   occurrences?: number;
   /** "ai" when an AI assistant reported it over MCP. */
   source?: string;
@@ -722,6 +726,7 @@ export interface WSSession {
   id: number;
   host: string;
   url: string;
+  source?: "proxy" | "direct" | string;
   open: boolean;
   openedAt: string;
   closedAt?: string;
@@ -859,6 +864,7 @@ export interface ActiveScanTask {
 }
 
 export interface PointSelector {
+  flowId?: number;
   name: string;
   location: string;
   start: number;
@@ -1241,6 +1247,9 @@ interface WailsBackend {
   TamperGetLogs(): Promise<TamperLogEntry[]>;
   TamperClearLogs(): Promise<void>;
   TamperTestRun(): Promise<TamperLogEntry[]>;
+  TamperTestRunCode(code: string): Promise<TamperLogEntry[]>;
+  TamperGetTimeoutMs(): Promise<number>;
+  TamperSetTimeoutMs(ms: number): Promise<void>;
   TamperGetLibrary(): Promise<TamperScriptItem[]>;
   TamperSetLibrary(items: TamperScriptItem[]): Promise<void>;
   ExtractTargetDiscovery(): Promise<DiscoveryItem[]>;
@@ -1409,6 +1418,7 @@ const LIST_METHODS = new Set([
   "oastGetPayloads",
   "tamperGetLogs",
   "tamperTestRun",
+  "tamperTestRunCode",
   "tamperGetLibrary",
   "extractTargetDiscovery",
   "importOpenAPIToRepeater",

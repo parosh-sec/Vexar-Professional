@@ -5,10 +5,12 @@ export type ComparisonMode = "text" | "headers" | "json";
 function parts(text: string): { start: string; headers: string[]; body: string } | null {
   const normalized = text.replace(/\r\n/g, "\n");
   const cut = normalized.indexOf("\n\n");
-  if (cut < 0) return null;
-  const lines = normalized.slice(0, cut).split("\n");
+  const headText = cut < 0 ? normalized : normalized.slice(0, cut);
+  const body = cut < 0 ? "" : normalized.slice(cut + 2);
+  const lines = headText.split("\n");
   if (!/^(?:HTTP\/\d|[A-Z]+\s+\S+\s+HTTP\/\d)/.test(lines[0] || "")) return null;
-  return { start: lines[0], headers: lines.slice(1), body: normalized.slice(cut + 2) };
+  if (cut < 0 && !lines.slice(1).some((l) => l.includes(":"))) return null;
+  return { start: lines[0], headers: lines.slice(1), body };
 }
 
 export function prepareComparison(text: string, mode: ComparisonMode): string {

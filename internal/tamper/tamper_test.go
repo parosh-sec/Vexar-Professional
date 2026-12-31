@@ -179,6 +179,48 @@ function onRequest(req) {
 	}
 }
 
+func TestTamperTestRunCodeIsolatedAndTimeoutSetter(t *testing.T) {
+	eng := NewEngine()
+	if got := eng.TimeoutMs(); got != 50 {
+		t.Fatalf("default TimeoutMs() = %d, want 50", got)
+	}
+	eng.SetTimeoutMs(5)
+	if got := eng.TimeoutMs(); got != 10 {
+		t.Fatalf("clamped low TimeoutMs() = %d, want 10", got)
+	}
+	eng.SetTimeoutMs(9000)
+	if got := eng.TimeoutMs(); got != 5000 {
+		t.Fatalf("clamped high TimeoutMs() = %d, want 5000", got)
+	}
+	eng.SetTimeoutMs(120)
+	if got := eng.TimeoutMs(); got != 120 {
+		t.Fatalf("TimeoutMs() = %d, want 120", got)
+	}
+
+	if err := eng.SetScript(`function onRequest(req) { console.log("LIVE"); }`); err != nil {
+		t.Fatalf("SetScript: %v", err)
+	}
+	eng.SetEnabled(false)
+
+	logs, err := eng.TestRunCode(`function onRequest(req) { console.log("SANDBOX"); }`)
+	if err != nil {
+		t.Fatalf("TestRunCode: %v", err)
+	}
+	var sawSandbox bool
+	for _, entry := range logs {
+		if entry.Message == "SANDBOX" {
+			sawSandbox = true
+		}
+	}
+	if !sawSandbox {
+		t.Fatalf("expected SANDBOX log from TestRunCode, got %+v", logs)
+	}
+	liveCode, liveEnabled := eng.GetScript()
+	if liveEnabled || !strings.Contains(liveCode, "LIVE") {
+		t.Fatalf("TestRunCode mutated live engine: enabled=%v code=%q", liveEnabled, liveCode)
+	}
+}
+
 func TestTamperVexarHTTPBlocksSSRFAndStackOverflow(t *testing.T) {
 	eng := NewEngine()
 	script := `
