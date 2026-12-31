@@ -4,7 +4,7 @@ Current version: **2.7.0**. Update this file for each release rather than creati
 
 ## Version 2.7.0
 
-This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and Chromium companion extension).
+This is a **Linux x64** and **Windows x64** release (Desktop GUI, CLI, `.deb` package, tarballs, Windows `.exe` binaries, and Chromium companion extension).
 
 ### Key Changes in `v2.7.0`
 - **Bug-Bounty Engine & Active Scanner Fixes:** Added per-probe OAST correlation, cross-role classification & IDOR harvesting in `authcompare`, false-positive reduction (`verify.go`, dual-baseline masking, repeatable timing verification, per-check WAF `403` circuit breaker), root-cause `;` → `%3B` encoding in `internal/intruder`, redacted Markdown report export (`export_finding_report`, **114** total / **61** focused MCP tools), and priority hotspot ranking. Fixed `"thorough"` preset alias resolution (`deep` / Level 3), added `ScanTaskID` to findings for cross-task isolation, and added flow-scoped manual insertion-point marking (`DiscoverPointsForSeed`).
@@ -26,6 +26,8 @@ This is a **Linux x64** release (Desktop GUI, CLI, `.deb` package, tarballs, and
 | `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
 | `vexar-cli-v2.7.0-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
 | `vexar-extension-v2.7.0.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
+| `vexar-windows-amd64.exe` | Standalone Windows x64 desktop binary (cross-compiled) | Run `vexar-windows-amd64.exe` on Windows 10/11 with WebView2 Runtime. |
+| `vexar-cli-windows-amd64.exe` | Standalone Windows x64 CLI (cross-compiled) | Run `vexar-cli-windows-amd64.exe -help`. |
 
 ## Version 2.6.3
 
