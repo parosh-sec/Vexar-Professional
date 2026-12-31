@@ -13,7 +13,6 @@ import (
 // literal substrings of file/command output, never of the request itself,
 // and must be absent from the baseline response.
 var cmdOutMarkers = []string{
-	"uid=",
 	"root:x:0:0:",
 	"[extensions]",
 	"Volume in drive",
@@ -89,6 +88,10 @@ func analyzeCmdInjection(base *ProbeResult, defs []ProbeGroup, cfg Config, group
 				continue
 			}
 			body := bodyOf(r)
+			if m := cmdUIDRE.FindString(body); m != "" && !cmdUIDRE.MatchString(baseBody) {
+				return &Analysis{Found: true, Confidence: "certain", Evidence: flatIndex(groups, g, i),
+					Detail: "Command output marker " + strconv.Quote(m) + " elicited by probe " + strconv.Quote(r.Payload) + " at " + pt.Location + " parameter '" + pt.Name + "' (absent from baseline)."}
+			}
 			for _, marker := range cmdOutMarkers {
 				if !strings.Contains(body, marker) || strings.Contains(baseBody, marker) {
 					continue
@@ -125,8 +128,7 @@ func analyzeCmdInjection(base *ProbeResult, defs []ProbeGroup, cfg Config, group
 			if err != nil || secs <= 0 {
 				continue
 			}
-			want := secs
-			if r.Duration.Seconds() >= float64(want)-1 && base.Duration.Seconds() < float64(want)-2 {
+			if timingMatches(base, r, secs) {
 				return &Analysis{Found: true, Confidence: "certain", Evidence: flatIndex(groups, g, i),
 					Detail: "Time-based command injection at " + pt.Location + " parameter '" + pt.Name + "': probe " + strconv.Quote(r.Payload) + " delayed the response to " + r.Duration.String() + "."}
 			}

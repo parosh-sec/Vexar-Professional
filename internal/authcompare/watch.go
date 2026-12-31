@@ -2,6 +2,9 @@ package authcompare
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"path"
 	"sort"
@@ -217,7 +220,7 @@ func (w *Watcher) Observe(ctx context.Context, f *proxy.Flow) bool {
 		w.mu.Unlock()
 		return false
 	}
-	sig := endpointSignature(f.Method, f.Host, f.Path)
+	sig := flowSignature(f)
 	if _, dup := w.seen[sig]; dup {
 		w.mu.Unlock()
 		return false
@@ -261,6 +264,52 @@ func (w *Watcher) Observe(ctx context.Context, f *proxy.Flow) bool {
 	return true
 }
 
+func flowSignature(f *proxy.Flow) string {
+	base := endpointSignature(f.Method, f.Host, f.Path)
+	if f == nil || !strings.EqualFold(f.Method, "POST") {
+		return base
+	}
+	// Distinguish GraphQL operations sharing POST /graphql.
+	if op := graphQLOperationKey(f.Request.Body); op != "" {
+		return base + "#gql:" + op
+	}
+	return base
+}
+
+func graphQLOperationKey(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var payload struct {
+		OperationName string `json:"operationName"`
+		Query         string `json:"query"`
+	}
+	if json.Unmarshal(body, &payload) != nil || strings.TrimSpace(payload.Query) == "" {
+		return ""
+	}
+	if op := strings.TrimSpace(payload.OperationName); op != "" {
+		return op
+	}
+	norm := strings.Join(strings.Fields(payload.Query), " ")
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:6])
+}
+
+func normalizeIDSegments(p string) string {
+	parts := strings.Split(p, "/")
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if uuidSegmentRe.MatchString(seg) {
+			parts[i] = "{uuid}"
+		} else if numericSegmentRe.MatchString(seg) {
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
 func endpointSignature(method, host, rawPath string) string {
 	u, err := url.Parse(rawPath)
 	p := rawPath
@@ -272,6 +321,7 @@ func endpointSignature(method, host, rawPath string) string {
 		}
 		sort.Strings(keys)
 	}
+	p = normalizeIDSegments(p)
 	return strings.ToUpper(method) + "|" + strings.ToLower(host) + "|" + p + "?" + strings.Join(keys, "&")
 }
 

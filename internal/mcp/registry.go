@@ -98,6 +98,7 @@ var focusedPentestTools = map[string]bool{
 	"start_active_scan":       true,
 	"list_active_scans":       true,
 	"get_active_scan_detail":  true,
+	"export_finding_report":   true,
 	"stop_active_scan":        true,
 	"start_crawl_task":        true,
 	"control_crawl_task":      true,

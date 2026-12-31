@@ -120,6 +120,8 @@ func encodeFormValue(p string) string {
 		switch c {
 		case '&':
 			b.WriteString("%26")
+		case ';':
+			b.WriteString("%3B")
 		case '=':
 			b.WriteString("%3D")
 		case '#':

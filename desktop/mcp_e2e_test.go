@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vexar/vexar/internal/mcp"
+	"github.com/vexar/vexar/internal/scanner"
 	"golang.org/x/net/websocket"
 )
 
@@ -349,7 +350,7 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 	}
 	fullCount := listCount("full")
 	focusedCount := listCount("focused")
-	if fullCount != 113 || focusedCount >= fullCount || focusedCount < 50 {
+	if fullCount != 114 || focusedCount != 61 {
 		t.Fatalf("unexpected tool profile counts: full=%d focused=%d", fullCount, focusedCount)
 	}
 	_, _ = app.SetMCPToolProfile("full")
@@ -378,6 +379,21 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 		call("get_active_scan_detail", fmt.Sprintf(`{"run_id":%q,"tx_limit":10}`, runID))
 		call("stop_active_scan", fmt.Sprintf(`{"run_id":%q,"action":"stop"}`, runID))
 	}
+	// Ensure at least one finding exists, then verify export_finding_report.
+	app.scanner.Add(scanner.Finding{
+		RuleID:   "e2e-report",
+		Severity: scanner.High,
+		Title:    "E2E Report Finding",
+		Detail:   "Synthetic finding for report export verification.",
+		Host:     targetHost,
+		URL:      target.URL + "/api/users?id=1",
+		FlowID:   f1,
+	})
+	findings := app.GetFindings()
+	if len(findings) == 0 {
+		t.Fatalf("expected finding for export_finding_report")
+	}
+	call("export_finding_report", fmt.Sprintf(`{"finding_id":%d}`, findings[0].ID))
 
 	// Crawler, Discovery & Browser Verify
 	call("start_crawl_task", fmt.Sprintf(`{"task_id":"e2e-crawl","seed_url":%q,"max_depth":1,"max_pages":3}`, target.URL+"/"))

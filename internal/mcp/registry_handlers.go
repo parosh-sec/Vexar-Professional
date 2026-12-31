@@ -219,6 +219,9 @@ var handlerTable = map[string]Handler{
 	"get_active_scan_detail": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.getActiveScanDetailTool(args)
 	},
+	"export_finding_report": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.exportFindingReportTool(args)
+	},
 	"stop_active_scan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.stopActiveScanTool(args)
 	},

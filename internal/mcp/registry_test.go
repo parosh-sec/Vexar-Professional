@@ -95,7 +95,7 @@ func TestFocusedProfileIsValidSubset(t *testing.T) {
 			t.Fatalf("focused tool %q missing from registry", tl.Name)
 		}
 	}
-	for _, required := range []string{"configure_auth_watch", "get_auth_watch_results", "get_active_scan_detail", "run_auth_compare", "send_request"} {
+	for _, required := range []string{"configure_auth_watch", "get_auth_watch_results", "get_active_scan_detail", "export_finding_report", "run_auth_compare", "send_request"} {
 		if !seen[required] {
 			t.Fatalf("focused profile missing required tool %q", required)
 		}

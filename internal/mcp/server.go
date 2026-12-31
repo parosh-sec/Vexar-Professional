@@ -138,6 +138,7 @@ type Deps struct {
 	ListScanConfigs      func() ([]activescan.SavedConfig, error)
 	DeleteScanConfig     func(name string) error
 	GetActiveScanDetail  func(runID string, txLimit int) (activescan.TaskSnapshot, []activescan.ScanTransaction, error)
+	ExportFindingReport  func(findingID int64) (string, error)
 
 	// Live AuthZ Watch (multi-account background BOLA/BAC replay)
 	ConfigureAuthWatch  func(cfg authcompare.WatchConfig) (authcompare.WatchStatus, error)

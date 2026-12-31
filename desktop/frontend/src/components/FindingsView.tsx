@@ -250,6 +250,13 @@ export default function FindingsView({ onOpenFlow }: Props) {
     });
   };
 
+  const copyMarkdownReport = (f: Finding) =>
+    runStatus("Report export failed", null, async () => {
+      const md = await api.exportFindingReportMarkdown(f.id);
+      const ok = await copyText(md);
+      notify(ok ? "Copied redacted Markdown report." : "Clipboard unavailable.", ok ? "ok" : "error");
+    });
+
   return (
     <div className="split-v findings-view">
       <div className="toolbar wrap bb">
@@ -387,6 +394,7 @@ export default function FindingsView({ onOpenFlow }: Props) {
                           { label: "Mark Resolved", onClick: () => void setStatus(f, "resolved") },
                           { label: "Mark False Positive", onClick: () => void setStatus(f, "false-positive") },
                           { separator: true },
+                          { label: "Copy Report (MD)", icon: "copy", onClick: () => void copyMarkdownReport(f) },
                           { label: "Copy Request URL", icon: "copy", onClick: () => void copyText(f.url || f.host).then((ok) => notify(ok ? "Request URL copied." : "Clipboard unavailable.", ok ? "ok" : "error")) },
                           ...(f.flowId > 0 ? [{ label: `Open Flow #${f.flowId}`, onClick: () => onOpenFlow(f.flowId) }] : []),
                         ],
@@ -457,6 +465,7 @@ export default function FindingsView({ onOpenFlow }: Props) {
                 {selectedFinding.confidence && <span className="pill">{selectedFinding.confidence}</span>}
                 <span className="mono dim trunc" style={{ maxWidth: 420 }}>{selectedFinding.url || selectedFinding.host}</span>
                 <span className="grow" />
+                <button type="button" onClick={() => void copyMarkdownReport(selectedFinding)}>Copy Report (MD)</button>
                 <button type="button" onClick={() => void setStatus(selectedFinding, "confirmed")}>Confirm</button>
                 <button type="button" onClick={() => void setStatus(selectedFinding, "false-positive")}>False Positive</button>
                 {selectedFinding.flowId > 0 && (

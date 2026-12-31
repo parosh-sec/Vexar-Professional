@@ -69,6 +69,16 @@ type SecretLeak struct {
 	Line    int    `json:"line"`
 }
 
+// HotspotInfo highlights a high-value bug-bounty target endpoint ranked by risk signals.
+type HotspotInfo struct {
+	Target   string   `json:"target"`
+	Method   string   `json:"method,omitempty"`
+	Category string   `json:"category"` // "graphql", "auth", "upload", "redirect_ssrf", "object_id", "state_change", "admin"
+	Score    int      `json:"score"`
+	Reasons  []string `json:"reasons"`
+	FlowID   int64    `json:"flow_id,omitempty"`
+}
+
 // Report aggregates extracted surface across one or more flows.
 type Report struct {
 	FlowsAnalyzed int            `json:"flows_analyzed"`
@@ -76,6 +86,7 @@ type Report struct {
 	Params        []ParamInfo    `json:"params"`
 	Endpoints     []EndpointInfo `json:"endpoints"`
 	Leaks         []SecretLeak   `json:"leaks"`
+	Hotspots      []HotspotInfo  `json:"hotspots,omitempty"`
 }
 
 func splitHead(raw []byte) string {
@@ -380,7 +391,170 @@ func ExtractMany(flows []*proxy.Flow) Report {
 		return params[i].Name < params[j].Name
 	})
 	rep.Params = params
+	rep.Hotspots = rankPriorityHotspots(flows, rep.Endpoints)
 	return rep
+}
+
+var (
+	reHotspotUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	reHotspotNum  = regexp.MustCompile(`^\d+$`)
+)
+
+func rankPriorityHotspots(flows []*proxy.Flow, endpoints []EndpointInfo) []HotspotInfo {
+	byKey := map[string]*HotspotInfo{}
+	seenReason := map[string]map[string]bool{}
+
+	add := func(method, target, category string, weight int, reason string, flowID int64) {
+		target = strings.TrimSpace(target)
+		if target == "" {
+			return
+		}
+		normMethod := strings.ToUpper(strings.TrimSpace(method))
+		normTarget := normalizeHotspotTarget(target)
+		key := normMethod + " " + normTarget
+		h, ok := byKey[key]
+		if !ok {
+			h = &HotspotInfo{Target: normTarget, Method: normMethod, Category: category, FlowID: flowID}
+			byKey[key] = h
+			seenReason[key] = map[string]bool{}
+		}
+		if h.FlowID == 0 && flowID > 0 {
+			h.FlowID = flowID
+		}
+		if seenReason[key][reason] {
+			return
+		}
+		seenReason[key][reason] = true
+		h.Score += weight
+		h.Reasons = append(h.Reasons, reason)
+		// Promote primary category to the highest-impact label matched.
+		if hotspotCategoryRank(category) > hotspotCategoryRank(h.Category) {
+			h.Category = category
+		}
+	}
+
+	classifyTarget := func(method, rawURL, contentType string, reqBody []byte, flowID int64) {
+		p := rawURL
+		var q url.Values
+		if u, err := url.Parse(rawURL); err == nil {
+			if u.Path != "" {
+				p = u.Path
+			}
+			q = u.Query()
+		}
+		lowPath := strings.ToLower(p)
+		lowCT := strings.ToLower(contentType)
+		upperMethod := strings.ToUpper(strings.TrimSpace(method))
+
+		if strings.Contains(lowPath, "graphql") || (upperMethod == "POST" && bytes.Contains(bytes.ToLower(reqBody[:min(len(reqBody), 256)]), []byte(`"query"`))) {
+			add(upperMethod, rawURL, "graphql", 55, "GraphQL endpoint/operation", flowID)
+		}
+		for _, tok := range []string{"/login", "/signin", "/signup", "/register", "/oauth", "/token", "/reset", "/forgot", "/verify", "/2fa", "/mfa", "/sso", "/session", "/password"} {
+			if strings.Contains(lowPath, tok) {
+				add(upperMethod, rawURL, "auth", 50, "auth/session route ("+tok+")", flowID)
+				break
+			}
+		}
+		if strings.Contains(lowCT, "multipart/form-data") {
+			add(upperMethod, rawURL, "upload", 45, "multipart file upload", flowID)
+		} else {
+			for _, tok := range []string{"/upload", "/avatar", "/import", "/export", "/attachment", "/file"} {
+				if strings.Contains(lowPath, tok) {
+					add(upperMethod, rawURL, "upload", 40, "file handling route ("+tok+")", flowID)
+					break
+				}
+			}
+		}
+		for _, tok := range []string{"/admin", "/internal", "/debug", "/actuator", "/metrics", "/swagger", "/openapi"} {
+			if strings.Contains(lowPath, tok) {
+				add(upperMethod, rawURL, "admin", 45, "privileged/internal route ("+tok+")", flowID)
+				break
+			}
+		}
+		for qk := range q {
+			lk := strings.ToLower(qk)
+			switch lk {
+			case "url", "uri", "redirect", "redirect_uri", "redirect_url", "next", "return", "return_to", "callback", "dest", "target", "webhook", "fetch", "proxy", "image_url", "avatar_url":
+				add(upperMethod, rawURL, "redirect_ssrf", 40, "redirect/fetch param ("+qk+")", flowID)
+			case "id", "user_id", "userid", "account_id", "accountid", "org_id", "tenant_id", "invoice_id", "order_id", "doc_id":
+				add(upperMethod, rawURL, "object_id", 35, "object identifier param ("+qk+")", flowID)
+			}
+		}
+		for _, seg := range strings.Split(p, "/") {
+			if reHotspotUUID.MatchString(seg) || (reHotspotNum.MatchString(seg) && len(seg) >= 1) {
+				add(upperMethod, rawURL, "object_id", 35, "object ID path segment", flowID)
+				break
+			}
+		}
+		if upperMethod == "POST" || upperMethod == "PUT" || upperMethod == "PATCH" || upperMethod == "DELETE" {
+			add(upperMethod, rawURL, "state_change", 20, "state-changing "+upperMethod+" endpoint", flowID)
+		}
+	}
+
+	for _, f := range flows {
+		if f == nil || f.URL == "" {
+			continue
+		}
+		classifyTarget(f.Method, f.URL, f.Request.Headers.Get("Content-Type"), decodedBody(f.Request), f.ID)
+	}
+	for _, ep := range endpoints {
+		classifyTarget(ep.MethodHint, ep.Target, "", nil, ep.FlowID)
+	}
+
+	out := make([]HotspotInfo, 0, len(byKey))
+	for _, h := range byKey {
+		sort.Strings(h.Reasons)
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		return out[i].Target < out[j].Target
+	})
+	if len(out) > 100 {
+		out = out[:100]
+	}
+	return out
+}
+
+func normalizeHotspotTarget(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	segs := strings.Split(u.Path, "/")
+	for i, s := range segs {
+		switch {
+		case reHotspotUUID.MatchString(s):
+			segs[i] = "{uuid}"
+		case reHotspotNum.MatchString(s) && len(s) >= 1:
+			segs[i] = "{id}"
+		}
+	}
+	u.Path = strings.Join(segs, "/")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.NewReplacer("%7Buuid%7D", "{uuid}", "%7Bid%7D", "{id}").Replace(u.String())
+}
+
+func hotspotCategoryRank(cat string) int {
+	switch cat {
+	case "graphql":
+		return 7
+	case "auth":
+		return 6
+	case "admin":
+		return 5
+	case "upload":
+		return 4
+	case "redirect_ssrf":
+		return 3
+	case "object_id":
+		return 2
+	default:
+		return 1
+	}
 }
 
 func isLikelyTextResponse(ct string, body []byte) bool {

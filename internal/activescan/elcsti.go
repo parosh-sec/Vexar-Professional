@@ -125,7 +125,7 @@ func analyzeELInjection(base *ProbeResult, defs []ProbeGroup, cfg Config, groups
 				continue
 			}
 			secs := extractSleepSeconds(elSleepRE, r.Payload)
-			if timingConfirmed(base, r, secs) {
+			if timingMatches(base, r, secs) {
 				return &Analysis{
 					Found:      true,
 					Confidence: "firm",

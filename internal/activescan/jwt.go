@@ -275,7 +275,7 @@ func jwtAccepted(base, r *ProbeResult) bool {
 			return false
 		}
 	}
-	if similar(r, base) {
+	if similarMasked(base, r, base) {
 		return true
 	}
 	// Baseline was rejected; this probe was accepted.

@@ -852,6 +852,13 @@ var toolDefs = []tool{
 		}, "run_id"), Annotations: readOnly,
 	},
 	{
+		Name: "export_finding_report", Title: "Export redacted Markdown finding report",
+		Description: "Render a submission-ready, credential-redacted Markdown PoC report for a finding ID with curl reproducer and evidence excerpts.",
+		InputSchema: obj(map[string]any{
+			"finding_id": map[string]any{"type": "integer", "minimum": 1},
+		}, "finding_id"), Annotations: readOnly,
+	},
+	{
 		Name: "stop_active_scan", Title: "Control an active scan task (stop, pause, resume)",
 		Description: "Stop (default), pause, or resume an active scan by run_id.",
 		InputSchema: obj(map[string]any{

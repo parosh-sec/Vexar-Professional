@@ -712,6 +712,9 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			}
 			return snap, page.Items, nil
 		},
+		ExportFindingReport: func(findingID int64) (string, error) {
+			return a.ExportFindingReportMarkdown(findingID)
+		},
 		PauseActiveScan: func(runID string, paused bool) error { return a.PauseActiveScan(runID, paused) },
 		StopActiveScan:  func(runID string) error { return a.StopActiveScan(runID) },
 		SetLiveScanTarget: func(t activescan.LiveScanTarget) error {

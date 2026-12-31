@@ -28,13 +28,17 @@ type Runner struct {
 	// scanner so later flows reflecting it raise a finding.
 	OnCanary func(token, sourceURL, param string)
 	// OASTDomain / AttackerHost resolve {{OAST}} / {{ATTACKER_HOST}}
-	// tokens in payloads. Payloads whose tokens cannot be resolved are
-	// skipped (recorded as nil results), never sent literally.
+	// tokens in payloads. When GenerateOAST is set, every blind probe gets
+	// its own unique correlated subdomain tied to (flowID, checkID:loc:param).
+	// Payloads whose tokens cannot be resolved are skipped, never sent literally.
 	OASTDomain   string
 	AttackerHost string
+	GenerateOAST func(flowID int64, contextTag string) string
 	// OnBlindProbe fires after a resolved OAST-bearing probe is sent, so
 	// the launcher can correlate later callbacks into findings.
 	OnBlindProbe func(resolvedPayload string, pt InsertionPoint)
+	// OnBlindProbeDetail receives full attribution metadata for each blind probe.
+	OnBlindProbeDetail func(resolvedPayload, oastDomain string, seed SeedRequest, pt InsertionPoint, chk Check, txID int64)
 	// BrowserVerifier runs a headless-browser navigation for Browser
 	// checks. Nil disables browser checks entirely.
 	BrowserVerifier func(ctx context.Context, url string) (*crawler.VerifyResult, error)
@@ -61,15 +65,18 @@ type Runner struct {
 	auditSeq   atomic.Int64
 	totalDurMs atomic.Int64
 
-	wafMu       sync.Mutex
-	wafTripped  bool
-	wafReason   string
-	wafCancel   context.CancelFunc
-	consec429   int
-	consec403   int
-	last403Len  int
-	seenOrigins sync.Map
-	scanSeeds   []SeedRequest
+	wafMu            sync.Mutex
+	wafTripped       bool
+	wafReason        string
+	wafCancel        context.CancelFunc
+	consec429        int
+	consec403        int
+	last403Len       int
+	waf403ByCheck    map[string]int
+	wafLast403Len    map[string]int
+	wafBlockedChecks map[string]bool
+	seenOrigins      sync.Map
+	scanSeeds        []SeedRequest
 }
 
 type txMeta struct {
@@ -173,6 +180,9 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 	r.consec429 = 0
 	r.consec403 = 0
 	r.last403Len = -1
+	r.waf403ByCheck = map[string]int{}
+	r.wafLast403Len = map[string]int{}
+	r.wafBlockedChecks = map[string]bool{}
 	r.wafMu.Unlock()
 
 	r.ctrlMu.Lock()
@@ -376,6 +386,16 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 		base := r.sendWithMeta(runCtx, limiter, plan.seed, plan.seed.Raw, "", txMeta{
 			AuditItemID: plan.auditItemID, Phase: "baseline",
 		})
+		if base != nil && base.Err == "" && base.Flow != nil && runCtx.Err() == nil {
+			for _, chk := range checks {
+				if !chk.Browser && !chk.Smuggling && !chk.CachePoison && !chk.ProtoPollution && !chk.React2Shell && !chk.WholeSeed {
+					base.Baseline2 = r.sendWithMeta(runCtx, limiter, plan.seed, plan.seed.Raw, "", txMeta{
+						AuditItemID: plan.auditItemID, Phase: "baseline",
+					})
+					break
+				}
+			}
+		}
 		plan.base = base
 		if r.OnAuditItem != nil {
 			baseStatus := 0
@@ -599,6 +619,12 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 }
 
 func (r *Runner) runCheck(ctx context.Context, limiter *pool.Limiter, task *Task, mu *sync.Mutex, plan seedPlan, pt InsertionPoint, chk Check, maxLevel int, cfg Config) {
+	if r.isCheckWAFBlocked(chk.ID) {
+		mu.Lock()
+		task.Counters.ChecksSkipped++
+		mu.Unlock()
+		return
+	}
 	mu.Lock()
 	task.Counters.ChecksStarted++
 	mu.Unlock()
@@ -634,10 +660,10 @@ func (r *Runner) runCheck(ctx context.Context, limiter *pool.Limiter, task *Task
 			}
 		}
 		for _, payload := range payloads {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || r.isCheckWAFBlocked(chk.ID) {
 				return
 			}
-			resolved, blind, ok := r.resolveTokens(payload)
+			resolved, probeOAST, blind, ok := r.resolveTokensForProbe(payload, plan.seed, chk, pt)
 			if !ok {
 				results = append(results, nil)
 				continue
@@ -660,21 +686,41 @@ func (r *Runner) runCheck(ctx context.Context, limiter *pool.Limiter, task *Task
 				PointName:   pt.Name,
 				Phase:       "active",
 			})
-			if (blind || strings.HasSuffix(g.Role, "blind")) && r.OnBlindProbe != nil {
-				r.OnBlindProbe(resolved, pt)
+			if r.isCheckWAFBlocked(chk.ID) {
+				return
+			}
+			if blind || strings.HasSuffix(g.Role, "blind") {
+				if r.OnBlindProbeDetail != nil {
+					var txID int64
+					if res != nil {
+						txID = res.TxID
+					}
+					r.OnBlindProbeDetail(resolved, probeOAST, plan.seed, pt, chk, txID)
+				}
+				if r.OnBlindProbe != nil {
+					r.OnBlindProbe(resolved, pt)
+				}
 			}
 			results = append(results, res)
 			mu.Lock()
 			task.Done++
 			mu.Unlock()
 			r.progress(task)
-			// Early exit for time-based groups: once one probe confirms,
-			// remaining sleep probes would only burn wall-clock time.
+			// Early exit for time-based groups: require a clean control +
+			// repeat sleep confirmation before emitting so transient network
+			// jitter never produces a false-positive finding.
 			if strings.HasSuffix(g.Role, "time") && chk.Analyze != nil {
 				groupResults[gi] = results
 				if a := chk.Analyze(plan.base, chk.Groups, cfg, groupResults, pt); a != nil && a.Found {
-					r.emit(task, mu, plan, pt, chk, a, groupResults)
-					return
+					if r.confirmTimingProbe(ctx, limiter, task, plan, pt, chk, value, resolved) {
+						r.emit(task, mu, plan, pt, chk, a, groupResults)
+						return
+					}
+					// Clear unconfirmed probe so later iterations do not re-trigger on it.
+					if len(results) > 0 {
+						results[len(results)-1] = nil
+						groupResults[gi] = results
+					}
 				}
 			}
 			if r.OnCanary != nil {
@@ -700,28 +746,53 @@ func (r *Runner) runCheck(ctx context.Context, limiter *pool.Limiter, task *Task
 // config. ok=false means a token could not be resolved and the payload
 // must be skipped. blind=true when an OAST domain was embedded.
 func (r *Runner) resolveTokens(payload string) (resolved string, blind, ok bool) {
+	res, _, b, ok := r.resolveTokensForProbe(payload, SeedRequest{}, Check{}, InsertionPoint{})
+	return res, b, ok
+}
+
+// resolveTokensForProbe generates at most one unique correlated OAST domain
+// per probe so callbacks map back to the exact seed, check, and insertion point.
+func (r *Runner) resolveTokensForProbe(payload string, seed SeedRequest, chk Check, pt InsertionPoint) (resolved, oastUsed string, blind, ok bool) {
 	resolved = payload
-	if strings.Contains(resolved, "{{OAST}}") {
-		if r.OASTDomain == "" {
-			return payload, false, false
+	probeOAST := func() string {
+		if oastUsed != "" {
+			return oastUsed
 		}
-		resolved = strings.ReplaceAll(resolved, "{{OAST}}", r.OASTDomain)
+		if r.GenerateOAST != nil {
+			tag := chk.ID
+			if pt.Name != "" {
+				tag = chk.ID + ":" + pt.Location + ":" + pt.Name
+			}
+			if d := strings.TrimSpace(r.GenerateOAST(seed.FlowID, tag)); d != "" {
+				oastUsed = d
+				return oastUsed
+			}
+		}
+		oastUsed = r.OASTDomain
+		return oastUsed
+	}
+	if strings.Contains(resolved, "{{OAST}}") {
+		d := probeOAST()
+		if d == "" {
+			return payload, "", false, false
+		}
+		resolved = strings.ReplaceAll(resolved, "{{OAST}}", d)
 		blind = true
 	}
 	if strings.Contains(resolved, "{{ATTACKER_HOST}}") {
 		host := r.AttackerHost
 		if host == "" {
-			host = r.OASTDomain
+			host = probeOAST()
 		}
 		if host == "" {
-			return payload, false, false
+			return payload, "", false, false
 		}
 		resolved = strings.ReplaceAll(resolved, "{{ATTACKER_HOST}}", host)
 	}
 	if hasRuntimePlaceholder(resolved) {
-		return payload, false, false
+		return payload, "", false, false
 	}
-	return resolved, blind, true
+	return resolved, oastUsed, blind, true
 }
 
 // hasRuntimePlaceholder reports whether s carries an unresolved runtime
@@ -819,11 +890,73 @@ func absDiff(a, b int) int {
 	return b - a
 }
 
-// recordWAFResponse trips an early circuit breaker when probes hit an
-// unmistakable rate-limit or WAF block wall (4 consecutive HTTP 429s or 10
-// consecutive HTTP 403s of matching size) so the scan does not burn its
-// request budget against a static block page.
+func (r *Runner) isCheckWAFBlocked(checkID string) bool {
+	if checkID == "" {
+		return false
+	}
+	r.wafMu.Lock()
+	blocked := r.wafBlockedChecks[checkID]
+	r.wafMu.Unlock()
+	return blocked
+}
+
+// confirmTimingProbe re-verifies a suspected time-based hit with a clean
+// control request followed by a repeat of the winning delay probe. Single-shot
+// latency spikes fail confirmation and are logged rather than reported.
+func (r *Runner) confirmTimingProbe(ctx context.Context, limiter *pool.Limiter, task *Task, plan seedPlan, pt InsertionPoint, chk Check, value, resolved string) bool {
+	secs := timingPayloadSeconds(chk.ID, resolved)
+	if secs <= 0 {
+		return false
+	}
+	ctrl := r.sendWithMeta(ctx, limiter, plan.seed, plan.seed.Raw, "", txMeta{
+		AuditItemID: plan.auditItemID,
+		CheckID:     chk.ID,
+		CheckTitle:  chk.Title,
+		PointID:     pt.ID,
+		PointType:   pt.Location,
+		PointName:   pt.Name,
+		Phase:       "verify_control",
+	})
+	if ctrl == nil || ctrl.Err != "" || ctx.Err() != nil {
+		r.emitEvent(task.ID, "timing_unconfirmed", "info", chk.Title+" timing probe could not be verified (control failed)", resolved, chk.ID, plan.auditItemID, 0)
+		return false
+	}
+	want := time.Duration(secs) * time.Second
+	if ctrl.Duration >= want-1500*time.Millisecond {
+		r.emitEvent(task.ID, "timing_unconfirmed", "info", chk.Title+" timing probe rejected (control response was also slow: "+ctrl.Duration.String()+")", resolved, chk.ID, plan.auditItemID, ctrl.TxID)
+		return false
+	}
+	rep := r.sendWithMeta(ctx, limiter, plan.seed, RenderPoint(plan.seed.Raw, pt, value), resolved, txMeta{
+		AuditItemID: plan.auditItemID,
+		CheckID:     chk.ID,
+		CheckTitle:  chk.Title,
+		PointID:     pt.ID,
+		PointType:   pt.Location,
+		PointName:   pt.Name,
+		Phase:       "verify_timing",
+	})
+	if !timingMatches(ctrl, rep, secs) {
+		var txID int64
+		repDur := "none"
+		if rep != nil {
+			txID = rep.TxID
+			repDur = rep.Duration.String()
+		}
+		r.emitEvent(task.ID, "timing_unconfirmed", "info", chk.Title+" timing probe rejected on repeat (control="+ctrl.Duration.String()+", repeat="+repDur+")", resolved, chk.ID, plan.auditItemID, txID)
+		return false
+	}
+	return true
+}
+
+// recordWAFResponse keeps backward compatibility for global-only callers.
 func (r *Runner) recordWAFResponse(f *proxy.Flow) {
+	r.recordWAFResponseForCheck("", f)
+}
+
+// recordWAFResponseForCheck tracks HTTP 429 rate-limits globally and HTTP 403
+// block walls per check. A single noisy check hitting 10 matching 403s is
+// skipped so other checks keep running; only 3+ blocked checks cancel the scan.
+func (r *Runner) recordWAFResponseForCheck(checkID string, f *proxy.Flow) {
 	if f == nil || f.StatusCode == 0 {
 		return
 	}
@@ -836,7 +969,13 @@ func (r *Runner) recordWAFResponse(f *proxy.Flow) {
 		r.wafMu.Unlock()
 		return
 	}
+	if r.waf403ByCheck == nil {
+		r.waf403ByCheck = map[string]int{}
+		r.wafLast403Len = map[string]int{}
+		r.wafBlockedChecks = map[string]bool{}
+	}
 	var reason string
+	var blockedCheck string
 	switch f.StatusCode {
 	case 429, 503:
 		retryAfter := 1500 * time.Millisecond
@@ -850,8 +989,6 @@ func (r *Runner) recordWAFResponse(f *proxy.Flow) {
 		}
 		if f.StatusCode == 429 {
 			r.consec429++
-			r.consec403 = 0
-			r.last403Len = -1
 			if r.consec429 >= 4 {
 				reason = "WAF circuit breaker: 4 consecutive HTTP 429 Too Many Requests responses — reduce concurrency/RPS or choose a gentler resource pool."
 			}
@@ -864,13 +1001,33 @@ func (r *Runner) recordWAFResponse(f *proxy.Flow) {
 			r.consec403 = 1
 		}
 		r.last403Len = bodyLen
-		if r.consec403 >= 10 {
-			reason = fmt.Sprintf("WAF circuit breaker: 10 consecutive HTTP 403 block responses (~%d B) — target WAF is blocking scan traffic.", bodyLen)
+		if r.consec403 >= 12 {
+			reason = fmt.Sprintf("WAF circuit breaker: %d consecutive HTTP 403 block responses (~%d B) — target WAF is blocking scan traffic.", r.consec403, bodyLen)
+		}
+		if checkID != "" && !r.wafBlockedChecks[checkID] {
+			lastLen, hasLast := r.wafLast403Len[checkID]
+			if !hasLast || absDiff(bodyLen, lastLen) <= 16 {
+				r.waf403ByCheck[checkID]++
+			} else {
+				r.waf403ByCheck[checkID] = 1
+			}
+			r.wafLast403Len[checkID] = bodyLen
+			if r.waf403ByCheck[checkID] >= 10 {
+				r.wafBlockedChecks[checkID] = true
+				blockedCheck = checkID
+				if reason == "" && len(r.wafBlockedChecks) >= 3 {
+					reason = fmt.Sprintf("WAF circuit breaker: %d distinct checks hit HTTP 403 block walls — target WAF is blocking scan traffic.", len(r.wafBlockedChecks))
+				}
+			}
 		}
 	default:
 		r.consec429 = 0
 		r.consec403 = 0
 		r.last403Len = -1
+		if checkID != "" {
+			r.waf403ByCheck[checkID] = 0
+			delete(r.wafLast403Len, checkID)
+		}
 	}
 	cancel := r.wafCancel
 	if reason != "" {
@@ -878,6 +1035,15 @@ func (r *Runner) recordWAFResponse(f *proxy.Flow) {
 		r.wafReason = reason
 	}
 	r.wafMu.Unlock()
+
+	if blockedCheck != "" {
+		r.ctrlMu.Lock()
+		t := r.activeTask
+		r.ctrlMu.Unlock()
+		if t != nil {
+			r.emitEvent(t.ID, "check_waf_blocked", "warn", fmt.Sprintf("Check %s skipped after 10 matching HTTP 403 responses (~%d B)", blockedCheck, bodyLen), "", blockedCheck, "", 0)
+		}
+	}
 	if reason != "" && cancel != nil {
 		cancel()
 	}
@@ -933,7 +1099,7 @@ func (r *Runner) sendWithMeta(ctx context.Context, fallbackLimiter *pool.Limiter
 	if flow != nil && flow.Error != "" {
 		res.Err = flow.Error
 	}
-	r.recordWAFResponse(flow)
+	r.recordWAFResponseForCheck(meta.CheckID, flow)
 
 	const maxTxResp = 256 * 1024
 	var rawResp string

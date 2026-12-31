@@ -101,13 +101,22 @@ func (a *App) StartActiveScan(cfg activescan.Config) (string, error) {
 	if cfg.PoolID != "" {
 		limiter = a.ensurePools().Limiter(cfg.PoolID)
 	}
-	// Resolve OAST domain for blind probes (SSRF/OOB); generated locally
-	// when the caller did not supply one and a client is configured.
+	// Resolve OAST domain fallback and per-probe correlated generator for blind
+	// probes (SSRF/XXE/SQLi/EL/CMD) so callbacks map back to the exact endpoint,
+	// check, and insertion point instead of one shared domain.
 	oastDomain := cfg.OASTDomain
+	var genOAST func(flowID int64, contextTag string) string
 	if client := a.getOASTClient(); client != nil {
-		_ = client.Start()
 		if oastDomain == "" {
-			oastDomain = client.GeneratePayload(0, "activescan")
+			genOAST = func(flowID int64, contextTag string) string {
+				_ = client.Start()
+				if contextTag == "" {
+					contextTag = "activescan"
+				} else {
+					contextTag = "activescan:" + contextTag
+				}
+				return client.GeneratePayload(flowID, contextTag)
+			}
 		}
 	}
 	attackerHost := cfg.AttackerHost
@@ -179,6 +188,7 @@ func (a *App) StartActiveScan(cfg activescan.Config) (string, error) {
 		Limiter:      limiter,
 		OASTDomain:   oastDomain,
 		AttackerHost: attackerHost,
+		GenerateOAST: genOAST,
 		ScopeCheck: func(u string) bool {
 			return a.inScopeURL(u)
 		},
@@ -189,9 +199,10 @@ func (a *App) StartActiveScan(cfg activescan.Config) (string, error) {
 			}
 			return crawler.VerifyInBrowser(ctx, a.ca, proxyAddr, crawler.VerifyRequest{URL: url, WaitMs: 1500})
 		},
-		OnBlindProbe: func(resolved string, pt activescan.InsertionPoint) {
+		OnBlindProbeDetail: func(resolved, probeDomain string, seed activescan.SeedRequest, pt activescan.InsertionPoint, chk activescan.Check, txID int64) {
+			entry := fmt.Sprintf("%s (oast=%s, tx=#%d, check=%s) @ %s '%s'", resolved, probeDomain, txID, chk.ID, pt.Location, pt.Name)
 			blindMu.Lock()
-			blindProbes = append(blindProbes, resolved+" @ "+pt.Location+" '"+pt.Name+"'")
+			blindProbes = append(blindProbes, entry)
 			blindMu.Unlock()
 		},
 		OnCanary: func(token, sourceURL, param string) {

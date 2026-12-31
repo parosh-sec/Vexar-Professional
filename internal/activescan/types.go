@@ -179,11 +179,12 @@ type ProbeGroup struct {
 
 // ProbeResult is one sent probe.
 type ProbeResult struct {
-	TxID     int64
-	Payload  string
-	Flow     *proxy.Flow
-	Duration time.Duration
-	Err      string
+	TxID      int64
+	Payload   string
+	Flow      *proxy.Flow
+	Duration  time.Duration
+	Err       string
+	Baseline2 *ProbeResult // Optional second baseline capture for volatile-line/key masking.
 }
 
 // Analysis is a check's verdict for one insertion point.

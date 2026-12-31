@@ -173,7 +173,7 @@ func analyzeCacheDeception(base *ProbeResult, defs []ProbeGroup, cfg Config, gro
 			if r == nil || r.Err != "" || r.Flow == nil {
 				continue
 			}
-			if statusOf(r) == 200 && similar(r, base) {
+			if statusOf(r) == 200 && similarMasked(base, r, base) {
 				return &Analysis{Found: true, Confidence: "firm", Evidence: flatIndex(groups, g, i),
 					Detail: "Web cache deception pattern at " + pt.Location + " segment '" + pt.Name + "': suffix probe " + strconv.Quote(r.Payload) + " still returned the authenticated baseline page (200, similar body); caches keying on extension may cache it."}
 			}

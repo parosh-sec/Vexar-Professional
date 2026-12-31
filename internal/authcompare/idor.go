@@ -17,6 +17,171 @@ var (
 	uuidSegmentRe    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
+// HarvestIDs extracts concrete UUIDs and non-trivial numeric object IDs from a
+// JSON response body so real cross-account identifiers can be replayed instead
+// of blindly guessing random UUIDs.
+func HarvestIDs(body []byte) []string {
+	if len(body) == 0 {
+		return nil
+	}
+	var parsed any
+	if json.Unmarshal(body, &parsed) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		if id != "" && !seen[id] && len(out) < 64 {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				walk(k, val)
+			}
+		case []any:
+			for _, el := range x {
+				walk(key, el)
+			}
+		case string:
+			s := strings.TrimSpace(x)
+			if uuidSegmentRe.MatchString(s) {
+				add(s)
+			} else if isIdentityKey(key) && numericSegmentRe.MatchString(s) && s != "0" {
+				add(s)
+			}
+		case float64:
+			if isIdentityKey(key) && x == float64(int64(x)) && x > 0 {
+				add(strconv.FormatInt(int64(x), 10))
+			}
+		}
+	}
+	walk("", parsed)
+	return out
+}
+
+// SwapIDsInRequest replaces matching path, query, or top-level JSON IDs with
+// harvested cross-account candidate IDs of the same type (UUID↔UUID, num↔num).
+func SwapIDsInRequest(raw []byte, scheme, host string, candidates []string) [][]byte {
+	if len(candidates) == 0 {
+		return nil
+	}
+	req, err := proxy.ParseRawRequest(raw, scheme, host)
+	if err != nil {
+		return nil
+	}
+	var body []byte
+	if req.Body != nil {
+		var tmp strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := req.Body.Read(buf)
+			if n > 0 {
+				tmp.Write(buf[:n])
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		body = []byte(tmp.String())
+	}
+	var probes [][]byte
+	seen := map[string]bool{}
+	add := func(b []byte) {
+		s := string(b)
+		if len(b) > 0 && !seen[s] {
+			seen[s] = true
+			probes = append(probes, b)
+		}
+	}
+	sameKind := func(orig, cand string) bool {
+		if orig == cand {
+			return false
+		}
+		if uuidSegmentRe.MatchString(orig) {
+			return uuidSegmentRe.MatchString(cand)
+		}
+		if numericSegmentRe.MatchString(orig) {
+			return numericSegmentRe.MatchString(cand)
+		}
+		return false
+	}
+
+	segs := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
+	for i, seg := range segs {
+		for _, cand := range candidates {
+			if !sameKind(seg, cand) {
+				continue
+			}
+			dup := append([]string(nil), segs...)
+			dup[i] = cand
+			c := req.Clone(context.Background())
+			c.URL.Path = "/" + strings.Join(dup, "/")
+			add(proxy.SerializeRequest(c, body))
+		}
+	}
+	q := req.URL.Query()
+	for k, vals := range q {
+		if len(vals) == 0 {
+			continue
+		}
+		for _, cand := range candidates {
+			if !sameKind(vals[0], cand) {
+				continue
+			}
+			nq, _ := url.ParseQuery(req.URL.RawQuery)
+			nq.Set(k, cand)
+			c := req.Clone(context.Background())
+			c.URL.RawQuery = nq.Encode()
+			add(proxy.SerializeRequest(c, body))
+		}
+	}
+	var obj map[string]any
+	if strings.Contains(strings.ToLower(req.Header.Get("Content-Type")), "json") && len(body) > 0 && json.Unmarshal(body, &obj) == nil {
+		for k, v := range obj {
+			if !isIdentityKey(k) {
+				continue
+			}
+			orig := ""
+			isNum := false
+			switch tv := v.(type) {
+			case string:
+				orig = tv
+			case float64:
+				if tv == float64(int64(tv)) {
+					orig = strconv.FormatInt(int64(tv), 10)
+					isNum = true
+				}
+			}
+			if orig == "" {
+				continue
+			}
+			for _, cand := range candidates {
+				if !sameKind(orig, cand) {
+					continue
+				}
+				cloneObj := make(map[string]any, len(obj))
+				maps.Copy(cloneObj, obj)
+				if isNum {
+					if n, perr := strconv.ParseInt(cand, 10, 64); perr == nil {
+						cloneObj[k] = n
+					}
+				} else {
+					cloneObj[k] = cand
+				}
+				if nb, merr := json.Marshal(cloneObj); merr == nil {
+					add(proxy.SerializeRequest(req.Clone(context.Background()), nb))
+				}
+			}
+		}
+	}
+	return probes
+}
+
 func perturbUUID(u string) string {
 	if !uuidSegmentRe.MatchString(u) {
 		return ""

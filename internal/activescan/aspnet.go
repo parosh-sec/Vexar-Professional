@@ -39,7 +39,6 @@ var ssiMarkers = []struct {
 	conf    string
 }{
 	{"root:x:0:0:", "certain"},
-	{"uid=", "certain"},
 	{"DOCUMENT_ROOT=", "firm"},
 	{"SERVER_SOFTWARE=", "firm"},
 }
@@ -58,6 +57,10 @@ func analyzeSSI(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*Pr
 				continue
 			}
 			body := bodyOf(r)
+			if m := cmdUIDRE.FindString(body); m != "" && !cmdUIDRE.MatchString(baseBody) {
+				return &Analysis{Found: true, Confidence: "certain", Evidence: flatIndex(groups, g, i),
+					Detail: "SSI directive executed at " + pt.Location + " parameter '" + pt.Name + "': probe " + strconv.Quote(r.Payload) + " produced marker " + strconv.Quote(m) + " (absent from baseline)."}
+			}
 			for _, m := range ssiMarkers {
 				if strings.Contains(body, m.literal) && !strings.Contains(baseBody, m.literal) {
 					return &Analysis{Found: true, Confidence: m.conf, Evidence: flatIndex(groups, g, i),
@@ -124,7 +127,7 @@ func analyzeViewState(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [
 			// Accepted tamper: same outcome as the clean baseline post
 			// (status equal and body similar). Rejection (MAC failure
 			// error page / status change) is the safe behaviour.
-			if statusOf(r) == statusOf(base) && similar(r, base) {
+			if statusOf(r) == statusOf(base) && similarMasked(base, r, base) {
 				return &Analysis{Found: true, Confidence: "firm", Evidence: flatIndex(groups, g, i),
 					Detail: "ASP.NET ViewState accepted with tampered MAC at " + pt.Location + " parameter '" + pt.Name + "': flipped-byte probe received the same response as the clean baseline, indicating EnableViewStateMac is off or unenforced."}
 			}

@@ -3,7 +3,6 @@ package activescan
 import (
 	"regexp"
 	"strconv"
-	"time"
 
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/scanner"
@@ -63,22 +62,7 @@ func statusOf(r *ProbeResult) int {
 }
 
 func similar(a, b *ProbeResult) bool {
-	if a == nil || b == nil || a.Flow == nil || b.Flow == nil {
-		return false
-	}
-	if statusOf(a) != statusOf(b) {
-		return false
-	}
-	la, lb := len(bodyOf(a)), len(bodyOf(b))
-	diff := la - lb
-	if diff < 0 {
-		diff = -diff
-	}
-	limit := (la + lb) / 20 // 5%
-	if limit < 10 {
-		limit = 10
-	}
-	return diff <= limit
+	return similarMasked(nil, a, b)
 }
 
 func analyzeSQLi(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*ProbeResult, pt InsertionPoint) *Analysis {
@@ -122,10 +106,10 @@ func analyzeSQLi(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*P
 			continue
 		}
 		// Both probes erroring identically is a WAF/500 wall, not boolean SQLi.
-		if statusOf(tr) >= 500 && statusOf(fa) >= 500 && similar(tr, fa) {
+		if statusOf(tr) >= 500 && statusOf(fa) >= 500 && similarMasked(base, tr, fa) {
 			continue
 		}
-		if similar(tr, base) && !similar(fa, tr) {
+		if similarMasked(base, tr, base) && !similarMasked(base, fa, tr) {
 			return &Analysis{Found: true, Confidence: "firm", Evidence: idxOf(g, 0),
 				Detail: "Boolean differential at " + pt.Location + " parameter '" + pt.Name + "': true-condition probe (" + strconv.Quote(tr.Payload) + ") matches baseline while false-condition (" + strconv.Quote(fa.Payload) + ") diverges (status " + itoa(statusOf(tr)) + "→" + itoa(statusOf(fa)) + ", length " + itoa(len(bodyOf(tr))) + "→" + itoa(len(bodyOf(fa))) + ")."}
 		}
@@ -144,8 +128,7 @@ func analyzeSQLi(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*P
 			if secs <= 0 {
 				continue
 			}
-			want := time.Duration(secs) * time.Second
-			if r.Duration >= want-1 && (base == nil || base.Duration < want-2) {
+			if timingMatches(base, r, secs) {
 				return &Analysis{Found: true, Confidence: "firm", Evidence: idxOf(g, i),
 					Detail: "Time-based SQLi at " + pt.Location + " parameter '" + pt.Name + "': probe " + strconv.Quote(r.Payload) + " delayed the response to " + r.Duration.String() + "."}
 			}

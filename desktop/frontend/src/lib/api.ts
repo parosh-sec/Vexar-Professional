@@ -1086,6 +1086,7 @@ interface WailsBackend {
   ClearFindings(): Promise<void>;
   ExportHAR(): Promise<void>;
   SaveFindingsCSV(csv: string): Promise<string>;
+  ExportFindingReportMarkdown(findingId: number): Promise<string>;
   BeginHistoryFile(format: string): Promise<string>;
   AppendHistoryFile(token: string, chunk: string): Promise<void>;
   FinishHistoryFile(token: string, commit: boolean): Promise<string>;

@@ -57,7 +57,7 @@ var ssrfCheck = Check{
 				"http://metadata.google.internal/computeMetadata/v1/",
 			)...,
 		)},
-		{Level: 3, Role: "ssrfblind", Payloads: []string{
+		{Level: 2, Role: "ssrfblind", Payloads: []string{
 			"http://{{OAST}}/blind-ssrf",
 			"https://{{OAST}}/blind-ssrf",
 		}},
@@ -95,10 +95,11 @@ func analyzeSSRF(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*P
 				}
 			}
 			// Differential-only evidence is tentative, and never when the
-			// response merely echoes the probe URL back. Redirect statuses
-			// are routing artifacts (path cleaning, canonicalisation), not
-			// fetched content, so they never count as differential evidence.
-			if st := statusOf(r); tentative == nil && st != statusOf(base) && (st < 300 || st >= 400) && !strings.Contains(body, r.Payload) {
+			// response merely echoes the probe URL back, returns a redirect,
+			// or returns a client/WAF rejection (400/401/403/404/405/422/429).
+			// Also suppress if baseline captures themselves drifted in status.
+			baseStable := base.Baseline2 == nil || base.Baseline2.Flow == nil || statusOf(base) == statusOf(base.Baseline2)
+			if st := statusOf(r); baseStable && tentative == nil && st != statusOf(base) && !isSSRFNonEvidenceStatus(st) && !strings.Contains(body, r.Payload) {
 				bl, rl := len(baseBody), len(body)
 				diff := rl - bl
 				if diff < 0 {
@@ -115,6 +116,19 @@ func analyzeSSRF(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*P
 		return firm
 	}
 	return tentative
+}
+
+// isSSRFNonEvidenceStatus filters out routing, validation, auth, and WAF
+// statuses that commonly appear when injecting URLs into query/body params.
+func isSSRFNonEvidenceStatus(st int) bool {
+	if st >= 300 && st < 400 {
+		return true
+	}
+	switch st {
+	case 400, 401, 403, 404, 405, 422, 429:
+		return true
+	}
+	return false
 }
 
 // openRedirectCheck is the Phase-6 companion: Location-header host matching

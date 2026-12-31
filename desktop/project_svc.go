@@ -11,6 +11,8 @@ import (
 	"github.com/vexar/vexar/internal/project"
 	"github.com/vexar/vexar/internal/proxy"
 	"github.com/vexar/vexar/internal/repeater"
+	"github.com/vexar/vexar/internal/report"
+	"github.com/vexar/vexar/internal/scanner"
 	"github.com/vexar/vexar/internal/tamper"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -33,6 +35,79 @@ func (a *App) ExportHAR() error {
 // SaveFindingsCSV saves the filtered CSV prepared by the Findings view.
 func (a *App) SaveFindingsCSV(csv string) (string, error) {
 	return a.saveCSV(csv, "Export Findings CSV", "vexar-findings.csv")
+}
+
+// ExportFindingReportMarkdown renders a redacted, submission-ready Markdown PoC
+// report for the given finding ID using captured flow and active-scan evidence.
+func (a *App) ExportFindingReportMarkdown(findingID int64) (string, error) {
+	var target *scanner.Finding
+	for _, f := range a.scanner.Findings() {
+		if f.ID == findingID {
+			cp := f
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return "", fmt.Errorf("finding %d not found", findingID)
+	}
+	var ev report.EvidenceInput
+	ev.Host = target.Host
+	var baseFlowRaw string
+	if target.FlowID > 0 {
+		if fl, ok := a.store.Get(target.FlowID); ok && fl != nil {
+			ev.Scheme = fl.Scheme
+			if ev.Host == "" {
+				ev.Host = fl.Host
+			}
+			ev.RawRequest = string(fl.Request.Raw)
+			ev.RawResponse = string(fl.Response.Raw)
+			baseFlowRaw = string(fl.Response.Raw)
+		}
+	}
+	if target.ScanTrafficID > 0 {
+		if rawReq, rawResp, found := a.findScanTxForFinding(*target); found {
+			ev.RawRequest = rawReq
+			ev.RawResponse = rawResp
+			if baseFlowRaw != "" {
+				ev.BaselineExcerpt = baseFlowRaw
+			}
+		}
+	}
+	return report.FormatFindingMarkdown(*target, ev), nil
+}
+
+func (a *App) findScanTxForFinding(f scanner.Finding) (rawReq, rawResp string, ok bool) {
+	a.scanMu.Lock()
+	runs := make([]*scanRunState, 0, len(a.scanRuns))
+	for _, r := range a.scanRuns {
+		runs = append(runs, r)
+	}
+	a.scanMu.Unlock()
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		run.mu.Lock()
+		for _, tx := range run.txs {
+			if tx.TxID == f.ScanTrafficID && strings.EqualFold(tx.Host, f.Host) && (f.URL == "" || tx.URL == f.URL) {
+				req, resp := tx.RawRequest, tx.RawResponse
+				run.mu.Unlock()
+				return req, resp, true
+			}
+		}
+		run.mu.Unlock()
+	}
+	if db := a.scanDB(); db != nil {
+		if snaps, err := db.ListScanTasks(50); err == nil {
+			for _, sn := range snaps {
+				if tx, found, err := db.GetScanTransaction(sn.Task.ID, f.ScanTrafficID); err == nil && found {
+					if strings.EqualFold(tx.Host, f.Host) && (f.URL == "" || tx.URL == f.URL) {
+						return tx.RawRequest, tx.RawResponse, true
+					}
+				}
+			}
+		}
+	}
+	return "", "", false
 }
 
 // SaveHistoryExport saves a History export using a native file chooser.

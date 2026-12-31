@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**113 tools** — every one has a handler and is covered by the registry contract test.
+**114 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -26,6 +26,7 @@
 | `decode_jwt` | read | Decode a JWT header, payload claims, algorithm, and signature presence. |
 | `delete_scan_config` | write | Remove a configuration from the library by name. |
 | `disconnect_websocket` | write | Close a connection opened with connect_websocket. |
+| `export_finding_report` | read | Render a submission-ready, credential-redacted Markdown PoC report for a finding ID with curl reproducer and evidence excerpts. |
 | `export_har` | read | Write every captured flow as a HAR archive to path, or return the HAR document inline when path is omitted (bounded by max_bytes). |
 | `extract_attack_surface` | read | Deterministically parse HTML forms (action, method, inputs, CSRF indicators), URL/JSON/form parameters, JS fetch/axios/XHR API routes, and secret indicators from captured flows. |
 | `extract_target_discovery` | read | Mine captured traffic for deduplicated API routes, secrets/tokens, and interesting HTML/JS comments. |

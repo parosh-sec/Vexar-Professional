@@ -136,6 +136,26 @@ func (s *Server) getActiveScanDetailTool(args json.RawMessage) toolResult {
 	}
 }
 
+func (s *Server) exportFindingReportTool(args json.RawMessage) toolResult {
+	if s.deps.ExportFindingReport == nil {
+		return errorResult("export_finding_report unavailable in this session")
+	}
+	var a struct {
+		FindingID int64 `json:"finding_id"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.FindingID <= 0 {
+		return errorResult("finding_id must be a positive integer")
+	}
+	md, err := s.deps.ExportFindingReport(a.FindingID)
+	if err != nil {
+		return errorResult("export_finding_report: %s", err.Error())
+	}
+	return toolResult{
+		Content:           []map[string]string{{"type": "text", "text": md}},
+		StructuredContent: map[string]any{"finding_id": a.FindingID, "markdown": md},
+	}
+}
+
 func (s *Server) setLiveScanTargetTool(args json.RawMessage) toolResult {
 	if !s.canEdit() {
 		return errorResult("set_live_scan_target requires read-and-test access")

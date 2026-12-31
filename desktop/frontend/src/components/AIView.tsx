@@ -364,7 +364,7 @@ export default function AIView({ onStatus, onOpenTargets, onOpenFlow }: Props) {
               setBusy(true); setMsg(null);
               try { apply(await api.setMCPScopeMutation(v)); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
             }],
-            [st.toolProfile === "focused", `Focused Pentest MCP profile (${st.toolProfile === "focused" ? "60" : "113"} tools active)`, "Advertises only high-leverage pentest tools instead of all 113 tools to save AI context tokens. Reconnect your AI client after toggling to refresh tools/list.", async (v: boolean) => {
+            [st.toolProfile === "focused", `Focused Pentest MCP profile (${st.toolProfile === "focused" ? "61" : "114"} tools active)`, "Advertises only high-leverage pentest tools instead of all 114 tools to save AI context tokens. Reconnect your AI client after toggling to refresh tools/list.", async (v: boolean) => {
               setBusy(true); setMsg(null);
               try { apply(await api.setMCPToolProfile(v ? "focused" : "full")); } catch (err: any) { setMsg({ ok: false, text: String(err?.message ?? err) }); } finally { setBusy(false); }
             }],

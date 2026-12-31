@@ -389,6 +389,8 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Read Live AuthZ Watch results"
 	case "get_active_scan_detail":
 		return "Inspected active scan detail"
+	case "export_finding_report":
+		return "Exported finding Markdown report"
 	case "jwt_attack_variants":
 		return "Generated JWT attack variants"
 	case "import_openapi":

@@ -92,6 +92,7 @@ var argsFor = map[string]func(s *Server) string{
 	"start_active_scan":          fixed(`{"flow_ids":[1],"preset":"balanced"}`),
 	"list_active_scans":          fixed(`{}`),
 	"get_active_scan_detail":     fixed(`{"run_id":"1","tx_limit":10}`),
+	"export_finding_report":      fixed(`{"finding_id":1}`),
 	"stop_active_scan":           fixed(`{"run_id":"1"}`),
 	"set_live_scan_target":       fixed(`{"host":"app.target.com","preset":"balanced"}`),
 	"remove_live_scan_target":    fixed(`{"host":"app.target.com"}`),

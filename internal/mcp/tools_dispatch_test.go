@@ -298,6 +298,9 @@ func fullFakeDeps() Deps {
 		GetActiveScanDetail: func(runID string, txLimit int) (activescan.TaskSnapshot, []activescan.ScanTransaction, error) {
 			return activescan.TaskSnapshot{Task: activescan.Task{ID: runID, Status: "completed"}}, []activescan.ScanTransaction{{TaskID: runID, Method: "GET", URL: "https://app.target.com/"}}, nil
 		},
+		ExportFindingReport: func(findingID int64) (string, error) {
+			return "# [HIGH] Example finding\n", nil
+		},
 		ConfigureAuthWatch: func(cfg authcompare.WatchConfig) (authcompare.WatchStatus, error) {
 			return authcompare.WatchStatus{Enabled: cfg.Enabled, InScopeOnly: cfg.InScopeOnly, SkipStatic: cfg.SkipStatic, RoleCount: len(cfg.Roles)}, nil
 		},

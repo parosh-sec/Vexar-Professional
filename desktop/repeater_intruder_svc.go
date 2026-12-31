@@ -1266,16 +1266,21 @@ func (a *App) buildAttack(cfg IntruderConfig) (*intruder.Attack, *intruder.Templ
 		for _, p := range set {
 			if strings.Contains(p, "{{") {
 				if rv == nil {
-					oastDomain := ""
+					var genOAST func(param string) string
 					if client := a.getOASTClient(); client != nil {
-						_ = client.Start()
-						oastDomain = client.GeneratePayload(0, "intruder")
+						genOAST = func(param string) string {
+							_ = client.Start()
+							tag := "intruder"
+							if param != "" {
+								tag = "intruder:" + param
+							}
+							return client.GeneratePayload(0, tag)
+						}
 					}
 					rv = &intruder.ResolveVars{
 						TargetScheme: cfg.Scheme,
 						TargetHost:   cfg.Host,
-						OASTDomain:   oastDomain,
-						AttackerHost: oastDomain,
+						GenerateOAST: genOAST,
 					}
 				}
 				break

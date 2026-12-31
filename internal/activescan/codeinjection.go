@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/vexar/vexar/internal/intruder"
 	"github.com/vexar/vexar/internal/scanner"
@@ -310,7 +309,7 @@ func analyzeCodeInjection(base *ProbeResult, defs []ProbeGroup, groups [][]*Prob
 				if secs <= 0 {
 					continue
 				}
-				if timingConfirmed(base, r, secs) {
+				if timingMatches(base, r, secs) {
 					return &Analysis{
 						Found:      true,
 						Confidence: "firm",
@@ -349,20 +348,5 @@ func extractSleepSeconds(re *regexp.Regexp, payload string) int {
 }
 
 func timingConfirmed(base, probe *ProbeResult, secs int) bool {
-	if probe == nil || secs <= 0 {
-		return false
-	}
-	want := time.Duration(secs) * time.Second
-	if probe.Duration < want-300*time.Millisecond {
-		return false
-	}
-	if base != nil {
-		if base.Duration >= want-1500*time.Millisecond {
-			return false
-		}
-		if probe.Duration < base.Duration+want-500*time.Millisecond {
-			return false
-		}
-	}
-	return true
+	return timingMatches(base, probe, secs)
 }

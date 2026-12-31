@@ -73,6 +73,9 @@ type Options struct {
 	LookupFlow  func(id int64) (*proxy.Flow, bool)
 	CheckTarget func(host string) error
 	OnReplay    func(role RoleSpec, baseline *proxy.Flow, result *proxy.Flow)
+	// RefreshRole, when set, is called once per role if a replay receives 401/403
+	// so rotating tokens or CSRF headers can be refreshed cleanly.
+	RefreshRole func(ctx context.Context, role RoleSpec) (RoleSpec, error)
 }
 
 // Run replays the specified flow IDs across each role and compares responses.
@@ -121,12 +124,22 @@ func Run(ctx context.Context, opts Options, roles []RoleSpec, flowIDs []int64) (
 			if err := ctx.Err(); err != nil {
 				return rows, err
 			}
-			modRaw := ApplyRoleHeaders(f.Request.Raw, role)
+			activeRole := role
+			modRaw := ApplyRoleHeaders(f.Request.Raw, activeRole)
 			resFlow := opts.Sender.SendWithOptions(ctx, modRaw, f.Scheme, f.Host, proxy.SendOptions{
 				SkipSession: true,
 			})
+			if opts.RefreshRole != nil && !activeRole.Unauthenticated && resFlow != nil && (resFlow.StatusCode == 401 || resFlow.StatusCode == 403) {
+				if refreshed, rerr := opts.RefreshRole(ctx, activeRole); rerr == nil {
+					activeRole = refreshed
+					modRaw = ApplyRoleHeaders(f.Request.Raw, activeRole)
+					resFlow = opts.Sender.SendWithOptions(ctx, modRaw, f.Scheme, f.Host, proxy.SendOptions{
+						SkipSession: true,
+					})
+				}
+			}
 			if opts.OnReplay != nil {
-				opts.OnReplay(role, f, resFlow)
+				opts.OnReplay(activeRole, f, resFlow)
 			}
 			if resFlow == nil || resFlow.Error != "" {
 				errMsg := "request failed"
@@ -142,7 +155,7 @@ func Run(ctx context.Context, opts Options, roles []RoleSpec, flowIDs []int64) (
 				continue
 			}
 			rBody := resFlow.Response.Body
-			verdict, reason := ClassifyOutcome(f.StatusCode, f.Response.DecodedBody(), resFlow.StatusCode, resFlow.Response.DecodedBody())
+			verdict, reason := ClassifyCrossRoleOutcome(f.StatusCode, f.Response.DecodedBody(), resFlow.StatusCode, resFlow.Response.DecodedBody())
 			row.Outcomes = append(row.Outcomes, Outcome{
 				RoleName:        role.Name,
 				StatusCode:      resFlow.StatusCode,
@@ -189,6 +202,43 @@ func ClassifyOutcome(baseStatus int, baseBody []byte, testStatus int, testBody [
 		return "SAME_ACCESS", fmt.Sprintf("HTTP %d and body size within tolerance (%d vs %d B)", testStatus, testLen, baseLen)
 	}
 	return "DIFF", fmt.Sprintf("HTTP %d matches, body length shifted (%d vs %d B)", testStatus, testLen, baseLen)
+}
+
+// ClassifyCrossRoleOutcome compares a different role's replay of the SAME
+// endpoint against the baseline role's response. Unlike same-user IDOR probing
+// (where differing object IDs prove horizontal access), cross-role BOLA requires
+// checking for soft-200 denials and verifying whether baseline owner/identity
+// values actually leaked instead of the caller's own record.
+func ClassifyCrossRoleOutcome(baseStatus int, baseBody []byte, testStatus int, testBody []byte) (verdict string, reason string) {
+	if testStatus == 401 || testStatus == 403 {
+		return "DENIED", fmt.Sprintf("HTTP %d rejected access", testStatus)
+	}
+	if testStatus != baseStatus {
+		return "DIFF", fmt.Sprintf("status changed %d -> %d", baseStatus, testStatus)
+	}
+
+	var baseJSON, testJSON any
+	baseIsJSON := len(bytes.TrimSpace(baseBody)) > 0 && json.Unmarshal(baseBody, &baseJSON) == nil
+	testIsJSON := len(bytes.TrimSpace(testBody)) > 0 && json.Unmarshal(testBody, &testJSON) == nil
+	if baseIsJSON && testIsJSON {
+		if reason := softDenialReason(baseJSON, testJSON); reason != "" {
+			return "DENIED", reason
+		}
+		baseSig := jsonShape(baseJSON)
+		testSig := jsonShape(testJSON)
+		if baseSig == testSig {
+			matched, differed := compareJSONIdentityFields(baseJSON, testJSON)
+			if len(matched) == 0 && len(differed) > 0 {
+				return "DIFF", fmt.Sprintf("HTTP %d schema matches, but identity fields differ (%s) — likely caller's own record", testStatus, strings.Join(differed, ", "))
+			}
+			if len(matched) > 0 {
+				return "SAME_ACCESS", fmt.Sprintf("HTTP %d, JSON schema, and owner fields match baseline (%s)", testStatus, strings.Join(matched, ", "))
+			}
+			return "SAME_ACCESS", fmt.Sprintf("HTTP %d and JSON schema match baseline", testStatus)
+		}
+		return "DIFF", fmt.Sprintf("HTTP %d matches, but JSON structure differs", testStatus)
+	}
+	return ClassifyOutcome(baseStatus, baseBody, testStatus, testBody)
 }
 
 // ApplyRoleHeaders rewrites raw HTTP/1.1 request bytes to apply a role's cookies,
@@ -266,6 +316,121 @@ func ApplyRoleHeaders(raw []byte, role RoleSpec) []byte {
 	out.WriteString("\r\n")
 	b := []byte(out.String())
 	return append(b, body...)
+}
+
+func softDenialReason(baseJSON, testJSON any) string {
+	tMap, ok := testJSON.(map[string]any)
+	if !ok {
+		return ""
+	}
+	bMap, _ := baseJSON.(map[string]any)
+	// GraphQL errors array absent from baseline.
+	if tErrs, ok := tMap["errors"].([]any); ok && len(tErrs) > 0 {
+		bErrs, _ := bMap["errors"].([]any)
+		if len(bErrs) == 0 {
+			return "HTTP 200 returned GraphQL errors absent from baseline"
+		}
+	}
+	// Explicit boolean false flag on success/ok absent from baseline.
+	for _, k := range []string{"success", "ok", "authorized"} {
+		if tv, ok := tMap[k].(bool); ok && !tv {
+			if bv, bok := bMap[k].(bool); !bok || bv {
+				return fmt.Sprintf("HTTP 200 returned %s=false", k)
+			}
+		}
+	}
+	denyPhrases := []string{"unauthorized", "forbidden", "access denied", "permission denied", "not authorized", "authentication required", "invalid token", "login required", "insufficient permissions"}
+	for _, k := range []string{"error", "message", "detail", "reason"} {
+		sv, ok := tMap[k].(string)
+		if !ok || sv == "" {
+			continue
+		}
+		bs, _ := bMap[k].(string)
+		low := strings.ToLower(sv)
+		bLow := strings.ToLower(bs)
+		for _, p := range denyPhrases {
+			if strings.Contains(low, p) && !strings.Contains(bLow, p) {
+				return fmt.Sprintf("HTTP 200 soft denial (%s contains %q)", k, p)
+			}
+		}
+	}
+	return ""
+}
+
+func isIdentityKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	switch low {
+	case "id", "uuid", "guid", "sub", "email", "username", "user", "login", "phone", "account", "owner", "org", "tenant", "customer":
+		return true
+	}
+	return strings.HasSuffix(low, "_id") || strings.HasSuffix(low, "id") ||
+		strings.HasSuffix(low, "_uuid") || strings.HasSuffix(low, "email") ||
+		strings.HasSuffix(low, "_email") || strings.HasSuffix(low, "username")
+}
+
+func compareJSONIdentityFields(baseJSON, testJSON any) (matched []string, differed []string) {
+	bIds := map[string]string{}
+	tIds := map[string]string{}
+	var collect func(prefix string, v any, out map[string]string)
+	collect = func(prefix string, v any, out map[string]string) {
+		switch x := v.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				pathKey := k
+				if prefix != "" {
+					pathKey = prefix + "." + k
+				}
+				val := x[k]
+				switch sv := val.(type) {
+				case string:
+					if isIdentityKey(k) && len(strings.TrimSpace(sv)) >= 3 {
+						out[pathKey] = sv
+					}
+				case float64:
+					if isIdentityKey(k) && sv != 0 {
+						out[pathKey] = fmt.Sprintf("%v", sv)
+					}
+				case map[string]any, []any:
+					collect(pathKey, val, out)
+				}
+			}
+		case []any:
+			limit := min(len(x), 3)
+			for i := 0; i < limit; i++ {
+				collect(fmt.Sprintf("%s[%d]", prefix, i), x[i], out)
+			}
+		}
+	}
+	collect("", baseJSON, bIds)
+	collect("", testJSON, tIds)
+	keys := make([]string, 0, len(bIds))
+	for k := range bIds {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		tv, ok := tIds[k]
+		if !ok {
+			continue
+		}
+		if bIds[k] == tv {
+			matched = append(matched, k)
+		} else {
+			differed = append(differed, k)
+		}
+	}
+	if len(matched) > 4 {
+		matched = matched[:4]
+	}
+	if len(differed) > 4 {
+		differed = differed[:4]
+	}
+	return matched, differed
 }
 
 func jsonShape(v any) string {

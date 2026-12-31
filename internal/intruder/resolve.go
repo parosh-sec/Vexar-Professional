@@ -12,8 +12,11 @@ import (
 // Only uppercase underscore tokens are recognised so that ${jndi:...} payloads
 // survive untouched.
 type ResolveVars struct {
-	OASTDomain    string
-	OASTURL       string
+	OASTDomain string
+	OASTURL    string
+	// GenerateOAST, when set, mints a fresh correlated OAST domain per payload
+	// so callbacks map back to the exact Intruder payload row.
+	GenerateOAST  func(param string) string
 	AttackerHost  string
 	TargetScheme  string
 	TargetHost    string
@@ -44,6 +47,20 @@ var placeholderRE = regexp.MustCompile(`\{\{([A-Z0-9_]+)(?::([^}]+))?\}\}`)
 // left intact and reported, never silently dropped.
 func ResolvePayload(tpl string, v ResolveVars) (string, []string) {
 	var unresolved []string
+	var probeOAST string
+	getOAST := func() string {
+		if probeOAST != "" {
+			return probeOAST
+		}
+		if v.GenerateOAST != nil {
+			if d := strings.TrimSpace(v.GenerateOAST(v.Param)); d != "" {
+				probeOAST = d
+				return probeOAST
+			}
+		}
+		probeOAST = v.OASTDomain
+		return probeOAST
+	}
 	out := placeholderRE.ReplaceAllStringFunc(tpl, func(m string) string {
 		sub := placeholderRE.FindStringSubmatch(m)
 		key := sub[1]
@@ -55,22 +72,27 @@ func ResolvePayload(tpl string, v ResolveVars) (string, []string) {
 		}
 		switch key {
 		case "OAST":
-			if v.OASTDomain == "" {
+			d := getOAST()
+			if d == "" {
 				unresolved = append(unresolved, "OAST")
 				return m
 			}
-			return v.OASTDomain
+			return d
 		case "OAST_URL":
 			if v.OASTURL != "" {
 				return v.OASTURL
 			}
-			if v.OASTDomain == "" {
+			d := getOAST()
+			if d == "" {
 				unresolved = append(unresolved, "OAST_URL")
 				return m
 			}
-			return "http://" + v.OASTDomain
+			return "http://" + d
 		case "ATTACKER_HOST":
 			if v.AttackerHost == "" {
+				if d := getOAST(); d != "" {
+					return d
+				}
 				unresolved = append(unresolved, "ATTACKER_HOST")
 				return m
 			}

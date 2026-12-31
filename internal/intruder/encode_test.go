@@ -7,8 +7,8 @@ import (
 
 func TestEncodeFormPreservesXSS(t *testing.T) {
 	e := NewPayloadEncoder(EncoderAuto, CtxQuery, 0)
-	got := e.Encode(`<script>alert(1)</script>&x=1`)
-	if strings.Contains(got, "&") || strings.Contains(got, "=") {
+	got := e.Encode(`<script>alert(1)</script>&x=1;id`)
+	if strings.Contains(got, "&") || strings.Contains(got, "=") || strings.Contains(got, ";") {
 		t.Fatalf("structural characters not encoded: %q", got)
 	}
 	if !strings.Contains(got, "<script>") {

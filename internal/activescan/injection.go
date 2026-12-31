@@ -116,10 +116,10 @@ func analyzeXPath(base *ProbeResult, defs []ProbeGroup, cfg Config, groups [][]*
 		if tr == nil || fa == nil || tr.Err != "" || fa.Err != "" {
 			continue
 		}
-		if statusOf(tr) >= 500 && statusOf(fa) >= 500 && similar(tr, fa) {
+		if statusOf(tr) >= 500 && statusOf(fa) >= 500 && similarMasked(base, tr, fa) {
 			continue
 		}
-		if similar(tr, base) && !similar(fa, tr) {
+		if similarMasked(base, tr, base) && !similarMasked(base, fa, tr) {
 			return &Analysis{Found: true, Confidence: "firm", Evidence: flatIndex(groups, g, 0),
 				Detail: "XPath boolean differential at " + pt.Location + " parameter '" + pt.Name + "': true-condition probe matches baseline while false-condition diverges (status " + itoa(statusOf(tr)) + "→" + itoa(statusOf(fa)) + ")."}
 		}
