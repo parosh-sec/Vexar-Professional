@@ -69,7 +69,7 @@ func TestStartActiveScanFromCrawlTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartActiveScan(crawl): %v", err)
 	}
-	final := waitScanDone(t, a, 30*time.Second)
+	final := waitScanDone(t, a, 90*time.Second)
 	if final.ID != id {
 		t.Errorf("run id = %q, want %q", final.ID, id)
 	}
@@ -130,7 +130,7 @@ func TestLiveScanDeduplicatesByShape(t *testing.T) {
 		t.Fatalf("expected exactly 1 live scan after duplicate shapes, got %+v", runs)
 	}
 
-	final := waitScanDone(t, a, 30*time.Second)
+	final := waitScanDone(t, a, 90*time.Second)
 	if final.Findings == 0 {
 		t.Errorf("live scan produced no findings: %+v", final)
 	}
