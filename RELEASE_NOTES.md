@@ -1,6 +1,27 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.7.0**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.7.1**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.7.1
+
+This is a **Linux x64** and **Windows x64** release (Desktop GUI, CLI, `.deb` package, tarballs, Windows `.exe` binaries, and Chromium companion extension).
+
+### Key Changes in `v2.7.1`
+- **MCP WebSocket & Scope Fixes:** Aligned `connect_websocket` with MCP `AllowAllScope` (`connectWebSocketInternal`), keeping strict `Target > Scope` enforcement for Desktop UI connections. Added `wait_for_ws_frame` (`115` total MCP tools, `61` focused) with `after_index`, case-insensitive `pattern`, `direction`, and `timeout_ms` support so agents no longer need to busy-poll `get_websocket_frames`. Regenerated `docs/MCP_TOOLS.md`.
+- **MCP Compressed Diff Fix & CI Stability:** Updated `summarizeFlowDiff` (`internal/mcp/tools_actions.go`) to decode gzip/deflate response bodies via `DecodedBody()` before diffing. Updated `.github/workflows/ci.yml` to build `desktop/frontend` before `desktop-go` `go vet`/`go test` (`//go:embed all:frontend/dist`), passed `presets=true` to `search_wordlists` in `TestMCPAllToolkitsEndToEnd`, and increased `waitScanDone` timeout to `90s` in `TestStartActiveScanFromCrawlTask` for clean CI `-race` runners.
+
+### Release Artifacts (`v2.7.1`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.7.1_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.7.1_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.7.1-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.7.1-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.7.1.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
+| `vexar-windows-amd64.exe` | Standalone Windows x64 desktop binary (cross-compiled) | Run `vexar-windows-amd64.exe` on Windows 10/11 with WebView2 Runtime. |
+| `vexar-cli-windows-amd64.exe` | Standalone Windows x64 CLI (cross-compiled) | Run `vexar-cli-windows-amd64.exe -help`. |
 
 ## Version 2.7.0
 
