@@ -478,7 +478,7 @@ func (s *Server) summarizeFlowDiff(base, cur *proxy.Flow) (string, map[string]an
 		}
 	}
 
-	textA, textB := string(base.Response.Body), string(cur.Response.Body)
+	textA, textB := string(base.Response.DecodedBody()), string(cur.Response.DecodedBody())
 	if s.maskingEnabled() {
 		textA = s.secrets.maskPayload(textA)
 		textB = s.secrets.maskPayload(textB)
