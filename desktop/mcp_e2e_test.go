@@ -449,7 +449,7 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 	call("manage_repeater", `{"action":"list"}`)
 	call("manage_scripts", `{"action":"bambda_list"}`)
 	call("manage_sequencer", `{"action":"status"}`)
-	call("search_wordlists", `{"query":"xss"}`)
+	call("search_wordlists", `{"query":"xss","presets":true}`)
 	call("manage_wordlists", `{"action":"presets"}`)
 
 	harPath := filepath.Join(t.TempDir(), "e2e.har")
