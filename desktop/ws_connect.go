@@ -18,6 +18,10 @@ import (
 // arbitrary endpoint, automatically injecting Cookie Jar / Session cookies
 // when no explicit Cookie header is set.
 func (a *App) ConnectWebSocket(rawURL string, headers map[string]string) (int64, error) {
+	return a.connectWebSocketInternal(rawURL, headers, false)
+}
+
+func (a *App) connectWebSocketInternal(rawURL string, headers map[string]string, allowAllScope bool) (int64, error) {
 	a.mu.Lock()
 	p := a.proxy
 	a.mu.Unlock()
@@ -28,8 +32,10 @@ func (a *App) ConnectWebSocket(rawURL string, headers map[string]string) (int64,
 	if err != nil || u.Host == "" {
 		return 0, errors.New("invalid WebSocket URL")
 	}
-	if err := a.checkTarget(u.Host); err != nil {
-		return 0, err
+	if !allowAllScope {
+		if err := a.checkTarget(u.Host); err != nil {
+			return 0, err
+		}
 	}
 	h := http.Header{}
 	for k, v := range headers {

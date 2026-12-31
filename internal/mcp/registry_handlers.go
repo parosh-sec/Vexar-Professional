@@ -59,6 +59,9 @@ var handlerTable = map[string]Handler{
 	"get_websocket_frames": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.getWebSocketFrames(args)
 	},
+	"wait_for_ws_frame": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.waitForWSFrame(ctx, args)
+	},
 	"get_websocket_frame_bytes": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.getWebSocketFrameBytes(args)
 	},

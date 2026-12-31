@@ -60,6 +60,17 @@ var parityToolDefs = []tool{
 		}, "session_id"), Annotations: recorder,
 	},
 	{
+		Name: "wait_for_ws_frame", Title: "Wait for a matching WebSocket frame",
+		Description: "Wait up to timeout_ms for a WebSocket frame on session_id at index >= after_index matching optional pattern (case-insensitive substring) and direction (client/server). Eliminates busy-polling get_websocket_frames.",
+		InputSchema: obj(map[string]any{
+			"session_id":  map[string]any{"type": "integer"},
+			"after_index": map[string]any{"type": "integer", "minimum": 0, "description": "Only match frames with index >= after_index (default 0)."},
+			"pattern":     map[string]any{"type": "string", "description": "Optional case-insensitive substring to match in frame text."},
+			"direction":   map[string]any{"type": "string", "enum": []string{"client", "server"}, "description": "Optional direction filter (client or server)."},
+			"timeout_ms":  map[string]any{"type": "integer", "minimum": 1, "maximum": 30000, "description": "Maximum wait time in milliseconds (default 5000, max 30000)."},
+		}, "session_id"), Annotations: readOnly,
+	},
+	{
 		Name: "replay_websocket_frame", Title: "Replay a captured WebSocket frame (optionally edited)",
 		Description: "Send-to-Repeater for WebSockets: replay one captured frame into its live session, optionally with edited text/data or a replace_from/replace_to substitution. Use it to test a captured message under modified input.",
 		InputSchema: obj(map[string]any{

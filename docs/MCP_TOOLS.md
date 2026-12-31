@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**114 tools** — every one has a handler and is covered by the registry contract test.
+**115 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -121,3 +121,4 @@
 | `transform_data` | read | Losslessly run chained encoding, compression, or hashing transformations (url_encode, url_decode, base64_encode, base64_decode, base64url_encode, base64url_decode, hex_encode, hex_decode, html_encode, html_decode, gzip_compress, gzip_decompress, md5, sha1, sha256, hmac_sha256, json_escape, unicode_escape). |
 | `update_repeater_request` | write | Replace a tab's raw request and optionally its target. Sending is separate. Requires read-and-test access. |
 | `verify_intruder_result` | write | Replay one Intruder result request in VEXAR's headless browser and report dialogs, DOM-XSS findings, console errors and CSP violations. A dialog or DOM finding upgrades a reflected payload to a confirmed XSS. Cookies and form fields are carried over from the captured request. |
+| `wait_for_ws_frame` | read | Wait up to timeout_ms for a WebSocket frame on session_id at index >= after_index matching optional pattern (case-insensitive substring) and direction (client/server). Eliminates busy-polling get_websocket_frames. |

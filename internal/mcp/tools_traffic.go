@@ -8,6 +8,7 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vexar/vexar/internal/history"
@@ -796,6 +797,92 @@ func (s *Server) getWebSocketFrames(args json.RawMessage) toolResult {
 		return textResult("%s", b.String())
 	}
 	return errorResult("WebSocket session #%d not found", a.SessionID)
+}
+
+func (s *Server) waitForWSFrame(ctx context.Context, args json.RawMessage) toolResult {
+	if s.deps.WebSockets == nil {
+		return errorResult("WebSocket capture is unavailable")
+	}
+	var a struct {
+		SessionID  int64  `json:"session_id"`
+		AfterIndex int    `json:"after_index"`
+		Pattern    string `json:"pattern"`
+		Direction  string `json:"direction"`
+		TimeoutMs  int    `json:"timeout_ms"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.SessionID <= 0 || a.AfterIndex < 0 {
+		return errorResult("valid session_id and nonnegative after_index are required")
+	}
+	if a.TimeoutMs <= 0 {
+		a.TimeoutMs = 5000
+	}
+	if a.TimeoutMs > 30000 {
+		a.TimeoutMs = 30000
+	}
+	wantDir := strings.ToLower(strings.TrimSpace(a.Direction))
+	wantPat := strings.ToLower(a.Pattern)
+	deadline := time.Now().Add(time.Duration(a.TimeoutMs) * time.Millisecond)
+
+	for {
+		var foundSession bool
+		for _, session := range s.deps.WebSockets() {
+			if session.ID != a.SessionID {
+				continue
+			}
+			foundSession = true
+			for idx := a.AfterIndex; idx < len(session.Frames); idx++ {
+				frame := session.Frames[idx]
+				if wantDir != "" && !strings.HasPrefix(strings.ToLower(frame.Direction), wantDir) {
+					continue
+				}
+				if wantPat != "" && !strings.Contains(strings.ToLower(frame.Text), wantPat) {
+					continue
+				}
+				body := fmt.Sprintf("[binary or control frame, %d bytes]", frame.Length)
+				if frame.Text != "" {
+					body = frame.Text
+					if s.maskingEnabled() {
+						body = s.secrets.maskPayload(body)
+					}
+					limit := 2000
+					if s.opts().FullRaw {
+						limit = s.maxBody(nil)
+					}
+					body = wrapUntrustedBlock("WS_FRAME", clip(body, limit))
+				}
+				return toolResult{
+					Content: []map[string]string{{"type": "text", "text": fmt.Sprintf("Matched frame #%d (%s %s) on session #%d:\n%s", idx, frame.Direction, frame.Opcode, a.SessionID, body)}},
+					StructuredContent: map[string]any{
+						"matched":    true,
+						"session_id": a.SessionID,
+						"index":      idx,
+						"direction":  frame.Direction,
+						"opcode":     frame.Opcode,
+						"length":     frame.Length,
+					},
+				}
+			}
+			break
+		}
+		if !foundSession {
+			return errorResult("WebSocket session #%d not found", a.SessionID)
+		}
+		if time.Now().After(deadline) {
+			return toolResult{
+				Content: []map[string]string{{"type": "text", "text": fmt.Sprintf("Timed out after %dms waiting for matching frame on session #%d.", a.TimeoutMs, a.SessionID)}},
+				StructuredContent: map[string]any{
+					"matched":    false,
+					"session_id": a.SessionID,
+					"timed_out":  true,
+				},
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errorResult("cancelled while waiting for WebSocket frame")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func hostOnly(authority string) string {

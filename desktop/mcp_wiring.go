@@ -814,7 +814,12 @@ func (a *App) attachParityDeps(d *mcp.Deps) {
 	d.ParseJWKSToPEM = a.ParseJWKSToPEM
 
 	d.SendWSBatch = a.SendWSBatch
-	d.ConnectWebSocket = a.ConnectWebSocket
+	d.ConnectWebSocket = func(rawURL string, headers map[string]string) (int64, error) {
+		a.mcpMu.Lock()
+		allowAll := a.mcpCfg.AllowAllScope
+		a.mcpMu.Unlock()
+		return a.connectWebSocketInternal(rawURL, headers, allowAll)
+	}
 	d.DisconnectWebSocket = a.DisconnectWebSocket
 	d.GetWSFrame = func(sessionID int64, index int) (mcp.WebSocketFrame, bool) {
 		v, ok := a.ws.Frame(sessionID, index)

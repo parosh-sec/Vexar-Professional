@@ -155,6 +155,8 @@ func describeCall(name string, args json.RawMessage) string {
 		return "Listed WebSocket sessions"
 	case "get_websocket_frames":
 		return "Read WebSocket frames"
+	case "wait_for_ws_frame":
+		return "Waited for WebSocket frame"
 	case "oast_generate_payload":
 		return "Generated OAST callback payload"
 	case "oast_get_interactions":

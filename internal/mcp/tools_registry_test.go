@@ -33,6 +33,7 @@ var argsFor = map[string]func(s *Server) string{
 	"control_intruder_run":      fixed(`{"action":"pause","run_id":"1"}`),
 	"send_websocket_frame":      fixed(`{"session_id":1,"opcode":"text","data":"aGVsbG8="}`),
 	"get_websocket_frames":      fixed(`{"session_id":1}`),
+	"wait_for_ws_frame":         fixed(`{"session_id":1,"timeout_ms":100}`),
 	"get_websocket_frame_bytes": fixed(`{"session_id":1,"index":0}`),
 	"start_crawl_task":          fixed(`{"seed_url":"https://app.target.com/"}`),
 	"control_crawl_task":        fixed(`{"action":"status"}`),
