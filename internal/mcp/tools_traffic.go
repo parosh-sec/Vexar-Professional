@@ -438,6 +438,9 @@ func (s *Server) getScope() toolResult {
 		}
 	}
 	budgetLeft := s.budget(o) - s.Sent()
+	if o.UnlimitedBudget {
+		budgetLeft = -1
+	}
 	if o.Level == LevelReadWrite {
 		budgetStr := fmt.Sprintf("Requests left this session: %d.", budgetLeft)
 		if o.UnlimitedBudget {

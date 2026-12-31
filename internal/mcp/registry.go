@@ -119,6 +119,7 @@ var focusedPentestTools = map[string]bool{
 	"browser_verify":          true,
 	"list_websocket_sessions": true,
 	"get_websocket_frames":    true,
+	"wait_for_ws_frame":       true,
 	"connect_websocket":       true,
 	"send_websocket_frame":    true,
 	"send_ws_batch":           true,
