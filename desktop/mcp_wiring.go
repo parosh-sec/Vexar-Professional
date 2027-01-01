@@ -356,6 +356,58 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			}
 			return crawler.VerifyInBrowser(ctx, a.ca, proxyAddr, req)
 		},
+		BrowserNavigate: func(ctx context.Context, targetURL string, visible bool) (*crawler.BrowserDelta, error) {
+			var proxyAddr string
+			if st := a.GetStatus(); st.Running {
+				proxyAddr = st.Addr
+			}
+			beforeID := a.maxHistoryFlowID()
+			delta, err := a.getAgentBrowser().Navigate(ctx, targetURL, crawler.AgentBrowserOptions{
+				CA:        a.ca,
+				ProxyAddr: proxyAddr,
+				Visible:   visible,
+				ScopeCheck: func(u string) bool {
+					return a.inScopeURL(u)
+				},
+			})
+			if delta != nil {
+				delta.FlowIDs = a.historyFlowIDsAfter(beforeID)
+			}
+			return delta, err
+		},
+		BrowserSnapshot: func(ctx context.Context) (*crawler.BrowserDelta, error) {
+			return a.getAgentBrowser().Snapshot(ctx)
+		},
+		BrowserInteract: func(ctx context.Context, req crawler.InteractRequest) (*crawler.BrowserDelta, error) {
+			beforeID := a.maxHistoryFlowID()
+			delta, err := a.getAgentBrowser().Interact(ctx, req)
+			if delta != nil {
+				delta.FlowIDs = a.historyFlowIDsAfter(beforeID)
+			}
+			return delta, err
+		},
+		BrowserWait: func(ctx context.Context, req crawler.WaitRequest) (*crawler.BrowserDelta, error) {
+			beforeID := a.maxHistoryFlowID()
+			delta, err := a.getAgentBrowser().Wait(ctx, req)
+			if delta != nil {
+				delta.FlowIDs = a.historyFlowIDsAfter(beforeID)
+			}
+			return delta, err
+		},
+		BrowserEval: func(ctx context.Context, js string) (any, *crawler.BrowserDelta, error) {
+			beforeID := a.maxHistoryFlowID()
+			val, delta, err := a.getAgentBrowser().Eval(ctx, js)
+			if delta != nil {
+				delta.FlowIDs = a.historyFlowIDsAfter(beforeID)
+			}
+			return val, delta, err
+		},
+		BrowserState: func(ctx context.Context, req crawler.BrowserStateRequest) (*crawler.BrowserStateResult, error) {
+			return a.getAgentBrowser().State(ctx, req)
+		},
+		BrowserScreenshot: func(ctx context.Context, fullPage bool) (*crawler.BrowserScreenshotResult, error) {
+			return a.getAgentBrowser().Screenshot(ctx, fullPage)
+		},
 		StopIntruder: a.StopIntruder,
 		StopIntruderRun: func(runID string) {
 			if runID == "" {

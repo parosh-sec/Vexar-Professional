@@ -350,7 +350,7 @@ func TestMCPAllToolkitsEndToEnd(t *testing.T) {
 	}
 	fullCount := listCount("full")
 	focusedCount := listCount("focused")
-	if fullCount != 115 || focusedCount != 62 {
+	if fullCount != 122 || focusedCount != 69 {
 		t.Fatalf("unexpected tool profile counts: full=%d focused=%d", fullCount, focusedCount)
 	}
 	_, _ = app.SetMCPToolProfile("full")

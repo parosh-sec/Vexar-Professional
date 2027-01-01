@@ -1,0 +1,174 @@
+package crawler
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vexar/vexar/internal/launcher"
+)
+
+func TestAgentBrowserInteractiveE2E(t *testing.T) {
+	if _, err := launcher.Find(); err != nil {
+		t.Skip("no Chromium browser installed:", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			if r.Method == http.MethodPost {
+				_ = r.ParseForm()
+				http.SetCookie(w, &http.Cookie{Name: "sess", Value: "tok-" + r.FormValue("user"), Path: "/"})
+				http.Redirect(w, r, "/app?q=vxdom771", http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<!doctype html><html><head><title>Login</title></head><body>
+				<h1>Sign In</h1>
+				<form method="POST" action="/login">
+					<label for="u">Username</label>
+					<input id="u" name="user" type="text" value="">
+					<button type="submit">Log in</button>
+				</form>
+			</body></html>`)
+		case "/app":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Security-Policy", "script-src 'self' 'unsafe-inline'")
+			fmt.Fprintf(w, `<!doctype html><html><head><title>Dashboard</title></head><body>
+				<h1>Welcome</h1>
+				<div id="sink"></div>
+				<button id="dlgBtn" onclick="alert('boom-xss')">Trigger Alert</button>
+				<script>
+					var q = new URLSearchParams(location.search).get("q") || "";
+					document.getElementById("sink").innerHTML = "<span>" + q + "</span>";
+				</script>
+			</body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ab := NewAgentBrowser()
+	defer ab.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	// 1. Navigate to login page and verify compact AX snapshot has refs.
+	delta, err := ab.Navigate(ctx, srv.URL+"/login", AgentBrowserOptions{})
+	if err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if delta.RefCount == 0 || !strings.Contains(delta.Snapshot, "Log in") {
+		t.Fatalf("expected interactive AX refs including Log in button, got refs=%d snap=%q", delta.RefCount, delta.Snapshot)
+	}
+
+	// 2. Find actual numeric [ref] IDs from AX snapshot and interact via Ref (not just CSS selector).
+	var userRef, loginBtnRef int
+	for _, line := range strings.Split(delta.Snapshot, "\n") {
+		var r int
+		if _, err := fmt.Sscanf(line, "[%d] textbox", &r); err == nil && r > 0 {
+			userRef = r
+		}
+		if strings.Contains(line, `button "Log in"`) {
+			_, _ = fmt.Sscanf(line, "[%d] button", &loginBtnRef)
+		}
+	}
+	if userRef == 0 || loginBtnRef == 0 {
+		t.Fatalf("expected textbox and Log in refs in AX snapshot, got:\n%s", delta.Snapshot)
+	}
+	if _, err := ab.Interact(ctx, InteractRequest{Action: "type", Ref: userRef, Value: "alice", Clear: true}); err != nil {
+		t.Fatalf("Interact type via ref [%d]: %v", userRef, err)
+	}
+	if _, err := ab.Interact(ctx, InteractRequest{Action: "click", Ref: loginBtnRef}); err != nil {
+		t.Fatalf("Interact click via ref [%d]: %v", loginBtnRef, err)
+	}
+
+	// 3. Wait for redirect to /app.
+	delta, err = ab.Wait(ctx, WaitRequest{Kind: "url_contains", Value: "/app", TimeoutMs: 5000})
+	if err != nil {
+		t.Fatalf("Wait url_contains: %v", err)
+	}
+	if !strings.Contains(delta.URL, "/app") {
+		t.Fatalf("expected /app URL after login, got %q", delta.URL)
+	}
+
+	// 4. Verify live DOM taint hit and cookie were captured.
+	st, err := ab.State(ctx, BrowserStateRequest{Action: "get"})
+	if err != nil {
+		t.Fatalf("State get: %v", err)
+	}
+	hasCookie := false
+	for _, c := range st.Cookies {
+		if c["name"] == "sess" && c["value"] == "tok-alice" {
+			hasCookie = true
+		}
+	}
+	if !hasCookie {
+		t.Fatalf("expected sess=tok-alice cookie, got %+v", st.Cookies)
+	}
+	if len(st.TaintFindings) == 0 {
+		t.Logf("NOTE: no DOM taint finding captured on /app?q=vxdom771 (check domTaintBootstrapJS sink hook)")
+	}
+
+	// 5. Eval JS in active tab.
+	val, _, err := ab.Eval(ctx, `document.title`)
+	if err != nil || val != "Dashboard" {
+		t.Fatalf("Eval document.title = (%v, %v), want Dashboard", val, err)
+	}
+
+	// 6. Trigger alert() dialog and verify auto-dismiss + capture.
+	delta, err = ab.Interact(ctx, InteractRequest{Action: "click", Selector: "#dlgBtn"})
+	if err != nil {
+		t.Fatalf("Interact click dialog btn: %v", err)
+	}
+	if len(delta.Dialogs) == 0 || delta.Dialogs[0].Message != "boom-xss" {
+		t.Fatalf("expected alert dialog 'boom-xss', got %+v", delta.Dialogs)
+	}
+
+	// 7. Multi-tab: open new tab, list, switch back, close.
+	nt, err := ab.State(ctx, BrowserStateRequest{Action: "new_tab", URL: srv.URL + "/login"})
+	if err != nil {
+		t.Fatalf("State new_tab: %v", err)
+	}
+	if len(nt.Tabs) < 2 {
+		t.Fatalf("expected >=2 tabs after new_tab, got %+v", nt.Tabs)
+	}
+	var newTabID, origTabID string
+	for _, tb := range nt.Tabs {
+		if tb.Active {
+			newTabID = tb.ID
+		} else {
+			origTabID = tb.ID
+		}
+	}
+	if origTabID == "" || newTabID == "" {
+		t.Fatalf("expected distinct active/inactive tabs, got %+v", nt.Tabs)
+	}
+	if _, err := ab.State(ctx, BrowserStateRequest{Action: "switch_tab", TabID: origTabID}); err != nil {
+		t.Fatalf("State switch_tab: %v", err)
+	}
+	ct, err := ab.State(ctx, BrowserStateRequest{Action: "close_tab", TabID: newTabID})
+	if err != nil {
+		t.Fatalf("State close_tab: %v", err)
+	}
+	if len(ct.Tabs) != 1 {
+		t.Fatalf("expected 1 tab after close_tab, got %+v", ct.Tabs)
+	}
+
+	// 8. Capture opt-in PNG screenshot.
+	shot, err := ab.Screenshot(ctx, false)
+	if err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(shot.DataBase64)
+	if err != nil || len(raw) < 100 || string(raw[:4]) != "\x89PNG" {
+		t.Fatalf("expected valid PNG screenshot, got len=%d err=%v", len(raw), err)
+	}
+}

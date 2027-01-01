@@ -25,6 +25,13 @@ var argsFor = map[string]func(s *Server) string{
 	"send_request":            fixed(`{"raw":"GET / HTTP/1.1\r\nHost: app.target.com\r\n\r\n","scheme":"https","host":"app.target.com"}`),
 	"send_race_group":         fixed(`{"targets":[{"raw":"GET / HTTP/1.1\r\nHost: app.target.com\r\n\r\n","scheme":"https","host":"app.target.com"}],"mode":"single_packet"}`),
 	"browser_verify":          fixed(`{"url":"https://app.target.com/"}`),
+	"browser_navigate":        fixed(`{"url":"https://app.target.com/"}`),
+	"browser_snapshot":        fixed(`{}`),
+	"browser_interact":        fixed(`{"action":"click","selector":"a"}`),
+	"browser_wait":            fixed(`{"kind":"idle","timeout_ms":100}`),
+	"browser_eval":            fixed(`{"expression":"1+1"}`),
+	"browser_state":           fixed(`{"action":"get"}`),
+	"browser_screenshot":      fixed(`{}`),
 	"get_intruder_flow":       fixed(`{"index":0}`),
 	"filter_intruder_results": fixed(`{"run_id":"1"}`),
 	"start_intruder_attack": func(s *Server) string {

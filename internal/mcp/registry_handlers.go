@@ -181,6 +181,41 @@ var handlerTable = map[string]Handler{
 		defer cancel()
 		return s.browserVerifyTool(tctx, args)
 	},
+	"browser_navigate": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 35*time.Second)
+		defer cancel()
+		return s.browserNavigateTool(tctx, args)
+	},
+	"browser_snapshot": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return s.browserSnapshotTool(tctx, args)
+	},
+	"browser_interact": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return s.browserInteractTool(tctx, args)
+	},
+	"browser_wait": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 35*time.Second)
+		defer cancel()
+		return s.browserWaitTool(tctx, args)
+	},
+	"browser_eval": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return s.browserEvalTool(tctx, args)
+	},
+	"browser_state": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return s.browserStateTool(tctx, args)
+	},
+	"browser_screenshot": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		tctx, cancel := withToolTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return s.browserScreenshotTool(tctx, args)
+	},
 	"transform_data": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.transformDataTool(args)
 	},

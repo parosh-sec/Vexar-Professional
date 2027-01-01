@@ -252,6 +252,27 @@ func fullFakeDeps() Deps {
 				Dialogs: []crawler.VerifyDialog{{Type: "alert", Message: "1"}},
 			}, nil
 		},
+		BrowserNavigate: func(ctx context.Context, url string, visible bool) (*crawler.BrowserDelta, error) {
+			return &crawler.BrowserDelta{URL: url, Title: "demo", Snapshot: "[1] button \"OK\"", RefCount: 1}, nil
+		},
+		BrowserSnapshot: func(ctx context.Context) (*crawler.BrowserDelta, error) {
+			return &crawler.BrowserDelta{URL: "https://app.target.com/", Title: "demo", Snapshot: "[1] button \"OK\"", RefCount: 1}, nil
+		},
+		BrowserInteract: func(ctx context.Context, req crawler.InteractRequest) (*crawler.BrowserDelta, error) {
+			return &crawler.BrowserDelta{URL: "https://app.target.com/", Title: "demo", ActionNote: req.Action + " ok"}, nil
+		},
+		BrowserWait: func(ctx context.Context, req crawler.WaitRequest) (*crawler.BrowserDelta, error) {
+			return &crawler.BrowserDelta{URL: "https://app.target.com/", Title: "demo", ActionNote: "idle"}, nil
+		},
+		BrowserEval: func(ctx context.Context, js string) (any, *crawler.BrowserDelta, error) {
+			return 2, &crawler.BrowserDelta{URL: "https://app.target.com/", Title: "demo"}, nil
+		},
+		BrowserState: func(ctx context.Context, req crawler.BrowserStateRequest) (*crawler.BrowserStateResult, error) {
+			return &crawler.BrowserStateResult{URL: "https://app.target.com/", Title: "demo"}, nil
+		},
+		BrowserScreenshot: func(ctx context.Context, fullPage bool) (*crawler.BrowserScreenshotResult, error) {
+			return &crawler.BrowserScreenshotResult{URL: "https://app.target.com/", MimeType: "image/png", DataBase64: "iVBORw0KGgo=", Bytes: 8}, nil
+		},
 		StartCrawlTask: func(taskID string, cfg crawler.Config) error { return nil },
 		PauseCrawlTask: func(taskID string, paused bool) crawler.Progress {
 			return crawler.Progress{Visited: 2, Queued: 1, Status: "running"}

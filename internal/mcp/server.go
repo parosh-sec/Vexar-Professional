@@ -125,6 +125,15 @@ type Deps struct {
 	GetIntruderFlow      func(runID string, index int) (*proxy.Flow, error)
 	VerifyBrowser        func(ctx context.Context, req crawler.VerifyRequest) (*crawler.VerifyResult, error)
 
+	// Persistent interactive CDP browser session (shared human+AI workflow).
+	BrowserNavigate   func(ctx context.Context, url string, visible bool) (*crawler.BrowserDelta, error)
+	BrowserSnapshot   func(ctx context.Context) (*crawler.BrowserDelta, error)
+	BrowserInteract   func(ctx context.Context, req crawler.InteractRequest) (*crawler.BrowserDelta, error)
+	BrowserWait       func(ctx context.Context, req crawler.WaitRequest) (*crawler.BrowserDelta, error)
+	BrowserEval       func(ctx context.Context, js string) (any, *crawler.BrowserDelta, error)
+	BrowserState      func(ctx context.Context, req crawler.BrowserStateRequest) (*crawler.BrowserStateResult, error)
+	BrowserScreenshot func(ctx context.Context, fullPage bool) (*crawler.BrowserScreenshotResult, error)
+
 	// Active Scanner (insertion-point audit over seeds; findings land in the
 	// shared Findings store).
 	StartActiveScan      func(cfg activescan.Config) (runID string, err error)

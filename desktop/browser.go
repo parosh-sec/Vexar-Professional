@@ -8,9 +8,58 @@ import (
 	"path/filepath"
 
 	"github.com/vexar/vexar/extension"
+	"github.com/vexar/vexar/internal/crawler"
 	"github.com/vexar/vexar/internal/launcher"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+func (a *App) getAgentBrowser() *crawler.AgentBrowser {
+	a.agentBrowserMu.Lock()
+	defer a.agentBrowserMu.Unlock()
+	if a.agentBrowser == nil {
+		a.agentBrowser = crawler.NewAgentBrowser()
+	}
+	return a.agentBrowser
+}
+
+// StopAgentBrowser tears down any active MCP-controlled CDP browser session.
+func (a *App) StopAgentBrowser() {
+	a.agentBrowserMu.Lock()
+	ab := a.agentBrowser
+	a.agentBrowserMu.Unlock()
+	if ab != nil {
+		ab.Close()
+	}
+}
+
+func (a *App) maxHistoryFlowID() int64 {
+	if a.store == nil {
+		return 0
+	}
+	var maxID int64
+	for _, id := range a.store.IDs() {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	return maxID
+}
+
+func (a *App) historyFlowIDsAfter(beforeID int64) []int64 {
+	if a.store == nil {
+		return nil
+	}
+	var out []int64
+	for _, id := range a.store.IDs() {
+		if id > beforeID {
+			out = append(out, id)
+		}
+	}
+	if len(out) > 50 {
+		out = out[len(out)-50:]
+	}
+	return out
+}
 
 // OpenBrowser launches Chrome, Edge or Brave in a dedicated VEXAR profile that
 // is routed through the proxy and trusts VEXAR's certificates, starting the

@@ -152,6 +152,8 @@ type App struct {
 	raceEngine            *race.Engine
 	tamperEngine          *tamper.Engine
 	sessionEngine         *session.Engine
+	agentBrowserMu        sync.Mutex
+	agentBrowser          *crawler.AgentBrowser
 
 	suppressEvents atomic.Bool
 	crawlMu        sync.Mutex

@@ -117,6 +117,13 @@ var focusedPentestTools = map[string]bool{
 	"control_intruder_run":    true,
 	// Browser, WebSockets & Tamper
 	"browser_verify":          true,
+	"browser_navigate":        true,
+	"browser_snapshot":        true,
+	"browser_interact":        true,
+	"browser_wait":            true,
+	"browser_eval":            true,
+	"browser_state":           true,
+	"browser_screenshot":      true,
 	"list_websocket_sessions": true,
 	"get_websocket_frames":    true,
 	"wait_for_ws_frame":       true,

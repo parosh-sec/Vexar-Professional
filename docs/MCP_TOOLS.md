@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**115 tools** — every one has a handler and is covered by the registry contract test.
+**122 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -12,7 +12,14 @@
 | `add_scope_rule` | write | Add, remove, or clear target host, wildcard, or URL prefix scope rules (and optionally toggle scope enforcement). Requires AllowScopeMutation (or AllowAllScope) and read-and-test access. |
 | `add_to_organizer` | write | Save a captured HTTP flow into Organizer for manual follow-up or reporting. Requires read-and-test access. |
 | `annotate_flow` | write | Set a comment and color on a captured request in Proxy History. Requires read-and-test access. |
+| `browser_eval` | write | Run JavaScript inside the active tab via CDP Runtime.evaluate (awaitPromise, returnByValue) and return the serialized value plus delta events. |
+| `browser_interact` | write | Interact with an element by numeric [ref] (from browser_snapshot) or CSS selector, wait for network idle, and return delta events (new flow_ids, dialogs, CSP/console, DOM taint) plus updated AX snapshot. |
+| `browser_navigate` | write | Open or reuse VEXAR's persistent Chromium CDP session (routed through VEXAR proxy with DOM taint hooks), navigate to an in-scope http/https URL, and return a compact Accessibility-tree snapshot with numeric [ref] IDs, new History flow_ids, dialogs, console/CSP violations, and DOM taint hits. |
+| `browser_screenshot` | read | Opt-in visual PNG screenshot capture (base64) of the active tab viewport or full page. |
+| `browser_snapshot` | read | Return a token-efficient Accessibility-tree snapshot with numbered [ref] element IDs plus any pending console/CSP/dialog/DOM-taint events. |
+| `browser_state` | write | Read cookies, localStorage, sessionStorage, dialogs, taint findings, and open tabs; or mutate cookies/storage and create/switch/close tabs for multi-role testing. |
 | `browser_verify` | write | Launch headless Chromium routed through VEXAR against an in-scope URL (GET or auto-submitted POST form_fields), capturing alert/confirm/prompt dialogs, CSP/console violations, runtime DOM-XSS source->sink flows, and DOM snippet. |
+| `browser_wait` | read | Block up to timeout_ms until a condition holds in the active tab, returning the resulting delta and AX snapshot (eliminates busy-polling). |
 | `compare_flows` | read | Compare the request or response bytes between flow_a and flow_b using line, word, or byte granularity. |
 | `configure_auth_watch` | write | Enable or disable Live AuthZ Watch so every new unique 2xx proxy flow is automatically replayed with alternative roles (supports source_flow_id, cookie, authorization, headers, or unauthenticated). |
 | `configure_proxy` | write | Read current listener, upstream proxy, and interception state, or set upstream_proxy (http/https/socks5 URL or '' to clear), insecure_upstream, intercept_requests, or intercept_responses. Mutations require read-and-test access and AllowScopeMutation (or AllowAllScope). |

@@ -699,6 +699,68 @@ var toolDefs = []tool{
 		}), Annotations: prober,
 	},
 	{
+		Name: "browser_navigate", Title: "Navigate persistent CDP browser to URL",
+		Description: "Open or reuse VEXAR's persistent Chromium CDP session (routed through VEXAR proxy with DOM taint hooks), navigate to an in-scope http/https URL, and return a compact Accessibility-tree snapshot with numeric [ref] IDs, new History flow_ids, dialogs, console/CSP violations, and DOM taint hits.",
+		InputSchema: obj(map[string]any{
+			"url":     map[string]any{"type": "string", "description": "Target http:// or https:// URL (must be in scope)."},
+			"visible": map[string]any{"type": "boolean", "description": "Launch a visible window (when starting fresh) for human 2FA/CAPTCHA handoff."},
+		}, "url"), Annotations: prober,
+	},
+	{
+		Name: "browser_snapshot", Title: "Capture compact AX-tree snapshot of active tab",
+		Description: "Return a token-efficient Accessibility-tree snapshot with numbered [ref] element IDs plus any pending console/CSP/dialog/DOM-taint events.",
+		InputSchema: obj(map[string]any{}), Annotations: readOnly,
+	},
+	{
+		Name: "browser_interact", Title: "Click, type, select, hover, or press key in active tab",
+		Description: "Interact with an element by numeric [ref] (from browser_snapshot) or CSS selector, wait for network idle, and return delta events (new flow_ids, dialogs, CSP/console, DOM taint) plus updated AX snapshot.",
+		InputSchema: obj(map[string]any{
+			"action":   map[string]any{"type": "string", "enum": []string{"click", "type", "select", "hover", "press_key"}},
+			"ref":      map[string]any{"type": "integer", "description": "Numeric element ref from the latest AX snapshot."},
+			"selector": map[string]any{"type": "string", "description": "Optional CSS selector fallback when ref is not supplied."},
+			"value":    map[string]any{"type": "string", "description": "Text to type or option value to select."},
+			"key":      map[string]any{"type": "string", "description": "Key name for press_key (default Enter)."},
+			"clear":    map[string]any{"type": "boolean", "description": "Clear existing input value before typing."},
+			"submit":   map[string]any{"type": "boolean", "description": "Submit owning form after typing."},
+			"wait_ms":  map[string]any{"type": "integer", "minimum": 100, "maximum": 15000},
+		}, "action"), Annotations: prober,
+	},
+	{
+		Name: "browser_wait", Title: "Wait for selector, text, URL, dialog, or idle",
+		Description: "Block up to timeout_ms until a condition holds in the active tab, returning the resulting delta and AX snapshot (eliminates busy-polling).",
+		InputSchema: obj(map[string]any{
+			"kind":       map[string]any{"type": "string", "enum": []string{"idle", "selector", "text", "url_contains", "dialog"}},
+			"value":      map[string]any{"type": "string"},
+			"timeout_ms": map[string]any{"type": "integer", "minimum": 100, "maximum": 30000},
+		}), Annotations: readOnly,
+	},
+	{
+		Name: "browser_eval", Title: "Evaluate JavaScript in the active browser tab",
+		Description: "Run JavaScript inside the active tab via CDP Runtime.evaluate (awaitPromise, returnByValue) and return the serialized value plus delta events.",
+		InputSchema: obj(map[string]any{
+			"expression": map[string]any{"type": "string", "description": "JavaScript expression to evaluate."},
+		}, "expression"), Annotations: prober,
+	},
+	{
+		Name: "browser_state", Title: "Inspect or manage browser cookies, storage, and tabs",
+		Description: "Read cookies, localStorage, sessionStorage, dialogs, taint findings, and open tabs; or mutate cookies/storage and create/switch/close tabs for multi-role testing.",
+		InputSchema: obj(map[string]any{
+			"action": map[string]any{"type": "string", "enum": []string{"get", "set_cookie", "set_local_storage", "set_session_storage", "list_tabs", "new_tab", "switch_tab", "close_tab"}},
+			"key":    map[string]any{"type": "string"},
+			"value":  map[string]any{"type": "string"},
+			"url":    map[string]any{"type": "string"},
+			"tab_id": map[string]any{"type": "string"},
+			"cookie": map[string]any{"type": "object"},
+		}), Annotations: prober,
+	},
+	{
+		Name: "browser_screenshot", Title: "Capture PNG screenshot of active browser tab",
+		Description: "Opt-in visual PNG screenshot capture (base64) of the active tab viewport or full page.",
+		InputSchema: obj(map[string]any{
+			"full_page": map[string]any{"type": "boolean"},
+		}), Annotations: readOnly,
+	},
+	{
 		Name: "transform_data", Title: "Stateless payload encoder, decoder & hash pipeline",
 		Description: "Losslessly run chained encoding, compression, or hashing transformations (url_encode, url_decode, base64_encode, base64_decode, base64url_encode, base64url_decode, hex_encode, hex_decode, html_encode, html_decode, gzip_compress, gzip_decompress, md5, sha1, sha256, hmac_sha256, json_escape, unicode_escape).",
 		InputSchema: obj(map[string]any{
