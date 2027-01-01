@@ -194,8 +194,7 @@ func hasStateTokenKeyword(low string) bool {
 	for _, kw := range []string{
 		"csrf", "xsrf", "nonce", "anti_forgery", "antiforgery",
 		"state_token", "request_token", "authenticity",
-		"verification_token", "viewstate", "eventvalidation",
-		"form_key", "form_build_id", "req_sig",
+		"verification_token", "form_key", "form_build_id", "req_sig",
 	} {
 		if strings.Contains(low, kw) {
 			return true
