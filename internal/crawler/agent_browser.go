@@ -73,14 +73,15 @@ type BrowserDelta struct {
 
 // InteractRequest describes one DOM interaction.
 type InteractRequest struct {
-	Action   string `json:"action"` // click|type|select|hover|press_key
-	Ref      int    `json:"ref,omitempty"`
-	Selector string `json:"selector,omitempty"`
-	Value    string `json:"value,omitempty"`
-	Key      string `json:"key,omitempty"`
-	Submit   bool   `json:"submit,omitempty"`
-	Clear    bool   `json:"clear,omitempty"`
-	WaitMs   int    `json:"wait_ms,omitempty"`
+	Action   string   `json:"action"` // click|type|select|hover|press_key|upload|back|forward|reload
+	Ref      int      `json:"ref,omitempty"`
+	Selector string   `json:"selector,omitempty"`
+	Value    string   `json:"value,omitempty"`
+	Key      string   `json:"key,omitempty"`
+	Files    []string `json:"files,omitempty"`
+	Submit   bool     `json:"submit,omitempty"`
+	Clear    bool     `json:"clear,omitempty"`
+	WaitMs   int      `json:"wait_ms,omitempty"`
 }
 
 // WaitRequest describes a condition to wait for in the active tab.
@@ -92,12 +93,13 @@ type WaitRequest struct {
 
 // BrowserStateRequest queries or mutates cookies, storage, tabs, or dialogs.
 type BrowserStateRequest struct {
-	Action     string        `json:"action"` // get|set_cookie|delete_cookie|clear_cookies|set_local_storage|set_session_storage|list_tabs|new_tab|switch_tab|close_tab
+	Action     string        `json:"action"` // get|set_cookie|delete_cookie|clear_cookies|set_local_storage|set_session_storage|list_tabs|new_tab|switch_tab|close_tab|set_dialog_policy
 	Key        string        `json:"key,omitempty"`
 	Value      string        `json:"value,omitempty"`
 	URL        string        `json:"url,omitempty"`
 	Domain     string        `json:"domain,omitempty"`
 	AllDomains bool          `json:"all_domains,omitempty"`
+	Accept     *bool         `json:"accept,omitempty"`
 	TabID      string        `json:"tab_id,omitempty"`
 	Cookie     *VerifyCookie `json:"cookie,omitempty"`
 }
@@ -158,6 +160,8 @@ type AgentBrowser struct {
 	findings     []DOMFinding
 	allFindings  []DOMFinding
 	allDialogs   []VerifyDialog
+	dialogAccept bool
+	dialogPrompt string
 	seenFindings map[string]bool
 	stopWatchCh  chan struct{}
 	watchRunning bool
@@ -584,8 +588,12 @@ func (a *AgentBrowser) handleEventLocked(method string, params json.RawMessage) 
 			d := VerifyDialog{Type: p.Type, Message: p.Message}
 			a.dialogs = appendCapped(a.dialogs, d, maxAgentEvents)
 			a.allDialogs = appendCapped(a.allDialogs, d, maxAgentEvents)
-			// Auto-dismiss so subsequent CDP calls never deadlock on alert().
-			_, _ = a.sendCmdLocked("Page.handleJavaScriptDialog", map[string]any{"accept": false})
+			params := map[string]any{"accept": a.dialogAccept}
+			if a.dialogAccept && p.Type == "prompt" && a.dialogPrompt != "" {
+				params["promptText"] = a.dialogPrompt
+			}
+			// Auto-handle using current policy so CDP calls never deadlock on alert()/confirm()/prompt().
+			_, _ = a.sendCmdLocked("Page.handleJavaScriptDialog", params)
 		}
 	case "Runtime.consoleAPICalled":
 		var p struct {
@@ -962,7 +970,41 @@ func (a *AgentBrowser) Interact(ctx context.Context, req InteractRequest) (*Brow
 	}
 	a.resetDeltaBuffersLocked()
 	action := strings.ToLower(strings.TrimSpace(req.Action))
-	if action == "press_key" {
+	switch action {
+	case "back":
+		_, _ = a.callLocked(ctx, "Runtime.evaluate", map[string]any{"expression": `history.back()`}, 3*time.Second)
+		a.waitIdleLocked(ctx, 2*time.Second)
+		return a.buildDeltaLocked(ctx, "back ok")
+	case "forward":
+		_, _ = a.callLocked(ctx, "Runtime.evaluate", map[string]any{"expression": `history.forward()`}, 3*time.Second)
+		a.waitIdleLocked(ctx, 2*time.Second)
+		return a.buildDeltaLocked(ctx, "forward ok")
+	case "reload":
+		_, _ = a.callLocked(ctx, "Page.reload", nil, 10*time.Second)
+		a.waitIdleLocked(ctx, 3*time.Second)
+		return a.buildDeltaLocked(ctx, "reloaded")
+	case "upload":
+		if len(req.Files) == 0 {
+			return nil, errors.New("agent browser: upload requires files[] absolute local path(s)")
+		}
+		for _, fp := range req.Files {
+			if _, err := os.Stat(fp); err != nil {
+				return nil, fmt.Errorf("agent browser: upload file %q: %w", fp, err)
+			}
+		}
+		backendID, err := a.resolveBackendNodeIDLocked(ctx, req.Ref, req.Selector)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := a.callLocked(ctx, "DOM.setFileInputFiles", map[string]any{
+			"backendNodeId": backendID,
+			"files":         req.Files,
+		}, 6*time.Second); err != nil {
+			return nil, err
+		}
+		a.waitIdleLocked(ctx, 1*time.Second)
+		return a.buildDeltaLocked(ctx, fmt.Sprintf("uploaded %d file(s)", len(req.Files)))
+	case "press_key":
 		key := req.Key
 		if key == "" {
 			key = "Enter"
@@ -1039,6 +1081,33 @@ func keyText(key string) string {
 		return key
 	}
 	return ""
+}
+
+func (a *AgentBrowser) resolveBackendNodeIDLocked(ctx context.Context, ref int, selector string) (int64, error) {
+	if ref > 0 {
+		backendID, ok := a.refs[ref]
+		if !ok {
+			return 0, fmt.Errorf("agent browser: unknown ref [%d] (run browser_snapshot to refresh)", ref)
+		}
+		return backendID, nil
+	}
+	objID, err := a.resolveTargetObjectLocked(ctx, 0, selector)
+	if err != nil {
+		return 0, err
+	}
+	res, err := a.callLocked(ctx, "DOM.describeNode", map[string]any{"objectId": objID}, 5*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	var env struct {
+		Node struct {
+			BackendNodeID int64 `json:"backendNodeId"`
+		} `json:"node"`
+	}
+	if json.Unmarshal(res, &env) != nil || env.Node.BackendNodeID == 0 {
+		return 0, fmt.Errorf("agent browser: failed to resolve backendNodeId for %q", selector)
+	}
+	return env.Node.BackendNodeID, nil
 }
 
 func (a *AgentBrowser) resolveTargetObjectLocked(ctx context.Context, ref int, selector string) (string, error) {
@@ -1411,6 +1480,12 @@ func (a *AgentBrowser) State(ctx context.Context, req BrowserStateRequest) (*Bro
 			time.Sleep(50 * time.Millisecond)
 		}
 		out.Note = "closed tab " + id
+	case "set_dialog_policy":
+		if req.Accept != nil {
+			a.dialogAccept = *req.Accept
+		}
+		a.dialogPrompt = req.Value
+		out.Note = fmt.Sprintf("dialog policy updated: accept=%v", a.dialogAccept)
 	default:
 		return nil, fmt.Errorf("agent browser: unknown state action %q", req.Action)
 	}

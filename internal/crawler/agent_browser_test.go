@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -237,5 +239,59 @@ func TestAgentBrowserCDPScopeGuardBlocksOutOfScopeClick(t *testing.T) {
 	}
 	if !fetchBlocked {
 		t.Fatalf("expected scope-block console entry for out-of-scope fetch(), got %+v", evalDelta)
+	}
+}
+
+func TestAgentBrowserUploadDialogPolicyAndReload(t *testing.T) {
+	if _, err := launcher.Find(); err != nil {
+		t.Skip("no Chromium browser installed:", err)
+	}
+	tmpFile := filepath.Join(t.TempDir(), "poc.svg")
+	if err := os.WriteFile(tmpFile, []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!doctype html><html><body>
+			<input id="f" type="file">
+			<button id="pbtn" onclick="window.__ans = prompt('Enter code:')">Prompt</button>
+		</body></html>`)
+	}))
+	defer srv.Close()
+
+	ab := NewAgentBrowser()
+	defer ab.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if _, err := ab.Navigate(ctx, srv.URL+"/", AgentBrowserOptions{}); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	// 1. File upload via DOM.setFileInputFiles.
+	if _, err := ab.Interact(ctx, InteractRequest{Action: "upload", Selector: "#f", Files: []string{tmpFile}}); err != nil {
+		t.Fatalf("Interact upload: %v", err)
+	}
+	val, _, err := ab.Eval(ctx, `document.getElementById('f').files[0].name`)
+	if err != nil || val != "poc.svg" {
+		t.Fatalf("expected uploaded filename poc.svg, got (%v, %v)", val, err)
+	}
+
+	// 2. Dialog policy: accept=true with promptText.
+	accept := true
+	if _, err := ab.State(ctx, BrowserStateRequest{Action: "set_dialog_policy", Accept: &accept, Value: "OK-123"}); err != nil {
+		t.Fatalf("set_dialog_policy: %v", err)
+	}
+	if _, err := ab.Interact(ctx, InteractRequest{Action: "click", Selector: "#pbtn"}); err != nil {
+		t.Fatalf("Interact prompt click: %v", err)
+	}
+	ans, _, err := ab.Eval(ctx, `window.__ans`)
+	if err != nil || ans != "OK-123" {
+		t.Fatalf("expected prompt answer OK-123, got (%v, %v)", ans, err)
+	}
+
+	// 3. Reload action.
+	delta, err := ab.Interact(ctx, InteractRequest{Action: "reload"})
+	if err != nil || delta.ActionNote != "reloaded" {
+		t.Fatalf("Interact reload failed: delta=%+v err=%v", delta, err)
 	}
 }

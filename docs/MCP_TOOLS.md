@@ -13,7 +13,7 @@
 | `add_to_organizer` | write | Save a captured HTTP flow into Organizer for manual follow-up or reporting. Requires read-and-test access. |
 | `annotate_flow` | write | Set a comment and color on a captured request in Proxy History. Requires read-and-test access. |
 | `browser_eval` | write | Run JavaScript inside the active tab via CDP Runtime.evaluate (awaitPromise, returnByValue) and return the serialized value plus delta events. |
-| `browser_interact` | write | Interact with an element by numeric [ref] (from browser_snapshot) or CSS selector, wait for network idle, and return delta events (new flow_ids, dialogs, CSP/console, DOM taint) plus updated AX snapshot. |
+| `browser_interact` | write | Interact with an element by numeric [ref] (from browser_snapshot) or CSS selector, upload local files to <input type=file>, or run back/forward/reload. Waits for network idle and returns delta events (new flow_ids, dialogs, CSP/console, DOM taint) plus updated AX snapshot. |
 | `browser_navigate` | write | Open or reuse VEXAR's persistent Chromium CDP session (routed through VEXAR proxy with DOM taint hooks), navigate to an in-scope http/https URL, and return a compact Accessibility-tree snapshot with numeric [ref] IDs, new History flow_ids, dialogs, console/CSP violations, and DOM taint hits. |
 | `browser_screenshot` | read | Opt-in visual PNG screenshot capture (base64) of the active tab viewport or full page. |
 | `browser_snapshot` | read | Return a token-efficient Accessibility-tree snapshot with numbered [ref] element IDs plus any pending console/CSP/dialog/DOM-taint events. |
