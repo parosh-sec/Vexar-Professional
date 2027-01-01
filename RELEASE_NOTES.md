@@ -1,6 +1,29 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.7.1**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.7.2**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.7.2
+
+This is a **Linux x64** and **Windows x64** release (Desktop GUI, CLI, `.deb` package, tarballs, Windows `.exe` binaries, and Chromium companion extension).
+
+### Key Changes in `v2.7.2`
+- **Active Scanner Anti-CSRF & State-Token Upgrade:** Kept `DiscoverPoints` pure and moved default state-token skipping into `DiscoverPointsForSeed` gated by `IncludeStateTokens` (exposed as **Skip anti-CSRF & session tokens** in `ScannerView` and `include_state_tokens`, `exclude_params`, `include_point_types` on `start_active_scan` MCP). Extended detection beyond static names with keyword + opaque-token shape heuristics (`form_nonce`, `req_sig`, `custom_sid`, etc.) and added `InsertionPoint.SkipReason`.
+- **Automatic Single-Use CSRF Token Refresh:** Added `internal/activescan/csrf.go` to detect CSRF-invalid `400`/`403` probe responses, fetch a fresh token from the same-origin `Referer` (or seed URL) within scope, update HTML/meta/JSON/cookie token values with recalculated `Content-Length`, and retry once while emitting `csrf_token_refreshed` events. Added `DisableAutoRefreshCSRF` (`disable_auto_refresh_csrf` in MCP and **Auto-refresh single-use CSRF** toggle in `ScannerView`) plus a once-per-scan `csrf_session_invalid` warning detector (`task.Warnings`).
+- **Declarative Custom Check Templates (JSON):** Added `CustomCheckTemplate`, `CompileCustomCheck`, and `LoadCustomChecksDir` (`internal/activescan/custom_checks.go`) supporting status, body/header substring/regex, negative match, delay, location filters, and `require_not_in_baseline` false-positive guards, wired into `Runner.CustomChecks` and `Config.CustomChecks`.
+- **Proxy Body Rewind & CDP Startup Reliability:** Populated `req.GetBody` in `internal/proxy/wire.go` for non-truncated requests with bodies to fix `"cannot rewind body"` retry failures. Increased CDP startup/test deadlines in `internal/crawler/cdp_session.go` and `internal/crawler/cdp_taint_test.go` for clean CI `-race` runs.
+
+### Release Artifacts (`v2.7.2`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.7.2_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.7.2_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.7.2-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.7.2-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.7.2.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
+| `vexar-windows-amd64.exe` | Standalone Windows x64 desktop binary (cross-compiled) | Run `vexar-windows-amd64.exe` on Windows 10/11 with WebView2 Runtime. |
+| `vexar-cli-windows-amd64.exe` | Standalone Windows x64 CLI (cross-compiled) | Run `vexar-cli-windows-amd64.exe -help`. |
 
 ## Version 2.7.1
 
