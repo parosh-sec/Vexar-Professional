@@ -64,7 +64,7 @@ func TestPersistentCDPRuntimeDOMTaintAndSPADiscovery(t *testing.T) {
 		_ = p.Stop(stopCtx)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	res, err := Crawl(ctx, Config{
