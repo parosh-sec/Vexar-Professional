@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 
@@ -22,10 +23,31 @@ func (a *App) getAgentBrowser() *crawler.AgentBrowser {
 	return a.agentBrowser
 }
 
+// GetAgentBrowserActive reports whether an MCP CDP browser session is live.
+func (a *App) GetAgentBrowserActive() bool {
+	a.agentBrowserMu.Lock()
+	ab := a.agentBrowser
+	a.agentBrowserMu.Unlock()
+	return ab != nil && ab.Active()
+}
+
+func (a *App) getAgentDebugPort() int {
+	a.agentBrowserMu.Lock()
+	defer a.agentBrowserMu.Unlock()
+	return a.agentDebugPort
+}
+
+func (a *App) setAgentDebugPort(port int) {
+	a.agentBrowserMu.Lock()
+	a.agentDebugPort = port
+	a.agentBrowserMu.Unlock()
+}
+
 // StopAgentBrowser tears down any active MCP-controlled CDP browser session.
 func (a *App) StopAgentBrowser() {
 	a.agentBrowserMu.Lock()
 	ab := a.agentBrowser
+	a.agentDebugPort = 0
 	a.agentBrowserMu.Unlock()
 	if ab != nil {
 		ab.Close()
@@ -73,12 +95,25 @@ func (a *App) OpenBrowser() (string, error) {
 		// The proxy may have just been started here rather than from the top bar.
 		wruntime.EventsEmit(a.ctx, "proxy:status", st)
 	}
-	b, err := launcher.Open(a.ca, st.Addr, filepath.Join(configDir(), "browser-profile"))
+	var debugPort int
+	if ln, lerr := net.Listen("tcp", "127.0.0.1:0"); lerr == nil {
+		debugPort = ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+	}
+	b, err := launcher.OpenWithCDP(a.ca, st.Addr, filepath.Join(configDir(), "browser-profile"), debugPort)
 	if errors.Is(err, launcher.ErrNoBrowser) {
 		return "", fmt.Errorf("no Chrome, Edge, Brave or Chromium found; install one, or use the VEXAR extension in your own browser")
 	}
 	if err != nil {
 		return "", err
+	}
+	if debugPort > 0 {
+		a.setAgentDebugPort(debugPort)
+		go func(port int) {
+			_ = a.getAgentBrowser().AttachPort(port, func(u string) bool {
+				return a.inScopeURL(u)
+			})
+		}(debugPort)
 	}
 	return b.Name, nil
 }

@@ -154,6 +154,7 @@ type App struct {
 	sessionEngine         *session.Engine
 	agentBrowserMu        sync.Mutex
 	agentBrowser          *crawler.AgentBrowser
+	agentDebugPort        int
 
 	suppressEvents atomic.Bool
 	crawlMu        sync.Mutex

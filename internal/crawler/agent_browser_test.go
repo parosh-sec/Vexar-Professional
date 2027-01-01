@@ -172,3 +172,53 @@ func TestAgentBrowserInteractiveE2E(t *testing.T) {
 		t.Fatalf("expected valid PNG screenshot, got len=%d err=%v", len(raw), err)
 	}
 }
+
+func TestAgentBrowserCDPScopeGuardBlocksOutOfScopeClick(t *testing.T) {
+	if _, err := launcher.Find(); err != nil {
+		t.Skip("no Chromium browser installed:", err)
+	}
+	var evilHit bool
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHit = true
+		fmt.Fprint(w, "evil")
+	}))
+	defer evil.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, `<!doctype html><html><body><a id="out" href="%s/steal">Leave</a></body></html>`, evil.URL)
+	}))
+	defer srv.Close()
+
+	ab := NewAgentBrowser()
+	defer ab.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Only srv.URL is in scope; evil.URL must be blocked before hitting the wire.
+	_, err := ab.Navigate(ctx, srv.URL+"/", AgentBrowserOptions{
+		ScopeCheck: func(rawURL string) bool {
+			return strings.HasPrefix(rawURL, srv.URL)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Navigate in-scope: %v", err)
+	}
+	delta, err := ab.Interact(ctx, InteractRequest{Action: "click", Selector: "#out"})
+	if err != nil {
+		t.Fatalf("Interact click out-of-scope: %v", err)
+	}
+	if evilHit {
+		t.Fatalf("out-of-scope server should NOT have been contacted")
+	}
+	blocked := false
+	for _, c := range delta.Console {
+		if c.Level == "scope" && strings.Contains(c.Text, evil.URL) {
+			blocked = true
+		}
+	}
+	if !blocked {
+		t.Fatalf("expected scope-block console entry for %s, got console=%+v", evil.URL, delta.Console)
+	}
+}

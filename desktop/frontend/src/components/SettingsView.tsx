@@ -299,11 +299,20 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
     setBrowserBusy(true);
     try {
       const name = await api.openBrowser();
-      setBrowserMsg({ ok: true, text: `Opened ${name}. It starts on http://vexar/, which confirms routing.` });
+      setBrowserMsg({ ok: true, text: `Opened ${name}. It starts on http://vexar/, and MCP can attach to this logged-in session.` });
     } catch (e: any) {
       setBrowserMsg({ ok: false, text: String(e?.message ?? e) });
     } finally {
       setBrowserBusy(false);
+    }
+  };
+
+  const stopAgentBrowser = async () => {
+    try {
+      await api.stopAgentBrowser();
+      setBrowserMsg({ ok: true, text: "Stopped MCP AI browser session." });
+    } catch (e: any) {
+      setBrowserMsg({ ok: false, text: String(e?.message ?? e) });
     }
   };
 
@@ -1484,10 +1493,14 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                 <p className="dim">
                   Launches an isolated Chromium profile configured for the VEXAR proxy with local root CA trust pre-loaded.
                 </p>
-                <div className="row">
+                <div className="row wrap g8">
                   <button className="primary" disabled={browserBusy} onClick={openBrowser}>
                     <Icon name="globe" size={14} />
                     {browserBusy ? "Launching Browser…" : "Launch Sandboxed Browser"}
+                  </button>
+                  <button onClick={stopAgentBrowser} title="Disconnect and stop any active MCP AI browser session">
+                    <Icon name="stop" size={14} />
+                    Stop AI Browser
                   </button>
                 </div>
                 {browserMsg && (

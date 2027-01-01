@@ -449,6 +449,19 @@ func (a *AgentBrowser) initTabLocked() error {
 		{"Runtime.addBinding", map[string]any{"name": "__vexar_taint_report"}},
 		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": domTaintBootstrapJS}},
 	}
+	if a.scopeCheck != nil {
+		cmds = append(cmds, struct {
+			method string
+			params map[string]any
+		}{
+			"Fetch.enable",
+			map[string]any{
+				"patterns": []map[string]any{
+					{"resourceType": "Document", "requestStage": "Request"},
+				},
+			},
+		})
+	}
 	for _, c := range cmds {
 		id, err := a.sendCmdLocked(c.method, c.params)
 		if err != nil {
@@ -532,6 +545,30 @@ func (a *AgentBrowser) drainEventsLocked(wait time.Duration) {
 func (a *AgentBrowser) handleEventLocked(method string, params json.RawMessage) {
 	a.lastActivity = time.Now()
 	switch method {
+	case "Fetch.requestPaused":
+		var p struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				URL string `json:"url"`
+			} `json:"request"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.RequestID != "" {
+			u := strings.TrimSpace(p.Request.URL)
+			if (strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")) && a.scopeCheck != nil && !a.scopeCheck(u) {
+				_, _ = a.sendCmdLocked("Fetch.failRequest", map[string]any{
+					"requestId":   p.RequestID,
+					"errorReason": "BlockedByClient",
+				})
+				a.console = appendCapped(a.console, VerifyConsoleMsg{
+					Level: "scope",
+					Text:  "Blocked out-of-scope document navigation: " + u,
+				}, maxAgentEvents)
+			} else {
+				_, _ = a.sendCmdLocked("Fetch.continueRequest", map[string]any{
+					"requestId": p.RequestID,
+				})
+			}
+		}
 	case "Page.javascriptDialogOpening":
 		var p struct {
 			Type          string `json:"type"`

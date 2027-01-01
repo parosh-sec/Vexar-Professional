@@ -363,9 +363,10 @@ func (a *App) buildMCPDeps() mcp.Deps {
 			}
 			beforeID := a.maxHistoryFlowID()
 			delta, err := a.getAgentBrowser().Navigate(ctx, targetURL, crawler.AgentBrowserOptions{
-				CA:        a.ca,
-				ProxyAddr: proxyAddr,
-				Visible:   visible,
+				CA:         a.ca,
+				ProxyAddr:  proxyAddr,
+				Visible:    visible,
+				AttachPort: a.getAgentDebugPort(),
 				ScopeCheck: func(u string) bool {
 					return a.inScopeURL(u)
 				},

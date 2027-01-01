@@ -28,6 +28,12 @@ const StartURL = "http://vexar/"
 // Open finds a browser and launches it in profileDir, routed through the proxy
 // at proxyAddr and trusting certificates issued by ca.
 func Open(ca *cert.Authority, proxyAddr, profileDir string) (Browser, error) {
+	return OpenWithCDP(ca, proxyAddr, profileDir, 0)
+}
+
+// OpenWithCDP behaves like Open and optionally exposes Chromium CDP on
+// 127.0.0.1:debugPort so VEXAR's AgentBrowser can attach to the visible session.
+func OpenWithCDP(ca *cert.Authority, proxyAddr, profileDir string, debugPort int) (Browser, error) {
 	b, err := Find()
 	if err != nil {
 		return Browser{}, err
@@ -37,10 +43,11 @@ func Open(ca *cert.Authority, proxyAddr, profileDir string) (Browser, error) {
 		return Browser{}, err
 	}
 	return b, Launch(b, Options{
-		ProxyAddr:   proxyAddr,
-		ProfileDir:  profileDir,
-		TrustedSPKI: keys,
-		StartURL:    StartURL,
+		ProxyAddr:           proxyAddr,
+		ProfileDir:          profileDir,
+		TrustedSPKI:         keys,
+		StartURL:            StartURL,
+		RemoteDebuggingPort: debugPort,
 	})
 }
 

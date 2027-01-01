@@ -1089,6 +1089,8 @@ interface WailsBackend {
   ResponseSnapshot(document: string, open: boolean): Promise<string>;
   CapturedPreviewAssets(base: string, refs: string[]): Promise<Record<string,string>>;
   OpenBrowser(): Promise<string>;
+  GetAgentBrowserActive(): Promise<boolean>;
+  StopAgentBrowser(): Promise<void>;
   ExportExtension(): Promise<string>;
   GetScope(): Promise<ScopeConfig>;
   SetScope(cfg: ScopeConfig): Promise<void>;
