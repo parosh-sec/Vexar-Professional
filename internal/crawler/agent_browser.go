@@ -1393,7 +1393,23 @@ func (a *AgentBrowser) State(ctx context.Context, req BrowserStateRequest) (*Bro
 				a.disconnectWSLocked()
 			}
 		}
-		out.Tabs = a.listTabInfosLocked()
+		// Chromium's /json/close responds before the target disappears from /json/list.
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			tabs := a.listTabInfosLocked()
+			stillOpen := false
+			for _, tab := range tabs {
+				if tab.ID == id {
+					stillOpen = true
+					break
+				}
+			}
+			out.Tabs = tabs
+			if !stillOpen || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 		out.Note = "closed tab " + id
 	default:
 		return nil, fmt.Errorf("agent browser: unknown state action %q", req.Action)
