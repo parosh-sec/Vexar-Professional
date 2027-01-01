@@ -303,6 +303,9 @@ var handlerTable = map[string]Handler{
 	"get_capabilities": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
 		return s.getCapabilitiesTool(args)
 	},
+	"manage_test_plan": func(ctx context.Context, s *Server, args json.RawMessage) toolResult {
+		return s.manageTestPlanTool(args)
+	},
 	"run_idor_probe": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.runIDORProbeTool(args) },
 	"jwt_crack_hmac": func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.jwtCrackHMACTool(args) },
 	"jwks_to_pem":    func(ctx context.Context, s *Server, args json.RawMessage) toolResult { return s.jwksToPEMTool(args) },

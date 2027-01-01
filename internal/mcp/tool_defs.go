@@ -1052,6 +1052,22 @@ var toolDefs = []tool{
 		}), Annotations: readOnly,
 	},
 	{
+		Name: "manage_test_plan", Title: "Manage living AI attack tree",
+		Description: "Maintain a living, branching attack-coverage tree (target, vuln_class, hypothesis, fallback approach, priority: high|medium|low, suggested tool, parent_id, status: pending|testing|clean|blocked|vulnerable, attempts, flow_ids, note). On update, pass spawn_items[] to branch follow-up tests whenever a discovery or block happens. Always prioritizes highest-priority pending items and warns when to pivot.",
+		InputSchema: obj(map[string]any{
+			"action":      map[string]any{"type": "string", "enum": []string{"list", "set", "add", "update", "clear"}},
+			"items":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"spawn_items": map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Child follow-up hypotheses linked to id via parent_id when updating/expanding."},
+			"id":          map[string]any{"type": "string"},
+			"status":      map[string]any{"type": "string", "enum": []string{"pending", "testing", "clean", "blocked", "vulnerable"}},
+			"priority":    map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+			"fallback":    map[string]any{"type": "string"},
+			"note":        map[string]any{"type": "string"},
+			"tool":        map[string]any{"type": "string"},
+			"flow_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+		}), Annotations: recorder,
+	},
+	{
 		Name: "confirm_differential", Title: "Confirm a marker is real evidence, not baseline noise",
 		Description: "Compare a probe flow against its baseline and report whether a pattern appears only in the probe. This is the false-positive gate for stored/reflected markers (for example 'solved' inside 'is-notsolved') and for evidence quoted in findings.",
 		InputSchema: obj(map[string]any{

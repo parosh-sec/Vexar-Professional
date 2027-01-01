@@ -598,6 +598,8 @@ type Server struct {
 	deps    Deps
 	opts    func() Options
 	secrets *secretBox
+	planOnce sync.Once
+	testPlan *testPlanStore
 
 	mu       sync.Mutex
 	sent     int
@@ -807,6 +809,8 @@ func (s *Server) initialize(params json.RawMessage) any {
 }
 
 const instructions = `VEXAR is an intercepting proxy with live HTTP/WebSocket capture and a persistent CDP browser. Start every session by calling get_capabilities and get_scope.
+
+Track your work as a living attack tree with manage_test_plan: create initial hypotheses (with priority and fallback approach), and whenever testing uncovers a new endpoint/parameter/defense or gets blocked, call update with spawn_items[] to branch new angles instead of repeating dead ends.
 
 Choose tools automatically based on the task:
 - SPAs, logins, OAuth, multi-step flows, DOM XSS, CSP, and client state: use browser_navigate, browser_snapshot (compact AX tree with numeric [ref]s), browser_interact, browser_wait, browser_eval, and browser_state (domain-filtered cookies, clear_cookies/delete_cookie, multi-tab). Use browser_screenshot only when visual layout matters.

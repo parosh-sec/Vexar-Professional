@@ -3,7 +3,7 @@
 > Generated from the MCP registry (`internal/mcp`). Do not edit by hand.
 > Regenerate with `go run ./cmd/mcpdoc`.
 
-**122 tools** — every one has a handler and is covered by the registry contract test.
+**123 tools** — every one has a handler and is covered by the registry contract test.
 
 | Tool | Access | Description |
 |---|---|---|
@@ -90,6 +90,7 @@
 | `manage_scripts` | write | Read or change in-process scripting. Actions: bambda_list, bambda_set (rules array), bambda_validate (filter, columns), tamper_get, tamper_set (script), tamper_enable (enabled), tamper_logs, tamper_clear_logs, tamper_test, library_get, library_set (library array). Mutations require read-and-test access. |
 | `manage_sequencer` | write | Drive the token sequencer. Actions: status, analyze, start_live (raw request, protocol, extract_mode/param/target, count, concurrency), stop, clear, import (samples_text, append_existing), extract_history (flow_ids, extract settings), export (format json\|csv). Mutations require read-and-test access. |
 | `manage_session_rules` | write | List, add, enable, disable, remove, replace, or clear persistent session handling rules (auto-CSRF/re-login macros triggered before_send or on_status across Repeater/Intruder/MCP). Mutations require read-and-test access. |
+| `manage_test_plan` | write | Maintain a living, branching attack-coverage tree (target, vuln_class, hypothesis, fallback approach, priority: high\|medium\|low, suggested tool, parent_id, status: pending\|testing\|clean\|blocked\|vulnerable, attempts, flow_ids, note). On update, pass spawn_items[] to branch follow-up tests whenever a discovery or block happens. Always prioritizes highest-priority pending items and warns when to pivot. |
 | `manage_wordlists` | read | Inspect and read local wordlist data. Actions: roots (allowed roots plus detected SecLists folders), presets (built-in Intruder payload presets and counts), read (path inside an allowed root, max_lines up to 5000), detect. Use search_wordlists to search file names. |
 | `oast_clear_interactions` | write | Clear all recorded out-of-band interactions. Requires read-and-test access. |
 | `oast_generate_payload` | write | Generate a unique DNS/HTTP/HTTPS callback domain (using OAST) for blind vulnerability detection (e.g. blind SSRF, XXE, blind SQLi, command injection DNS exfiltration). Any interaction received will be correlated by its identifier. |

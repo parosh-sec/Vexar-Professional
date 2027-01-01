@@ -61,6 +61,7 @@ func init() {
 var focusedPentestTools = map[string]bool{
 	// Recon, Traffic & Attack Surface
 	"get_engagement_summary":   true,
+	"manage_test_plan":         true,
 	"get_scope":                true,
 	"add_scope_rule":           true,
 	"list_flows":               true,
