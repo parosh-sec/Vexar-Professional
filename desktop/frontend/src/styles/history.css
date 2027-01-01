@@ -187,9 +187,14 @@
 }
 
 .http-badge {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 11%, transparent);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  font-weight: 600;
+  font-size: var(--fs11);
   font-variant-numeric: tabular-nums;
 }
 

@@ -118,7 +118,7 @@ export default function App() {
     } catch {}
   }, []);
   const [targetScopeTrigger, setTargetScopeTrigger] = useState(0);
-  const [settingsProxyTick, setSettingsProxyTick] = useState(0);
+  const [settingsProxyTick] = useState(0);
   const [status, setStatus] = useState<ProxyStatus>({ running: false, addr: "127.0.0.1:8080" });
   const [addr, setAddr] = useState("127.0.0.1:8080");
   const [intercepting, setIntercepting] = useState(false);
@@ -822,7 +822,7 @@ export default function App() {
                 <span className="app-header-brand-badge">PRO</span>
               </div>
               <div className="app-header-divider" />
-              <div className="app-header-tabs-wrap">
+              <div className={`app-header-tabs-wrap${tabOverflow.left ? " overflow-left" : ""}${tabOverflow.right ? " overflow-right" : ""}`}>
                 {tabOverflow.left && (
                   <button
                     type="button"
@@ -916,18 +916,6 @@ export default function App() {
                 <span className="workspace-proxy-label">{status.running ? "Proxy on" : "Proxy off"}</span>
               </button>
               <button
-                type="button"
-                className="icon-btn"
-                title="Open Proxy Settings"
-                aria-label="Open Proxy Settings"
-                onClick={() => {
-                  setSettingsProxyTick((n) => n + 1);
-                  setTab("settings");
-                }}
-              >
-                <Icon name="settings" size={14} />
-              </button>
-              <button
                 className="workspace-browser-btn"
                 disabled={!!busy}
                 title="Open browser through VEXAR"
@@ -955,8 +943,6 @@ export default function App() {
                     <Icon name={status.running ? "stop" : "play"} size={14} />{status.running ? "Stop proxy" : "Start proxy"}
                   </button>
                   <div className="project-menu-divider" />
-                  <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("ai"); }}><Icon name="bot" size={14} />MCP Settings</button>
-                  <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setTab("settings"); }}><Icon name="settings" size={14} />Settings</button>
                   <button onClick={() => { projectMenuRef.current?.removeAttribute("open"); setHelpOpen(true); }}><Icon name="info" size={14} />Shortcuts</button>
                   <div className="project-menu-theme"><span>Theme</span><ThemeToggle /></div>
                 </div>

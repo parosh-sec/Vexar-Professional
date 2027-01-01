@@ -325,8 +325,8 @@
 [data-theme="light"] .cm-host .cm-scroller {
   scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
 }
-.cm-host .cm-line { padding: 0 10px; }
-.cm-host .cm-gutters { background: var(--bg-elev); color: var(--text-muted); border-right: 1px solid var(--border-subtle); user-select: none; font-size: var(--fs11); }
+.cm-host .cm-line { padding: 0 12px; }
+.cm-host .cm-gutters { background: var(--bg-elev); color: var(--text-muted); border-right: 1px solid var(--border-subtle); user-select: none; font-size: var(--fs11); position: sticky; left: 0; z-index: 2; }
 .cm-host .cm-activeLineGutter { background: var(--bg-elev-2); color: var(--text); }
 .cm-host .cm-selectionLayer { z-index: 0; pointer-events: none; }
 .cm-host .cm-content {
@@ -400,13 +400,34 @@
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
+  gap: 10px;
+}
+.syntax-color-swatch-row {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
 }
 .syntax-color-control input[type="color"] {
-  width: 100%;
-  min-width: 50px;
-  padding: 2px 4px;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-control);
   cursor: pointer;
+}
+.syntax-color-hex {
+  font-family: var(--font-mono);
+  font-size: var(--fs115);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.syntax-color-reset-btn:disabled {
+  opacity: 0.72;
+  color: var(--text-dim);
+  background: var(--surface-control);
+  border-color: var(--border-subtle);
 }
 
 /* A paired exchange has one perimeter and one shared divider. */

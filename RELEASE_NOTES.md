@@ -1,6 +1,24 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.7.3**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.7.4**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.7.4
+
+This is a **desktop-only Linux x64 and Windows x64** release focused on **UI clarity, zero-overhead responsiveness, and theme consistency** across all four themes (Light & Dark).
+
+### Key Changes in `v2.7.4`
+- **Zero-Overhead Opaque Performance:** Removed all `backdrop-filter` / `blur(...)` / `saturate(...)`, multi-layer `radial-gradient` ambient layers, CSS `mask-image` passes, and stacked diffused card shadows so WebKitGTK scrolls and repaints cleanly. Added one-frame `data-theme-switching="1"` transition suppression for instant Light ↔ Dark switching, eliminated `SelectMenu` hover layout thrash (`getBoundingClientRect` gated to keyboard nav), and added `contain: layout style` on `.settings-section` and `.tab-panel.active`.
+- **Semantic Token & Theme Fixes:** Normalized shared semantic tokens (`--bg-canvas`, `--bg-sidebar`, `--surface-card`, `--surface-control`, `--surface-control-hover`, `--surface-inset-track`, `--surface-elevated`, `--shadow-card`, `--shadow-control`, `--radius-card`, `--radius-control`, `--radius-pill`, `--font-ui`, `--font-heading`, `--font-mono`). Added missing light-mode defaults for `--surface-elevated` and `--surface-inset-track` (fixing dark dropdowns and dark active scale buttons in **Brutalist**, **Catppuccin Latte**, and **Editorial Japandi** Light), softened **Solid Crisp Dark** (`#121418` / `#181b21` / `#14171c` / `#e6e9ef`) for long sessions, and added crisp uniform `1px` button outlines in both Light and Dark modes.
+- **Top Bar, Typography & Settings Cleanup:** Removed redundant Settings gear icon and duplicate menu entries from the top bar and `...` menu; compacted right-side status pills (`Tools`, `MCP Active`, `Proxy off`, `Browser`); removed curved inset slivers from rounded sidebar buttons; bundled **Inter Variable** locally via `@fontsource-variable/inter` for consistent offline rendering across OSes; made **Corner Style** presets (`Sharp` / `Balanced` / `Rounded`) clearly distinct; removed the unused `Surface finish` dropdown; replaced boxed toggles with clean borderless `ToggleSwitch` rows; upgraded the interface scale picker to an equal-width 5-column recessed track with solid accent active chip; fixed `.settings-grid-two` clipping at `Large (14px)`; fixed the HTTP editor preview gutter/scrollbar spacing (with long `Accept:` line preserved to demonstrate **Wrap long lines**); and fixed **Resource Pools** to span full width with aligned 4-column stepper grids.
+
+### Release Artifacts (`v2.7.4`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.7.4_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop (includes `/usr/bin/vexar` for `mcp-stdio`) | Install with `sudo apt install ./vexar_2.7.4_amd64.deb`, then launch `vexar`. |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-windows-amd64.exe` | Standalone Windows x64 desktop binary (cross-compiled) | Run `vexar-windows-amd64.exe` on Windows 10/11 with WebView2 Runtime. |
+| `vexar-extension-v2.7.4.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
 
 ## Version 2.7.3
 

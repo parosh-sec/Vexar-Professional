@@ -175,19 +175,19 @@ export const ACCENT_PRESETS: Record<
 
 export const UI_FONTS: Record<UIFontKey, { label: string; stack: string }> = {
   modern: {
-    label: "Cantarell / Inter (Modern Sans)",
-    stack: '"Inter", "Cantarell", -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", sans-serif',
+    label: "Inter (Modern Sans)",
+    stack: '"Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
   },
   classic: {
-    label: "Liberation Sans (Classic UI)",
+    label: "Liberation Sans",
     stack: '"Liberation Sans", "Noto Sans", Arial, Helvetica, sans-serif',
   },
   humanist: {
-    label: "DejaVu Sans (Wide Legibility)",
+    label: "DejaVu Sans",
     stack: '"DejaVu Sans", Verdana, Geneva, sans-serif',
   },
   mono: {
-    label: "JetBrains Mono (Technical UI)",
+    label: "JetBrains Mono",
     stack: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
   },
 };
@@ -212,9 +212,9 @@ export const SURFACE_FINISHES: Record<SurfaceFinish, string> = {
 };
 
 export const RADIUS_MODES: Record<RadiusKey, { label: string; sm: string; base: string; lg: string }> = {
-  sharp: { label: "Sharp", sm: "0px", base: "0px", lg: "2px" },
+  sharp: { label: "Sharp", sm: "0px", base: "0px", lg: "0px" },
   balanced: { label: "Balanced", sm: "4px", base: "6px", lg: "10px" },
-  rounded: { label: "Rounded", sm: "9px", base: "12px", lg: "16px" },
+  rounded: { label: "Rounded", sm: "10px", base: "16px", lg: "20px" },
 };
 
 const APPEARANCE_KEY = "vexar.appearance";
@@ -272,6 +272,8 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     }
     const brutalist = settings.interfaceStyle === "brutalist";
     root.dataset.appearance = settings.interfaceStyle;
+    root.dataset.mode = isLight ? "light" : "dark";
+    root.dataset.finish = settings.interfaceStyle === "solid" && !settings.reducedEffects ? settings.surfaceFinish : "solid";
     const catppuccin = settings.interfaceStyle === "catppuccin";
     const japandi = settings.interfaceStyle === "japandi";
     if (japandi) root.dataset.japandiAccent = settings.japandiAccent;
@@ -327,9 +329,13 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
     const r = RADIUS_MODES[settings.radius] || RADIUS_MODES.balanced;
     // Keep each corner preference distinct within the tighter brutalist range.
     const corner = { sharp: "0px", balanced: "1px", rounded: "3px" }[settings.radius];
+    const solidLightBalanced = settings.interfaceStyle === "solid" && isLight && settings.radius === "balanced";
     root.style.setProperty("--radius-sm", brutalist ? corner : r.sm);
-    root.style.setProperty("--radius", brutalist ? corner : r.base);
-    root.style.setProperty("--radius-lg", brutalist ? corner : r.lg);
+    root.style.setProperty("--radius", brutalist ? corner : solidLightBalanced ? "9px" : r.base);
+    root.style.setProperty("--radius-lg", brutalist ? corner : solidLightBalanced ? "14px" : r.lg);
+    root.style.setProperty("--radius-card", brutalist ? corner : solidLightBalanced ? "14px" : r.lg);
+    root.style.setProperty("--radius-control", brutalist ? corner : solidLightBalanced ? "9px" : r.base);
+    root.style.setProperty("--radius-pill", brutalist ? "0px" : "9999px");
 
     try {
       localStorage.setItem(APPEARANCE_KEY, JSON.stringify(settings));
@@ -343,9 +349,19 @@ export function applyAppearanceSettings(settings: AppearanceSettings): Appearanc
 export function applyTheme(mode: ThemeMode): ResolvedTheme {
   const resolved = resolveTheme(mode);
   if (typeof document !== "undefined") {
-    document.documentElement.setAttribute("data-theme", resolved);
-    document.documentElement.style.colorScheme = resolved;
+    const root = document.documentElement;
+    // Disable all CSS transitions for one frame so switching light <-> dark is instant.
+    root.setAttribute("data-theme-switching", "1");
+    root.setAttribute("data-theme", resolved);
+    root.style.colorScheme = resolved;
     applyAppearanceSettings(getAppearanceSettings());
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => root.removeAttribute("data-theme-switching"));
+      });
+    } else {
+      root.removeAttribute("data-theme-switching");
+    }
   }
   return resolved;
 }

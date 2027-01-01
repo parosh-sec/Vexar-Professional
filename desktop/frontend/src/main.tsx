@@ -4,6 +4,7 @@ import App from "./App";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { applyFontSize, applyTheme, getFontSize, getThemeMode, setThemeMode, watchSystemTheme } from "./lib/theme";
 import { applyEditorSettings, getEditorSettings } from "./lib/editorSettings";
+import "@fontsource-variable/inter";
 import "./styles.css";
 
 // Apply the saved/system theme, font size, and appearance customizations before first paint.

@@ -200,10 +200,10 @@ Choose the file for your operating system and how you want to use VEXAR. Publish
 
 | I want to… | File | What to do |
 |---|---|---|
-| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.7.3_amd64.deb` | Run `sudo apt install ./vexar_2.7.3_amd64.deb` in the download directory, then open VEXAR from the app menu (also installs `/usr/bin/vexar` for `mcp-stdio`). |
+| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.7.4_amd64.deb` | Run `sudo apt install ./vexar_2.7.4_amd64.deb` in the download directory, then open VEXAR from the app menu (also installs `/usr/bin/vexar` for `mcp-stdio`). |
 | Run the desktop app on Linux x64 without a system package | `vexar-linux-amd64` | Run `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. GTK 3 and WebKitGTK 4.1 are required. |
 | Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. Available where a release lists the EXE. See the source build instructions otherwise. |
-| Install the Chromium companion extension | `vexar-extension-v2.7.3.zip` | Unzip and load unpacked in Chrome/Brave/Edge (`docs/INSTALLATION.md`). |
+| Install the Chromium companion extension | `vexar-extension-v2.7.4.zip` | Unzip and load unpacked in Chrome/Brave/Edge (`docs/INSTALLATION.md`). |
 
 ### Windows first run
 
@@ -244,8 +244,8 @@ wails build -s -tags webkit2_41 -clean
 cd ..
 go run ./cmd/vexar -help
 
-# 3. Package and verify v2.7.3 artifacts
-./scripts/package-release.sh v2.7.3
+# 3. Package and verify v2.7.4 artifacts
+./scripts/package-release.sh v2.7.4
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```

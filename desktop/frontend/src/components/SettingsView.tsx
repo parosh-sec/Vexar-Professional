@@ -30,8 +30,6 @@ import {
   RadiusKey,
   INTERFACE_STYLES,
   InterfaceStyle,
-  SURFACE_FINISHES,
-  SurfaceFinish,
   UI_FONTS,
   UIFontKey,
 } from "../lib/theme";
@@ -40,6 +38,7 @@ import { SHORTCUTS } from "../lib/shortcuts";
 import { applyEditorSettings, EDITOR_FONTS, resetEditorSettings, useEditorSettings } from "../lib/editorSettings";
 import ScopeEditor from "./ScopeEditor";
 import CheckPill from "./CheckPill";
+import ToggleSwitch from "./ToggleSwitch";
 import SyntaxColorPicker from "./SyntaxColorPicker";
 import LazyCodeEditor from "./LazyCodeEditor";
 import SelectMenu from "./SelectMenu";
@@ -1026,7 +1025,7 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
           )}
 
           {category === "scan" && (
-            <div className="settings-grid-two">
+            <div className="col g16">
               <section className="settings-section">
                 <div className="row row-bet">
                   <div className="row g8">
@@ -1065,27 +1064,22 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                       setPools((p) => p.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
                     };
                     return (
-                      <div key={pool.id} className="rule-card col g6" style={{ alignItems: "stretch" }}>
-                        <div className="row wrap g10">
+                      <div key={pool.id} className="rule-card col g10" style={{ alignItems: "stretch", padding: "12px 14px" }}>
+                        <div className="row wrap g10" style={{ alignItems: "center" }}>
                           <input
                             className="mono fw6"
-                            style={{ minWidth: 160 }}
+                            style={{ flex: "1 1 240px", minWidth: 200 }}
                             aria-label="Pool name"
                             value={pool.name}
                             onChange={(e) => patchPool({ name: e.target.value })}
                           />
-                          <label className="row g6 fs12">
-                            <span className="dim">Concurrency</span>
-                            <NumberStepper ariaLabel={`${pool.name} concurrency`} min={1} max={100} value={pool.concurrency} onChange={(v) => patchPool({ concurrency: v })} />
-                          </label>
-                          <label className="row g6 fs12">
-                            <span className="dim">Max RPS (0 = Unlimited)</span>
-                            <NumberStepper ariaLabel={`${pool.name} RPS`} min={0} max={5000} step={5} value={pool.requestsPerSec} onChange={(v) => patchPool({ requestsPerSec: v })} />
-                          </label>
+                          <CheckPill label="Per-host quota" checked={Boolean(pool.perHost)} onChange={(v) => patchPool({ perHost: v })} />
                           {pools.length > 1 && (
                             <button
                               type="button"
-                              className="danger btn-xs mla"
+                              className="danger btn-xs"
+                              title={`Delete ${pool.name}`}
+                              aria-label={`Delete ${pool.name}`}
                               onClick={async () => {
                                 if (
                                   await confirmDialog(`Delete resource pool "${pool.name}"?`, {
@@ -1103,16 +1097,31 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                             </button>
                           )}
                         </div>
-                        <div className="row wrap g10 fs12">
-                          <label className="row g6">
+                        <div
+                          className="fs12"
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+                            gap: "10px 14px",
+                            alignItems: "end",
+                          }}
+                        >
+                          <label className="field g4">
+                            <span className="dim">Concurrency</span>
+                            <NumberStepper ariaLabel={`${pool.name} concurrency`} min={1} max={100} value={pool.concurrency} onChange={(v) => patchPool({ concurrency: v })} />
+                          </label>
+                          <label className="field g4">
+                            <span className="dim">Max RPS (0 = Unlimited)</span>
+                            <NumberStepper ariaLabel={`${pool.name} RPS`} min={0} max={5000} step={5} value={pool.requestsPerSec} onChange={(v) => patchPool({ requestsPerSec: v })} />
+                          </label>
+                          <label className="field g4">
                             <span className="dim">Min delay (ms)</span>
                             <NumberStepper ariaLabel={`${pool.name} min delay`} min={0} max={60000} step={50} value={pool.minDelayMs ?? 0} onChange={(v) => patchPool({ minDelayMs: v })} />
                           </label>
-                          <label className="row g6">
+                          <label className="field g4">
                             <span className="dim">Jitter (ms)</span>
                             <NumberStepper ariaLabel={`${pool.name} jitter`} min={0} max={60000} step={50} value={pool.jitterMs ?? 0} onChange={(v) => patchPool({ jitterMs: v })} />
                           </label>
-                          <CheckPill label="Per-host quota" checked={Boolean(pool.perHost)} onChange={(v) => patchPool({ perHost: v })} />
                         </div>
                       </div>
                     );
@@ -1218,21 +1227,28 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
               <section className="settings-section">
                 <h3>Theme and interface scale</h3>
                 <ThemePicker />
-                <div className="row wrap">
-                  {(["small", "medium", "large", "xlarge", "custom"] as FontSize[]).map((sz) => (
-                    <button
-                      key={sz}
-                      type="button"
-                      aria-pressed={currentFontSize === sz}
-                      className={currentFontSize === sz ? "primary" : ""}
-                      onClick={() => {
-                        applyFontSize(sz);
-                        setCurrentFontSize(sz);
-                      }}
-                    >
-                      {FONT_SIZES[sz].label}
-                    </button>
-                  ))}
+                <div className="scale-segmented-track" role="group" aria-label="Interface scale">
+                  {(["small", "medium", "large", "xlarge", "custom"] as FontSize[]).map((sz) => {
+                    const match = FONT_SIZES[sz].label.match(/^(.+?)\s*\((.+)\)$/);
+                    const title = match ? match[1] : FONT_SIZES[sz].label;
+                    const sub = match ? match[2] : `${getCustomFontSize()}px`;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        title={FONT_SIZES[sz].label}
+                        aria-pressed={currentFontSize === sz}
+                        className={currentFontSize === sz ? "active" : ""}
+                        onClick={() => {
+                          applyFontSize(sz);
+                          setCurrentFontSize(sz);
+                        }}
+                      >
+                        <span>{title === "Extra Large" ? "XL" : title}</span>
+                        <span className="scale-sub">{sub}</span>
+                      </button>
+                    );
+                  })}
                 </div>
                 {currentFontSize === "custom" && (
                   <div className="row wrap g8" style={{ alignItems: "center" }}>
@@ -1290,18 +1306,6 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                           onChange={(value) => setAppearance(applyAppearanceSettings({ ...appearance, darkFlavor: value as DarkFlavor }))} />
                       </label>
                     )}
-                    {appearance.interfaceStyle === "solid" && (
-                      <label className="field">Surface finish
-                        <SelectMenu
-                          ariaLabel="Surface finish"
-                          value={appearance.surfaceFinish}
-                          options={Object.entries(SURFACE_FINISHES).map(([value, label]) => ({ value, label }))}
-                          disabled={appearance.reducedEffects}
-                          title={appearance.reducedEffects ? "Turn off Reduced Effects to apply Frosted or Deep blur" : undefined}
-                          onChange={(val) => setAppearance(applyAppearanceSettings({ ...appearance, surfaceFinish: val as SurfaceFinish }))}
-                        />
-                      </label>
-                    )}
                   </div>
                   <div className="field g6">
                     <span className="dim fs12">Accent color</span>
@@ -1335,7 +1339,13 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                       </label>
                     ))}
                   </div>
-                  <CheckPill toggle className="as-fs" label="Reduced Effects (Low-End Performance Mode — disables blur & UI animations)" checked={Boolean(appearance.reducedEffects)} onChange={(v) => setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: v }))} />
+                  <label className="toggle-row">
+                    <span>Reduced Effects (Low-End Performance Mode — disables blur &amp; UI animations)</span>
+                    <ToggleSwitch
+                      checked={Boolean(appearance.reducedEffects)}
+                      onChange={(e) => setAppearance(applyAppearanceSettings({ ...appearance, reducedEffects: e.target.checked }))}
+                    />
+                  </label>
                 </div>
               </section>
 
@@ -1387,9 +1397,13 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                     />
                   </label>
                 </div>
-                <div className="row wrap g10">
-                  <CheckPill toggle label="Wrap long lines" checked={editor.wrap} onChange={(v) => applyEditorSettings({ ...editor, wrap: v })} />
-                </div>
+                <label className="toggle-row">
+                  <span>Wrap long lines</span>
+                  <ToggleSwitch
+                    checked={editor.wrap}
+                    onChange={(e) => applyEditorSettings({ ...editor, wrap: e.target.checked })}
+                  />
+                </label>
                 <SyntaxColorPicker editor={editor} />
                 <section className="appearance-preview" aria-label="Appearance preview">
                   <header className="toolbar">
@@ -1407,10 +1421,10 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                       </tr></tbody>
                     </table>
                   </div>
-                <div className="toolbar" role="group" aria-label="Preview message">
+                <div className="preview-underline-tabs" role="tablist" aria-label="Preview message">
                   {(["Request", "Response"] as const).map((side) => (
-                    <button type="button" key={side} aria-pressed={side === previewSide}
-                      className={side === previewSide ? "primary" : ""} onClick={() => setPreviewSide(side)}>
+                    <button type="button" role="tab" key={side} aria-selected={side === previewSide}
+                      className={side === previewSide ? "active" : ""} onClick={() => setPreviewSide(side)}>
                       {side}
                     </button>
                   ))}
@@ -1421,6 +1435,10 @@ export default function SettingsView({ focusProxyTick = 0 }: { focusProxyTick?: 
                     value={previewSide === "Request" ? EDITOR_PREVIEW : RESPONSE_PREVIEW}
                   />
                 </div>
+                <footer className="appearance-preview-footer">
+                  <span>Sample exchange · HTTP/1.1</span>
+                  <span>{previewSide === "Request" ? "POST · application/json" : "200 OK · JSON"}</span>
+                </footer>
                 </section>
               </section>
 

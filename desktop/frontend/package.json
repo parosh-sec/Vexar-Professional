@@ -1,7 +1,7 @@
 {
   "name": "vexar-frontend",
   "private": true,
-  "version": "2.7.3",
+  "version": "2.7.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,6 +12,7 @@
   "dependencies": {
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.1",
+    "@fontsource-variable/inter": "^6.0.3",
     "@tanstack/react-virtual": "^3.14.28",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

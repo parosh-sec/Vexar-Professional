@@ -141,6 +141,13 @@
   --bg-elev: var(--ctp-mantle);
   --bg-elev-2: var(--ctp-surface0);
   --bg-elev-3: color-mix(in srgb, var(--ctp-surface1) 50%, var(--ctp-surface0));
+  --bg-canvas: var(--ctp-base);
+  --bg-sidebar: var(--ctp-mantle);
+  --surface-card: var(--ctp-mantle);
+  --surface-control: var(--ctp-surface0);
+  --surface-control-hover: var(--ctp-surface1);
+  --surface-inset-track: var(--ctp-crust);
+  --surface-elevated: var(--ctp-surface0);
   --editor-bg: var(--ctp-base);
   --table-bg: var(--ctp-base);
   --ambient: var(--ctp-crust);

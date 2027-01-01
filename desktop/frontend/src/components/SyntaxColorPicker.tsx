@@ -26,10 +26,13 @@ export default function SyntaxColorPicker({ editor }: { editor: EditorSettings }
           onChange={(value) => setRole(value as SyntaxRole)} />
       </label>
       <label className="field">{mode === "light" ? "Light" : "Dark"} mode color
-        <input type="color" aria-label={`${SYNTAX_ROLES[role]} color`} value={color}
-          onChange={(event) => update(event.target.value)} />
+        <span className="syntax-color-swatch-row">
+          <input type="color" aria-label={`${SYNTAX_ROLES[role]} color`} value={color}
+            onChange={(event) => update(event.target.value)} />
+          <span className="syntax-color-hex">{color.toUpperCase()}</span>
+        </span>
       </label>
-      <button type="button" disabled={!custom[role]} onClick={() => update()}>Use theme color</button>
+      <button type="button" className="syntax-color-reset-btn" disabled={!custom[role]} onClick={() => update()}>Use theme color</button>
     </div>
   );
 }

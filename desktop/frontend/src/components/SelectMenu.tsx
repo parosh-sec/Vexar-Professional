@@ -50,6 +50,7 @@ export default function SelectMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
+  const shouldScrollActiveRef = useRef(false);
 
   const selected = options.find((opt) => opt.value === value);
   const displayLabel = triggerLabel ?? selected?.label ?? placeholder ?? value ?? "Select…";
@@ -105,6 +106,7 @@ export default function SelectMenu({
     if (!open) return;
     const moveActive = (delta: 1 | -1) => {
       if (options.length === 0) return;
+      shouldScrollActiveRef.current = true;
       setActiveIdx((cur) => {
         for (let step = 1; step <= options.length; step++) {
           const next = (cur + delta * step + options.length) % options.length;
@@ -134,10 +136,12 @@ export default function SelectMenu({
         moveActive(-1);
       } else if (e.key === "Home") {
         e.preventDefault();
+        shouldScrollActiveRef.current = true;
         const first = options.findIndex((opt) => !opt.disabled);
         if (first >= 0) setActiveIdx(first);
       } else if (e.key === "End") {
         e.preventDefault();
+        shouldScrollActiveRef.current = true;
         for (let i = options.length - 1; i >= 0; i--) {
           if (!options[i]?.disabled) {
             setActiveIdx(i);
@@ -163,6 +167,8 @@ export default function SelectMenu({
   }, [open, options, activeIdx, onChange]);
 
   useLayoutEffect(() => {
+    if (!shouldScrollActiveRef.current) return;
+    shouldScrollActiveRef.current = false;
     const menu = menuRef.current;
     const option = menu?.querySelectorAll<HTMLElement>('[role="option"]')[activeIdx];
     if (!open || !menu || !option) return;
@@ -206,7 +212,7 @@ export default function SelectMenu({
             role="listbox"
             id={listId}
             aria-label={ariaLabel}
-            className="select-menu-popover glass-panel"
+            className="select-menu-popover"
             style={{
               top: pos.top,
               left: pos.left,
