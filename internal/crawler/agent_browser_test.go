@@ -221,4 +221,21 @@ func TestAgentBrowserCDPScopeGuardBlocksOutOfScopeClick(t *testing.T) {
 	if !blocked {
 		t.Fatalf("expected scope-block console entry for %s, got console=%+v", evil.URL, delta.Console)
 	}
+
+	// Out-of-scope fetch() via browser_eval must also be blocked before reaching evil.
+	_, evalDelta, _ := ab.Eval(ctx, fmt.Sprintf(`fetch(%q).then(r=>r.status).catch(e=>String(e))`, evil.URL+"/api"))
+	if evilHit {
+		t.Fatalf("out-of-scope fetch() should NOT have reached server")
+	}
+	fetchBlocked := false
+	if evalDelta != nil {
+		for _, c := range evalDelta.Console {
+			if c.Level == "scope" && strings.Contains(c.Text, evil.URL+"/api") {
+				fetchBlocked = true
+			}
+		}
+	}
+	if !fetchBlocked {
+		t.Fatalf("expected scope-block console entry for out-of-scope fetch(), got %+v", evalDelta)
+	}
 }

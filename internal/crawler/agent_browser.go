@@ -461,6 +461,8 @@ func (a *AgentBrowser) initTabLocked() error {
 			map[string]any{
 				"patterns": []map[string]any{
 					{"resourceType": "Document", "requestStage": "Request"},
+					{"resourceType": "XHR", "requestStage": "Request"},
+					{"resourceType": "Fetch", "requestStage": "Request"},
 				},
 			},
 		})
@@ -564,7 +566,7 @@ func (a *AgentBrowser) handleEventLocked(method string, params json.RawMessage) 
 				})
 				a.console = appendCapped(a.console, VerifyConsoleMsg{
 					Level: "scope",
-					Text:  "Blocked out-of-scope document navigation: " + u,
+					Text:  "Blocked out-of-scope request: " + u,
 				}, maxAgentEvents)
 			} else {
 				_, _ = a.sendCmdLocked("Fetch.continueRequest", map[string]any{
