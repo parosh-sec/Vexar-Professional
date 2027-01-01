@@ -48,10 +48,11 @@ type BrowserTabInfo struct {
 
 // BrowserNetEntry records one HTTP request observed by CDP since the last action.
 type BrowserNetEntry struct {
-	Method string `json:"method"`
-	URL    string `json:"url"`
-	Status int    `json:"status,omitempty"`
-	Type   string `json:"type,omitempty"`
+	Method   string `json:"method"`
+	URL      string `json:"url"`
+	Status   int    `json:"status,omitempty"`
+	Location string `json:"location,omitempty"`
+	Type     string `json:"type,omitempty"`
 }
 
 // BrowserDelta is the compact delta-first response returned after browser actions.
@@ -91,12 +92,14 @@ type WaitRequest struct {
 
 // BrowserStateRequest queries or mutates cookies, storage, tabs, or dialogs.
 type BrowserStateRequest struct {
-	Action    string            `json:"action"` // get|set_cookie|set_local_storage|set_session_storage|list_tabs|new_tab|switch_tab|close_tab
-	Key       string            `json:"key,omitempty"`
-	Value     string            `json:"value,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	TabID     string            `json:"tab_id,omitempty"`
-	Cookie    *VerifyCookie     `json:"cookie,omitempty"`
+	Action     string        `json:"action"` // get|set_cookie|delete_cookie|clear_cookies|set_local_storage|set_session_storage|list_tabs|new_tab|switch_tab|close_tab
+	Key        string        `json:"key,omitempty"`
+	Value      string        `json:"value,omitempty"`
+	URL        string        `json:"url,omitempty"`
+	Domain     string        `json:"domain,omitempty"`
+	AllDomains bool          `json:"all_domains,omitempty"`
+	TabID      string        `json:"tab_id,omitempty"`
+	Cookie     *VerifyCookie `json:"cookie,omitempty"`
 }
 
 // BrowserStateResult holds the result of a BrowserStateRequest.
@@ -668,12 +671,19 @@ func (a *AgentBrowser) handleEventLocked(method string, params json.RawMessage) 
 		var p struct {
 			RequestID string `json:"requestId"`
 			Response  struct {
-				Status int `json:"status"`
+				Status  int               `json:"status"`
+				Headers map[string]string `json:"headers"`
 			} `json:"response"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.RequestID != "" {
 			if entry, ok := a.reqByID[p.RequestID]; ok {
 				entry.Status = p.Response.Status
+				for hk, hv := range p.Response.Headers {
+					if strings.EqualFold(hk, "location") {
+						entry.Location = hv
+						break
+					}
+				}
 				a.newRequests = appendCapped(a.newRequests, entry, maxAgentEvents)
 				delete(a.reqByID, p.RequestID)
 			}
@@ -891,10 +901,54 @@ func (a *AgentBrowser) captureAXSnapshotLocked(ctx context.Context) (string, int
 		lines++
 	}
 	a.refs = newRefs
+	// Append compact input hints for unnamed form fields (e.g. unassociated <label>).
+	if extra := a.unnamedInputHintsLocked(ctx); extra != "" && b.Len() < maxAgentAXBytes {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(extra)
+	}
 	if b.Len() == 0 {
 		return "(no interactive elements found)", 0, false
 	}
 	return strings.TrimRight(b.String(), "\n"), refSeq, truncated
+}
+
+func (a *AgentBrowser) unnamedInputHintsLocked(ctx context.Context) string {
+	expr := `(function(){
+		var out=[];
+		var els=document.querySelectorAll('input,textarea,select');
+		for(var i=0;i<els.length&&out.length<12;i++){
+			var e=els[i];
+			if(e.type==='hidden') continue;
+			var aria=(e.getAttribute('aria-label')||'').trim();
+			var id=e.id||'';
+			var hasLabel=id && document.querySelector('label[for="'+id+'"]');
+			if(aria||hasLabel) continue;
+			var hint=[];
+			if(e.name) hint.push('name='+e.name);
+			if(e.type) hint.push('type='+e.type);
+			if(e.placeholder) hint.push('placeholder='+e.placeholder);
+			if(e.previousElementSibling && e.previousElementSibling.tagName==='LABEL'){
+				hint.push('label='+e.previousElementSibling.textContent.trim().slice(0,40));
+			}
+			if(hint.length) out.push('input('+(hint.join(' '))+' )');
+		}
+		return out.join('\n');
+	})()`
+	res, err := a.callLocked(ctx, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true}, 3*time.Second)
+	if err != nil {
+		return ""
+	}
+	var env struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &env) != nil || env.Result.Value == "" {
+		return ""
+	}
+	return "Unnamed fields:\n" + env.Result.Value
 }
 
 // Interact performs click/type/select/hover/press_key by AX ref or CSS selector.
@@ -1148,13 +1202,92 @@ func (a *AgentBrowser) State(ctx context.Context, req BrowserStateRequest) (*Bro
 				Cookies []map[string]any `json:"cookies"`
 			}
 			_ = json.Unmarshal(cres, &ce)
-			out.Cookies = ce.Cookies
+			filterDomain := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Domain), "."))
+			if filterDomain == "" && !req.AllDomains {
+				if u, err := url.Parse(out.URL); err == nil {
+					filterDomain = strings.ToLower(u.Hostname())
+				}
+			}
+			if filterDomain != "" && !req.AllDomains {
+				filtered := make([]map[string]any, 0, len(ce.Cookies))
+				for _, c := range ce.Cookies {
+					dom, _ := c["domain"].(string)
+					dom = strings.ToLower(strings.TrimPrefix(dom, "."))
+					if dom == filterDomain || strings.HasSuffix(filterDomain, "."+dom) || strings.HasSuffix(dom, "."+filterDomain) {
+						filtered = append(filtered, c)
+					}
+				}
+				out.Cookies = filtered
+			} else {
+				out.Cookies = ce.Cookies
+			}
 		}
 		out.LocalStorage = a.readStorageLocked(ctx, "localStorage")
 		out.SessionStorage = a.readStorageLocked(ctx, "sessionStorage")
 		out.Dialogs = append([]VerifyDialog(nil), a.allDialogs...)
 		out.TaintFindings = append([]DOMFinding(nil), a.allFindings...)
 		out.Tabs = a.listTabInfosLocked()
+	case "delete_cookie":
+		if req.Cookie == nil || req.Cookie.Name == "" {
+			return nil, errors.New("agent browser: cookie with name required")
+		}
+		params := map[string]any{"name": req.Cookie.Name}
+		if req.Cookie.Domain != "" {
+			params["domain"] = req.Cookie.Domain
+		} else if req.Domain != "" {
+			params["domain"] = req.Domain
+		}
+		if req.Cookie.Path != "" {
+			params["path"] = req.Cookie.Path
+		}
+		if req.URL != "" {
+			params["url"] = req.URL
+		}
+		if _, err := a.callLocked(ctx, "Network.deleteCookies", params, 5*time.Second); err != nil {
+			return nil, err
+		}
+		out.Note = "cookie deleted: " + req.Cookie.Name
+	case "clear_cookies":
+		if req.AllDomains {
+			if _, err := a.callLocked(ctx, "Network.clearBrowserCookies", nil, 5*time.Second); err != nil {
+				return nil, err
+			}
+			out.Note = "cleared all browser cookies"
+			break
+		}
+		targetDom := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Domain), "."))
+		if targetDom == "" {
+			curURL, _ := a.pageMetaLocked(ctx)
+			if u, err := url.Parse(curURL); err == nil {
+				targetDom = strings.ToLower(u.Hostname())
+			}
+		}
+		if targetDom == "" {
+			return nil, errors.New("agent browser: provide domain or navigate to a page first (or set all_domains=true)")
+		}
+		removed := 0
+		if cres, err := a.callLocked(ctx, "Network.getAllCookies", nil, 5*time.Second); err == nil {
+			var ce struct {
+				Cookies []struct {
+					Name   string `json:"name"`
+					Domain string `json:"domain"`
+					Path   string `json:"path"`
+				} `json:"cookies"`
+			}
+			_ = json.Unmarshal(cres, &ce)
+			for _, c := range ce.Cookies {
+				dom := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+				if dom == targetDom || strings.HasSuffix(targetDom, "."+dom) || strings.HasSuffix(dom, "."+targetDom) {
+					params := map[string]any{"name": c.Name, "domain": c.Domain}
+					if c.Path != "" {
+						params["path"] = c.Path
+					}
+					_, _ = a.callLocked(ctx, "Network.deleteCookies", params, 4*time.Second)
+					removed++
+				}
+			}
+		}
+		out.Note = fmt.Sprintf("cleared %d cookies for %s", removed, targetDom)
 	case "set_cookie":
 		if req.Cookie == nil || req.Cookie.Name == "" {
 			return nil, errors.New("agent browser: cookie with name required")

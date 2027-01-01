@@ -201,8 +201,8 @@ Choose the file for your operating system and how you want to use VEXAR. Publish
 | I want to… | File | What to do |
 |---|---|---|
 | Use the desktop app on Windows x64 | `vexar-windows-amd64.exe` | Double-click the portable EXE. Available where a release lists the EXE. See the source build instructions otherwise. |
-| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.7.2_amd64.deb` | Run `sudo apt install ./vexar_2.7.2_amd64.deb` in the download directory, then open VEXAR from the app menu. |
-| Run the desktop app on Linux x64 without a system package | `vexar-v2.7.2-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
+| Install the desktop app on Debian, Ubuntu, or Kali x64 | `vexar_2.7.3_amd64.deb` | Run `sudo apt install ./vexar_2.7.3_amd64.deb` in the download directory, then open VEXAR from the app menu. |
+| Run the desktop app on Linux x64 without a system package | `vexar-v2.7.3-linux-amd64.tar.gz` | Extract it, then run `./vexar` from the extracted directory. GTK 3 and WebKitGTK 4.1 are required. |
 | Run VEXAR without a desktop window on Linux x64 | `vexar-cli-linux-amd64` | Run `chmod +x vexar-cli-linux-amd64`, then use `./vexar-cli-linux-amd64 -help`. |
 
 ### Windows first run
@@ -244,8 +244,8 @@ wails build -s -tags webkit2_41 -clean
 cd ..
 go run ./cmd/vexar -help
 
-# 3. Package and verify v2.7.2 artifacts
-./scripts/package-release.sh v2.7.2
+# 3. Package and verify v2.7.3 artifacts
+./scripts/package-release.sh v2.7.3
 cd dist-release && sha256sum -c checksums.txt && cd ..
 python3 scripts/smoke-release.py
 ```

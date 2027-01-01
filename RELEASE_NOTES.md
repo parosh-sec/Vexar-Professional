@@ -1,6 +1,27 @@
 # VEXAR Professional — Release Notes
 
-Current version: **2.7.2**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+Current version: **2.7.3**. Update this file for each release rather than creating a new version-named notes file. Keep older version sections here when there are verified notes to preserve.
+
+## Version 2.7.3
+
+This is a **Linux x64** and **Windows x64** release (Desktop GUI, CLI, `.deb` package, tarballs, Windows `.exe` binaries, and Chromium companion extension).
+
+### Key Changes in `v2.7.3`
+- **Unified Persistent CDP Browser Control (7 MCP Tools):** Added `internal/crawler/agent_browser.go` and `internal/mcp/browser_tools.go` exposing `browser_navigate`, `browser_snapshot`, `browser_interact`, `browser_wait`, `browser_eval`, `browser_state`, and `browser_screenshot` (`122` total / `69` focused MCP tools, synced in `docs/MCP_TOOLS.md`). Uses compact Accessibility-tree snapshots with numeric `[ref]` IDs, delta-first output, live `domTaintBootstrapJS` hooks, auto-dismissed dialog capture, multi-tab management, opt-in PNG screenshots, and proxy History `flow_id` correlation.
+- **Shared Human → AI Browser Attach & CDP Scope Guard:** Added `launcher.OpenWithCDP` (`127.0.0.1` loopback debug port only) so launching **Browser** attaches `AgentBrowser` to your logged-in visible window for seamless SSO/2FA/CAPTCHA handoff. Added CDP `Fetch.enable` Document-level scope blocking (`BlockedByClient`) for out-of-scope clicks/redirects and a **Stop AI Browser** kill switch in **Settings → Browser**.
+
+### Release Artifacts (`v2.7.3`)
+
+| File | Use it for | How to launch |
+|---|---|---|
+| `vexar_2.7.3_amd64.deb` | Debian / Ubuntu / Kali Linux x64 desktop and CLI | Install with `sudo apt install ./vexar_2.7.3_amd64.deb`, then launch `vexar`. |
+| `vexar-v2.7.3-linux-amd64.tar.gz` | Portable Linux x64 desktop | Extract and run `./vexar` (requires GTK 3 and WebKitGTK 4.1). |
+| `vexar-linux-amd64` | Standalone Linux x64 desktop binary | `chmod +x vexar-linux-amd64 && ./vexar-linux-amd64`. |
+| `vexar-cli-linux-amd64` | Standalone Linux x64 CLI | `chmod +x vexar-cli-linux-amd64 && ./vexar-cli-linux-amd64 -help`. |
+| `vexar-cli-v2.7.3-linux-amd64.tar.gz` | Linux x64 CLI archive with documentation | Extract and run `./vexar`. |
+| `vexar-extension-v2.7.3.zip` | Companion extension for Chromium browsers | See [browser extension setup](docs/INSTALLATION.md). |
+| `vexar-windows-amd64.exe` | Standalone Windows x64 desktop binary (cross-compiled) | Run `vexar-windows-amd64.exe` on Windows 10/11 with WebView2 Runtime. |
+| `vexar-cli-windows-amd64.exe` | Standalone Windows x64 CLI (cross-compiled) | Run `vexar-cli-windows-amd64.exe -help`. |
 
 ## Version 2.7.2
 

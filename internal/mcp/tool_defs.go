@@ -743,14 +743,16 @@ var toolDefs = []tool{
 	},
 	{
 		Name: "browser_state", Title: "Inspect or manage browser cookies, storage, and tabs",
-		Description: "Read cookies, localStorage, sessionStorage, dialogs, taint findings, and open tabs; or mutate cookies/storage and create/switch/close tabs for multi-role testing.",
+		Description: "Read cookies (filtered to current tab domain by default), localStorage, sessionStorage, dialogs, taint findings, and open tabs; or set/delete/clear cookies, mutate storage, and create/switch/close tabs for multi-role testing.",
 		InputSchema: obj(map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"get", "set_cookie", "set_local_storage", "set_session_storage", "list_tabs", "new_tab", "switch_tab", "close_tab"}},
-			"key":    map[string]any{"type": "string"},
-			"value":  map[string]any{"type": "string"},
-			"url":    map[string]any{"type": "string"},
-			"tab_id": map[string]any{"type": "string"},
-			"cookie": map[string]any{"type": "object"},
+			"action":      map[string]any{"type": "string", "enum": []string{"get", "set_cookie", "delete_cookie", "clear_cookies", "set_local_storage", "set_session_storage", "list_tabs", "new_tab", "switch_tab", "close_tab"}},
+			"key":         map[string]any{"type": "string"},
+			"value":       map[string]any{"type": "string"},
+			"url":         map[string]any{"type": "string"},
+			"domain":      map[string]any{"type": "string", "description": "Optional domain filter for get/clear_cookies (defaults to current tab host)."},
+			"all_domains": map[string]any{"type": "boolean", "description": "When true, get returns all profile cookies or clear_cookies wipes all cookies."},
+			"tab_id":      map[string]any{"type": "string"},
+			"cookie":      map[string]any{"type": "object"},
 		}), Annotations: prober,
 	},
 	{

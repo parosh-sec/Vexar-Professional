@@ -15,10 +15,19 @@ func (s *Server) getCapabilitiesTool(args json.RawMessage) toolResult {
 	}
 	_ = json.Unmarshal(args, &a)
 
+	profile := s.opts().ToolProfile
+	if profile != "focused" {
+		profile = "full"
+	}
+	advertised := listToolsForProfile(profile)
+	total := ToolCount()
+
 	caps := map[string]any{
-		"version":      s.deps.Version,
-		"access_level": s.opts().Level,
-		"tool_count":   ToolCount(),
+		"version":          s.deps.Version,
+		"access_level":     s.opts().Level,
+		"tool_profile":     profile,
+		"tool_count":       len(advertised),
+		"total_tool_count": total,
 	}
 
 	if s.deps.GetScopeConfig != nil {
@@ -45,14 +54,22 @@ func (s *Server) getCapabilitiesTool(args json.RawMessage) toolResult {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "VEXAR %s — access %s — %d tools\n", s.deps.Version, s.opts().Level, ToolCount())
+	fmt.Fprintf(&b, "VEXAR %s — access %s — profile %s — %d advertised tools (%d total in registry)\n",
+		s.deps.Version, s.opts().Level, profile, len(advertised), total)
 	if sc, ok := caps["scope"].(map[string]any); ok {
 		fmt.Fprintf(&b, "Scope: enabled=%v hosts=%d include=%v exclude=%v\n",
 			sc["enabled"], len(sc["hosts"].([]string)), sc["include_count"], sc["exclude_count"])
 	}
 	if a.IncludeTools {
 		b.WriteString("\nTools:\n")
+		allowed := make(map[string]bool, len(advertised))
+		for _, t := range advertised {
+			allowed[t.Name] = true
+		}
 		for _, info := range Catalog() {
+			if !allowed[info.Name] {
+				continue
+			}
 			fmt.Fprintf(&b, "- %s (%s): %s\n", info.Name, info.Access, info.Title)
 		}
 	}

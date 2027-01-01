@@ -17,7 +17,7 @@
 | `browser_navigate` | write | Open or reuse VEXAR's persistent Chromium CDP session (routed through VEXAR proxy with DOM taint hooks), navigate to an in-scope http/https URL, and return a compact Accessibility-tree snapshot with numeric [ref] IDs, new History flow_ids, dialogs, console/CSP violations, and DOM taint hits. |
 | `browser_screenshot` | read | Opt-in visual PNG screenshot capture (base64) of the active tab viewport or full page. |
 | `browser_snapshot` | read | Return a token-efficient Accessibility-tree snapshot with numbered [ref] element IDs plus any pending console/CSP/dialog/DOM-taint events. |
-| `browser_state` | write | Read cookies, localStorage, sessionStorage, dialogs, taint findings, and open tabs; or mutate cookies/storage and create/switch/close tabs for multi-role testing. |
+| `browser_state` | write | Read cookies (filtered to current tab domain by default), localStorage, sessionStorage, dialogs, taint findings, and open tabs; or set/delete/clear cookies, mutate storage, and create/switch/close tabs for multi-role testing. |
 | `browser_verify` | write | Launch headless Chromium routed through VEXAR against an in-scope URL (GET or auto-submitted POST form_fields), capturing alert/confirm/prompt dialogs, CSP/console violations, runtime DOM-XSS source->sink flows, and DOM snippet. |
 | `browser_wait` | read | Block up to timeout_ms until a condition holds in the active tab, returning the resulting delta and AX snapshot (eliminates busy-polling). |
 | `compare_flows` | read | Compare the request or response bytes between flow_a and flow_b using line, word, or byte granularity. |

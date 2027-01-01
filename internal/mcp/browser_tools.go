@@ -38,15 +38,21 @@ func (s *Server) browserDeltaResult(prefix string, d *crawler.BrowserDelta) tool
 			fmt.Fprintf(&b, "\n  [%s] %s", c.Level, c.Text)
 		}
 	}
+	if len(d.NewRequests) > 0 {
+		for _, nr := range d.NewRequests {
+			if nr.Location != "" {
+				fmt.Fprintf(&b, "\nRedirect: %s %s -> %d Location: %s", nr.Method, nr.URL, nr.Status, nr.Location)
+			}
+		}
+	}
 	if d.Snapshot != "" {
 		fmt.Fprintf(&b, "\n\nAX Snapshot (%d interactive refs):\n%s", d.RefCount, d.Snapshot)
 		if d.Truncated {
 			b.WriteString("\n... (truncated)")
 		}
 	}
-	text := s.secrets.mask(b.String())
 	return toolResult{
-		Content:           []map[string]string{{"type": "text", "text": text}},
+		Content:           []map[string]string{{"type": "text", "text": b.String()}},
 		StructuredContent: map[string]any{"delta": d},
 	}
 }
@@ -184,9 +190,23 @@ func (s *Server) browserStateTool(ctx context.Context, args json.RawMessage) too
 	if err != nil {
 		return errorResult("browser_state: %v", err)
 	}
+	if !s.opts().FullRaw && len(st.Cookies) > 0 {
+		masked := make([]map[string]any, len(st.Cookies))
+		for i, c := range st.Cookies {
+			cp := make(map[string]any, len(c))
+			for k, v := range c {
+				cp[k] = v
+			}
+			if val, ok := cp["value"].(string); ok && val != "" {
+				cp["value"] = s.secrets.mask(val)
+			}
+			masked[i] = cp
+		}
+		st.Cookies = masked
+	}
 	raw, _ := json.MarshalIndent(st, "", "  ")
 	return toolResult{
-		Content:           []map[string]string{{"type": "text", "text": s.secrets.mask(string(raw))}},
+		Content:           []map[string]string{{"type": "text", "text": string(raw)}},
 		StructuredContent: map[string]any{"state": st},
 	}
 }

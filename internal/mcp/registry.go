@@ -76,6 +76,10 @@ var focusedPentestTools = map[string]bool{
 	"send_race_group":      true,
 	"confirm_differential": true,
 	"compare_flows":        true,
+	"intercept_control":    true,
+	"create_repeater_tab":  true,
+	"list_repeater_tabs":   true,
+	"list_rules":           true,
 	// AuthZ, IDOR & Sessions
 	"run_auth_compare":       true,
 	"replay_with_role":       true,
@@ -130,6 +134,7 @@ var focusedPentestTools = map[string]bool{
 	"connect_websocket":       true,
 	"send_websocket_frame":    true,
 	"send_ws_batch":           true,
+	"get_tamper_script":       true,
 	"set_tamper_script":       true,
 	"set_tamper_enabled":      true,
 	// Findings
