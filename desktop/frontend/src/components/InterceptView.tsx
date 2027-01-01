@@ -831,6 +831,7 @@ export default function InterceptView({
                 <input
                   aria-label="Rule name"
                   placeholder="Rule name"
+                  title={r.name ?? ""}
                   value={r.name ?? ""}
                   onChange={(e) => {
                     rulesDirtyRef.current = true;

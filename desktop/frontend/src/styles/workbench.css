@@ -2485,7 +2485,7 @@ td.empty {
 
 .intercept-rule-row {
   display: grid;
-  grid-template-columns: auto auto auto minmax(170px, 220px) 124px 145px minmax(150px, 1fr) auto;
+  grid-template-columns: auto auto auto minmax(200px, 280px) 116px 136px minmax(140px, 1fr) auto;
   align-items: center;
   gap: 6px;
 }
@@ -2575,16 +2575,26 @@ label.field .select-menu-trigger,
 .select-menu-popover {
   position: fixed;
   z-index: 26000;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 16px));
   padding: 4px;
   overflow-y: auto;
+  overflow-x: hidden;
   gap: 2px;
 }
 
 .select-menu-option {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   gap: 10px;
+  height: auto;
   min-height: 28px;
   padding: 5px 9px;
+  line-height: 1.35;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text);

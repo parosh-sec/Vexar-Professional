@@ -110,7 +110,7 @@ input[type="checkbox"]:not(.toggle-switch):checked::before { border-color: var(-
 .select-menu-option-text {
   min-inline-size: 0;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .compact-options {

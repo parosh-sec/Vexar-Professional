@@ -65,16 +65,20 @@ export default function SelectMenu({
       const openUp = spaceBelow < estimatedH && spaceAbove > spaceBelow;
       const maxHeight = Math.max(0, Math.min(280, openUp ? spaceAbove : spaceBelow));
       const width = Math.min(Math.max(0, window.innerWidth - 16), Math.max(rect.width, 150));
-      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      const measuredW = menuRef.current?.getBoundingClientRect().width || width;
+      const effectiveW = Math.max(width, measuredW);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - effectiveW - 8));
       const top = openUp
         ? Math.max(8, rect.top - Math.min(estimatedH, maxHeight) - 5)
         : rect.bottom + 5;
       setPos({ top, left, minWidth: width, maxHeight });
     };
     place();
+    const raf = window.requestAnimationFrame(place);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      window.cancelAnimationFrame(raf);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
