@@ -368,15 +368,28 @@ func xssServer() *httptest.Server {
 
 func runScanCfg(t *testing.T, seed SeedRequest, cfg Config, onCanary func(token, sourceURL, param string)) []scanner.Finding {
 	t.Helper()
-	var findings []scanner.Finding
+	var (
+		mu       sync.Mutex
+		findings []scanner.Finding
+	)
+	var wrappedOnCanary func(tok, src, param string)
+	if onCanary != nil {
+		wrappedOnCanary = func(tok, src, param string) {
+			mu.Lock()
+			onCanary(tok, src, param)
+			mu.Unlock()
+		}
+	}
 	r := &Runner{
 		Sender:       proxy.NewSender(proxy.SenderConfig{Timeout: 10 * time.Second}),
 		Limiter:      pool.NewLimiter(pool.Spec{Concurrency: 4}),
-		OnCanary:     onCanary,
+		OnCanary:     wrappedOnCanary,
 		OASTDomain:   cfg.OASTDomain,
 		AttackerHost: cfg.AttackerHost,
 		OnFinding: func(f scanner.Finding) {
+			mu.Lock()
 			findings = append(findings, f)
+			mu.Unlock()
 		},
 	}
 	task := &Task{}
