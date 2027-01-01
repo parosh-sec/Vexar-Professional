@@ -9,9 +9,13 @@
 package main
 
 import (
+	"bytes"
 	"embed"
+	"encoding/json"
+	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/vexar/vexar/internal/mcp"
 	"github.com/wailsapp/wails/v2"
@@ -34,9 +38,42 @@ func main() {
 		_ = os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 	}
 
-	// Claude Desktop launches this binary with "mcp-stdio" to reach the running
-	// app's AI endpoint; that mode has no window.
+	// Claude Desktop / OpenCode / Codex launch this binary with "mcp-stdio" to
+	// reach the running app's AI endpoint; that mode has no window.
 	if len(os.Args) > 1 && os.Args[1] == "mcp-stdio" {
+		if len(os.Args) > 2 && os.Args[2] == "--check" {
+			probe := strings.Join([]string{
+				`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+				`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_capabilities","arguments":{}}}`,
+			}, "\n") + "\n"
+			var out bytes.Buffer
+			if err := mcp.RunStdioBridge(configDir(), strings.NewReader(probe), &out); err != nil {
+				log.Fatalf("vexar mcp-stdio --check FAILED: %v", err)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+				var env struct {
+					ID     int `json:"id"`
+					Result struct {
+						Content []struct {
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"result"`
+					Error *struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				if json.Unmarshal([]byte(line), &env) == nil {
+					if env.Error != nil {
+						log.Fatalf("vexar mcp-stdio --check FAILED: %s", env.Error.Message)
+					}
+					if env.ID == 2 && len(env.Result.Content) > 0 {
+						fmt.Println("OK:", strings.Split(env.Result.Content[0].Text, "\n")[0])
+						return
+					}
+				}
+			}
+			log.Fatalf("vexar mcp-stdio --check FAILED: no capabilities response from VEXAR")
+		}
 		if err := mcp.RunStdioBridge(configDir(), os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("vexar mcp-stdio: %v", err)
 		}

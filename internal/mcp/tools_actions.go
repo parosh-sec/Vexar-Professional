@@ -261,6 +261,7 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		Raw             string `json:"raw"`
 		RawBase64       string `json:"raw_base64"`
 		FromFlow        int64  `json:"from_flow_id"`
+		InheritCookies  bool   `json:"inherit_cookies"`
 		Scheme          string `json:"scheme"`
 		Host            string `json:"host"`
 		Protocol        string `json:"protocol"`
@@ -319,6 +320,12 @@ func (s *Server) sendRequest(ctx context.Context, args json.RawMessage) toolResu
 		}
 		if host == "" {
 			host = base.Host
+		}
+		if a.InheritCookies && len(raw) > 0 {
+			cookieHdr := strings.Join(base.Request.Headers.Values("Cookie"), "; ")
+			if cookieHdr != "" {
+				raw = injectCookieIfMissing(raw, cookieHdr)
+			}
 		}
 	}
 	var compareBase *proxy.Flow
@@ -761,6 +768,27 @@ func (s *Server) oastClearInteractions() toolResult {
 	}
 	s.deps.OASTClear()
 	return textResult("Cleared all OAST interactions.")
+}
+
+func injectCookieIfMissing(raw []byte, cookieHdr string) []byte {
+	s := string(raw)
+	sep := "\r\n\r\n"
+	idx := strings.Index(s, sep)
+	eol := "\r\n"
+	if idx < 0 {
+		sep = "\n\n"
+		eol = "\n"
+		idx = strings.Index(s, sep)
+	}
+	if idx < 0 {
+		return raw
+	}
+	head := s[:idx]
+	body := s[idx+len(sep):]
+	if headerValue(head, "Cookie") != "" {
+		return raw
+	}
+	return []byte(head + eol + "Cookie: " + cookieHdr + sep + body)
 }
 
 func (s *Server) sendRaceGroup(ctx context.Context, args json.RawMessage) toolResult {

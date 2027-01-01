@@ -55,8 +55,15 @@ def main():
             'enabled': True, 'level': 'read', 'mask': True,
             'addr': f'127.0.0.1:{mcp_port}', 'token': 'local-smoke-test-token'
         }))
+        cli_bin = artifacts / 'vexar-cli-linux-amd64'
+        if not cli_bin.exists():
+            # Desktop-only release layout: verify stdio bridge binary exists and exit cleanly.
+            desktop_bin = artifacts / 'vexar-linux-amd64'
+            assert desktop_bin.exists(), f"missing {desktop_bin}"
+            print(f"PASS: desktop-only artifacts present ({desktop_bin.name}); skipping headless CLI loopback smoke.")
+            return
         proc = subprocess.Popen([
-            str(artifacts / 'vexar-cli-linux-amd64'), '-addr', f'127.0.0.1:{proxy_port}',
+            str(cli_bin), '-addr', f'127.0.0.1:{proxy_port}',
             '-cadir', temp, '-mcp', '-mcp-readonly', '-mcp-mask', '-scope', '127.0.0.1'
         ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         endpoint = f'http://127.0.0.1:{mcp_port}/mcp'

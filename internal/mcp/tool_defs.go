@@ -131,6 +131,7 @@ var toolDefs = []tool{
 			"raw":                map[string]any{"type": "string", "description": "The full HTTP request: request line, headers, blank line, optional body."},
 			"raw_base64":         map[string]any{"type": "string", "description": "Optional base64-encoded exact raw request bytes (sent verbatim when protocol='raw' or preserve_cl=true). Alternative to raw."},
 			"from_flow_id":       map[string]any{"type": "integer", "description": "Use this flow's scheme and host as defaults."},
+			"inherit_cookies":    map[string]any{"type": "boolean", "description": "When true with from_flow_id, copy the flow's Cookie header if raw omits one."},
 			"scheme":             map[string]any{"type": "string", "enum": []string{"http", "https"}},
 			"host":               map[string]any{"type": "string", "description": "host:port to connect to; defaults to the Host header."},
 			"protocol":           map[string]any{"type": "string", "enum": []string{"auto", "http1", "http2", "raw"}, "description": "Wire transport mode: auto (default), http1, http2, or raw TCP/TLS socket."},
@@ -743,9 +744,9 @@ var toolDefs = []tool{
 	},
 	{
 		Name: "browser_state", Title: "Inspect or manage browser cookies, storage, and tabs",
-		Description: "Read cookies (filtered to current tab domain by default), localStorage, sessionStorage, dialogs, taint findings, and open tabs; or set/delete/clear cookies, mutate storage, and create/switch/close tabs for multi-role testing.",
+		Description: "Read cookies (filtered to current tab domain by default), localStorage, sessionStorage, dialogs, taint findings, and open tabs; or set/delete/clear cookies, sync_to_jar (import browser cookies into VEXAR Cookie Jar), mutate storage, and create/switch/close tabs for multi-role testing.",
 		InputSchema: obj(map[string]any{
-			"action":      map[string]any{"type": "string", "enum": []string{"get", "set_cookie", "delete_cookie", "clear_cookies", "set_local_storage", "set_session_storage", "list_tabs", "new_tab", "switch_tab", "close_tab"}},
+			"action":      map[string]any{"type": "string", "enum": []string{"get", "set_cookie", "delete_cookie", "clear_cookies", "sync_to_jar", "set_local_storage", "set_session_storage", "list_tabs", "new_tab", "switch_tab", "close_tab"}},
 			"key":         map[string]any{"type": "string"},
 			"value":       map[string]any{"type": "string"},
 			"url":         map[string]any{"type": "string"},

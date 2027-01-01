@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/vexar/vexar/internal/crawler"
+	"github.com/vexar/vexar/internal/session"
 )
 
 func (s *Server) browserDeltaResult(prefix string, d *crawler.BrowserDelta) toolResult {
@@ -184,6 +185,44 @@ func (s *Server) browserStateTool(ctx context.Context, args json.RawMessage) too
 			if msg, ok := s.allowedURL(u.Scheme, u.Host, u.RequestURI()); !ok {
 				return errorResult("%s", msg)
 			}
+		}
+	}
+	if action == "sync_to_jar" {
+		if s.deps.GetCookieJar == nil || s.deps.SetCookieJar == nil {
+			return errorResult("cookie jar is not available in this session")
+		}
+		getReq := crawler.BrowserStateRequest{Action: "get", Domain: req.Domain, AllDomains: req.AllDomains}
+		st, err := s.deps.BrowserState(ctx, getReq)
+		if err != nil {
+			return errorResult("browser_state sync_to_jar: %v", err)
+		}
+		incoming := make([]session.StoredCookie, 0, len(st.Cookies))
+		for _, c := range st.Cookies {
+			name, _ := c["name"].(string)
+			val, _ := c["value"].(string)
+			dom, _ := c["domain"].(string)
+			path, _ := c["path"].(string)
+			if name == "" || dom == "" {
+				continue
+			}
+			if path == "" {
+				path = "/"
+			}
+			sec, _ := c["secure"].(bool)
+			httpOnly, _ := c["httpOnly"].(bool)
+			incoming = append(incoming, session.StoredCookie{
+				Name: name, Value: val, Domain: dom, Path: path, Secure: sec, HttpOnly: httpOnly,
+			})
+		}
+		merged := mergeCookies(s.deps.GetCookieJar(), incoming)
+		s.deps.SetCookieJar(merged)
+		if s.deps.SetCookieJarEnabled != nil {
+			s.deps.SetCookieJarEnabled(true)
+		}
+		note := fmt.Sprintf("Synced %d browser cookie(s) into VEXAR Cookie Jar (total %d; jar enabled).", len(incoming), len(merged))
+		return toolResult{
+			Content:           []map[string]string{{"type": "text", "text": note}},
+			StructuredContent: map[string]any{"synced": len(incoming), "jar_total": len(merged), "jar_enabled": true},
 		}
 	}
 	st, err := s.deps.BrowserState(ctx, req)
