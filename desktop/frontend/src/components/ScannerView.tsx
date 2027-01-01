@@ -111,6 +111,7 @@ const INITIAL_FORM = {
   rawScheme: "https",
   excludeParams: "",
   includeStateTokens: false,
+  disableAutoRefreshCsrf: false,
   oastDomain: "",
   attackerHost: "",
   jwksUrl: "",
@@ -547,6 +548,7 @@ export default function ScannerView({
         .map((s) => s.trim())
         .filter(Boolean),
       includeStateTokens: form.includeStateTokens || undefined,
+      disableAutoRefreshCsrf: form.disableAutoRefreshCsrf || undefined,
       selectedPoints: marks.length ? marks : undefined,
       oastDomain: form.oastDomain.trim() || undefined,
       attackerHost: form.attackerHost.trim() || undefined,
@@ -1384,6 +1386,11 @@ export default function ScannerView({
                           checked={!form.includeStateTokens}
                           onChange={() => patchForm({ includeStateTokens: !form.includeStateTokens })}
                           label="Skip anti-CSRF & session tokens"
+                        />
+                        <CheckPill
+                          checked={!form.disableAutoRefreshCsrf}
+                          onChange={() => patchForm({ disableAutoRefreshCsrf: !form.disableAutoRefreshCsrf })}
+                          label="Auto-refresh single-use CSRF"
                         />
                       </div>
                       {previewError && (

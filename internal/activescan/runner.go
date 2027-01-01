@@ -44,6 +44,8 @@ type Runner struct {
 	BrowserVerifier func(ctx context.Context, url string) (*crawler.VerifyResult, error)
 	// ScopeCheck, when set, enforces scope before any HTTP request is dispatched.
 	ScopeCheck func(rawURL string) bool
+	// CustomChecks supplies reusable declarative JSON checks merged with Config.CustomChecks.
+	CustomChecks []CustomCheckTemplate
 	// Observability callbacks for persistent task workspace & logger.
 	OnTransaction func(ScanTransaction)
 	OnEvent       func(ScanEvent)
@@ -77,6 +79,9 @@ type Runner struct {
 	wafBlockedChecks map[string]bool
 	authFailCount    int
 	csrfWarned       bool
+	csrfMu           sync.Mutex
+	csrfStates       map[string]*csrfSeedState
+	autoRefreshCSRF  bool
 	seenOrigins      sync.Map
 	scanSeeds        []SeedRequest
 }
@@ -188,6 +193,10 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 	r.authFailCount = 0
 	r.csrfWarned = false
 	r.wafMu.Unlock()
+	r.csrfMu.Lock()
+	r.csrfStates = map[string]*csrfSeedState{}
+	r.autoRefreshCSRF = !cfg.DisableAutoRefreshCSRF
+	r.csrfMu.Unlock()
 
 	r.ctrlMu.Lock()
 	r.activeMu = &mu
@@ -209,6 +218,19 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 	}()
 
 	checks := ChecksFor(cfg)
+	if len(r.CustomChecks) > 0 || len(cfg.CustomChecks) > 0 {
+		merged := make([]CustomCheckTemplate, 0, len(r.CustomChecks)+len(cfg.CustomChecks))
+		merged = append(merged, r.CustomChecks...)
+		merged = append(merged, cfg.CustomChecks...)
+		for _, tpl := range merged {
+			chk, err := CompileCustomCheck(tpl)
+			if err != nil {
+				r.emitEvent(task.ID, "custom_check_error", "warn", fmt.Sprintf("Skipped invalid custom check %q: %v", tpl.ID, err), "", tpl.ID, "", 0)
+				continue
+			}
+			checks = append(checks, chk)
+		}
+	}
 	if r.BrowserVerifier == nil {
 		filtered := checks[:0]
 		for _, c := range checks {
@@ -1140,6 +1162,20 @@ func (r *Runner) sendWithMeta(ctx context.Context, fallbackLimiter *pool.Limiter
 
 	start := time.Now()
 	flow := r.Sender.Send(ctx, raw, seed.Scheme, seed.Host)
+	if flow != nil && (flow.StatusCode == 400 || flow.StatusCode == 403) && isCSRFOrSessionInvalidResponse(flow) {
+		r.csrfMu.Lock()
+		autoRefresh := r.autoRefreshCSRF
+		r.csrfMu.Unlock()
+		if autoRefresh && meta.Phase != "csrf_refresh" {
+			if patched, tokName, ok := r.tryRefreshCSRF(ctx, seed, raw); ok {
+				if t != nil {
+					r.emitEvent(t.ID, "csrf_token_refreshed", "info", fmt.Sprintf("Refreshed anti-CSRF token %q for %s and retried probe", tokName, seed.URL), "", meta.CheckID, meta.AuditItemID, txID)
+				}
+				raw = patched
+				flow = r.Sender.Send(ctx, raw, seed.Scheme, seed.Host)
+			}
+		}
+	}
 	dur := time.Since(start)
 	res := &ProbeResult{TxID: txID, Payload: payload, Flow: flow, Duration: dur}
 	if flow != nil && flow.Error != "" {

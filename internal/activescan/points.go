@@ -34,21 +34,24 @@ func DiscoverPoints(raw []byte) []InsertionPoint {
 		}
 		sel := true
 		mut := true
+		skipReason := ""
 		if loc == "header" && isTransportNoiseHeader(name) {
 			sel = false
 			mut = false
+			skipReason = "transport header"
 		}
 		points = append(points, InsertionPoint{
-			ID:        fmt.Sprintf("pt-%d", len(points)),
-			Name:      name,
-			Location:  loc,
-			Start:     start,
-			End:       end,
-			BaseValue: s[start:end],
-			Context:   intruder.RequestContext(raw, start),
-			Selected:  sel,
-			Mutable:   mut,
-			Encoding:  encodingForLocation(loc),
+			ID:         fmt.Sprintf("pt-%d", len(points)),
+			Name:       name,
+			Location:   loc,
+			Start:      start,
+			End:        end,
+			BaseValue:  s[start:end],
+			Context:    intruder.RequestContext(raw, start),
+			Selected:   sel,
+			Mutable:    mut,
+			SkipReason: skipReason,
+			Encoding:   encodingForLocation(loc),
 		})
 	}
 
@@ -158,6 +161,10 @@ var (
 )
 
 func isAntiCSRFOrSessionParam(loc, name string) bool {
+	return isAntiCSRFOrSessionParamValue(loc, name, "")
+}
+
+func isAntiCSRFOrSessionParamValue(loc, name, val string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
 	switch loc {
 	case "form", "query", "json", "json-raw", "multipart", "xml", "header":
@@ -167,14 +174,89 @@ func isAntiCSRFOrSessionParam(loc, name string) bool {
 			"anti_csrf", "anticsrf", "x-csrf-token", "x-xsrf-token", "x-csrftoken":
 			return true
 		}
+		if looksLikeOpaqueToken(val) && hasStateTokenKeyword(low) {
+			return true
+		}
 	case "cookie":
 		switch low {
 		case "session", "sessionid", "phpsessid", "jsessionid", "connect.sid",
 			"asp.net_sessionid", "aspsessionid", "xsrf-token", "csrftoken", "_csrf":
 			return true
 		}
+		if looksLikeOpaqueToken(val) && hasSessionCookieKeyword(low) {
+			return true
+		}
 	}
 	return false
+}
+
+func hasStateTokenKeyword(low string) bool {
+	for _, kw := range []string{
+		"csrf", "xsrf", "nonce", "anti_forgery", "antiforgery",
+		"state_token", "request_token", "authenticity",
+		"verification_token", "viewstate", "eventvalidation",
+		"form_key", "form_build_id", "req_sig",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSessionCookieKeyword(low string) bool {
+	for _, kw := range []string{"sess", "csrf", "xsrf", "auth_token", "authtoken", "sid"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeOpaqueToken checks whether a value resembles a cryptographic/random
+// token (hex, base64url, UUID, etc.) rather than normal user input.
+func looksLikeOpaqueToken(val string) bool {
+	v := strings.TrimSpace(val)
+	if len(v) < 12 {
+		return false
+	}
+	// Strip surrounding quotes if present (e.g. JSON string spans).
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		v = v[1 : len(v)-1]
+	}
+	if len(v) < 12 {
+		return false
+	}
+	var hasDigit, hasLower, hasUpper, hasOther bool
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+		case c == '-' || c == '_' || c == '.' || c == '=' || c == '+' || c == '/':
+			// allowed token alphabet
+		default:
+			hasOther = true
+		}
+	}
+	if hasOther {
+		return false
+	}
+	classes := 0
+	if hasDigit {
+		classes++
+	}
+	if hasLower {
+		classes++
+	}
+	if hasUpper {
+		classes++
+	}
+	return classes >= 2 || (len(v) >= 24 && hasDigit)
 }
 
 func isTransportNoiseHeader(name string) bool {
@@ -535,16 +617,22 @@ func DiscoverPointsForSeed(raw []byte, flowID int64, cfg Config) []InsertionPoin
 		if len(includeSet) > 0 {
 			if !includeSet[strings.ToLower(pt.Location)] {
 				pt.Selected = false
+				if pt.SkipReason == "" {
+					pt.SkipReason = "point type filter"
+				}
 			} else {
 				pt.Selected = true
+				pt.SkipReason = ""
 			}
 		}
 		if excludeSet[strings.ToLower(pt.Name)] {
 			pt.Selected = false
+			pt.SkipReason = "excluded by parameter rule"
 		}
-		if !cfg.IncludeStateTokens && isAntiCSRFOrSessionParam(pt.Location, pt.Name) {
+		if !cfg.IncludeStateTokens && isAntiCSRFOrSessionParamValue(pt.Location, pt.Name, pt.BaseValue) {
 			pt.Selected = false
 			pt.Mutable = false
+			pt.SkipReason = "anti-csrf/session token"
 		}
 		out = append(out, pt)
 	}

@@ -49,8 +49,9 @@ func (s *Server) startActiveScanTool(args json.RawMessage) toolResult {
 		ForcedPoints       []string `json:"forced_points"`
 		IncludePointTypes  []string `json:"include_point_types"`
 		ExcludeParams      []string `json:"exclude_params"`
-		IncludeStateTokens bool     `json:"include_state_tokens"`
-		JWTPublicKeyPEM    string   `json:"jwt_public_key_pem"`
+		IncludeStateTokens     bool     `json:"include_state_tokens"`
+		DisableAutoRefreshCSRF bool     `json:"disable_auto_refresh_csrf"`
+		JWTPublicKeyPEM        string   `json:"jwt_public_key_pem"`
 		JWKSURL            string   `json:"jwks_url"`
 	}
 	if err := json.Unmarshal(args, &raw); err != nil {
@@ -67,7 +68,8 @@ func (s *Server) startActiveScanTool(args json.RawMessage) toolResult {
 		ForcedPoints:       raw.ForcedPoints,
 		IncludePointTypes:  raw.IncludePointTypes,
 		ExcludeParams:      raw.ExcludeParams,
-		IncludeStateTokens: raw.IncludeStateTokens,
+		IncludeStateTokens:     raw.IncludeStateTokens,
+		DisableAutoRefreshCSRF: raw.DisableAutoRefreshCSRF,
 	}
 	cfg.RawRequest = s.secrets.unmask(cfg.RawRequest)
 	if len(cfg.FlowIDs) == 0 && strings.TrimSpace(cfg.RawRequest) == "" && strings.TrimSpace(cfg.CrawlTaskID) == "" {

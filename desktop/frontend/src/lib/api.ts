@@ -1021,6 +1021,7 @@ export interface ActiveScanConfig {
   includePointTypes?: string[];
   excludeParams?: string[];
   includeStateTokens?: boolean;
+  disableAutoRefreshCsrf?: boolean;
   selectedPoints?: PointSelector[];
   oastDomain?: string;
   attackerHost?: string;

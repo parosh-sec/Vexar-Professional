@@ -79,6 +79,12 @@ type Config struct {
 	// IncludeStateTokens opts into fuzzing anti-CSRF and session tokens/cookies.
 	// When false (default), DiscoverPointsForSeed leaves them unselected/immutable.
 	IncludeStateTokens bool `json:"includeStateTokens,omitempty"`
+	// DisableAutoRefreshCSRF disables automatic single-use anti-CSRF token
+	// refresh + retry when a probe receives a CSRF-invalid 400/403 response.
+	DisableAutoRefreshCSRF bool `json:"disableAutoRefreshCsrf,omitempty"`
+	// CustomChecks supplies analyst-authored declarative JSON check templates
+	// executed alongside built-in checks for this scan.
+	CustomChecks []CustomCheckTemplate `json:"customChecks,omitempty"`
 	// SelectedPoints specifies exact byte-offset insertion points marked in the UI.
 	SelectedPoints []PointSelector `json:"selectedPoints,omitempty"`
 }
@@ -145,9 +151,10 @@ type InsertionPoint struct {
 	End       int                     `json:"end"`
 	BaseValue string                  `json:"baseValue"`
 	Context   intruder.PayloadContext `json:"context"`
-	Selected  bool                    `json:"selected"`
-	Mutable   bool                    `json:"mutable"`
-	Encoding  string                  `json:"encoding,omitempty"`
+	Selected   bool                    `json:"selected"`
+	Mutable    bool                    `json:"mutable"`
+	SkipReason string                  `json:"skipReason,omitempty"`
+	Encoding   string                  `json:"encoding,omitempty"`
 	// RawObject marks a JSON string-token span (quotes included) that
 	// payloads replace verbatim, without JSON encoding — required for
 	// object-injection classes such as NoSQL operators, where the payload

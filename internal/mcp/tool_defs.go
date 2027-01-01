@@ -837,8 +837,9 @@ var toolDefs = []tool{
 			"forced_points":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Manual insertion points: exact substrings of the seed request(s) to fuzz instead of auto-detected parameters. Launch fails fast if a substring is absent."},
 			"include_point_types":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Restrict auto-discovered insertion points to these locations (e.g. query, form, json, xml, cookie, header, path, multipart)."},
 			"exclude_params":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Skip insertion points matching these parameter names (case-insensitive)."},
-			"include_state_tokens": map[string]any{"type": "boolean", "description": "Opt into fuzzing anti-CSRF and session tokens/cookies. Default false (skipped automatically)."},
-			"name":                 map[string]any{"type": "string"},
+			"include_state_tokens":      map[string]any{"type": "boolean", "description": "Opt into fuzzing anti-CSRF and session tokens/cookies. Default false (skipped automatically)."},
+			"disable_auto_refresh_csrf": map[string]any{"type": "boolean", "description": "Disable automatic single-use anti-CSRF token refresh + retry when a probe receives a CSRF-invalid 400/403 response."},
+			"name":                      map[string]any{"type": "string"},
 		}), Annotations: prober,
 	},
 	{
