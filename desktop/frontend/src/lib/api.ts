@@ -1020,6 +1020,7 @@ export interface ActiveScanConfig {
   forcedPoints?: string[];
   includePointTypes?: string[];
   excludeParams?: string[];
+  includeStateTokens?: boolean;
   selectedPoints?: PointSelector[];
   oastDomain?: string;
   attackerHost?: string;

@@ -75,6 +75,8 @@ type Runner struct {
 	waf403ByCheck    map[string]int
 	wafLast403Len    map[string]int
 	wafBlockedChecks map[string]bool
+	authFailCount    int
+	csrfWarned       bool
 	seenOrigins      sync.Map
 	scanSeeds        []SeedRequest
 }
@@ -183,6 +185,8 @@ func (r *Runner) Run(ctx context.Context, task *Task, cfg Config, seeds []SeedRe
 	r.waf403ByCheck = map[string]int{}
 	r.wafLast403Len = map[string]int{}
 	r.wafBlockedChecks = map[string]bool{}
+	r.authFailCount = 0
+	r.csrfWarned = false
 	r.wafMu.Unlock()
 
 	r.ctrlMu.Lock()
@@ -976,6 +980,14 @@ func (r *Runner) recordWAFResponseForCheck(checkID string, f *proxy.Flow) {
 	}
 	var reason string
 	var blockedCheck string
+	var csrfWarn bool
+	if (f.StatusCode == 400 || f.StatusCode == 403) && !r.csrfWarned && isCSRFOrSessionInvalidResponse(f) {
+		r.authFailCount++
+		if r.authFailCount >= 5 {
+			r.csrfWarned = true
+			csrfWarn = true
+		}
+	}
 	switch f.StatusCode {
 	case 429, 503:
 		retryAfter := 1500 * time.Millisecond
@@ -1044,9 +1056,43 @@ func (r *Runner) recordWAFResponseForCheck(checkID string, f *proxy.Flow) {
 			r.emitEvent(t.ID, "check_waf_blocked", "warn", fmt.Sprintf("Check %s skipped after 10 matching HTTP 403 responses (~%d B)", blockedCheck, bodyLen), "", blockedCheck, "", 0)
 		}
 	}
+	if csrfWarn {
+		const msg = "Repeated HTTP 400/403 responses report invalid/missing CSRF or expired session — configure a Session Handling Macro in Settings → Session & Cookies or exclude the state token parameter."
+		r.ctrlMu.Lock()
+		t := r.activeTask
+		amu := r.activeMu
+		r.ctrlMu.Unlock()
+		if t != nil {
+			if amu != nil {
+				amu.Lock()
+				t.Warnings = append(t.Warnings, msg)
+				amu.Unlock()
+			}
+			r.emitEvent(t.ID, "csrf_session_invalid", "warn", msg, "", checkID, "", 0)
+		}
+	}
 	if reason != "" && cancel != nil {
 		cancel()
 	}
+}
+
+func isCSRFOrSessionInvalidResponse(f *proxy.Flow) bool {
+	body := f.Response.DecodedBody()
+	if len(body) == 0 {
+		body = f.Response.Body
+	}
+	if len(body) == 0 {
+		body = f.Response.Raw
+	}
+	if len(body) > 4096 {
+		body = body[:4096]
+	}
+	low := strings.ToLower(string(body))
+	return strings.Contains(low, "invalid csrf") ||
+		strings.Contains(low, "missing parameter 'csrf'") ||
+		strings.Contains(low, "csrf token") ||
+		strings.Contains(low, "invalid xsrf") ||
+		strings.Contains(low, "session expired")
 }
 
 func (r *Runner) send(ctx context.Context, limiter *pool.Limiter, seed SeedRequest, raw []byte, payload string) *ProbeResult {

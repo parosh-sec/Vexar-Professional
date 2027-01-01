@@ -110,6 +110,7 @@ const INITIAL_FORM = {
   rawHost: "",
   rawScheme: "https",
   excludeParams: "",
+  includeStateTokens: false,
   oastDomain: "",
   attackerHost: "",
   jwksUrl: "",
@@ -545,6 +546,7 @@ export default function ScannerView({
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean),
+      includeStateTokens: form.includeStateTokens || undefined,
       selectedPoints: marks.length ? marks : undefined,
       oastDomain: form.oastDomain.trim() || undefined,
       attackerHost: form.attackerHost.trim() || undefined,
@@ -1377,6 +1379,13 @@ export default function ScannerView({
                           placeholder="csrf_token, _ga"
                         />
                       </FieldRow>
+                      <div className="row wrap g6">
+                        <CheckPill
+                          checked={!form.includeStateTokens}
+                          onChange={() => patchForm({ includeStateTokens: !form.includeStateTokens })}
+                          label="Skip anti-CSRF & session tokens"
+                        />
+                      </div>
                       {previewError && (
                         <div className="sc-alert fs115" role="alert">
                           <Icon name="alert" size={13} />

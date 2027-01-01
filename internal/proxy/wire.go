@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -646,6 +647,12 @@ func (s *Sender) sendSingleHop(ctx context.Context, raw []byte, scheme, host str
 	reqTruncated := errors.Is(reqBodyErr, errBodyTooLarge)
 	if reqBodyErr != nil && !reqTruncated {
 		f.Error = "request body: " + reqBodyErr.Error()
+	}
+	if !reqTruncated && len(reqBody) > 0 {
+		bodyCopy := append([]byte(nil), reqBody...)
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(bodyCopy)), nil
+		}
 	}
 	// Only rebuild the raw snapshot when the body was fully captured; a
 	// truncated snapshot would advertise the wrong Content-Length.

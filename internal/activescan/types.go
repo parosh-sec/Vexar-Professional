@@ -76,6 +76,9 @@ type Config struct {
 	IncludePointTypes []string `json:"includePointTypes,omitempty"`
 	// ExcludeParams skips any insertion point whose Name matches (case-insensitive).
 	ExcludeParams []string `json:"excludeParams,omitempty"`
+	// IncludeStateTokens opts into fuzzing anti-CSRF and session tokens/cookies.
+	// When false (default), DiscoverPointsForSeed leaves them unselected/immutable.
+	IncludeStateTokens bool `json:"includeStateTokens,omitempty"`
 	// SelectedPoints specifies exact byte-offset insertion points marked in the UI.
 	SelectedPoints []PointSelector `json:"selectedPoints,omitempty"`
 }

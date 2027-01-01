@@ -46,9 +46,12 @@ func (s *Server) startActiveScanTool(args json.RawMessage) toolResult {
 		AttackerHost    string   `json:"attacker_host"`
 		CrawlTaskID     string   `json:"crawl_task_id"`
 		MaxSeeds        int      `json:"max_seeds"`
-		ForcedPoints    []string `json:"forced_points"`
-		JWTPublicKeyPEM string   `json:"jwt_public_key_pem"`
-		JWKSURL         string   `json:"jwks_url"`
+		ForcedPoints       []string `json:"forced_points"`
+		IncludePointTypes  []string `json:"include_point_types"`
+		ExcludeParams      []string `json:"exclude_params"`
+		IncludeStateTokens bool     `json:"include_state_tokens"`
+		JWTPublicKeyPEM    string   `json:"jwt_public_key_pem"`
+		JWKSURL            string   `json:"jwks_url"`
 	}
 	if err := json.Unmarshal(args, &raw); err != nil {
 		return errorResult("invalid arguments: %v", err)
@@ -61,7 +64,10 @@ func (s *Server) startActiveScanTool(args json.RawMessage) toolResult {
 		OASTDomain: raw.OASTDomain, AttackerHost: raw.AttackerHost,
 		CrawlTaskID: raw.CrawlTaskID, MaxSeeds: raw.MaxSeeds,
 		JWTPublicKeyPEM: raw.JWTPublicKeyPEM, JWKSURL: raw.JWKSURL,
-		ForcedPoints: raw.ForcedPoints,
+		ForcedPoints:       raw.ForcedPoints,
+		IncludePointTypes:  raw.IncludePointTypes,
+		ExcludeParams:      raw.ExcludeParams,
+		IncludeStateTokens: raw.IncludeStateTokens,
 	}
 	cfg.RawRequest = s.secrets.unmask(cfg.RawRequest)
 	if len(cfg.FlowIDs) == 0 && strings.TrimSpace(cfg.RawRequest) == "" && strings.TrimSpace(cfg.CrawlTaskID) == "" {

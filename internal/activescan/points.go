@@ -157,6 +157,26 @@ var (
 	partFileRE = regexp.MustCompile(`filename="([^"]*)"`)
 )
 
+func isAntiCSRFOrSessionParam(loc, name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch loc {
+	case "form", "query", "json", "json-raw", "multipart", "xml", "header":
+		switch low {
+		case "csrf", "csrf_token", "csrftoken", "_csrf", "xsrf", "xsrf_token", "xsrftoken",
+			"_token", "authenticity_token", "requestverificationtoken", "__requestverificationtoken",
+			"anti_csrf", "anticsrf", "x-csrf-token", "x-xsrf-token", "x-csrftoken":
+			return true
+		}
+	case "cookie":
+		switch low {
+		case "session", "sessionid", "phpsessid", "jsessionid", "connect.sid",
+			"asp.net_sessionid", "aspsessionid", "xsrf-token", "csrftoken", "_csrf":
+			return true
+		}
+	}
+	return false
+}
+
 func isTransportNoiseHeader(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "host", "connection", "content-length", "transfer-encoding", "te",
@@ -521,6 +541,10 @@ func DiscoverPointsForSeed(raw []byte, flowID int64, cfg Config) []InsertionPoin
 		}
 		if excludeSet[strings.ToLower(pt.Name)] {
 			pt.Selected = false
+		}
+		if !cfg.IncludeStateTokens && isAntiCSRFOrSessionParam(pt.Location, pt.Name) {
+			pt.Selected = false
+			pt.Mutable = false
 		}
 		out = append(out, pt)
 	}
